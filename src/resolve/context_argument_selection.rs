@@ -97,74 +97,80 @@ impl super::Checker<'_> {
             })
     }
 
-    /// Resolve a local call's leading context parameters, then bind any generic formal that the
-    /// value arguments left open from the types of the selected context arguments
-    /// (`context(c: C) fun <C : Slot<X>> read(): X`). `sig` is specialized in place.
-    pub(super) fn select_local_call_context_arguments(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        call: ExprId,
-        context_count: usize,
-        sig: &mut super::Signature,
-    ) -> Option<Vec<ResolvedContextArgument>> {
-        let matched = self
-            .select_context_arguments_with_types(scope, &sig.params[..context_count])
-            .ok()?;
-        let (sources, actual_types): (Vec<_>, Vec<_>) = matched.into_iter().unzip();
-        self.bind_open_formals_from_context_arguments(scope, call, &actual_types, sig);
-        Some(sources)
+    /// The number of leading context parameters of a local function declaration.
+    pub(super) fn local_function_context_count(&self, declaration: crate::ast::StmtId) -> usize {
+        match self.file.stmt(declaration) {
+            crate::ast::Stmt::LocalFun(function) => function.context_count,
+            _ => 0,
+        }
     }
 
-    fn bind_open_formals_from_context_arguments(
+    /// Finish a lexical callable's call inference: select its leading context arguments and
+    /// specialize its signature once. `open_inference` carries the generic formals bound so far by
+    /// the value arguments; the types of the selected context arguments are further inputs of that
+    /// same inference (`context(c: C) fun <C : Slot<X>> read(): X`), so a formal the value
+    /// arguments left open is fixed by one substitution rather than a later pass.
+    pub(super) fn finish_lexical_call_inference(
         &mut self,
         scope: &CheckerScope<'_>,
-        call: ExprId,
-        context_actual_types: &[Ty],
+        origin: super::LexicalCallableOrigin,
+        open_inference: Option<(
+            crate::libraries::GenericSig,
+            crate::symbol_resolver::GSigBinds,
+        )>,
         sig: &mut super::Signature,
-    ) {
-        let Some(generic) = sig.generic_sig.clone() else {
-            return;
+    ) -> Option<Vec<ResolvedContextArgument>> {
+        let substitute = |ty: Ty, bindings: &crate::symbol_resolver::GSigBinds| {
+            crate::symbol_resolver::ty_subst_keep_unbound(ty, bindings)
         };
-        let explicit = self.resolved_explicit_type_args(scope, call);
-        let mut bindings = crate::symbol_resolver::seeded_gsig_binds(&generic, &explicit);
-        let mut specialized = crate::symbol_resolver::GSigBinds::default();
-        for (declared, actual) in generic
-            .params
-            .iter()
-            .copied()
-            .zip(sig.params.iter().copied())
-            .chain(std::iter::once((generic.ret, sig.ret)))
-        {
-            crate::symbol_resolver::unify_ty(declared, actual, &mut specialized);
-        }
-        for (formal, actual) in specialized {
-            if !matches!(
-                actual.non_null().kind(),
-                TyKind::TyParam(name, _) if name == formal
-            ) {
-                bindings.entry(formal).or_insert(actual);
+        let context_count = match origin {
+            super::LexicalCallableOrigin::Local(declaration) => {
+                self.local_function_context_count(declaration)
             }
+            super::LexicalCallableOrigin::Member { .. } => 0,
+        };
+        let selected = if context_count > 0 && context_count <= sig.params.len() {
+            let declared = open_inference
+                .as_ref()
+                .map_or(sig.params.as_slice(), |(generic, _)| {
+                    generic.params.as_slice()
+                });
+            let wanted: Vec<Ty> = declared[..context_count]
+                .iter()
+                .map(|&parameter| match &open_inference {
+                    Some((_, bindings)) => substitute(parameter, bindings),
+                    None => parameter,
+                })
+                .collect();
+            self.select_context_arguments_with_types(scope, &wanted)
+                .ok()
+        } else {
+            None
+        };
+        if let Some((generic, mut bindings)) = open_inference {
+            if let Some(matched) = &selected {
+                if generic
+                    .formals
+                    .iter()
+                    .any(|formal| !bindings.contains_key(formal.as_str()))
+                {
+                    let call_sig = sig.call_sig();
+                    super::callable_candidate_selection::bind_context_argument_types(
+                        &mut bindings,
+                        &generic.params,
+                        matched.iter().map(|(_, actual)| *actual).enumerate(),
+                        |parameter| call_sig.parameter_contributes_to_inference(parameter),
+                    );
+                }
+            }
+            sig.params = generic
+                .params
+                .iter()
+                .map(|parameter| substitute(*parameter, &bindings))
+                .collect();
+            sig.ret = substitute(generic.ret, &bindings);
         }
-        if generic
-            .formals
-            .iter()
-            .all(|formal| bindings.contains_key(formal.as_str()))
-        {
-            return;
-        }
-        let call_sig = sig.call_sig();
-        super::callable_candidate_selection::bind_context_argument_types(
-            &mut bindings,
-            &generic.params,
-            context_actual_types.iter().copied().enumerate(),
-            |parameter| call_sig.parameter_contributes_to_inference(parameter),
-        );
-        sig.params = generic
-            .params
-            .iter()
-            .map(|parameter| crate::symbol_resolver::ty_subst_keep_unbound(*parameter, &bindings))
-            .collect();
-        sig.ret = crate::symbol_resolver::ty_subst_keep_unbound(generic.ret, &bindings);
+        selected.map(|matched| matched.into_iter().map(|(source, _)| source).collect())
     }
 
     pub(super) fn select_context_arguments_with_types(

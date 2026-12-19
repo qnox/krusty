@@ -9621,6 +9621,7 @@ impl<'a> Checker<'a> {
                     // same generic specialization step as local functions. The origin changes only
                     // receiver realization; it must not leave `T` unsubstituted before argument
                     // checking merely because the callable dispatches through an entry receiver.
+                    let mut open_inference = None;
                     if let Some(generic) = sig.generic_sig.clone() {
                         let actuals = candidate_arg_tys.clone().unwrap_or_else(|| {
                             args.iter()
@@ -9670,16 +9671,14 @@ impl<'a> Checker<'a> {
                         for (formal, actual) in inferred {
                             bindings.entry(formal).or_insert(actual);
                         }
-                        sig.params = generic
-                            .params
-                            .iter()
-                            .map(|parameter| {
-                                crate::symbol_resolver::ty_subst_keep_unbound(*parameter, &bindings)
-                            })
-                            .collect();
-                        sig.ret =
-                            crate::symbol_resolver::ty_subst_keep_unbound(generic.ret, &bindings);
+                        open_inference = Some((generic, bindings));
                     }
+                    let context_sources = self.finish_lexical_call_inference(
+                        scope,
+                        callable.origin,
+                        open_inference,
+                        &mut sig,
+                    );
                     if let LexicalCallableOrigin::Member { receiver, owner } = callable.origin {
                         let arg_tys =
                             candidate_arg_tys.unwrap_or_else(|| self.arg_tys(scope, args));
@@ -9722,14 +9721,9 @@ impl<'a> Checker<'a> {
                     // the explicit args fill the remaining value params and every context param is
                     // satisfied by an in-scope source, resolve them and record the sources for the
                     // lowerer (mirrors the top-level context-parameter path).
-                    let ctx_count = match self.file.stmt(stmt_id) {
-                        Stmt::LocalFun(f) => f.context_count,
-                        _ => 0,
-                    };
+                    let ctx_count = self.local_function_context_count(stmt_id);
                     if ctx_count > 0 && ctx_count <= sig.params.len() {
-                        if let Some(sources) = self
-                            .select_local_call_context_arguments(scope, call, ctx_count, &mut sig)
-                        {
+                        if let Some(sources) = context_sources {
                             let value_count = sig.params.len() - ctx_count;
                             let missing_required = arg_names.is_none()
                                 && args.len() < value_count
