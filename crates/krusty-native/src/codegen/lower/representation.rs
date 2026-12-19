@@ -305,6 +305,17 @@ impl BodyLowering<'_, '_, '_> {
             };
             return Ok(boxed.expect("a runtime box answers a reference"));
         }
+        if self.is_carried_pointed(classifier) {
+            let descriptor = self.file.address_box_descriptor(classifier)?.descriptor;
+            let descriptor = self.data_address(descriptor);
+            let boxed = self.runtime_call(
+                "kt_address_box",
+                &[Ty::Long, any()],
+                any(),
+                &[value, descriptor],
+            )?;
+            return Ok(boxed.expect("a runtime box answers a reference"));
+        }
         let class = match self.value_class(classifier)? {
             ValueClassHome::Here(class) => class,
             ValueClassHome::Entries(entries) => {
@@ -343,6 +354,17 @@ impl BodyLowering<'_, '_, '_> {
             };
             return Ok(value.expect("a runtime unbox answers its underlying value"));
         }
+        if self.is_carried_pointed(classifier) {
+            let descriptor = self.file.address_box_descriptor(classifier)?.descriptor;
+            let descriptor = self.data_address(descriptor);
+            let value = self.runtime_call(
+                "kt_address_unbox",
+                &[any(), any()],
+                Ty::Long,
+                &[object, descriptor],
+            )?;
+            return Ok(value.expect("a runtime unbox answers its underlying value"));
+        }
         let class = match self.value_class(classifier)? {
             ValueClassHome::Here(class) => class,
             ValueClassHome::Entries(entries) => {
@@ -352,6 +374,13 @@ impl BodyLowering<'_, '_, '_> {
         let (offset, ty) = self.file.value_storage(class)?;
         let clif = self.carrier(ty).clif().expect("a value is never `Unit`");
         Ok(self.builder.ins().load(clif, trusted(), object, offset))
+    }
+
+    /// Whether `classifier` is a `kotlinx.cinterop.NativePointed` class carried as its address,
+    /// which boxes as the runtime's address box under a descriptor of its own.
+    fn is_carried_pointed(&self, classifier: TypeName) -> bool {
+        krusty::backend::address_carriers::native_pointed_carrier(self.file.classifiers, classifier)
+            .is_some()
     }
 
     /// Where a boxed value class is laid out: by a class of this file, or by another file, which
@@ -407,12 +436,18 @@ impl BodyLowering<'_, '_, '_> {
         let unboxed_target = values.unboxed(target);
         match (unboxed_source, unboxed_target) {
             // One class on both sides, unboxed on both — `V` into `V?` where `V?` is carried as
-            // the value: the change, if any, is between the values' own carriers.
-            (Some(from), Some(to)) if from == to => self.convert_carriers(
-                value,
-                source.map(|source| values.project(source)),
-                values.project(target),
-            ),
+            // the value, or a carried class into its superclass (a cinterop struct as
+            // `NativePointed`; only a class this target carries extends another): the change, if
+            // any, is between the values' own carriers.
+            (Some(from), Some(to))
+                if from == to || self.file.classifiers.is_subclassifier(from, to) =>
+            {
+                self.convert_carriers(
+                    value,
+                    source.map(|source| values.project(source)),
+                    values.project(target),
+                )
+            }
             (Some(from), _) => {
                 let source = source.expect("an unboxed source has a type");
                 let boxed = self.box_nullable(value, from, source)?;

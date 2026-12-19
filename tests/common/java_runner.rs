@@ -73,8 +73,12 @@ public class JavaRunner {
                 for (String s : srcs) jargs.add(s);
                 int rc = jc.run(null, null, new PrintStream(jerr, true, "UTF-8"),
                         jargs.toArray(new String[0]));
-                if (rc != 0) {
+                if (rc == 1) {
+                    // javac's ERROR status: it refused the sources.
                     result = "ERROR:javac:" + jerr.toString("UTF-8");
+                } else if (rc != 0) {
+                    // A bad command line, a system error or an abnormal end: not about the sources.
+                    result = "ERROR:javac-status:" + rc + ":" + jerr.toString("UTF-8");
                 } else if (mainClass.isEmpty()) {
                     // Compile-only mode: the caller just wants the `.class` files in `outdir`.
                     result = "OK";

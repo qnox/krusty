@@ -753,8 +753,11 @@ impl super::Emitter<'_> {
                         .map_or_else(
                             || (name, desc.clone(), None),
                             |realization| {
-                                let narrow = (realization.descriptor != desc && ret.is_reference())
-                                    .then(|| krusty::jvm::names::instanceof_internal_name(ret));
+                                let narrow = (realization.kind
+                                    != krusty::libraries::OverriddenCallKind::DelegatedForwarder
+                                    && realization.descriptor != desc
+                                    && ret.is_reference())
+                                .then(|| krusty::jvm::names::instanceof_internal_name(ret));
                                 (
                                     realization.physical_name.clone(),
                                     realization.descriptor.clone(),
@@ -1071,6 +1074,7 @@ impl super::Emitter<'_> {
                 Callee::Module { .. }
                 | Callee::ModuleDefaultEntry { .. }
                 | Callee::ModuleConstructorDefaultEntry { .. }
+                | Callee::DependencySupportEntry { .. }
                 | Callee::ModuleWithDefaults { .. }
                 | Callee::LocalWithDefaults { .. }
                 | Callee::ClassStaticWithDefaults { .. }

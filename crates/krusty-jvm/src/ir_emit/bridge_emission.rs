@@ -7,10 +7,10 @@
 
 use super::{
     box_prim_free, emit_num_conv, emit_return, emit_value_class_box_adapter,
-    emit_value_class_unbox_adapter, finish_code, finish_code_sig, ir_ty_to_jvm, jvm_declared_ty,
-    jvm_function_params, jvm_tys, jvm_value_ty, load, local_variable_desc, method_descriptor,
-    slot_words, type_descriptor, unbox_prim_from, verif_for_jvm_free, ClassWriter, CodeBuilder,
-    EmitEnv, EmitRun, JvmSignatureFormatter, VerifType,
+    emit_value_class_unbox_adapter, ir_ty_to_jvm, jvm_declared_ty, jvm_function_params, jvm_tys,
+    jvm_value_ty, load, local_variable_desc, method_descriptor, slot_words, type_descriptor,
+    unbox_prim_from, verif_for_jvm_free, ClassWriter, CodeBuilder, EmitEnv, EmitRun,
+    JvmSignatureFormatter, VerifType,
 };
 use krusty::ir::IrFile;
 use krusty::types::Ty;
@@ -28,6 +28,7 @@ struct BridgeMethodHeader<'a> {
 }
 
 fn finish_bridge(
+    run: &EmitRun,
     cw: &mut ClassWriter,
     desc: &str,
     code: &mut CodeBuilder,
@@ -46,19 +47,29 @@ fn finish_bridge(
     if let Some(entry) = entry {
         code.ensure_locals(locals);
         code.link();
-        cw.add_method_sig(entry.access, name, desc, code, entry.signature.as_deref());
-        cw.set_method_parameters(name, desc, &entry.reflected);
+        if run.add_method_sig(
+            cw,
+            entry.access,
+            name,
+            desc,
+            code,
+            entry.signature.as_deref(),
+        ) {
+            cw.set_method_parameters(name, desc, &entry.reflected);
+        }
     } else if packs_arguments || erased_copy {
-        finish_code::<{ 0x0001 | 0x0010 | 0x0040 | 0x1000 }>(cw, name, desc, code, locals);
+        run.finish_code::<{ 0x0001 | 0x0010 | 0x0040 | 0x1000 }>(cw, name, desc, code, locals);
     } else if owner_is_interface && (bridge.special || bridge.collection_barrier.is_some()) {
         // A special collection bridge is a concrete JVM default even when its Kotlin member is
         // abstract. Interfaces cannot make it final, and kotlinc leaves it non-synthetic. This
         // includes mapped property entries such as `Collection.size`, which have no type barrier.
-        finish_code_sig::<{ 0x0001 | 0x0040 }>(cw, name, desc, code, locals, signature);
+        run.finish_code_sig::<{ 0x0001 | 0x0040 }>(cw, name, desc, code, locals, signature);
     } else if bridge.special {
-        finish_code_sig::<{ 0x0001 | 0x0010 | 0x0040 }>(cw, name, desc, code, locals, signature);
+        run.finish_code_sig::<{ 0x0001 | 0x0010 | 0x0040 }>(
+            cw, name, desc, code, locals, signature,
+        );
     } else {
-        finish_code::<{ 0x0001 | 0x0040 | 0x1000 }>(cw, name, desc, code, locals);
+        run.finish_code::<{ 0x0001 | 0x0040 | 0x1000 }>(cw, name, desc, code, locals);
     }
 }
 
@@ -897,6 +908,7 @@ fn emit_bridge(
     };
     emit_return(er, &mut code);
     finish_bridge(
+        class.run,
         cw,
         &erased_desc,
         &mut code,
@@ -1169,13 +1181,23 @@ fn emit_inherited_collection_bridge(
             delegate_result,
             signature: _,
         } => {
+            // A Kotlin superclass's generic member takes a reference where the class's fake
+            // override takes a scalar (`containsValue(int)` calling `containsValue(Object)`).
+            let (super_params, _) = krusty::jvm::jvm_libraries::parse_method_desc(super_descriptor)
+                .expect("an inherited superclass member has a valid descriptor");
             code.aload(0);
             let mut slot = 1u16;
-            for ty in &params {
+            for (ty, super_param) in params.iter().zip(&super_params) {
                 load(*ty, slot, &mut code);
+                if ty.is_jvm_scalar() && super_param.is_reference() {
+                    box_prim_free(cw, &mut code, *ty);
+                }
                 slot += slot_words(*ty);
             }
-            let arg_words: i32 = params.iter().map(|ty| i32::from(slot_words(*ty))).sum();
+            let arg_words: i32 = super_params
+                .iter()
+                .map(|ty| i32::from(slot_words(*ty)))
+                .sum();
             let owner = owner.render();
             let method = cw.methodref(&owner, name, super_descriptor);
             let delegate_result = jvm_declared_ty(delegate_result);
@@ -1217,22 +1239,33 @@ fn emit_inherited_collection_bridge(
                     cw,
                     failure.expect("a checked inherited collection bridge has a failure result"),
                     &params,
+                    ret,
                 );
                 code.bind(pass);
             }
+            // The checked entry passes an erased argument to a scalar specialization unboxed
+            // (`containsValue(Object)` calling `containsValue(int)`).
+            let (delegate_params, _) =
+                krusty::jvm::jvm_libraries::parse_method_desc(delegate_descriptor)
+                    .expect("an inherited collection bridge delegate has a valid descriptor");
             code.aload(0);
             let mut slot = 1u16;
-            for (index, ty) in params.iter().enumerate() {
+            for (index, (ty, delegate_param)) in params.iter().zip(&delegate_params).enumerate() {
                 load(*ty, slot, &mut code);
                 if let Some(cast) = cast_arguments
                     .iter()
                     .find(|cast| usize::from(cast.parameter) == index)
                 {
                     code.checkcast(cw.class_ref(&cast.class_name));
+                } else if ty.is_reference() && delegate_param.is_jvm_scalar() {
+                    unbox_prim_from(cw, &mut code, *ty, *delegate_param);
                 }
                 slot += slot_words(*ty);
             }
-            let arg_words: i32 = params.iter().map(|ty| i32::from(slot_words(*ty))).sum();
+            let arg_words: i32 = delegate_params
+                .iter()
+                .map(|ty| i32::from(slot_words(*ty)))
+                .sum();
             let owner = class.fq_name();
             let method = cw.methodref(&owner, delegate_name, delegate_descriptor);
             let delegate_result = jvm_declared_ty(delegate_result);
@@ -1263,13 +1296,16 @@ fn emit_inherited_collection_bridge(
         } => 0x1041,
     };
     finish_inherited(
+        env.run,
         cw,
-        &bridge.name,
-        &descriptor,
+        InheritedBridgeMethod {
+            name: &bridge.name,
+            descriptor: &descriptor,
+            signature,
+            access,
+        },
         &mut code,
         1 + words,
-        signature,
-        access,
     );
     attach_inherited_bridge_debug(
         ir,
@@ -1340,22 +1376,33 @@ fn attach_inherited_bridge_debug(
     cw.set_method_debug(name, descriptor, Some((0, line)), &locals);
 }
 
+struct InheritedBridgeMethod<'a> {
+    name: &'a str,
+    descriptor: &'a str,
+    signature: Option<&'a str>,
+    access: u16,
+}
+
 fn finish_inherited(
+    run: &EmitRun,
     cw: &mut ClassWriter,
-    name: &str,
-    descriptor: &str,
+    method: InheritedBridgeMethod<'_>,
     code: &mut CodeBuilder,
     locals: u16,
-    signature: Option<&str>,
-    access: u16,
 ) {
+    let InheritedBridgeMethod {
+        name,
+        descriptor,
+        signature,
+        access,
+    } = method;
     match access {
-        0x0041 => finish_code_sig::<0x0041>(cw, name, descriptor, code, locals, signature),
-        0x0051 => finish_code_sig::<0x0051>(cw, name, descriptor, code, locals, signature),
-        0x1041 => finish_code_sig::<0x1041>(cw, name, descriptor, code, locals, signature),
-        0x1051 => finish_code_sig::<0x1051>(cw, name, descriptor, code, locals, signature),
+        0x0041 => run.finish_code_sig::<0x0041>(cw, name, descriptor, code, locals, signature),
+        0x0051 => run.finish_code_sig::<0x0051>(cw, name, descriptor, code, locals, signature),
+        0x1041 => run.finish_code_sig::<0x1041>(cw, name, descriptor, code, locals, signature),
+        0x1051 => run.finish_code_sig::<0x1051>(cw, name, descriptor, code, locals, signature),
         _ => unreachable!("unknown inherited collection bridge access {access:#06x}"),
-    }
+    };
 }
 
 fn parameter_slot(params: &[Ty], index: usize) -> u16 {
@@ -1370,6 +1417,7 @@ fn emit_inherited_failure(
     cw: &mut ClassWriter,
     failure: krusty::jvm::mapped_builtin_declarations::CollectionBridgeFailure,
     params: &[Ty],
+    result: Ty,
 ) {
     match failure {
         krusty::jvm::mapped_builtin_declarations::CollectionBridgeFailure::False => {
@@ -1388,7 +1436,13 @@ fn emit_inherited_failure(
             let index = usize::from(index);
             let ty = params[index];
             load(ty, parameter_slot(params, index), code);
-            emit_return(ty, code);
+            // A scalar default answers the boxed result (`getOrDefault(Object, int): Integer`).
+            if ty.is_jvm_scalar() && result.is_reference() {
+                box_prim_free(cw, code, ty);
+                emit_return(result, code);
+            } else {
+                emit_return(ty, code);
+            }
         }
     }
 }
