@@ -184,7 +184,6 @@ closures/captureOuterProperty/inPropertyDeepObjectChain.kt
 closures/captureOuterProperty/inPropertyFromSuperClass.kt
 closures/captureOuterProperty/inPropertyFromSuperSuperClass.kt
 closures/capturedVarsOptimization/callableReferenceWithSwap.kt
-closures/capturedVarsOptimization/capturedVarsOfSize2.kt
 closures/capturedVarsOptimization/kt45446.kt
 closures/capturedVarsOptimization/withCoroutinesNoStdLib.kt
 closures/enclosingThis.kt
@@ -830,8 +829,6 @@ inlineClasses/unboxParameterOfSuspendLambdaBeforeInvokeGeneric.kt
 inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
 inlineClasses/valueClassInValueClass.kt
 inlineClasses/valueClassInstanceOfNumberAndComparableInInlineFunction.kt
-inlineClasses/whenWithSubject.kt
-inlineClasses/whenWithSubjectGeneric.kt
 inlineEvaluationOrder/arrayAccess3.kt
 inlineEvaluationOrder/arrayAccessLhsDecomposed.kt
 inlineEvaluationOrder/arrayLiteral.kt
