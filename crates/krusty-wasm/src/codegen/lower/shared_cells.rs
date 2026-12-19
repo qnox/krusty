@@ -71,6 +71,31 @@ impl Body<'_> {
         Ok(())
     }
 
+    /// Record the shared-capture cells carried in a class constructor's parameter prefix, matching
+    /// `constructor_argument_carrier`.
+    pub(super) fn shared_cell_constructor_parameters(
+        &mut self,
+        class: ClassId,
+        parameter_count: usize,
+    ) -> Result<(), Unsupported> {
+        let cells = self.ir.classes[class as usize]
+            .ctor_args
+            .iter()
+            .take(parameter_count)
+            .enumerate()
+            .filter_map(|(index, argument)| {
+                let field = argument.field_index?;
+                let elem = *self.ir.shared_class_capture_fields.get(&(class, field))?;
+                Some((index as u32, elem))
+            })
+            .collect::<Vec<_>>();
+        for (index, elem) in cells {
+            let cell = self.cell_type(elem)?;
+            self.cells.insert(1 + index, cell);
+        }
+        Ok(())
+    }
+
     /// Only an authenticated receiving parameter permits passing the holder itself.
     pub(super) fn function_argument(
         &mut self,
