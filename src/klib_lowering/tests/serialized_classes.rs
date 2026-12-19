@@ -170,3 +170,16 @@ fn a_serialized_singleton_has_a_contract_under_the_defined_origin() {
     assert_eq!(contract.classifier, type_name("demo/Singletons"));
     assert_eq!(contract.module, "demo");
 }
+
+/// A member is unpublished when it is private or internal, or a member of an internal class. A
+/// public member of a public class is published, so a provider records it; the walk freezes what a
+/// provider records and leaves out only an unpublished member that has no record.
+#[test]
+fn a_member_is_unpublished_by_its_own_or_its_class_visibility() {
+    use crate::klib_lowering::is_unpublished_member;
+    let (internal, private, public) = (0_u64, 1_u64 << 1, 3_u64 << 1);
+    assert!(!is_unpublished_member(public, public));
+    assert!(is_unpublished_member(private, public));
+    assert!(is_unpublished_member(internal, public));
+    assert!(is_unpublished_member(public, internal));
+}
