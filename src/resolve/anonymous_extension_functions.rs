@@ -42,7 +42,7 @@ impl Checker<'_> {
             .unwrap_or(0) as usize;
         let (context_types, value_types) =
             parameter_types.split_at(context_count.min(parameter_types.len()));
-        self.check_lambda_with_implicit_receivers_and_return_labeled(
+        self.check_lambda_shape_with_postponed_diagnostics(
             scope,
             e,
             LambdaShape {

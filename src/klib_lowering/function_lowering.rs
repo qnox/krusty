@@ -357,7 +357,15 @@ pub(super) fn prepared_inline_header(
                 parameter.name
             )));
         };
-        if erasures.insert(name.as_str().to_owned(), erasure).is_some() {
+        // A reified parameter is not erased: the copy keeps it, so a call site can bind it. It
+        // maps to itself, since a substitution would otherwise replace an unbound parameter by
+        // its bound.
+        let kept = if parameter.is_reified() {
+            *formal
+        } else {
+            erasure
+        };
+        if erasures.insert(name.as_str().to_owned(), kept).is_some() {
             return Err(mismatch(format!(
                 "the type parameter `{}` repeats a class type parameter's identity",
                 parameter.name
@@ -1298,11 +1306,22 @@ fn mismatch(detail: String) -> KlibBodyDeclineReason {
 /// The frame of a function the compiler adds to run part of a file's initialization: no receiver
 /// or parameters, and a `Unit` result.
 pub(super) fn initialization_header(name: &str) -> FunctionHeader {
+    support_entry_header(name, Vec::new(), Vec::new(), Ty::Unit)
+}
+
+/// The frame of a compiler-generated support entry exported for cross-unit static access or file
+/// initialization.
+pub(super) fn support_entry_header(
+    name: &str,
+    params: Vec<Ty>,
+    identities: Vec<IrParameterIdentity>,
+    ret: Ty,
+) -> FunctionHeader {
     FunctionHeader {
         name: name.to_owned(),
-        params: Vec::new(),
-        ret: Ty::Unit,
-        identities: Vec::new(),
+        params,
+        ret,
+        identities,
         context_count: 0,
         extension_receiver: false,
         suspend: false,

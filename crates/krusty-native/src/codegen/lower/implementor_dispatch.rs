@@ -61,6 +61,7 @@ pub(super) struct ImplementorArm {
     descriptor: DataId,
     slot: u32,
     params: Vec<ParameterBoundary>,
+    declared_ret: Ty,
     ret: Ty,
 }
 
@@ -140,6 +141,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             descriptor: self.file.classes[class as usize].descriptor,
             slot,
             params,
+            declared_ret: edge.declared_result,
             ret: declaration.ret,
         })
     }
@@ -156,7 +158,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let target = krusty::fir::ResolvedPropertyOverrideTarget::External(overridden);
         let ir = self.file.ir;
         let mut at = Some(class);
-        let implementation = loop {
+        let (declared_ret, implementation) = loop {
             let id = at?;
             if let Some(edge) = ir
                 .property_overrides
@@ -165,7 +167,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .flatten()
                 .find(|edge| edge.overridden == target)
             {
-                break edge.implementation_type;
+                break (edge.declared_type, edge.implementation_type);
             }
             at = self.file.model.layout(id).superclass;
         };
@@ -177,6 +179,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             descriptor: self.file.classes[class as usize].descriptor,
             slot,
             params: Vec::new(),
+            declared_ret,
             ret: implementation,
         })
     }
@@ -224,6 +227,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             descriptor,
             slot,
             params: Vec::new(),
+            declared_ret: declared,
             ret: result,
         }))
     }
@@ -889,6 +893,151 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         Ok(carried.clif().map(|_| self.builder.block_params(merge)[0]))
     }
 
+    /// A call of a member of a dependency CLASS the runtime also makes objects of
+    /// (`IntIterator`, which an `IntArray`'s iterator stands behind). The program's own subclasses
+    /// are instances of the class's descriptor and answer through its table; an object the runtime
+    /// made is not, and answers through the runtime entry point the exact declaration binds. Which
+    /// one this is, is asked of the descriptor address, as every type test is.
+    ///
+    /// `None` when the runtime has no entry point for the declaration, so the class dispatch is
+    /// the only realization.
+    pub(super) fn class_or_runtime_member(
+        &mut self,
+        class: ClassId,
+        declaring: ClassId,
+        fid: krusty::ir::FunId,
+        receiver: u32,
+        args: &[u32],
+    ) -> Option<Result<Option<Value>, Unsupported>> {
+        let ir = self.file.ir;
+        let internal = ir.classes[class as usize].fq_name;
+        let function = &ir.functions[fid as usize];
+        let ty = self.checked_type(receiver)?;
+        let owner = super::super::super::intrinsics::DeclarationOwner::classifier(internal);
+        let signature = super::super::super::intrinsics::FunctionSignature::new(
+            owner,
+            &function.name,
+            &function.params,
+            function.ret,
+        );
+        let (symbol, carried, answer) = self.runtime_member_entry(internal, ty, signature)?;
+        if carried.len() != args.len() + 1 {
+            return None;
+        }
+        Some(self.class_or_runtime_call(
+            (class, declaring),
+            fid,
+            receiver,
+            args,
+            (symbol, &carried, answer),
+        ))
+    }
+
+    fn class_or_runtime_call(
+        &mut self,
+        (class, declaring): (ClassId, ClassId),
+        fid: krusty::ir::FunId,
+        receiver: u32,
+        args: &[u32],
+        runtime: (&'static str, &[Ty], Ty),
+    ) -> Result<Option<Value>, Unsupported> {
+        let params = super::super::super::captures::carried_parameters(self.file.ir, fid);
+        let ret = self.file.ir.functions[fid as usize].ret;
+        let Some(object) = self.receiver(receiver)? else {
+            return Ok(None);
+        };
+        let arguments = self.arguments(args, &params)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        let operands: Vec<(Value, Option<Ty>)> = arguments
+            .iter()
+            .zip(&params)
+            .map(|(value, ty)| (*value, Some(*ty)))
+            .collect();
+        let descriptor = self.file.classes[class as usize].descriptor;
+        let (symbol, runtime_params, answer) = runtime;
+        let entry = RuntimeEntry {
+            symbol,
+            carried: runtime_params,
+            answer,
+        };
+        self.class_or_runtime_split(descriptor, object, &operands, ret, entry, |body, object| {
+            if body.file.model.is_direct(fid) {
+                let Some(id) = body.file.functions[fid as usize] else {
+                    return Err(declined!(
+                        "a direct call of the abstract method `{}`",
+                        body.file.ir.functions[fid as usize].name
+                    ));
+                };
+                let mut all = vec![object];
+                all.extend_from_slice(&arguments);
+                let func_ref = body.func_ref(id);
+                let call = body.emit_call(func_ref, &all)?;
+                return Ok(body.builder.inst_results(call).first().copied());
+            }
+            let key = super::super::super::classes::function_key(body.file.ir, declaring, fid);
+            let Some(slot) = body.file.dispatch_of(class, &key) else {
+                return Err(declined!(
+                    "a method with no dispatch slot (`{}`)",
+                    body.file.ir.functions[fid as usize].name
+                ));
+            };
+            body.dispatch_through(object, slot, &params, ret, &arguments)
+        })
+    }
+
+    /// One call on an object that is either an instance of the class `descriptor` stands for or
+    /// an object the runtime made behind that type. A null object fails first, as table dispatch
+    /// does. The descriptor address says which; the first
+    /// answers through `class_path`, the second through the runtime entry point.
+    pub(super) fn class_or_runtime_split(
+        &mut self,
+        descriptor: DataId,
+        object: Value,
+        operands: &[(Value, Option<Ty>)],
+        ret: Ty,
+        runtime: RuntimeEntry<'_>,
+        class_path: impl FnOnce(&mut Self, Value) -> Result<Option<Value>, Unsupported>,
+    ) -> Result<Option<Value>, Unsupported> {
+        // `kt_is_instance` answers false for null, which would send it to the runtime entry
+        // unchecked: a null receiver takes the null-receiver failure the table dispatch takes.
+        self.null_check(object)?;
+        let type_address = self.data_address(descriptor);
+        let made_by_class = self
+            .runtime_call(
+                "kt_is_instance",
+                &[any(), any()],
+                Ty::Boolean,
+                &[object, type_address],
+            )?
+            .expect("`kt_is_instance` returns a Boolean");
+        let merge = self.builder.create_block();
+        let carried = self.carrier(ret);
+        if let Some(clif) = carried.clif() {
+            self.builder.append_block_param(merge, clif);
+        }
+        let by_class = self.builder.create_block();
+        let by_runtime = self.builder.create_block();
+        self.builder
+            .ins()
+            .brif(made_by_class, by_class, &[], by_runtime, &[]);
+
+        self.continue_in(by_class);
+        self.builder.seal_block(by_class);
+        let produced = class_path(self, object)?;
+        self.jump_to_merge(merge, carried, produced);
+
+        self.continue_in(by_runtime);
+        self.builder.seal_block(by_runtime);
+        let produced = self.runtime_entry_call(runtime, object, operands, ret)?;
+        self.jump_to_merge(merge, carried, produced);
+
+        self.builder.switch_to_block(merge);
+        self.builder.seal_block(merge);
+        Ok(carried.clif().map(|_| self.builder.block_params(merge)[0]))
+    }
+
     pub(super) fn dispatch_by_implementor_with(
         &mut self,
         implementors: &[ImplementorArm],
@@ -931,17 +1080,32 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let Some(crossing) = self.convert(value, source, boundary.declared)? else {
                     return Ok(None);
                 };
-                let Some(converted) =
-                    self.convert(crossing, Some(boundary.declared), boundary.implementation)?
+                // A `Unit` parameter is passed as the `Unit` instance, in a reference slot.
+                let Some(converted) = self.convert(
+                    crossing,
+                    Some(boundary.declared),
+                    parameter_slot(boundary.implementation),
+                )?
                 else {
                     return Ok(None);
                 };
                 operands.push(converted);
             }
-            let params: Vec<Ty> = arm.params.iter().map(|p| p.implementation).collect();
+            let params: Vec<Ty> = arm
+                .params
+                .iter()
+                .map(|p| parameter_slot(p.implementation))
+                .collect();
             let produced = self.dispatch(object, arm.slot, &params, arm.ret, &operands)?;
             let produced = match produced {
-                Some(value) => self.convert(value, Some(arm.ret), answer)?,
+                Some(value) if arm.ret == answer => Some(value),
+                Some(value) if arm.ret == arm.declared_ret || arm.declared_ret == answer => {
+                    self.convert(value, Some(arm.ret), answer)?
+                }
+                Some(value) => match self.convert(value, Some(arm.ret), arm.declared_ret)? {
+                    Some(crossing) => self.convert(crossing, Some(arm.declared_ret), answer)?,
+                    None => self.unit_where_wanted(answer)?,
+                },
                 None => self.unit_where_wanted(answer)?,
             };
             self.jump_to_merge(merge, carried, produced);
@@ -1095,5 +1259,54 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 self.builder.ins().jump(merge, &[]);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use krusty::compilation_target::CompilationTarget;
+    use krusty::diag::DiagSink;
+    use krusty::features::{LangFeatures, Session};
+    use krusty::frontend::{analyze_source_set_streaming, PlatformProvider, SourceInput};
+    use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+    use krusty::kotlin_version::KotlinVersion;
+    use krusty::language_version::LanguageVersion;
+
+    fn assert_compiles_for_native(source: &str) {
+        let target = crate::NativeTarget::new(crate::Arch::Aarch64, crate::Os::Linux);
+        let stdlib = krusty::toolchain::kotlin_stdlib_klib_or_reason(CompilationTarget::Native)
+            .unwrap_or_else(|reason| panic!("Native stdlib must be provisioned: {reason}"));
+        let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+            stdlib,
+            KlibStdlibSemantics::Native,
+        )])
+        .expect("open Native stdlib");
+        let lang = LanguageVersion::default_for(KotlinVersion::V2_5_0);
+        let features = LangFeatures::for_release(KotlinVersion::V2_5_0, lang, lang);
+        let inputs = [SourceInput::kotlin(source).with_file_stem("Sample")];
+        let platform = PlatformProvider::new(CompilationTarget::Native, Box::new(libraries));
+        let mut diags = DiagSink::new();
+        let analysis = analyze_source_set_streaming(
+            &inputs,
+            platform,
+            &Session::new(features, "sample"),
+            &mut diags,
+        );
+        assert_eq!(diags.diags.len(), 0, "{:?}", diags.diags);
+        let stems = vec!["Sample".to_string()];
+        let backend = crate::CraneliftBackend::new(target)
+            .with_entry(crate::Entry::Main)
+            .verified();
+        let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+        assert_eq!(diags.diags.len(), 0, "{:?}", diags.diags);
+        assert!(artifacts.iter().any(|(name, _)| name.ends_with(".o")));
+    }
+
+    #[test]
+    fn renamed_special_function_bridges_fixture_compiles_for_native() {
+        let source =
+            include_str!("../../../../../tests/box_regressions/renamedSpecialFunctionBridges.kt")
+                .replace("OPTIONAL_JVM_INLINE_ANNOTATION\n", "");
+        assert_compiles_for_native(&source);
     }
 }

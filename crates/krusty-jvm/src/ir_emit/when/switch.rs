@@ -1,6 +1,6 @@
 //! kotlinc's `SwitchGenerator`: a `when` comparing one local or literal string against constants
-//! can dispatch through a JVM switch. An `Int` or `Char` local switches on its value; a `String`
-//! switches on its `hashCode()` and resolves each hash bucket with `equals`.
+//! can dispatch through a JVM switch. An `Int`, `UInt`, or `Char` local switches on its value; a
+//! `String` switches on its `hashCode()` and resolves each hash bucket with `equals`.
 
 use super::*;
 use krusty::kt_string::KtString;
@@ -47,6 +47,7 @@ enum Key {
 #[derive(Clone, Copy, PartialEq)]
 enum SubjectKind {
     Int,
+    UInt,
     Char,
     String,
 }
@@ -113,8 +114,20 @@ impl Emitter<'_> {
             return None;
         }
         // A string subject's checked type says whether it may be null, including platform types.
+        // `UInt` shares `Int`'s JVM carrier, so checked logical type distinguishes it from `Int`.
         let kind = match (self.ir.expr(subject), self.value_ty(subject)) {
-            (IrExpr::GetValue(_), Ty::Int) => SubjectKind::Int,
+            (IrExpr::GetValue(_), Ty::Int | Ty::UInt) => {
+                if self
+                    .ir
+                    .logical_type(subject)
+                    .is_some_and(|ty| ty.canonical_semantic() == Ty::UInt)
+                    || self.value_ty(subject) == Ty::UInt
+                {
+                    SubjectKind::UInt
+                } else {
+                    SubjectKind::Int
+                }
+            }
             (IrExpr::GetValue(_), Ty::Char) => SubjectKind::Char,
             (IrExpr::GetValue(_) | IrExpr::Const(IrConst::String(_)), Ty::String) => {
                 SubjectKind::String
@@ -122,7 +135,7 @@ impl Emitter<'_> {
             _ => return None,
         };
         let dispatch = match kind {
-            SubjectKind::Int | SubjectKind::Char => Dispatch::Int(
+            SubjectKind::Int | SubjectKind::UInt | SubjectKind::Char => Dispatch::Int(
                 cases
                     .into_iter()
                     .map(|(key, constant, branch)| match key {
@@ -204,6 +217,7 @@ impl Emitter<'_> {
     fn switch_key(&self, constant: u32) -> Option<Key> {
         Some(match self.ir.expr(constant) {
             IrExpr::Const(IrConst::Int(key)) => Key::Int(*key),
+            IrExpr::Const(IrConst::UInt(key)) => Key::Int(*key as i32),
             IrExpr::Const(IrConst::Char(key)) => Key::Int(i32::from(*key)),
             IrExpr::Const(IrConst::String(key)) => Key::String(key.clone()),
             IrExpr::Const(IrConst::Null) => Key::Null,
@@ -218,6 +232,7 @@ impl Emitter<'_> {
     fn int_key_kind(&self, constant: u32) -> Option<SubjectKind> {
         match self.ir.expr(constant) {
             IrExpr::Const(IrConst::Int(_)) | IrExpr::EnumSwitchKey { .. } => Some(SubjectKind::Int),
+            IrExpr::Const(IrConst::UInt(_)) => Some(SubjectKind::UInt),
             IrExpr::Const(IrConst::Char(_)) => Some(SubjectKind::Char),
             _ => None,
         }

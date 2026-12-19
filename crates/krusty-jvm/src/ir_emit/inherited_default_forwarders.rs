@@ -4,8 +4,9 @@
 //! Override resolution selects the members and the direct superinterface each is inherited
 //! through ([`krusty::fir::ResolvedInheritedDefault`]); this module maps one record to its JVM
 //! name, descriptor, flags and instructions, written at the position its class kind gives it:
-//! after the bridges' predecessors for an ordinary class, and beside its static before the private
-//! primary constructor for a value class.
+//! after declared and frontend-generated members (before `@JvmOverloads` and lifted callables)
+//! for ordinary and enum classes, and beside its `-impl` static before the private primary
+//! constructor for a value class.
 
 use super::*;
 use krusty::types::TyKind;
@@ -60,6 +61,7 @@ struct InheritedForwarder {
     target_owner: String,
     target_descriptor: String,
     dispatch: ForwarderDispatch,
+    varargs: u16,
 }
 
 impl InheritedForwarder {
@@ -216,6 +218,7 @@ fn forwarders(ir: &IrFile, c: &krusty::ir::IrClass, env: &EmitEnv) -> Vec<Inheri
                 &class_type_params,
                 default,
                 env.dependency_callables,
+                env.override_results,
                 crate::declared_jvm_default::of_class(c, env.jvm_default),
             )?;
             forwarder.annotations = declaration_annotations::selected(default, env)?;
@@ -230,6 +233,7 @@ fn forwarder(
     class_type_params: &[String],
     default: &krusty::fir::ResolvedInheritedDefault,
     callables: &krusty::backend::CheckedBackendCallables,
+    override_results: &crate::override_results::OverrideResults,
     jvm_default: JvmDefaultMode,
 ) -> Option<InheritedForwarder> {
     use crate::inherited_default_realization::ForwarderRealization as Realization;
@@ -254,6 +258,34 @@ fn forwarder(
     let mut semantic_ret = types.semantic_ret;
     let mut value_class_params = types.value_class_params;
     let mut value_class_ret = types.value_class_ret;
+    if let Some(semantic) = override_results
+        .collection_boxed_parameters
+        .boxed_override_semantic_parameter(
+            ir,
+            callables,
+            default.function,
+            &declared.semantic_params,
+        )
+    {
+        if !param_tys.is_empty()
+            && !target_params.is_empty()
+            && !semantic_params.is_empty()
+            && !value_class_params.is_empty()
+        {
+            let boxed_jvm = jvm_declared_ty(&Ty::nullable(semantic));
+            param_tys[0] = boxed_jvm;
+            target_params[0] = if matches!(
+                realization,
+                Realization::DispatchHolder | Realization::DependencyHolder(_)
+            ) {
+                Ty::Int
+            } else {
+                boxed_jvm
+            };
+            semantic_params[0] = Ty::nullable(semantic);
+            value_class_params[0] = None;
+        }
+    }
     // A holder of the interface the member is inherited through republishes it as that interface's
     // supertype substitutes it: the call names that shape, and a value class it already carries
     // unboxed crosses as it is.
@@ -298,6 +330,7 @@ fn forwarder(
         },
         (&param_tys, ret),
         default.suspend,
+        default.vararg,
     );
     // A `suspend` member's PHYSICAL realization is its CPS shape — a trailing `Continuation` and an
     // `Object` return. kotlinc names the parameter `$completion`, annotates it `@NotNull`, and the
@@ -337,6 +370,11 @@ fn forwarder(
             ForwarderDispatch::InterfaceSpecial,
         ),
     };
+    let varargs = if default.vararg && !default.suspend {
+        krusty::jvm::classfile::ACC_VARARGS
+    } else {
+        0
+    };
     Some(InheritedForwarder {
         target_interface,
         property_name: match &default.name {
@@ -367,6 +405,7 @@ fn forwarder(
         target_owner,
         target_descriptor,
         dispatch,
+        varargs,
     })
 }
 
@@ -384,6 +423,7 @@ pub(super) fn forwarder_signature(
     (semantic_params, semantic_ret): (&[Ty], Ty),
     (param_tys, ret): (&[Ty], Ty),
     suspend: bool,
+    vararg: bool,
 ) -> Option<ForwarderSignature> {
     let known = class_type_params
         .iter()
@@ -424,9 +464,17 @@ pub(super) fn forwarder_signature(
                 )
             }),
     )?;
+    let vararg_index = vararg
+        .then(|| semantic_params.len().checked_sub(1))
+        .flatten();
     let mut parameters = String::new();
-    for parameter in semantic_params {
-        parameters.push_str(&formatter.method_ty(parameter, Wildcards::Declared)?);
+    for (index, parameter) in semantic_params.iter().enumerate() {
+        let formatted = if vararg_index == Some(index) {
+            formatter.vararg_element_ty(parameter, Wildcards::Declared)?
+        } else {
+            formatter.method_ty(parameter, Wildcards::Declared)?
+        };
+        parameters.push_str(&formatted);
     }
     if suspend {
         parameters.push_str(&formatter.continuation(semantic_ret, Wildcards::Declared)?);
@@ -504,7 +552,8 @@ fn class_start_line(c: &krusty::ir::IrClass) -> u32 {
     }
 }
 
-/// Write one forwarder: `ACC_PUBLIC | ACC_BRIDGE`, its arguments passed through unchanged.
+/// Write one forwarder: `ACC_PUBLIC | ACC_BRIDGE` (plus `ACC_VARARGS` when the inherited
+/// default ends in a non-suspend `vararg`), its arguments passed through unchanged.
 fn write_forwarder(
     c: &krusty::ir::IrClass,
     cw: &mut ClassWriter,
@@ -599,12 +648,13 @@ fn write_forwarder(
     }
     forwarder.target().cast_result(cw, &mut code, forwarder.ret);
     emit_return(ret, &mut code);
-    finish_code_sig::<0x0041>(
-        cw,
+    code.ensure_locals(argument_words);
+    code.link();
+    cw.add_method_sig(
+        0x0041 | forwarder.varargs,
         name,
         &desc,
-        &mut code,
-        argument_words,
+        &code,
         signature.as_deref(),
     );
     cw.set_method_parameters(name, &desc, &reflected);
@@ -778,12 +828,13 @@ fn write_value_class_static(
     );
     forwarder.target().cast_result(cw, &mut code, forwarder.ret);
     emit_return(forwarder.ret, &mut code);
-    finish_code_sig::<0x0009>(
-        cw,
+    code.ensure_locals(argument_words);
+    code.link();
+    cw.add_method_sig(
+        0x0009 | forwarder.varargs,
         &name,
         &desc,
-        &mut code,
-        argument_words,
+        &code,
         signature.as_deref(),
     );
     cw.set_method_parameters(&name, &desc, &reflected);

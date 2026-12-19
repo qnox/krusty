@@ -11,6 +11,8 @@
 use krusty::types::any_member::AnyMember;
 use krusty::types::{SemanticCallableOwner, Ty, TyKind, TypeName};
 
+mod regex_decomposition;
+
 /// Exact selected declaration owner as the native runtime tables see it.
 ///
 /// `physical` remains the provider-interned emission identity. `semantic` is the exact source
@@ -436,6 +438,28 @@ pub(super) fn runtime_function(signature: FunctionSignature<'_>) -> Option<Strin
                     && classifier_is(result, "kotlin/CharArray") =>
             {
                 Some("kt_string_to_char_array".to_string())
+            }
+            _ => None,
+        };
+    }
+    if signature.owner.package_matches("kotlin/text/regex") {
+        return regex_decomposition::runtime_function(signature);
+    }
+    if signature.owner.package_matches("kotlin/native/internal") {
+        return match (
+            signature.name,
+            signature.params,
+            signature.ret.canonical_semantic(),
+        ) {
+            ("parseDoubleImpl", [digits, Ty::Int], Ty::Double)
+                if classifier_is(*digits, "kotlin/String") =>
+            {
+                Some("kt_parse_double_impl".to_string())
+            }
+            ("parseFloatImpl", [digits, Ty::Int], Ty::Float)
+                if classifier_is(*digits, "kotlin/String") =>
+            {
+                Some("kt_parse_float_impl".to_string())
             }
             _ => None,
         };
@@ -1281,6 +1305,9 @@ pub(super) fn iteration_runtime_member(
     if !params.is_empty() {
         return None;
     }
+    // A library body names `Int` by its classifier where source names the primitive; both are the
+    // one semantic type, and the element width below is compared on it.
+    let ret = ret.canonical_semantic();
 
     let iterable_declaration = matches!(
         declaration_shape,
@@ -2023,7 +2050,7 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
             ("reversed", []) => return Some("kt_string_reversed"),
             // `appendLine` is Kotlin's own, declared beside the builder rather than on it, so it
             // arrives as a member of the facade with the builder as its receiver.
-            ("appendLine", [_]) => return Some("kt_string_builder_append_line"),
+            ("appendLine", [value]) => return string_builder_append_symbol(true, *value),
             ("appendLine", []) => return Some("kt_string_builder_append_new_line"),
             // Every `append` the facade declares is `vararg`, so its one slot is an ARRAY of
             // operands; the builder's own one-operand `append` is a member of the builder and is
@@ -2077,12 +2104,12 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
         .classifier_matches("kotlin/text/StringBuilder")
     {
         return match (signature.name, signature.params) {
-            // A builder's `append` takes one of a dozen overloads on the JVM and one function here:
-            // every operand is rendered through its own `toString`, which is the same answer for all of
-            // them, and the reference path has already boxed whichever primitive arrived.
+            // `StringBuilder.append(value)` / `appendLine(value)`: `CharArray` appends the
+            // characters it holds (other array types have no distinct runtime realization here);
+            // every other overload renders its boxed operand through `kt_to_string`.
             // The builder's override of `Any.toString`: the text it holds.
             ("toString", []) => Some("kt_to_string"),
-            ("append", [_]) => Some("kt_string_builder_append"),
+            ("append", [value]) => string_builder_append_symbol(false, *value),
             // The range form, `append(value: CharSequence?, startIndex, endIndex)`, the builder's one
             // three-operand `append`: its bounds cross boxed like every operand here.
             ("append", [_, Ty::Int, Ty::Int]) => Some("kt_string_builder_append_range"),
@@ -2095,13 +2122,31 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
             {
                 Some("kt_string_builder_append_range")
             }
-            ("appendLine", [_]) => Some("kt_string_builder_append_line"),
+            ("appendLine", [value]) => string_builder_append_symbol(true, *value),
             ("appendLine", []) => Some("kt_string_builder_append_new_line"),
             ("reverse", []) => Some("kt_string_builder_reverse"),
             _ => None,
         };
     }
     None
+}
+
+fn string_builder_append_symbol(newline: bool, param: Ty) -> Option<&'static str> {
+    if param == Ty::array(Ty::Char) {
+        Some(if newline {
+            "kt_string_builder_append_line_chars"
+        } else {
+            "kt_string_builder_append_chars"
+        })
+    } else if param.is_array() {
+        None
+    } else {
+        Some(if newline {
+            "kt_string_builder_append_line"
+        } else {
+            "kt_string_builder_append"
+        })
+    }
 }
 
 /// The runtime function realizing the selected declaration when it is one of `Any`'s three
@@ -2672,6 +2717,37 @@ mod tests {
     }
 
     #[test]
+    fn floating_point_parser_seams_match_by_whole_declaration() {
+        let parse_double = |params: &[Ty], ret| {
+            runtime_function(function(
+                package("kotlin/native/internal"),
+                "parseDoubleImpl",
+                params,
+                ret,
+            ))
+        };
+        let parse_float = |params: &[Ty], ret| {
+            runtime_function(function(
+                package("kotlin/native/internal"),
+                "parseFloatImpl",
+                params,
+                ret,
+            ))
+        };
+        assert_eq!(
+            parse_double(&[Ty::String, Ty::Int], Ty::Double).as_deref(),
+            Some("kt_parse_double_impl")
+        );
+        assert_eq!(
+            parse_float(&[Ty::String, Ty::Int], Ty::Float).as_deref(),
+            Some("kt_parse_float_impl")
+        );
+        assert_eq!(parse_double(&[Ty::Int, Ty::Int], Ty::Double), None);
+        assert_eq!(parse_double(&[Ty::String, Ty::Int], Ty::Float), None);
+        assert_eq!(parse_float(&[Ty::String, Ty::Int], Ty::Double), None);
+    }
+
+    #[test]
     fn console_input_is_matched_by_its_whole_declaration() {
         let read =
             |name, ret| runtime_function(function(facade("kotlin/io/ConsoleKt"), name, &[], ret));
@@ -2815,6 +2891,79 @@ mod tests {
                 Ty::obj("kotlin/text/StringBuilder"),
             ),),
             Some("kt_string_builder_append")
+        );
+    }
+
+    #[test]
+    fn string_builder_append_and_append_line_handle_char_array_only_among_arrays() {
+        let builder_ty = Ty::obj("kotlin/text/StringBuilder");
+        let any_nullable = Ty::nullable(Ty::obj_name(krusty::types::wk::any()));
+        let char_array = Ty::array(Ty::Char);
+        let int_array = Ty::array(Ty::Int);
+        let boxed_chars = Ty::obj_args_name(krusty::types::wk::array(), &[Ty::Char]);
+
+        assert_eq!(
+            runtime_member(function(
+                member("kotlin/text/StringBuilder"),
+                "append",
+                &[char_array],
+                builder_ty,
+            )),
+            Some("kt_string_builder_append_chars")
+        );
+        assert_eq!(
+            runtime_member(function(
+                member("kotlin/text/StringBuilder"),
+                "append",
+                &[int_array],
+                builder_ty,
+            )),
+            None
+        );
+        assert_eq!(
+            runtime_member(function(
+                member("kotlin/text/StringBuilder"),
+                "append",
+                &[boxed_chars],
+                builder_ty,
+            )),
+            None
+        );
+        assert_eq!(
+            runtime_member(function(
+                member("kotlin/text/StringBuilder"),
+                "append",
+                &[any_nullable],
+                builder_ty,
+            )),
+            Some("kt_string_builder_append")
+        );
+        assert_eq!(
+            runtime_member(function(
+                member("kotlin/text/StringBuilder"),
+                "appendLine",
+                &[char_array],
+                builder_ty,
+            )),
+            Some("kt_string_builder_append_line_chars")
+        );
+        assert_eq!(
+            runtime_member(function(
+                facade("kotlin/text/StringsKt"),
+                "appendLine",
+                &[char_array],
+                builder_ty,
+            )),
+            Some("kt_string_builder_append_line_chars")
+        );
+        assert_eq!(
+            runtime_member(function(
+                facade("kotlin/text/StringsKt"),
+                "appendLine",
+                &[int_array],
+                builder_ty,
+            )),
+            None
         );
     }
 

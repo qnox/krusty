@@ -49,6 +49,34 @@ pub struct IrCoroutineBase {
     pub class: crate::types::TypeName,
     /// Its constructor taking the completion continuation.
     pub constructor: ExternalCallableId,
-    /// Its abstract resume entry point (`doResume`), which the machine overrides.
+    /// Its abstract resume entry point, which the machine overrides: `doResume()` on Wasm,
+    /// `invokeSuspend(result)` on Native.
     pub resume_entry: ExternalCallableId,
+    /// Whether the constructor also takes the machine's context, `completion?.context`, which the
+    /// base's one-argument constructor derives from the completion.
+    pub constructor_takes_context: bool,
+    /// The entry's declared name, as the stdlib spells it.
+    pub resume_entry_name: &'static str,
+    /// The class declaring the entry, the base itself or one of its superclasses.
+    pub resume_entry_owner: crate::types::TypeName,
+    /// The entry's `Result` parameter, when the target's protocol passes the resumed value as an
+    /// argument instead of through the base's inherited state.
+    pub resume_entry_parameter: Option<crate::types::Ty>,
+    /// The base's inherited slots a resume stores the value or failure in, when its entry takes no
+    /// argument.
+    pub inbox: Option<IrCoroutineInbox>,
+}
+
+/// The protected properties a base class's `resumeWith` fills before it calls its resume entry:
+/// `result` on a success, `exception` on a failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IrCoroutineInbox {
+    /// The property holding the resumed value.
+    pub result: ExternalPropertyId,
+    /// The declared type of [`Self::result`].
+    pub result_ty: crate::types::Ty,
+    /// The property holding the resumed failure.
+    pub exception: ExternalPropertyId,
+    /// The declared type of [`Self::exception`].
+    pub exception_ty: crate::types::Ty,
 }

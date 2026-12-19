@@ -29,7 +29,13 @@ fn a_module_compiles_to_the_same_native_objects_every_time() {
     let Some(first) = compile() else {
         return;
     };
-    assert_eq!(first.len(), sources.len(), "one object per file");
+    // One object per file, then the unit of the library functions the runtime calls
+    // (`@ExportForCppRuntime`), which every program carries.
+    assert_eq!(
+        first.len(),
+        sources.len() + 1,
+        "one object per file and the runtime exports"
+    );
     // Hashed collections are keyed afresh for each one, so an order that leaks shows within a
     // few compilations.
     for attempt in 1..16 {
