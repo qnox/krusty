@@ -803,6 +803,62 @@ impl ProductionSignatureSemantics<'_> {
         }
         Ok(result)
     }
+
+    pub(super) fn with_scope_subtype<R>(
+        &self,
+        scope: crate::fir::SignatureScope,
+        f: impl FnOnce(&mut dyn FnMut(Ty, Ty) -> bool) -> R,
+    ) -> R {
+        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+        let (source, context) = (self.source_over(&module), crate::assignable::TyCtx::new());
+        let oracle = crate::symbol_resolver::SourceOracle(&source);
+        f(&mut |actual, target| crate::assignable::is_subtype(&context, &oracle, actual, target))
+    }
+
+    pub(super) fn contextual_callable_reference_type(
+        &self,
+        scope: crate::fir::SignatureScope,
+        natural_parameters: &[Ty],
+        result: Ty,
+        expected: Option<crate::fir::ResolvedTy>,
+        reject_incompatible: bool,
+    ) -> Result<Option<crate::fir::ResolvedTy>, crate::fir::DiagnosticId> {
+        let Some(expected) = expected else {
+            return Ok(None);
+        };
+        let incompatible = if reject_incompatible {
+            Err(Self::failure())
+        } else {
+            Ok(None)
+        };
+        let TyKind::Fun(expected) = expected.get().non_null().kind() else {
+            return incompatible;
+        };
+        if !self.with_scope_subtype(scope, |subtype| {
+            reference_selection::is_compatible(
+                natural_parameters,
+                result,
+                false,
+                expected,
+                true,
+                subtype,
+            )
+        }) {
+            return incompatible;
+        }
+        let plan: Vec<_> = (0..natural_parameters.len())
+            .map(AdaptedRefArgument::Value)
+            .collect();
+        let contextual = reference_selection::realize_expected_shape(
+            expected,
+            natural_parameters,
+            result,
+            &plan,
+        );
+        crate::fir::ResolvedTy::new(contextual)
+            .map(Some)
+            .map_err(|_| Self::failure())
+    }
 }
 
 /// The signature graph's assignability oracle, the relation checked bodies use. Its candidates are already filtered for access, and it
