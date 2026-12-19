@@ -164,6 +164,38 @@ fn a_member_of_a_file_private_class_names_the_constructors_and_bodies_of_its_cla
     // The member is a declaration of its file's tree.
     let members = bodies.declaring_class_members(member);
     assert!(bodies.function(&members[0]).is_some());
+    // A member of the public superclass that no private class between it and the caller overrides
+    // is inherited through them.
+    let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture")), "leafLabel");
+    let [function] = symbols.callables.functions() else {
+        panic!("one library function")
+    };
+    let callable = libraries
+        .external_callable(function.callable.external_identity.expect("identity"))
+        .expect("realized");
+    let selected = callable.klib_body_callable().expect("signed function");
+    let emitted = crate::klib_lowering::emitted_body(bodies, selected.identity());
+    let inherited: Vec<_> = emitted
+        .callables
+        .iter()
+        .filter_map(|callee| match &callee.declaration {
+            crate::libraries::KlibDeclarationSignature::Public(signature) => {
+                Some(signature.declaration().segments().to_vec())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        inherited,
+        [vec!["Base".to_owned(), "label".to_owned()]],
+        "the body's only callee is the public member it inherits through the private classes"
+    );
+    assert_eq!(
+        emitted.callables.len(),
+        1,
+        "no callee but the inherited member: {:?}",
+        emitted.callables
+    );
     std::fs::remove_dir_all(work).unwrap();
 }
 
@@ -200,7 +232,7 @@ fn the_constructor_chain_of_a_file_private_class_reaches_the_public_superclass()
     assert_eq!(
         chains,
         vec![(
-            local("FileLocal { file: 0, slot: 20 }"),
+            local("FileLocal { file: 0, slot: 24 }"),
             vec![path(["Base", "<init>"]), path(["Any", "<init>"])],
         )]
     );
