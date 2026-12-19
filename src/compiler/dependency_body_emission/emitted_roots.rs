@@ -124,7 +124,10 @@ pub(super) fn emitted_inherited_default_targets(
         })
         .filter_map(|default| match default.body {
             crate::fir::InheritedDefaultBody::DependencyInterfaceMethod(declaration)
-            | crate::fir::InheritedDefaultBody::DependencyHolder(declaration) => Some(declaration),
+            | crate::fir::InheritedDefaultBody::DependencyHolder(declaration)
+            | crate::fir::InheritedDefaultBody::DependencyRepublishedHolder(declaration) => {
+                Some(declaration)
+            }
             crate::fir::InheritedDefaultBody::Module
             | crate::fir::InheritedDefaultBody::JavaDefaultMethod => None,
         })
@@ -1467,8 +1470,8 @@ fn is_materialized_class_member(
 }
 
 /// The initialization edges of the object `class`, when its admitted initialization materializes
-/// it. Its private primary constructor has no provider declaration: the object's own members
-/// carry its class, and only its declaration creates its instance.
+/// it. The object's own members carry its class, and only its declaration creates its instance
+/// through its exact primary constructor.
 fn declared_instances_initialization(
     platform: &dyn SemanticPlatform,
     bodies: &KlibDeclarationBodies,
