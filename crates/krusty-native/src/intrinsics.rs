@@ -1376,14 +1376,7 @@ pub(super) fn iteration_runtime_member(
         .and_then(primitive_iterator_element);
     let next = match name {
         "next" if ret.is_ty_param() || primitive_next == Some(ret) => true,
-        "nextBoolean" if ret == Ty::Boolean => true,
-        "nextByte" if ret == Ty::Byte => true,
-        "nextChar" if ret == Ty::Char => true,
-        "nextShort" if ret == Ty::Short => true,
-        "nextInt" if ret == Ty::Int => true,
-        "nextLong" if ret == Ty::Long => true,
-        "nextFloat" if ret == Ty::Float => true,
-        "nextDouble" if ret == Ty::Double => true,
+        _ if primitive_next_member_element(name) == Some(ret) => true,
         _ => false,
     };
     next.then(|| {
@@ -1393,6 +1386,39 @@ pub(super) fn iteration_runtime_member(
             Ty::obj("kotlin/Any"),
         )
     })
+}
+
+/// The element a primitive iterator's own unboxed `nextInt`-style member answers, by the member's
+/// declared name: the one abstract member a primitive iterator's subclasses implement, since its
+/// boxed `next()` is final.
+pub(super) fn primitive_next_member_element(name: &str) -> Option<Ty> {
+    Some(match name {
+        "nextBoolean" => Ty::Boolean,
+        "nextByte" => Ty::Byte,
+        "nextChar" => Ty::Char,
+        "nextShort" => Ty::Short,
+        "nextInt" => Ty::Int,
+        "nextLong" => Ty::Long,
+        "nextFloat" => Ty::Float,
+        "nextDouble" => Ty::Double,
+        _ => return None,
+    })
+}
+
+/// Whether an override edge's overridden declaration is a primitive iterator's own unboxed
+/// `nextInt`-style member: owned by that primitive iterator class, taking no parameters, and
+/// answering the iterator's element. Any other declaration that merely shares the spelling is not
+/// the member a walk reads as `next`.
+pub(super) fn is_primitive_iterator_next_member(
+    owner: TypeName,
+    name: &str,
+    declared_parameters: &[Ty],
+    declared_result: Ty,
+) -> bool {
+    declared_parameters.is_empty()
+        && primitive_iterator_element(owner).is_some_and(|element| {
+            primitive_next_member_element(name) == Some(element) && declared_result == element
+        })
 }
 
 /// The semantic element returned by a Kotlin primitive iterator's boxed `next()` override.
@@ -2183,6 +2209,28 @@ pub(super) fn is_any_runtime_member(signature: FunctionSignature<'_>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_walk_reads_only_the_primitive_iterators_own_unboxed_member_as_next() {
+        let int_iterator = krusty::types::type_name("kotlin/collections/IntIterator");
+        let char_iterator = krusty::types::type_name("kotlin/collections/CharIterator");
+        let own = |owner, name, parameters: &[Ty], result| {
+            is_primitive_iterator_next_member(owner, name, parameters, result)
+        };
+        assert!(own(int_iterator, "nextInt", &[], Ty::Int));
+        assert!(own(char_iterator, "nextChar", &[], Ty::Char));
+        // The spelling alone is not the member: the owner must be a primitive iterator, the
+        // member must be that iterator's own, takes nothing, and answers the iterator's element.
+        assert!(!own(
+            krusty::types::type_name("kotlin/collections/Iterator"),
+            "nextInt",
+            &[],
+            Ty::Int
+        ));
+        assert!(!own(int_iterator, "nextChar", &[], Ty::Char));
+        assert!(!own(int_iterator, "nextInt", &[Ty::Int], Ty::Int));
+        assert!(!own(int_iterator, "nextInt", &[], Ty::Long));
+    }
 
     fn member(path: &str) -> DeclarationOwner {
         DeclarationOwner::classifier(krusty::types::type_name(path))
