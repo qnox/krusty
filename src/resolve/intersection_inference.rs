@@ -856,8 +856,23 @@ impl Checker<'_> {
 
         let mut bindings = self.member_receiver_type_bindings(selected.receiver, &selected.member);
         let source = self.fed_source();
-        for (&declared, &actual) in signature.params.iter().zip(&selected.member.params) {
-            crate::symbol_resolver::unify_ty_from_symbols(&source, declared, actual, &mut bindings);
+        // The declared bounds are constraints of the same system as the parameter types: a formal
+        // reachable only through another formal's bound (`E : Id<T>` binds `T` once `E` is
+        // `Holder<String>`) is fixed together with it, in one solve.
+        let inferred = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
+            &source,
+            signature,
+            selected
+                .member
+                .params
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(parameter, actual)| (parameter, actual, true)),
+            None,
+        );
+        for (formal, actual) in inferred {
+            bindings.entry(formal).or_insert(actual);
         }
         if ret != Ty::Error && !ret.mentions_pending() {
             crate::symbol_resolver::unify_ty_from_symbols(
@@ -866,30 +881,6 @@ impl Checker<'_> {
                 ret,
                 &mut bindings,
             );
-        }
-        // A formal only reachable through another formal's bound (`E : Id<T>` binds `T` once `E`
-        // is `Holder<String>`) is not named by any parameter type, so unification above leaves it
-        // open; the declared bounds carry it.
-        if signature
-            .formals
-            .iter()
-            .any(|formal| !bindings.contains_key(formal.as_str()))
-        {
-            let inferred = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
-                &source,
-                signature,
-                selected
-                    .member
-                    .params
-                    .iter()
-                    .copied()
-                    .enumerate()
-                    .map(|(parameter, actual)| (parameter, actual, true)),
-                None,
-            );
-            for (formal, actual) in inferred {
-                bindings.entry(formal).or_insert(actual);
-            }
         }
         let lower_inputs = self.selected_argument_lower_inputs(call, signature, parameter_indices);
         let mut intersection_bindings = self.intersection_bindings_from_lower_inputs(&lower_inputs);
@@ -1441,11 +1432,24 @@ class Holder {
                 .then_some(crate::ast::ExprId(index as u32))
             })
             .expect("reference call");
-        assert!(
+        // `optional`'s own formals (declaration ordinals 0 and 1, `T` and `E`) are what the selected
+        // overload's `T` and `E` bind to: the bound `E : Id<T>` fixes `T` in the same solve as `E`.
+        assert_eq!(
             info.selected_generic_calls
                 .get(&call)
                 .and_then(|selected| selected.committed_arguments())
-                .is_some(),
+                .map(|arguments| {
+                    arguments
+                        .iter()
+                        .map(|argument| {
+                            argument
+                                .and_then(Ty::ty_param_name)
+                                .and_then(|name| name.rsplit(':').next())
+                                .map(str::to_owned)
+                        })
+                        .collect::<Vec<_>>()
+                }),
+            Some(vec![Some("0".to_owned()), Some("1".to_owned())]),
             "both formals of the selected overload must be bound"
         );
     }
