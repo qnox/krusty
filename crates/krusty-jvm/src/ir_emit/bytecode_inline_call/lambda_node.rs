@@ -836,8 +836,17 @@ impl Emitter<'_> {
             &mut self.operand_lines.omitted_evaluated_result_end,
             omit_end_line,
         );
+        // The body numbers its values after its declared parameters. A suspend lambda's
+        // `$completion` is the physical parameter after them, which no value of the body names, so
+        // it has no entry in the body's value slots and the first local of the body, numbered
+        // where `$completion` stands, does not take its slot.
+        let value_parameters = parameter_slots.len() - usize::from(suspend);
         let result = self.in_lambda_body(LambdaBody::Method, |emitter| {
-            emitter.emit_fn_body_inline(inline_body, &parameter_slots, &mut scratch)
+            emitter.emit_fn_body_inline(
+                inline_body,
+                &parameter_slots[..value_parameters],
+                &mut scratch,
+            )
         });
         self.operand_lines.omitted_evaluated_result_end = caller_omitted_end;
         self.crossinline_lambda_body = caller_crossinline;
