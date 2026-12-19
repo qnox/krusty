@@ -625,10 +625,22 @@ pub(super) fn plan(
     };
     for context in contexts {
         let owner = context.class.map(|index| ir.classes[index].fq_name);
+        let facade_context = context.class.is_none_or(|class| {
+            matches!(
+                ir.classes[class].enclosure,
+                Some(
+                    krusty::ir::IrEnclosure::Function(function)
+                        | krusty::ir::IrEnclosure::Lambda(function)
+                ) if !ir.class_method_owners.contains_key(&function)
+            )
+        });
         match owner.and_then(|owner| carriers.get(&owner).map(|uses| (owner, uses))) {
             // A carrier constructed nowhere this walk sees counts at its reference's line.
             Some((owner, carrier_uses)) => {
                 let line = reference_lines.get(&owner).copied().unwrap_or(0);
+                if facade_context {
+                    facade_functions.extend(uses.len()..uses.len() + carrier_uses.len());
+                }
                 uses.extend(carrier_uses.iter().map(|found| Use {
                     line,
                     ..found.clone()
@@ -636,15 +648,6 @@ pub(super) fn plan(
             }
             None => {
                 let context_start = uses.len();
-                let facade_context = context.class.is_none_or(|class| {
-                    matches!(
-                        ir.classes[class].enclosure,
-                        Some(
-                            krusty::ir::IrEnclosure::Function(function)
-                                | krusty::ir::IrEnclosure::Lambda(function)
-                        ) if !ir.class_method_owners.contains_key(&function)
-                    )
-                });
                 let mut initializer_uses = Vec::new();
                 for &root in &context.roots {
                     let first_use = uses.len();
