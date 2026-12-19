@@ -121,11 +121,7 @@ pub(super) struct AbstractBuiltinOverride {
 
 impl AbstractBuiltinOverride {
     pub(super) fn physical_parameters(&self) -> Vec<Ty> {
-        let mut parameters = self.realized_parameters.clone();
-        if self.boxed_int_parameter && !parameters.is_empty() {
-            parameters[0] = jvm_declared_ty(&Ty::nullable(self.parameters[0]));
-        }
-        parameters
+        self.realized_parameters.clone()
     }
 
     /// The result the generic signature is written from: the wrapper when the builtin slot is a
@@ -512,13 +508,14 @@ fn materialization(
         }
     };
     let jvm_name = mangled_substituted_name(ir, &name, &parameters, &result);
-    let keep_box = keep_remove_value_class_box(ir, classpath, member, &parameters);
     let realized_parameters = parameters
         .iter()
         .enumerate()
         .map(|(index, parameter)| {
-            if keep_box && index == 0 {
-                jvm_declared_ty(parameter)
+            // kotlinc keeps a collection's single `Int`-carried parameter boxed so it cannot
+            // collide with `remove(int)`: one decision, shared with the plain `Int` case.
+            if boxed_int_parameter && index == 0 {
+                jvm_declared_ty(&Ty::nullable(*parameter))
             } else {
                 erased_jvm_type(ir, *parameter)
             }
@@ -541,36 +538,6 @@ fn materialization(
         boxed_int_parameter,
         bridge,
     })
-}
-
-/// `MutableCollection.remove` of a non-null value class whose carrier is `Int` stays the box.
-/// `remove(int)` is already `removeAt`, and the mangled name still hashes the non-null value class.
-fn keep_remove_value_class_box(
-    ir: &IrFile,
-    classpath: &Classpath,
-    member: &DecodedBuiltinMember,
-    parameters: &[Ty],
-) -> bool {
-    if member.source_name != "remove"
-        || member.descriptor != "(Ljava/lang/Object;)Z"
-        || parameters.len() != 1
-    {
-        return false;
-    }
-    let parameter = parameters[0];
-    if parameter.is_nullable() {
-        return false;
-    }
-    let Some(classifier) = parameter.obj_internal() else {
-        return false;
-    };
-    if !ir.is_value_class_name(classifier) || erased_jvm_type(ir, parameter) != Ty::Int {
-        return false;
-    }
-    overridden_declaration_policy(classpath, member.declaration_owner, |owner| {
-        (owner == krusty::types::type_name("kotlin/collections/MutableCollection")).then_some(())
-    })
-    .is_some()
 }
 
 /// The value class a bridge unboxes into `physical`, when that slot is the carrier rather than the box.
