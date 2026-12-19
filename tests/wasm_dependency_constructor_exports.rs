@@ -472,9 +472,32 @@ fn wasm_dependency_preserves_defined_iterator_loop_binding() {
 /// it. The Native counterpart is `tests/klib_whole_program_link_e2e.rs`.
 #[test]
 fn wasm_links_an_exact_owner_its_producer_manifest_does_not_list() {
-    let source = include_str!("fixtures/klib_whole_program_link/Main.kt");
+    link_edgeless_fixture(
+        "klib_whole_program_link",
+        include_str!("fixtures/klib_whole_program_link/Main.kt"),
+        &["owner.klib", "caller.klib"],
+    );
+}
+
+/// A serialized inherited member the caller references names `owner.ChildCounter`, which the
+/// owner serializes without that member: the call links through the owner's declared supertype.
+/// kotlinc-wasm 2.5.0 compiled and ran this program, and
+/// `tests/fixtures/klib_whole_program_inheritance/README.md` records how.
+#[test]
+fn wasm_links_an_inherited_member_through_the_linked_owner_class() {
+    link_edgeless_fixture(
+        "klib_whole_program_inheritance",
+        include_str!("fixtures/klib_whole_program_inheritance/Main.kt"),
+        &["owner.klib", "caller.klib"],
+    );
+}
+
+/// Link `source` against the fixture archives `klibs` of `directory`, whose callers list no
+/// `depends` edge to their owner, and run it on Wasm JS.
+fn link_edgeless_fixture(directory: &str, source: &str, klibs: &[&str]) {
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_whole_program_link");
+        .join("tests/fixtures")
+        .join(directory);
     let lane = WasmLane {
         target: WasmTarget::Js,
     };
@@ -492,10 +515,9 @@ fn wasm_links_an_exact_owner_its_producer_manifest_does_not_list() {
                 .expect("the exact target stdlib"),
             KlibStdlibSemantics::Wasm,
         )],
-        [
-            KlibLibraryInput::dependency(fixtures.join("owner.klib")),
-            KlibLibraryInput::dependency(fixtures.join("caller.klib")),
-        ],
+        klibs
+            .iter()
+            .map(|klib| KlibLibraryInput::dependency(fixtures.join(klib))),
         krusty::kotlin_version::ReferenceProfile::of_release(
             krusty::kotlin_version::environment_release(),
         ),
@@ -943,6 +965,16 @@ fn wasm_official_dependency_file_private_class_inherited_property_runs() {
     run_against_official_producer(
         include_str!("box_regressions/multimodule/dependencyFilePrivateClassInheritedProperty.kt"),
         "DependencyFilePrivateClassInheritedProperty",
+    );
+}
+
+/// An official producer dispatches serialized calls to interface default property accessors,
+/// including delegated receivers, overrides, direct interface-typed reads, and qualified `super`.
+#[test]
+fn wasm_official_dependency_interface_default_accessor_dispatches() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyInterfaceDefaultAccessor.kt"),
+        "DependencyInterfaceDefaultAccessor",
     );
 }
 
