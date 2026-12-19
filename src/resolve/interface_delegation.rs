@@ -1223,6 +1223,14 @@ fn delegation_members(
                 .iter()
                 .filter(|property| property.receiver_rank != 0)
                 .filter(|property| property_slot(property) == Some(slot))
+                .filter(|property| property.producer != crate::libraries::PropertyProducer::Field)
+                .filter(|property| {
+                    !matches!(
+                        property.visibility,
+                        crate::types::Visibility::Private
+                            | crate::types::Visibility::PackagePrivate
+                    )
+                })
                 .filter(|property| {
                     source
                         .classifier(property.owner)
