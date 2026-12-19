@@ -25,7 +25,6 @@ argumentOrder/extension.kt
 argumentOrder/extensionInClass.kt
 argumentOrder/kt17691WithEnabledFeature.kt
 argumentOrder/singleSideEffect.kt
-arithmetic/basic_charCornerCases.kt
 arithmetic/github1856.kt
 arrays/arrayConstructorWithNonInlineLambda.kt
 arrays/arrayGetAssignMultiIndex.kt
@@ -57,7 +56,6 @@ bce/bceCases.kt
 bce/delegatedProperty.kt
 bce/forEachIndexedTest.kt
 bce/inheritance.kt
-binaryOp/overflowChar.kt
 boxing/boxing5.kt
 boxing/boxing8.kt
 boxingOptimization/checkcastAndInstanceOf.kt
