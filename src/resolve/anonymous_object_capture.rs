@@ -1354,6 +1354,8 @@ pub(super) struct SelectedLocalCallableCaptures<'a> {
     pub(super) calls: &'a HashMap<ExprId, ResolvedCall>,
     pub(super) expressions: &'a HashMap<ExprId, ExprLowering>,
     pub(super) statements: &'a HashMap<StmtId, StmtLowering>,
+    pub(super) local_operator_callables:
+        &'a super::capture_field_order::SelectedLocalOperatorCallables,
     pub(super) constructor_arguments: ConstructorArgumentUses<'a>,
     pub(super) forwarded: Option<&'a ReceiverUseSites>,
 }
@@ -1364,24 +1366,19 @@ fn expression_uses_selected_local_callable_capture(
     name: &str,
     selected: SelectedLocalCallableCaptures<'_>,
 ) -> bool {
-    let statement = selected
-        .calls
-        .get(&expression)
-        .and_then(|call| match call {
-            ResolvedCall::LocalFunction(call) => Some(call.stmt_id),
-            _ => None,
-        })
-        .or_else(|| match selected.expressions.get(&expression) {
-            Some(ExprLowering::LocalFunction { stmt_id, .. }) => Some(*stmt_id),
-            _ => None,
-        });
-    if statement.is_some_and(|statement| {
+    let callable_captures_name = |statement| {
         matches!(
             selected.statements.get(&statement),
             Some(StmtLowering::LocalFunction(function))
                 if function.captures.iter().any(|capture| capture.name == name)
         )
-    }) {
+    };
+    if selected
+        .local_operator_callables
+        .expr_local_callables(selected.calls, selected.expressions, expression)
+        .into_iter()
+        .any(callable_captures_name)
+    {
         return true;
     }
     let mut expressions = Vec::new();
@@ -1401,6 +1398,14 @@ fn expression_uses_selected_local_callable_capture(
         .into_iter()
         .any(|child| expression_uses_selected_local_callable_capture(file, child, name, selected))
         || statements.into_iter().any(|statement| {
+            if selected
+                .local_operator_callables
+                .stmt_local_callables(selected.statements, statement)
+                .into_iter()
+                .any(callable_captures_name)
+            {
+                return true;
+            }
             let mut children = Vec::new();
             file.any_child_stmt(statement, &mut |child| {
                 children.push(child);
