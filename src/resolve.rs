@@ -257,6 +257,7 @@ pub use enum_entry_properties::EnumEntryProperty;
 use enum_entry_properties::{EnumEntryPropertyBinding, EnumEntryStorage};
 mod enum_entry_method_owner;
 pub(crate) use enum_entry_method_owner::owns_storage as enum_entry_storage_owner_matches;
+mod bound_reference_selection;
 mod callable_reference_function_type;
 mod callable_reference_result;
 mod explicit_backing_fields;
@@ -265,6 +266,7 @@ mod explicit_receiver_levels;
 mod expression_qualifier_tree;
 mod expression_qualifiers;
 mod extension_reference_selection;
+use bound_reference_selection::BoundReferenceSite;
 mod misfit_callable_references;
 use misfit_callable_references::{MisfitReference, ReferenceCandidateLevels};
 mod nested_type_aliases;
@@ -9615,17 +9617,19 @@ impl<'a> Checker<'a> {
                 };
                 if let Some(callable) = local_function {
                     let mut sig = callable.signature;
-                    let inferred_type_arguments = self.specialize_lexical_generic_callable(
-                        scope,
-                        call,
-                        &mut sig,
-                        local_call_applicability::LexicalCallArguments {
-                            args,
-                            names: arg_names.as_deref(),
-                            candidate_tys: candidate_arg_tys.as_ref(),
-                            callee: &fname,
-                        },
-                    );
+                    let (inferred_type_arguments, context_sources) = self
+                        .specialize_lexical_generic_callable(
+                            scope,
+                            call,
+                            &mut sig,
+                            local_call_applicability::LexicalCallArguments {
+                                args,
+                                names: arg_names.as_deref(),
+                                candidate_tys: candidate_arg_tys.as_ref(),
+                                callee: &fname,
+                                origin: callable.origin,
+                            },
+                        );
                     if let LexicalCallableOrigin::Member { receiver, owner } = callable.origin {
                         let arg_tys =
                             candidate_arg_tys.unwrap_or_else(|| self.arg_tys(scope, args));
@@ -9674,13 +9678,9 @@ impl<'a> Checker<'a> {
                     // the explicit args fill the remaining value params and every context param is
                     // satisfied by an in-scope source, resolve them and record the sources for the
                     // lowerer (mirrors the top-level context-parameter path).
-                    let ctx_count = match self.file.stmt(stmt_id) {
-                        Stmt::LocalFun(f) => f.context_count,
-                        _ => 0,
-                    };
+                    let ctx_count = self.local_function_context_count(stmt_id);
                     if ctx_count > 0 && ctx_count <= sig.params.len() {
-                        let ctx_types = &sig.params[..ctx_count];
-                        if let Some(sources) = self.select_context_arguments(scope, ctx_types) {
+                        if let Some(sources) = context_sources {
                             let value_count = sig.params.len() - ctx_count;
                             let missing_required = arg_names.is_none()
                                 && args.len() < value_count
@@ -13040,22 +13040,11 @@ impl<'a> Checker<'a> {
             Stmt::Return(e, label) => self.stmt_return(scope, s, e, label),
             Stmt::While { cond, body, label } => self.stmt_while(scope, cond, body, label),
             Stmt::DoWhile { body, cond, label } => self.stmt_do_while(scope, body, cond, label),
-            Stmt::For {
-                name,
-                range,
-                body,
-                label,
-            } => self.check_loop_with_writes(scope, &[body], |checker| {
-                checker.stmt_for(scope, s, name, range, body, label)
-            }),
-            Stmt::ForEach {
-                name,
-                iterable,
-                body,
-                label,
-            } => self.check_loop_with_writes(scope, &[body], |checker| {
-                checker.stmt_for_each(scope, s, name, iterable, body, label)
-            }),
+            Stmt::For { body, .. } => {
+                self.check_loop_with_writes(scope, &[body], |checker| checker.stmt_for(scope, s))
+            }
+            Stmt::ForEach { body, .. } => self
+                .check_loop_with_writes(scope, &[body], |checker| checker.stmt_for_each(scope, s)),
             Stmt::Expr(e) => {
                 // A `kotlin.contracts.contract { … }` statement is erased metadata: it is never
                 // executed and produces no bytecode (kotlinc drops it). It is checked like any
@@ -31137,6 +31126,7 @@ impl<'a> Checker<'a> {
             }
         }
         if !self.fragment.is_type_use_annotations() {
+            self.check_class_context_clause(cl);
             self.check_class_function_supertypes(cl);
             self.check_class_missing_supertypes(cl, d, current_owner, is_anonymous_object);
         }
@@ -37347,8 +37337,7 @@ impl<'a> Checker<'a> {
                             );
                             ty
                         } else {
-                            self.diags
-                                .report_error(self.span(e), unresolved_reference(&n));
+                            self.report_unresolved_this_label(e, label);
                             Ty::Error
                         }
                     }
@@ -38098,10 +38087,7 @@ impl<'a> Checker<'a> {
         nullable: bool,
     ) -> Ty {
         let t = {
-            let operand_ty = self.type_operator_operand(scope, operand, nullable);
-            let tt = self.with_unchecked_outermost_bounds(&ty, |checker| {
-                checker.runtime_type_ref_ty(scope, &ty)
-            });
+            let (operand_ty, tt) = self.type_cast_operand(scope, operand, &ty, nullable);
             if self.reject_bare_array_type_ref(&ty) {
                 return self.set(e, Ty::Error);
             }
@@ -41589,73 +41575,26 @@ impl<'a> Checker<'a> {
                     member_candidates.as_ref().is_some_and(|candidates| candidates.extension_property.is_some()),
                     member_candidates.as_ref().map_or(0, |candidates| candidates.overloads.len()),
                 );
-                if let Some(candidates) = member_candidates.as_ref() {
-                    if let Some(owner) = rty.kotlin_class_internal() {
-                        let nested = {
-                            let source = self.fed_source();
-                            crate::symbol_resolver::inherited_nested_classifier_name(
-                                &name,
-                                vec![owner],
-                                |current| {
-                                    crate::symbol_resolver::direct_supertypes(
-                                        &source,
-                                        Ty::obj_name(current),
-                                    )
-                                    .into_iter()
-                                    .filter_map(Ty::kotlin_class_internal)
-                                    .collect()
-                                },
-                                |candidate| source.classifier(candidate).is_some(),
-                            )
-                        };
-                        match nested {
-                            InheritedNestedClassifier::Found(internal) => {
-                                let bound_outer_matches = self
-                                    .fed_source()
-                                    .classifier(internal)
-                                    .and_then(|classifier| classifier.outer_instance)
-                                    .is_some_and(|outer| {
-                                        self.receiver_is_assignable(rty, Ty::obj_name(outer))
-                                    });
-                                if bound_outer_matches {
-                                    if let Some(ty) = self.constructor_reference(
-                                        scope,
-                                        e,
-                                        expected,
-                                        Ty::obj_name(internal),
-                                        ConstructorReferenceOuter::Expression(r),
-                                    ) {
-                                        return self.set(e, ty);
-                                    }
-                                }
+                let mut constructor = None;
+                if let Some(owner) = member_candidates.as_ref().and(rty.kotlin_class_internal()) {
+                    match self.inherited_nested_classifier(owner, &name) {
+                        InheritedNestedClassifier::Found(internal) => {
+                            if self.bound_receiver_is_outer_of(rty, internal) {
+                                constructor = Some(internal);
                             }
-                            InheritedNestedClassifier::Ambiguous => {
-                                self.diags.error(
-                                    self.member_name_span(e, &name),
-                                    format!(
-                                        "overload resolution ambiguity for callable reference '{name}'"
-                                    ),
-                                );
-                                return self.set(e, Ty::Error);
-                            }
-                            InheritedNestedClassifier::NotFound => {}
                         }
-                    }
-                    let expected = self.natural_reference_expectation(expected, candidates, None);
-                    if let Some(selection) = self.select_bound_callable_ref(candidates, expected) {
-                        if let Some(ty) = self.record_bound_callable_ref(
-                            e,
-                            CallableReferenceBinding::Bound,
-                            rty,
-                            selection,
-                            expected,
-                        ) {
-                            return self.set(e, ty);
+                        InheritedNestedClassifier::Ambiguous => {
+                            self.diags.error(
+                                self.member_name_span(e, &name),
+                                format!(
+                                    "overload resolution ambiguity for callable reference '{name}'"
+                                ),
+                            );
+                            return self.set(e, Ty::Error);
                         }
+                        InheritedNestedClassifier::NotFound => {}
                     }
                 }
-                let expected_function =
-                    local_extension_applicability::function_expectation(expected);
                 let extension_receiver =
                     self.expression_function_type(scope, r, rty).unwrap_or(rty);
                 let extension_candidates = if extension_receiver == rty {
@@ -41665,53 +41604,23 @@ impl<'a> Checker<'a> {
                 } else {
                     self.callable_ref_candidates(extension_receiver, &name)
                 };
-                let candidate = match self.selected_local_extension_reference(
-                    e,
-                    scope,
-                    &name,
+                let site = BoundReferenceSite {
+                    receiver: r,
+                    receiver_ty: rty,
+                    name: &name,
+                    member_candidates: member_candidates.as_ref(),
+                    extension_candidates: &extension_candidates,
                     extension_receiver,
-                    expected_function,
-                    false,
-                ) {
-                    Ok(candidate) => candidate,
-                    Err(error) => return self.set(e, error),
+                    constructor,
                 };
-                if let Some(candidate) = candidate {
-                    self.record_local_reference_diagnostic(
-                        e,
-                        candidate.statement,
-                        candidate.signature.ret,
-                        Some(extension_receiver),
-                    );
-                    self.record_local_function_reference(e, &candidate, expected_function, true);
-                    let ty = expected_function.map_or_else(
-                        || {
-                            if candidate.signature.is_suspend() {
-                                Ty::fun_suspend(candidate.parameters.clone(), candidate.ret)
-                            } else {
-                                Ty::fun(candidate.parameters.clone(), candidate.ret)
-                            }
-                        },
-                        |signature| Ty::from(TyKind::Fun(signature)),
-                    );
+                if let Some(ty) = self.resolve_bound_reference_rungs(scope, e, expected, &site) {
                     return self.set(e, ty);
                 }
-                let extension_selection = self.select_extension_callable_ref(
-                    &extension_candidates,
-                    extension_receiver,
-                    expected,
-                    CallableReferenceBinding::Bound,
-                );
-                if let Some(ty) = self.record_extension_callable_ref_selection(
-                    e,
-                    ReferenceReceiver::Expression {
-                        ty: extension_receiver,
-                        expression: r,
-                    },
-                    &name,
-                    expected,
-                    extension_selection,
-                ) {
+                let expects_function =
+                    local_extension_applicability::function_expectation(expected).is_some();
+                if let Some(ty) =
+                    self.recover_bound_misfit_reference(scope, e, expects_function, &site)
+                {
                     return self.set(e, ty);
                 }
                 // No member, extension, or nested-classifier rung applied. When NOTHING by this

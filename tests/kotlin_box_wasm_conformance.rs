@@ -1426,6 +1426,26 @@ fn wasm_library_object_literal_with_an_init_block_runs() {
 }
 
 #[test]
+fn wasm_library_adapted_function_references_run() {
+    let source = include_str!("box_regressions/multimodule/DependencyAdaptedFunctionReferences.kt");
+    let stem = "DependencyAdaptedFunctionReferences";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the adapted function references");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "adapted function references on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn wasm_library_not_null_assertion_into_a_nullable_property_runs() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt"

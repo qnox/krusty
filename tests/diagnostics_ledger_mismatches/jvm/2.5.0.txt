@@ -608,7 +608,6 @@ compiler/testData/diagnostics/tests/cfg/initializationInAnonymous.kt
 compiler/testData/diagnostics/tests/cfg/initializationInAnonymousForbidden.kt
 compiler/testData/diagnostics/tests/cfg/inlineLambdasAreInplace.kt
 compiler/testData/diagnostics/tests/cfg/innerClassInAnonymousObject.kt
-compiler/testData/diagnostics/tests/cfg/inplaceLambdaInControlFlowExpressions.kt
 compiler/testData/diagnostics/tests/cfg/jumps.kt
 compiler/testData/diagnostics/tests/cfg/lambdaInIfInTry.kt
 compiler/testData/diagnostics/tests/cfg/localClassesWithImplicit.kt
@@ -5803,7 +5802,6 @@ compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/when/kt36818.
 compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/when/withSubjectNullableBoolean.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/callableReference/callableReferenceOnUnresolvedLHS.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/callableReference/property.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/callableReference/suspendConversionForCallableReferences.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/coroutineContext.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/illegalSuspendCalls.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/illegalSuspendCallsForDelegated.kt
