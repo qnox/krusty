@@ -428,15 +428,8 @@ impl SerializationRuntime {
         *substitutions = arguments
             .iter()
             .enumerate()
-            .map(|(ordinal, &value)| crate::ir::IrCheckedSubstitution {
-                parameter: crate::fir::FirTypeParameterRef::External {
-                    callable: target,
-                    ordinal: ordinal as u32,
-                },
-                reified: false,
-                value,
-                reified_runtime: value,
-                additional_bounds: Vec::new(),
+            .map(|(ordinal, &value)| {
+                crate::ir::IrCheckedSubstitution::dependency_argument(target, ordinal as u32, value)
             })
             .collect();
         ir.set_logical_type(call, result);
