@@ -2432,6 +2432,7 @@ fn declaration_signature(signature: &KlibIrSignature) -> Option<KlibDeclarationS
 #[cfg(test)]
 mod tests {
     mod direct_member_slots;
+    mod inherited_implementations;
 
     use super::*;
     use crate::metadata::id_signature::{
