@@ -73,7 +73,7 @@ jobs:
         run: if command -v just > /dev/null; then echo "found=true" >> "$GITHUB_OUTPUT"; fi
       - &install-just
         if: steps.just-on-path.outputs.found != 'true'
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: just
       # Only the jobs ready when the run starts: everything after build-tool-bins is placed by its
@@ -93,6 +93,7 @@ jobs:
   lint:
     needs: [route]
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '{}')['lint'] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
+    timeout-minutes: 30
     permissions:
       contents: read
     outputs:
@@ -233,6 +234,7 @@ jobs:
     # keeps placing it there.
     needs: [route]
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '{}')['plugin-host'] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
+    timeout-minutes: 40
     permissions:
       contents: read
       # The package-cache step exchanges the job's GitHub OIDC token for a cache token.
@@ -280,7 +282,7 @@ jobs:
         run: |
           echo "GRADLE_USER_HOME=$RUNNER_TEMP/krusty-gradle-user-home" >> "$GITHUB_ENV"
       - &setup-gradle
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           # No Actions cache of the Gradle user home: every job downloads through the package cache.
           cache-disabled: true
@@ -381,6 +383,7 @@ jobs:
 
   ci:
     runs-on: ubuntu-latest
+    timeout-minutes: 180
     permissions:
       contents: read
       # The package-cache step exchanges the job's GitHub OIDC token for a cache token.
@@ -630,6 +633,17 @@ jobs:
             rm -rf "$PWD/target/cache/kotlin-native/$version"
             echo "::endgroup::"
           done
+      # The platform libraries krusty carries must be what scripts/platform-libraries.sh makes.
+      - name: check the carried platform libraries for every release
+        env:
+          KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
+        run: |
+          set -euo pipefail
+          for version in $(just supported-kotlin | tr , ' '); do
+            echo "::group::platform libraries $version"
+            KRUSTY_LANGUAGE_VERSION="$version" just platform-libraries-check "$version"
+            echo "::endgroup::"
+          done
       - name: check for new Maven artifacts
         id: maven-deps-grown
         if: github.ref == 'refs/heads/master' && success()
@@ -721,6 +735,7 @@ jobs:
   build-tool-bins:
     needs: [route]
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '{}')['build-tool-bins'] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
+    timeout-minutes: 60
     permissions:
       contents: read
       # The last step asks the runner controller where the jobs waiting for this one run.
@@ -824,6 +839,7 @@ jobs:
     # and the queue cancelled three merge-queue runs there at about 60 minutes. The route answer is
     # not read for this job until the process fits the self-hosted pool with two threads.
     runs-on: ubuntu-latest
+    timeout-minutes: 240
     permissions:
       contents: read
       # The package-cache step exchanges the job's GitHub OIDC token for a cache token.
@@ -1094,6 +1110,7 @@ jobs:
     # its suite deadline on these 8 GB runners; sharing decoded KLIB trees (#3274) halved its lane
     # and its peak memory. Separate target rows preserve independent measurements.
     runs-on: ${{ fromJSON(needs.build-tool-bins.outputs.runs-on || '{}')['conformance'][format('{0}|{1}', matrix.version, matrix.target)] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
+    timeout-minutes: 240
     permissions:
       contents: read
       # The Native row's package-cache step exchanges the job's GitHub OIDC token for a cache token.
@@ -1792,6 +1809,7 @@ jobs:
     needs: [ci, lint, plugin-host, e2e, conformance, gradle, tool-checks]
     if: always()
     runs-on: [self-hosted, utility]
+    timeout-minutes: 5
     steps:
       - name: require every merge gate to succeed
         env:
@@ -1957,7 +1975,7 @@ jobs:
       - name: select the integration Gradle user home
         run: |
           echo "GRADLE_USER_HOME=$RUNNER_TEMP/krusty-gradle-user-home" >> "$GITHUB_ENV"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           gradle-version: ${{ steps.gradle-on-path.outputs.found != 'true' && matrix.gradle || '' }}
           # No Actions cache of the Gradle user home: every job downloads through the package cache.
@@ -2021,6 +2039,7 @@ jobs:
     needs: [build-tool-bins, plugin-host]
     if: ${{ !cancelled() && needs.build-tool-bins.result == 'success' }}
     runs-on: ${{ fromJSON(needs.build-tool-bins.outputs.runs-on || '{}')['tool-checks'] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
+    timeout-minutes: 45
     permissions:
       contents: read
       # The package-cache step exchanges the job's GitHub OIDC token for a cache token.
@@ -2195,6 +2214,7 @@ jobs:
           - { triple: x86_64-pc-windows-msvc,   os: windows-latest }
           - { triple: aarch64-pc-windows-msvc,  os: windows-11-arm }
     runs-on: ${{ matrix.target.os }}
+    timeout-minutes: 120
     steps:
       - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2309,7 +2329,7 @@ jobs:
       - name: publish this validated master commit
         id: tip
         run: scripts/release-publisher.sh check >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         if: steps.tip.outputs.publish == 'true'
         with:
           tool: just

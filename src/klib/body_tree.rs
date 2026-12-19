@@ -255,8 +255,9 @@ pub(super) enum BodyKind {
     /// A value read as the function an `invoke` calls, which Kotlin IR marks
     /// `VARIABLE_AS_FUNCTION`.
     GetFunctionValue(ValueRef),
+    /// An assignment to a local variable, or to a value parameter a rewritten body reassigns.
     SetValue {
-        local: u32,
+        target: ValueRef,
         value: BodyExprId,
     },
     /// The value of the singleton class (`kotlin.Unit`).
@@ -443,11 +444,42 @@ pub(super) enum VariableName {
 
 /// The block body of a function, or `None` when a node is not translated yet.
 pub(super) fn function_body(scope: &BodyScope<'_>, body: ExprId) -> Option<FunctionBody> {
+    function_body_shadowing(scope, body, &[])
+}
+
+/// [`function_body`] of a body that reassigns the parameters `shadowed`, each a slot and the
+/// parameter's name. A value parameter is never assigned in Kotlin IR; a body a compiler plugin
+/// rewrote assigns a local `var` of the parameter's name that starts as the parameter, as
+/// kotlinc serializes it, and every later use of the parameter reads that variable.
+pub(super) fn function_body_shadowing(
+    scope: &BodyScope<'_>,
+    body: ExprId,
+    shadowed: &[(u32, String)],
+) -> Option<FunctionBody> {
     let statements = function_statements(scope.ir, body)?;
     let mut translation = Translation::new(scope, assigned_locals(scope.ir, body));
-    let statements = translation.statements(statements)?;
+    let mut shadows = Vec::with_capacity(shadowed.len());
+    for (slot, name) in shadowed {
+        let (parameter, ty) = *translation
+            .frame
+            .parameters
+            .get(usize::try_from(*slot).ok()?)?;
+        let initializer = translation.push(ty, BodyKind::GetValue(parameter))?;
+        let local = translation.fresh_local();
+        translation.frame.parameters[*slot as usize] = (ValueRef::Local(local), ty);
+        shadows.push(BodyStatement::Variable(BodyVariable {
+            local,
+            name: VariableName::Source(name.clone()),
+            ty,
+            mutable: true,
+            initializer: Some(initializer),
+            origin: "DEFINED",
+        }));
+    }
+    let mut statements = translation.statements(statements)?;
+    shadows.append(&mut statements);
     let mut body = translation.body;
-    body.statements = statements;
+    body.statements = shadows;
     Some(body)
 }
 
@@ -597,7 +629,7 @@ pub(super) fn enum_entry_initializer(
 }
 
 /// Every local a `SET_VAR` in the body writes, which Kotlin declares `var`.
-fn assigned_locals(ir: &IrFile, root: ExprId) -> HashSet<u32> {
+pub(super) fn assigned_locals(ir: &IrFile, root: ExprId) -> HashSet<u32> {
     let mut assigned = HashSet::default();
     let mut pending = vec![root];
     while let Some(expression) = pending.pop() {
@@ -821,12 +853,18 @@ impl Translation<'_> {
                 self.push(ty, BodyKind::GetValue(value))
             }
             IrExpr::SetValue { var, value } => {
-                let (local, declared) = *self.frame.locals.get(var)?;
+                let (target, declared) = self.value(*var)?;
                 let value = self.expr(*value)?;
-                if self.ty(value) != declared && self.ty(value) != Ty::Nothing {
+                // A value of the declared type, or of its non-null form: `x = x.next()` assigns a
+                // `T` to a `T?`.
+                let assigned = self.ty(value);
+                if assigned != declared
+                    && assigned != declared.non_null()
+                    && assigned != Ty::Nothing
+                {
                     return None;
                 }
-                self.push(Ty::Unit, BodyKind::SetValue { local, value })
+                self.push(Ty::Unit, BodyKind::SetValue { target, value })
             }
             IrExpr::Return(value) => {
                 let value = match value {
