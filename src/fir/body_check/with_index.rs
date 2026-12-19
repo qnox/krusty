@@ -85,12 +85,18 @@ impl BodyFirChecker<'_> {
             return Ok(None);
         }
         let index = self.allocate_local();
-        if let Some(expression) = self.body.expr_mut(body) {
-            expression.kind = FirExprKind::Block {
-                statements: statements[1..].into(),
-                result,
-            };
-        }
+        let remaining = match (&statements[1..], result) {
+            ([], Some(inner)) => inner,
+            (rest, _) => {
+                if let Some(expression) = self.body.expr_mut(body) {
+                    expression.kind = FirExprKind::Block {
+                        statements: rest.into(),
+                        result,
+                    };
+                }
+                body
+            }
+        };
         Ok(Some((
             FirLoopHeader::WithIndex(Box::new(FirWithIndexLoop {
                 nested,
@@ -98,7 +104,7 @@ impl BodyFirChecker<'_> {
                 destructure,
                 components,
             })),
-            body,
+            remaining,
         )))
     }
 
@@ -326,5 +332,61 @@ impl BodyFirChecker<'_> {
             length,
             get: get.target,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::{checked_function_body_with_platform, jvm_stdlib_semantics};
+    use crate::fir::{FirExprKind, FirLoopHeader, FirStatementId, FirStatementKind};
+
+    #[test]
+    fn with_index_unwraps_synthetic_destructure_wrapper_from_loop_body() {
+        let (body, _) = checked_function_body_with_platform(
+            "// WITH_STDLIB\n\
+             fun sum(xs: List<Int>): Int {\n\
+                 var total = 0\n\
+                 for ((i, v) in xs.withIndex()) {\n\
+                     val z = i + v\n\
+                     total += z\n\
+                 }\n\
+                 return total\n\
+             }\n",
+            "sum",
+            jvm_stdlib_semantics(),
+        );
+        let loop_body = (0..body.statement_count())
+            .find_map(|raw| {
+                match body
+                    .statement(FirStatementId::from_raw(raw as u32))
+                    .map(|statement| &statement.kind)
+                {
+                    Some(FirStatementKind::Loop {
+                        header: FirLoopHeader::WithIndex(_),
+                        body,
+                        ..
+                    }) => Some(*body),
+                    _ => None,
+                }
+            })
+            .expect("withIndex loop in checked FIR");
+        let Some(FirExprKind::Block { statements, .. }) =
+            body.expr(loop_body).map(|expression| &expression.kind)
+        else {
+            panic!("withIndex loop body must be a block");
+        };
+        assert!(
+            !statements.is_empty(),
+            "stripping the synthetic destructure must unwrap the inner body block rather than leaving an empty wrapper"
+        );
+        let first_stmt = body.statement(statements[0]).expect("first statement");
+        assert!(
+            matches!(
+                first_stmt.kind,
+                FirStatementKind::Local { target, .. }
+                    if body.debug_value_name(target) == Some("z")
+            ),
+            "loop body should start directly with inner `val z`"
+        );
     }
 }
