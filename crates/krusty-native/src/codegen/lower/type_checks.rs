@@ -321,37 +321,27 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
     /// Realize `x!!`: evaluate the receiver once, reject `null`, and otherwise pass its value
     /// through. A nullable primitive is unboxed after the check.
-    ///
-    /// An asserted nullable substitution of an erased generic number is one boundary, not a
-    /// stored wrapper followed by an assertion. It consumes the physical reference before the
-    /// declaration coercion can check it as that wrapper; after the null check Kotlin reads it
-    /// through `Number.toX`.
     pub(super) fn not_null_assert(&mut self, operand: u32) -> Result<Option<Value>, Unsupported> {
         let ty = self.physical_type(operand);
-        let (value, primitive) = match self.asserted_declaration_number(operand) {
-            Some((produced, primitive)) => (self.reference(produced)?, Some(primitive)),
-            None => match ty {
-                // Preserve the expression's representation across `!!`. In particular, a value
-                // class over a reference carrier is already a nullable pointer, but coercing it
-                // to `Any` here would allocate its value-class box and hand that box to a
-                // consumer which still expects the underlying carrier.
-                Some(_) => {
-                    let Some(value) = self.expression(operand)? else {
-                        return Ok(None);
-                    };
-                    (value, None)
-                }
-                None => (self.reference(operand)?, None),
-            },
+        let value = match ty {
+            // Preserve the expression's representation across `!!`. In particular, a value
+            // class over a reference carrier is already a nullable pointer, but coercing it
+            // to `Any` here would allocate its value-class box and hand that box to a
+            // consumer which still expects the underlying carrier.
+            Some(_) => {
+                let Some(value) = self.expression(operand)? else {
+                    return Ok(None);
+                };
+                value
+            }
+            None => self.reference(operand)?,
         };
         if self.terminated {
             return Ok(None);
         }
-        // The erased generic-number boundary above is always a reference. Every other reference
-        // carrier can be null and is checked in place; a scalar cannot represent null, so `!!`
-        // is only the identity operation for it.
-        let checked = if primitive.is_some() || ty.is_none_or(|ty| self.carrier(ty) == Carrier::Ref)
-        {
+        // A reference carrier can be null and is checked in place; a scalar cannot represent
+        // null, so `!!` is only the identity operation for it.
+        let checked = if ty.is_none_or(|ty| self.carrier(ty) == Carrier::Ref) {
             self.runtime_call("kt_not_null", &[any()], any(), &[value])?
                 .expect("`kt_not_null` returns its argument")
         } else {
@@ -359,9 +349,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         };
         if self.terminated {
             return Ok(None);
-        }
-        if let Some(primitive) = primitive {
-            return self.number_result(checked, primitive);
         }
         // `!!` changes the semantic occurrence from nullable to non-null even when both happen to
         // use a reference carrier. That distinction matters for value classes: `Outer?` may be a
@@ -580,7 +567,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         // This coercion converts a declaration result to its selected use-site type. A getter
         // read records its declaration type like a call does. A bare type parameter returns a reference, but
         // the operation that reads it depends on the selected result. Kotlin discards a `Unit`
-        // result, reads a non-null number through `Number.toX`, and checks every other concrete
+        // result, and checks every other concrete
         // result against its own runtime type before adapting the representation. A nullable
         // primitive remains in that last group: storing `f<T>()` into `Int?` checks the `Integer`
         // wrapper rather than accepting an arbitrary `Number`.
@@ -595,15 +582,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         {
             if type_operand == Ty::Unit {
                 return self.coerce(arg, type_operand);
-            }
-            if !type_operand.is_nullable()
-                && type_operand.is_numeric()
-                && !self.checks_exact_number_wrapper()
-            {
-                let Some(value) = self.receiver(arg)? else {
-                    return Ok(None);
-                };
-                return self.number_result(value, type_operand);
             }
             return self.type_operation(
                 IrTypeOp::Cast,
@@ -841,86 +819,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             Some(recorded) if recorded.non_null().is_ty_param() => Some(recorded),
             _ => erased_inline.or(recorded),
         }
-    }
-
-    /// The erased call result beneath `f<T>()!!` when the selected nullable substitution is a
-    /// numeric primitive. The assertion consumes the call's reference directly: the intermediate
-    /// nullable wrapper was never a stored or explicitly cast value, so checking it as (for
-    /// example) `Integer` would reject the `Long` that Kotlin's following `Number.intValue`
-    /// accepts.
-    pub(super) fn asserted_declaration_number(&self, expression: u32) -> Option<(u32, Ty)> {
-        if self.checks_exact_number_wrapper()
-            || !self
-                .file
-                .ir
-                .declaration_result_coercions
-                .contains(&expression)
-        {
-            return None;
-        }
-        let IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg,
-            type_operand,
-            ..
-        } = self.file.ir.expr(expression)
-        else {
-            return None;
-        };
-        let primitive = type_operand.nullable_primitive()?;
-        if !primitive.is_numeric()
-            || !self
-                .declared_call_result(*arg)
-                .is_some_and(|declared| declared.non_null().is_ty_param())
-        {
-            return None;
-        }
-        Some((*arg, primitive))
-    }
-
-    /// Whether this module reproduces kotlinc-native's exact-wrapper check of an erased generic
-    /// number result (`Quirk::GenericNumberAssertionChecksExactWrapper`), instead of the JVM's
-    /// read through `Number`.
-    fn checks_exact_number_wrapper(&self) -> bool {
-        self.file
-            .ir
-            .reference
-            .has(krusty::kotlin_version::Quirk::GenericNumberAssertionChecksExactWrapper)
-    }
-
-    /// Read an erased reference as a non-null Kotlin number. The cast to `Number` is observable:
-    /// an unchecked generic result can hold a string, which must raise `ClassCastException`
-    /// rather than reaching the runtime conversion as an impossible descriptor.
-    pub(super) fn number_result(
-        &mut self,
-        value: Value,
-        target: Ty,
-    ) -> Result<Option<Value>, Unsupported> {
-        debug_assert!(target.is_numeric() && !target.is_nullable());
-        let descriptor = self
-            .file
-            .type_descriptor(Ty::obj("kotlin/Number"))?
-            .expect("the native runtime defines kotlin.Number");
-        let descriptor = self.data_address(descriptor);
-        let Some(number) = self.runtime_call(
-            "kt_cast_non_null",
-            &[any(), any()],
-            any(),
-            &[value, descriptor],
-        )?
-        else {
-            return Ok(None);
-        };
-        if self.terminated {
-            return Ok(None);
-        }
-        let suffix = scalar_suffix(target).expect("a numeric primitive has a scalar suffix");
-        self.runtime_call(
-            &format!("kt_number_to_{suffix}"),
-            &[any()],
-            target,
-            &[number],
-        )
     }
 
     /// `value as T` for an erased `T`: `null` raises the NullPointerException naming `T`, and

@@ -6,7 +6,7 @@
 //! that has no representation of its own for that read realizes it here, as the call resolution
 //! selected on the reference cast to `Number`.
 
-use crate::ir::{ExprId, IrExpr, IrFile, IrTypeOp};
+use crate::ir::{ExprId, IrExpr, IrFile, IrTypeOp, NullCheck};
 use crate::types::Ty;
 
 /// Replace each not-null assertion of a declaration's erased numeric result with the selected
@@ -21,44 +21,77 @@ pub fn realize(ir: &mut IrFile) {
     }
     let number = Ty::obj_name(crate::types::wk::number());
     for expression in 0..ir.exprs.len() {
-        let IrExpr::NotNullAssert { operand, check } = ir.exprs[expression].clone() else {
-            continue;
-        };
-        let Some(target) = asserted_number(ir, operand) else {
+        let Some((erased, target, check)) = erased_number_read(ir, expression as ExprId) else {
             continue;
         };
         let Some(conversion) = ir.number_runtime.conversion(target).cloned() else {
             continue;
         };
-        let IrExpr::TypeOp { arg: erased, .. } = ir.expr(operand).clone() else {
-            continue;
+        let value = match check {
+            Some(check) => {
+                let asserted = ir.add_expr(IrExpr::NotNullAssert {
+                    operand: erased,
+                    check,
+                });
+                ir.set_logical_type(asserted, Ty::obj_name(crate::types::wk::any()));
+                asserted
+            }
+            None => erased,
         };
-        let asserted = ir.add_expr(IrExpr::NotNullAssert {
-            operand: erased,
-            check,
-        });
-        ir.set_logical_type(asserted, Ty::obj_name(crate::types::wk::any()));
-        let cast = ir.add_expr(IrExpr::type_op(IrTypeOp::CastNonNull, asserted, number));
+        let cast = ir.add_expr(IrExpr::type_op(IrTypeOp::CastNonNull, value, number));
         ir.set_logical_type(cast, number);
         let call = super::counted_loops::member_call(ir, &conversion, cast);
         ir.exprs[expression] = ir.exprs[call as usize].clone();
     }
 }
 
-/// The numeric type read when `operand` is the declaration-result coercion of an erased generic
-/// result to a nullable number.
-fn asserted_number(ir: &IrFile, operand: ExprId) -> Option<Ty> {
-    if !ir.declaration_result_coercions.contains(&operand) {
+/// The erased generic result a numeric read at `expression` consumes, the numeric type it reads
+/// and, for `f<T>()!!`, the not-null check of that assertion. Two shapes read an erased result as
+/// a number: the assertion of a nullable substitution, and a non-null numeric substitution.
+fn erased_number_read(ir: &IrFile, expression: ExprId) -> Option<(ExprId, Ty, Option<NullCheck>)> {
+    match ir.expr(expression) {
+        IrExpr::NotNullAssert { operand, check } => {
+            let (erased, target) = declaration_number(ir, *operand, true)?;
+            Some((erased, target, Some(check.clone())))
+        }
+        IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            ..
+        } => {
+            let (erased, target) = declaration_number(ir, expression, false)?;
+            Some((erased, target, None))
+        }
+        _ => None,
+    }
+}
+
+/// The erased call result and numeric type of a declaration-result coercion `coercion` to a
+/// numeric type, nullable or not as `nullable` says.
+fn declaration_number(ir: &IrFile, coercion: ExprId, nullable: bool) -> Option<(ExprId, Ty)> {
+    if !ir.declaration_result_coercions.contains(&coercion) {
         return None;
     }
     let IrExpr::TypeOp {
         op: IrTypeOp::ImplicitCoercion,
+        arg,
         type_operand,
         ..
-    } = ir.expr(operand)
+    } = ir.expr(coercion)
     else {
         return None;
     };
-    let primitive = type_operand.nullable_primitive()?;
-    primitive.is_numeric().then_some(primitive)
+    let primitive = if nullable {
+        type_operand.nullable_primitive()?
+    } else if type_operand.is_nullable() {
+        return None;
+    } else {
+        *type_operand
+    };
+    if !primitive.is_numeric() {
+        return None;
+    }
+    ir.call_declared_ret
+        .get(arg)
+        .is_some_and(|declared| declared.non_null().is_ty_param())
+        .then_some((*arg, primitive))
 }
