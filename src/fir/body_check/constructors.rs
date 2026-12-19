@@ -80,13 +80,23 @@ fn annotation_default_value(default: crate::libraries::DefaultValue) -> FirAnnot
         },
         DefaultValue::Annotation {
             classifier,
+            constructor,
             members,
             values,
+            defaults,
             arguments,
         } => FirAnnotationDefaultValue::Annotation {
             classifier,
+            constructor,
             members,
-            values: values.into_iter().map(annotation_default_value).collect(),
+            values: values
+                .into_iter()
+                .map(|value| value.map(annotation_default_value))
+                .collect(),
+            defaults: defaults
+                .into_iter()
+                .map(|default| default.map(annotation_default_value))
+                .collect(),
             arguments,
         },
     }

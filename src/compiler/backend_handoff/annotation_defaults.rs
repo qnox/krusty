@@ -45,37 +45,40 @@ impl SourceAnnotationDefaults {
         {
             body.place_copied_debug_lines(&mut line_at);
         }
-        let values = index
-            .annotation_constructor_callables()
-            .into_iter()
-            .filter_map(|callable| {
-                let declaration = index.callable(callable)?.declaration;
-                let mut offsets = Vec::new();
-                for body in defaults.bodies(callable) {
-                    for default in body.default_values() {
-                        let Some((source, span)) = body
-                            .expr(default.value)
-                            .and_then(|node| origins.source_span(node.origin))
-                        else {
-                            continue;
-                        };
-                        let Some(text) = source_text(source) else {
-                            continue;
-                        };
-                        let source_offsets = source_offsets
-                            .entry(source)
-                            .or_insert_with(|| Utf16Offsets::new(text));
-                        offsets.push(DefaultOffset {
-                            parameter: default.parameter as usize,
-                            source,
-                            unit: source_offsets.unit(span.lo),
-                        });
-                    }
+        let mut values = HashMap::default();
+        for callable in index.annotation_constructor_callables() {
+            let Some(declaration) = index.callable(callable).map(|header| header.declaration)
+            else {
+                continue;
+            };
+            let mut offsets = Vec::new();
+            for body in defaults.bodies(callable) {
+                for default in body.default_values() {
+                    let Some((source, span)) = body
+                        .expr(default.value)
+                        .and_then(|node| origins.source_span(node.origin))
+                    else {
+                        continue;
+                    };
+                    let Some(text) = source_text(source) else {
+                        continue;
+                    };
+                    let source_offsets = source_offsets
+                        .entry(source)
+                        .or_insert_with(|| Utf16Offsets::new(text));
+                    offsets.push(DefaultOffset {
+                        parameter: default.parameter as usize,
+                        source,
+                        unit: source_offsets.unit(span.lo),
+                    });
                 }
-                let offsets = offsets.into_boxed_slice();
-                (!offsets.is_empty()).then_some((declaration, offsets))
-            })
-            .collect();
+            }
+            let offsets = offsets.into_boxed_slice();
+            if offsets.is_empty() {
+                continue;
+            }
+            values.insert(declaration, offsets);
+        }
         Self { values }
     }
 

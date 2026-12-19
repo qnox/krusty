@@ -9,27 +9,28 @@ fn closed_default_replay_preserves_written_order_and_omitted_members() {
         "ClosedDefaults",
     );
     let inner = type_name("Inner");
-    for runtime_omissions in [&[][..], &[0][..]] {
-        let payloads = ir
+    let payloads = ir
         .annotation_constructions
         .iter()
-        .filter(|(expression, construction)| {
-            construction.interface == inner
-                && matches!(ir.expr(**expression), IrExpr::New { defaults, .. } if defaults.as_ref() == runtime_omissions)
-        })
+        .filter(|(_, construction)| construction.interface == inner)
         .map(|(expression, _)| {
+            assert!(
+                matches!(ir.expr(*expression), IrExpr::New { defaults, .. } if defaults.as_ref() == [0]),
+                "nested annotation default keeps runtime omission on both declaration and replay"
+            );
             let Some(AnnoValue::Annotation(annotation)) =
                 element_value(&ir, *expression, Ty::obj_name(inner))
             else {
                 panic!("closed annotation default must remain a complete element value");
             };
             let expected_strings = include_str!(
-                    "../../../../tests/fixtures/annotation_default_provenance/strings.txt"
+                "../../../../tests/fixtures/annotation_default_provenance/strings.txt"
             )
             .lines()
             .map(str::to_owned)
             .collect::<Vec<_>>();
-            let mut strings = StringTable::klib(&|_| Ok(crate::metadata::ClassifierApplication::Direct));
+            let mut strings =
+                StringTable::klib(&|_| Ok(crate::metadata::ClassifierApplication::Direct));
             for string in &expected_strings {
                 strings.local(string);
             }
@@ -46,12 +47,9 @@ fn closed_default_replay_preserves_written_order_and_omitted_members() {
                 .collect::<String>()
         })
         .collect::<Vec<_>>();
-        assert_eq!(
-            payloads,
-            [include_str!(
-                "../../../../tests/fixtures/annotation_default_provenance/inner.annotation.hex"
-            )
-            .trim()]
-        );
-    }
+    let expected = include_str!(
+        "../../../../tests/fixtures/annotation_default_provenance/inner.annotation.hex"
+    )
+    .trim();
+    assert_eq!(payloads, [expected, expected]);
 }

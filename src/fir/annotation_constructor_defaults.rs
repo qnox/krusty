@@ -207,11 +207,11 @@ impl Folder<'_> {
         let TyKind::Obj(classifier, _) = ty.get().kind() else {
             return None;
         };
-        let seeded = self.defaults(*declaration);
-        if seeded.len() != plan.members.len() {
+        let defaults = self.defaults(*declaration);
+        if defaults.len() != plan.members.len() {
             return None;
         }
-        let mut values = seeded;
+        let mut values = vec![None; defaults.len()];
         for argument in call.arguments.iter() {
             match argument {
                 FirCallArgument::Default { .. } => {}
@@ -251,7 +251,14 @@ impl Folder<'_> {
                 }
             }
         }
-        let values = values.into_iter().collect::<Option<Vec<_>>>()?;
+        // An omitted member takes the declaration's default, which a member without one cannot.
+        if values
+            .iter()
+            .zip(&defaults)
+            .any(|(value, default)| value.is_none() && default.is_none())
+        {
+            return None;
+        }
         let members = plan
             .members
             .iter()
@@ -259,8 +266,13 @@ impl Folder<'_> {
             .collect();
         Some(DefaultValue::Annotation {
             classifier,
+            constructor: self
+                .index
+                .callable(*declaration)
+                .map(|header| header.declaration),
             members,
             values,
+            defaults,
             arguments: plan.arguments.clone(),
         })
     }
