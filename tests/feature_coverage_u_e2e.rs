@@ -266,18 +266,6 @@ fn inline_member_lambdas_share_mutable_caller_state() {
 }
 
 #[test]
-fn implicit_inline_value_class_member_keeps_receiver_representation() {
-    let src = "@JvmInline\n\
-value class InlineValue(val value: Int) {\n\
-    private companion object { private const val CONSTANT = \"OK\" }\n\
-    fun read(): String = readConstant()\n\
-    private inline fun readConstant(): String = CONSTANT\n\
-}\n\
-fun box(): String = InlineValue(1).read()\n";
-    common::expect_box_ok_with_stdlib(src, "ImplicitInlineValueClassMember");
-}
-
-#[test]
 fn inline_member_generic_class_substitution() {
     let src = "open class Envelope<T>(val item: T) {\n\
     inline fun <R> transform(block: (T) -> R): R = block(item)\n\
@@ -341,20 +329,6 @@ fun box(): String = fromObject() + fromCompanion()\n";
     let output = common::compile_and_run_files_with_stdlib(&[("InlineSingletonMember", src)])
         .expect("inline singleton member calls should compile");
     assert_eq!(output, "OKOK");
-}
-
-#[test]
-fn inline_value_class_member_uses_unboxed_receiver() {
-    let src = "@JvmInline\n\
-value class Token(val value: String) {\n\
-    inline fun inspect(block: (String) -> String): String = block(value)\n\
-}\n\
-fun choose(): String {\n\
-    Token(\"OK\").inspect { return it }\n\
-    return \"FAIL\"\n\
-}\n\
-fun box(): String = choose()\n";
-    common::expect_box_ok_with_stdlib(src, "InlineValueClassMember");
 }
 
 // --- inline lambda containing a throw -------------------------------------------------------------

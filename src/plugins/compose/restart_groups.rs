@@ -236,6 +236,11 @@ pub(super) fn transform(ir: &mut IrFile) {
                 declaration.params[index + receiver] = runtime::composable_function_of(signature);
             }
         }
+        if taker.returns_lambda {
+            if let TyKind::Fun(signature) = declaration.ret.kind() {
+                declaration.ret = runtime::composable_function(&signature.params);
+            }
+        }
         ir.plugin_extended_signatures.insert(taker.function);
         if let Some(scheme) = &taker.inferred_target {
             ir.function_annotations

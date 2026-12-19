@@ -5,33 +5,7 @@
 
 use super::common;
 
-const SRC: &str = r#"
-fun interface KRunnable {
-    fun invoke()
-}
-
-fun isNull(r: KRunnable?): Boolean {
-    if (r == null) return true
-    r.invoke()
-    return false
-}
-
-fun nullableFun(fromNull: Boolean): (() -> Unit)? =
-    if (fromNull) null else {{}}
-
-fun box(): String {
-    if (!isNull(nullableFun(true))) return "Fail 1"
-    if (isNull(nullableFun(false))) return "Fail 2"
-    if (!isNull(null)) return "Fail 3"
-    if (isNull {}) return "Fail 4"
-    return "OK"
-}
-"#;
-
-#[test]
-fn a_nullable_function_value_stays_null_as_a_fun_interface() {
-    common::expect_box_same_as_kotlinc(SRC, "NullableSam");
-}
+const SRC: &str = include_str!("box_regressions/aNullableFunctionValueStaysNullAsAFunInterface.kt");
 
 /// The wrapper is cast to the interface inside the non-null arm, before the null arm joins it.
 #[test]
