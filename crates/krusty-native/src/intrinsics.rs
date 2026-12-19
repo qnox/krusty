@@ -1305,6 +1305,9 @@ pub(super) fn iteration_runtime_member(
     if !params.is_empty() {
         return None;
     }
+    // A library body names `Int` by its classifier where source names the primitive; both are the
+    // one semantic type, and the element width below is compared on it.
+    let ret = ret.canonical_semantic();
 
     let iterable_declaration = matches!(
         declaration_shape,
