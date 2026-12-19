@@ -232,7 +232,7 @@ fn the_constructor_chain_of_a_file_private_class_reaches_the_public_superclass()
     assert_eq!(
         chains,
         vec![(
-            local("FileLocal { file: 0, slot: 20 }"),
+            local("FileLocal { file: 0, slot: 24 }"),
             vec![path(["Base", "<init>"]), path(["Any", "<init>"])],
         )]
     );
