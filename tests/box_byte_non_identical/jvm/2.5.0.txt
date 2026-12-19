@@ -367,7 +367,6 @@ coroutines/inlineSuspendTypealias.kt
 coroutines/inlinedTryCatchFinally.kt
 coroutines/intLikeVarSpilling/listThrowablePairInOneSlot.kt
 coroutines/intrinsicSemantics/intercepted.kt
-coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturn.kt
 coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
 coroutines/intrinsicSemantics/startCoroutineWithCallerContinuation.kt
 coroutines/intrinsicSemantics/suspendCoroutineUninterceptedOrReturn.kt
@@ -439,8 +438,6 @@ coroutines/tryFinallyWithHandleResult.kt
 coroutines/unitTypeReturn/coroutineNonLocalReturn.kt
 coroutines/unitTypeReturn/inlineUnitFunction.kt
 coroutines/unitTypeReturn/interfaceDelegation.kt
-coroutines/unitTypeReturn/suspendNonLocalReturn.kt
-coroutines/unitTypeReturn/suspendReturn.kt
 coroutines/unitTypeReturn/unitSafeCall.kt
 coroutines/unsafeTransform.kt
 coroutines/varSpilling/fakeInlinerVariables.kt

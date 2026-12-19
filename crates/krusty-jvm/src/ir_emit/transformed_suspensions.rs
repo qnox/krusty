@@ -414,23 +414,16 @@ impl Emitter<'_> {
             return;
         }
         let discarded = leave == SuspensionResult::Discarded;
-        // A used result is read as the declared type at the call's own line after the block. A
-        // declaration's initializer is too once an inline suspend call's body left the caller's
-        // line forgotten: kotlinc's `visitVariable` marks it before the cast. Anywhere else the
-        // next line mark is the consumer's own.
+        // A declaration's initializer marks its line before the cast/pop once an inline suspend
+        // call or `suspendCoroutineUninterceptedOrReturn` block left the caller's line forgotten:
+        // kotlinc's `visitVariable` marks it there. Anywhere else the next line mark is the
+        // consumer's own, or the coroutine transformer's `point_line` when a call (such as
+        // unboxing) intervenes before the next line mark.
         let initializer = self.transformed_suspensions.initializer == Some(e);
-        match self.ir.source_line(e) {
-            // After the block the call's line is the coroutine transformer's, written at the
-            // point the resumed path joins; kotlinc's codegen has forgotten its line there, so
-            // the next mark, a `return`'s included, writes its entry.
-            Some(line) if block && !discarded && line != 0 => {
-                let line = self.mapped_expression_line(e, line);
-                code.inlined_line(line.min(u32::from(u16::MAX)) as u16)
+        if initializer && code.line_forgotten() && !discarded {
+            if let Some(line) = self.ir.source_line(e) {
+                self.mark_expression_line(e, line, code);
             }
-            Some(line) if initializer && code.line_forgotten() && !discarded && line != 0 => {
-                code.mark_line(line)
-            }
-            _ => {}
         }
         if discarded || jvm_declared_ty(&result) == Ty::Unit {
             code.pop();
