@@ -1991,6 +1991,24 @@ fn official_klib_object_captures_the_prepared_inline_argument_alias() {
     assert_eq!(captures, [("prefix", Ty::String), ("suffix", Ty::String)]);
 }
 
+/// A reference to a function value's `invoke`, used where the function type returns `Unit`, is
+/// adapted by kotlinc; the closure binds the value to the adapter's receiver, ahead of the
+/// function type's parameters.
+#[test]
+fn official_klib_adapter_takes_its_bound_value_as_the_extension_receiver() {
+    let source = r#"
+        package fixture
+        class Recorder : (Int, Int) -> Any? {
+            override operator fun invoke(first: Int, second: Int): Any? = first * second
+        }
+        fun adapted(recorder: Recorder): (Int, Int) -> Unit = recorder::invoke
+    "#;
+    let (unit, lowered) = lower_fixture_function("bound-extension-adapter", source, "adapted")
+        .expect("the Kotlin/Native fixture library");
+    assert_eq!(lowered, Ok(()));
+    validated(unit.ir());
+}
+
 /// A body may test and call a non-public interface of its own library. The interface is
 /// installed in the unit with its abstract members and no constructor, and its generic form keeps
 /// the supertype a narrowing to it relies on.

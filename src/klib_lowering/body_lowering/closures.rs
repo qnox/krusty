@@ -59,17 +59,20 @@ impl<'a> BodyLowering<'a> {
             if !inputs.captures.is_empty() {
                 return unsupported("a bound adapted reference that captures enclosing values");
             }
-            if function.regular_parameters.len() < bound_values.len() {
+            // The bound values take the adapter's extension receiver first, which carries the
+            // bound receiver of an adapted member or extension reference, then its regular
+            // parameters in order.
+            let bindable = function
+                .extension_receiver
+                .iter()
+                .chain(function.regular_parameters.iter())
+                .collect::<Vec<_>>();
+            if bindable.len() < bound_values.len() {
                 return Err(mismatch(
                     "a bound reference has more bound values than parameters",
                 ));
             }
-            for (ordinal, (parameter, value)) in function
-                .regular_parameters
-                .iter()
-                .zip(bound_values)
-                .enumerate()
-            {
+            for (ordinal, (parameter, value)) in bindable.iter().zip(bound_values).enumerate() {
                 let expected = self.semantic(parameter.ty)?;
                 let actual = self.ty(self.arena.expr(*value), "bound reference value")?;
                 let lowered = self.expression(*value)?;
@@ -94,7 +97,13 @@ impl<'a> BodyLowering<'a> {
                 inputs.cells.push(None);
             }
             let mut remaining = function.clone();
-            remaining.regular_parameters.drain(..bound_values.len());
+            let bound_receiver = usize::from(remaining.extension_receiver.is_some());
+            if bound_receiver == 1 {
+                remaining.extension_receiver = None;
+            }
+            remaining
+                .regular_parameters
+                .drain(..bound_values.len() - bound_receiver);
             bound_function = Some(remaining);
         }
         for (capture, cell) in inputs
