@@ -166,8 +166,25 @@ fn alpha_signature(params: &[Ty], result: Ty) -> Vec<Ty> {
     }
     let formals = formals.into_inner();
     components
-        .map(|ty| ty_without_type_use_annotations(ty_canonicalize_params(ty, &formals)))
+        .map(|ty| {
+            ty_without_type_use_annotations(ty_canonicalize_params(
+                without_nested_parameter_bounds(ty),
+                &formals,
+            ))
+        })
         .collect()
+}
+
+/// `ty` with the bound of every type parameter that occurs inside another parameter's bound
+/// (`E : T?`) left unbounded: the parameter's own bound is declared where the parameter is, and
+/// providers spell it differently when they meet it inside another bound.
+fn without_nested_parameter_bounds(ty: Ty) -> Ty {
+    ty_map_symbols(ty, &|symbol, bound| {
+        let bound = ty_map_symbols(bound, &|inner, _| {
+            inner.with_symbol_bound(Ty::nullable(Ty::obj("kotlin/Any")))
+        });
+        symbol.with_symbol_bound(bound)
+    })
 }
 
 /// The getters of the member properties `owner` declares under `name`.
@@ -492,6 +509,20 @@ mod tests {
         assert_eq!(selected.type_parameters, TyParamName::all(&["V"]));
         assert_eq!(selected.params, vec![declared]);
         assert_eq!(selected.ret, declared);
+    }
+
+    #[test]
+    fn a_parameter_inside_another_parameters_bound_matches_whatever_bound_a_provider_spells() {
+        let any = Ty::obj("kotlin/Any");
+        let element =
+            |inner_bound: Ty| Ty::ty_param("E", Ty::nullable(Ty::ty_param("T", inner_bound)));
+        let signature = |inner_bound: Ty| alpha_signature(&[element(inner_bound)], Ty::Unit);
+        assert_eq!(signature(any), signature(Ty::nullable(any)));
+        // A parameter's own bound still distinguishes it.
+        assert_ne!(
+            alpha_signature(&[Ty::ty_param("E", any)], Ty::Unit),
+            alpha_signature(&[Ty::ty_param("E", Ty::nullable(any))], Ty::Unit),
+        );
     }
 
     #[test]
