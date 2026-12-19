@@ -10,6 +10,29 @@ use crate::types::Ty;
 use super::module_interfaces::ModuleInterfaces;
 use super::{SlotKey, Unsupported};
 
+/// A frozen dispatch entry must name a declaration with a runtime callable carrier.
+pub(super) fn require_runtime_method(ir: &IrFile, id: FunId) -> Result<FunId, Unsupported> {
+    if ir.inline_only_fns.contains(&id) {
+        return Err(format!(
+            "an inline-only declaration has a required dispatch slot (`{}`)",
+            ir.functions[id as usize].name
+        ));
+    }
+    Ok(id)
+}
+
+/// Instance methods that can participate in dispatch planning. Iterate their declarations without
+/// renumbering their ordinals, which checked method calls use to name the declaration.
+pub(super) fn instance_methods<'a>(
+    ir: &'a IrFile,
+    class: &'a IrClass,
+) -> impl Iterator<Item = FunId> + 'a {
+    class.methods.iter().copied().filter(move |&id| {
+        let function = &ir.functions[id as usize];
+        function.dispatch_receiver.is_some() && !function.is_static
+    })
+}
+
 /// The fixed `kotlin.Any` slot named by one exact checked override edge.
 pub(crate) fn any_slot(role: Option<crate::types::SemanticCallRole>) -> Option<u32> {
     match role {

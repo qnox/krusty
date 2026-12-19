@@ -1523,8 +1523,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             IrExpr::Variable {
                 index, ty, init, ..
             } => {
-                let ty = match init.map(|init| self.file.ir.expr(init)) {
-                    Some(IrExpr::RefNew { .. }) => any(),
+                let ty = match init
+                    .and_then(|init| self.file.ir.shared_cell_initializer_element(init))
+                {
+                    Some(_) => any(),
                     _ => self
                         .file
                         .ir

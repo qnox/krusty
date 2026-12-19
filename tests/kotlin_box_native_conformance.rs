@@ -1294,6 +1294,23 @@ fn native_official_dependency_inherited_implementation_nothing_calls() {
     );
 }
 
+// PLATFORM-SPECIFIC: link the canonical portable consumers to an official Kotlin/Native KLIB.
+#[test]
+fn native_official_dependency_resumes_field_backed_shared_captures() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyKlibClosureSuspendSharedField.kt"),
+        "dependencySuspendInlineFieldBackedSharedCapture",
+    );
+}
+
+#[test]
+fn native_official_dependency_splices_field_backed_shared_captures() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyKlibClosureSharedField.kt"),
+        "dependencyInlineFieldBackedSharedCapture",
+    );
+}
+
 /// A library body calls an override and leaves out an argument whose default the overridden
 /// declaration declares: the call goes through that declaration's default.
 #[test]

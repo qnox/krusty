@@ -13,7 +13,7 @@ use crate::ir::{
 use crate::metadata::klib_ir::tree::{
     KlibIrBody, KlibIrFunction, KlibIrFunctionId, KlibIrStatement,
 };
-use crate::metadata::klib_ir::KlibIrSymbol;
+use crate::metadata::klib_ir::{KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::TyKind;
 
 /// The enclosing values a lifted closure or local function captures, as its capture parameters
@@ -139,11 +139,7 @@ impl<'a> BodyLowering<'a> {
                 continue;
             }
             let ordinal = u32::try_from(inputs.captures.len()).expect("a capture list fits u32");
-            let cell = match self.locals.get(&symbol) {
-                Some(local) if local.shared => Some(local.ty),
-                Some(_) => None,
-                None => self.captured_cell(&symbol).map(|(_, element)| element),
-            };
+            let cell = self.cell_element(&symbol);
             let mut capture = if let Some(local) = self.locals.get(&symbol) {
                 if local.mutable && !local.shared {
                     return unsupported("a mutable closure capture");
@@ -178,26 +174,50 @@ impl<'a> BodyLowering<'a> {
                     .contains_key(&self.function.function),
             )? {
                 parameter
-            } else if let Some(field) = self
-                .captures
-                .get(&symbol)
-                .copied()
-                .filter(|field| field.outer_instance)
-            {
-                // An inner class's member reads its outer class's `this` from a field; a closure
-                // in it captures that instance as the enclosing class's receiver.
-                let ty = self.ir.classes[field.class as usize].fields[field.index as usize].ty;
-                let classifier = ty
-                    .kotlin_class_internal()
-                    .ok_or_else(|| mismatch("an outer instance has no declared classifier"))?;
+            } else if let Some(field) = self.captures.get(&symbol).copied() {
+                let class = &self.ir.classes[field.class as usize];
+                let ty = class.fields[field.index as usize].ty;
+                let (identity, receiver) = if field.outer_instance {
+                    let classifier = ty
+                        .kotlin_class_internal()
+                        .ok_or_else(|| mismatch("an outer instance has no declared classifier"))?;
+                    (
+                        IrParameterIdentity::captured_receiver(0),
+                        Some(crate::ir::IrCapturedReceiver::Enclosing {
+                            owner: None,
+                            classifier,
+                        }),
+                    )
+                } else {
+                    // The object's capture fields and constructor capture prefix share an index.
+                    let capture = class
+                        .ctor_args
+                        .get(field.index as usize)
+                        .filter(|argument| argument.field_index == Some(field.index))
+                        .and_then(|argument| argument.capture.as_ref())
+                        .ok_or_else(|| mismatch("an object's capture field has no declaration"))?;
+                    let declaration = match symbol.kind {
+                        KlibIrSymbolKind::ValueParameter | KlibIrSymbolKind::ReceiverParameter => {
+                            IrCapturedDeclaration::Parameter
+                        }
+                        _ => IrCapturedDeclaration::Variable,
+                    };
+                    let identity = IrParameterIdentity::captured_value(
+                        Some(capture.source_name.to_string()),
+                        ordinal,
+                        IrValueCapture {
+                            declaration,
+                            capturer,
+                            crossinline_parameter: capture.crossinline_parameter,
+                        },
+                    );
+                    (identity, capture.receiver.clone())
+                };
                 CaptureParameter {
                     symbol: symbol.clone(),
                     ty,
-                    identity: IrParameterIdentity::captured_receiver(0),
-                    receiver: Some(crate::ir::IrCapturedReceiver::Enclosing {
-                        owner: None,
-                        classifier,
-                    }),
+                    identity,
+                    receiver,
                 }
             } else if let Some((_, initializer)) = self.compiler_alias(&symbol) {
                 CaptureParameter {
