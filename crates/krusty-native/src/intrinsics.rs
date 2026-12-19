@@ -445,6 +445,25 @@ pub(super) fn runtime_function(signature: FunctionSignature<'_>) -> Option<Strin
     if signature.owner.package_matches("kotlin/text/regex") {
         return regex_decomposition::runtime_function(signature);
     }
+    if signature.owner.package_matches("kotlin/native/internal") {
+        return match (
+            signature.name,
+            signature.params,
+            signature.ret.canonical_semantic(),
+        ) {
+            ("parseDoubleImpl", [digits, Ty::Int], Ty::Double)
+                if classifier_is(*digits, "kotlin/String") =>
+            {
+                Some("kt_parse_double_impl".to_string())
+            }
+            ("parseFloatImpl", [digits, Ty::Int], Ty::Float)
+                if classifier_is(*digits, "kotlin/String") =>
+            {
+                Some("kt_parse_float_impl".to_string())
+            }
+            _ => None,
+        };
+    }
     if signature.owner.package_matches("kotlin/math") {
         return match (
             signature.name,
@@ -880,8 +899,6 @@ pub(super) enum CollectionAlgorithm {
     PlusAll,
     AsSequence,
     ToTypedArray,
-    PlusAssignElement,
-    PlusAssignAll,
 }
 
 fn classifier_is(ty: Ty, expected: &str) -> bool {
@@ -1233,31 +1250,6 @@ pub(super) fn collection_algorithm(
         ("toTypedArray", []) if single_argument_result(signature.ret, "kotlin/Array", element) => {
             Some(CollectionAlgorithm::ToTypedArray)
         }
-        ("plusAssign", [operand]) if signature.ret == Ty::Unit => {
-            let Some((owner, [receiver_element])) = receiver.non_null().obj_parts() else {
-                return None;
-            };
-            if !classifier_matches(owner, "kotlin/collections/MutableCollection") {
-                return None;
-            }
-            let receiver_element = receiver_element.projection_inner()?;
-            if receiver_element.canonical_semantic() == operand.canonical_semantic() {
-                return Some(CollectionAlgorithm::PlusAssignElement);
-            }
-            let all_elements = operand
-                .array_read_elem()
-                .or_else(|| {
-                    let Some((owner, [element])) = operand.non_null().obj_parts() else {
-                        return None;
-                    };
-                    (classifier_matches(owner, "kotlin/collections/Iterable")
-                        || classifier_matches(owner, "kotlin/sequences/Sequence"))
-                    .then_some(element.projection_inner().unwrap_or(*element))
-                })
-                .map(Ty::canonical_semantic);
-            (all_elements == Some(receiver_element.canonical_semantic()))
-                .then_some(CollectionAlgorithm::PlusAssignAll)
-        }
         _ => None,
     }
 }
@@ -1286,6 +1278,9 @@ pub(super) fn iteration_runtime_member(
     if !params.is_empty() {
         return None;
     }
+    // A library body names `Int` by its classifier where source names the primitive; both are the
+    // one semantic type, and the element width below is compared on it.
+    let ret = ret.canonical_semantic();
 
     let iterable_declaration = matches!(
         declaration_shape,
@@ -2077,6 +2072,17 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
             _ => None,
         };
     }
+    // The entry a runtime map hands out, which realizes `Map.Entry`'s two properties.
+    if signature
+        .owner
+        .classifier_matches("kotlin/collections/HashMap$EntryRef")
+    {
+        return match (signature.name, signature.params) {
+            ("key", []) => Some("kt_map_entry_key"),
+            ("value", []) => Some("kt_map_entry_value"),
+            _ => None,
+        };
+    }
     if signature
         .owner
         .classifier_matches("kotlin/text/StringBuilder")
@@ -2692,6 +2698,37 @@ mod tests {
             copy(&[Ty::String, chars, Ty::Int, Ty::Int, Ty::Int], Ty::String),
             None
         );
+    }
+
+    #[test]
+    fn floating_point_parser_seams_match_by_whole_declaration() {
+        let parse_double = |params: &[Ty], ret| {
+            runtime_function(function(
+                package("kotlin/native/internal"),
+                "parseDoubleImpl",
+                params,
+                ret,
+            ))
+        };
+        let parse_float = |params: &[Ty], ret| {
+            runtime_function(function(
+                package("kotlin/native/internal"),
+                "parseFloatImpl",
+                params,
+                ret,
+            ))
+        };
+        assert_eq!(
+            parse_double(&[Ty::String, Ty::Int], Ty::Double).as_deref(),
+            Some("kt_parse_double_impl")
+        );
+        assert_eq!(
+            parse_float(&[Ty::String, Ty::Int], Ty::Float).as_deref(),
+            Some("kt_parse_float_impl")
+        );
+        assert_eq!(parse_double(&[Ty::Int, Ty::Int], Ty::Double), None);
+        assert_eq!(parse_double(&[Ty::String, Ty::Int], Ty::Float), None);
+        assert_eq!(parse_float(&[Ty::String, Ty::Int], Ty::Double), None);
     }
 
     #[test]

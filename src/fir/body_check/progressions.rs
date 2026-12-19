@@ -14,11 +14,12 @@ impl BodyFirChecker<'_> {
     pub(super) fn progression_loop_header(
         &self,
         variable: LocalValueId,
+        element_ty: ResolvedTy,
         variable_ty: ResolvedTy,
         iterable_source: ExprId,
         iterable: FirExprId,
     ) -> Result<Option<FirLoopHeader>, BodyCheckFailure> {
-        let Some(counter) = FirRangeCounterKind::of(variable_ty.get()) else {
+        let Some(counter) = FirRangeCounterKind::of(element_ty.get()) else {
             return Ok(None);
         };
         let Some(source) = self.progression_source(iterable_source, iterable)? else {
@@ -45,6 +46,7 @@ impl BodyFirChecker<'_> {
         }
         Ok(Some(FirLoopHeader::Progression {
             variable,
+            variable_ty,
             counter,
             source,
             unsigned_compare: self.unsigned_loop_compare(class, counter, iterable_source)?,

@@ -236,7 +236,7 @@ fn vararg(
     elements: &[AnnoValue],
     facts: &BodyFacts<'_>,
 ) -> Option<BodyExprId> {
-    let element = reference_array_element(ty)?;
+    let element = array_element(ty)?;
     let elements = elements
         .iter()
         .map(|argument| Some((value(body, element, argument, facts)?, false)))
@@ -248,6 +248,9 @@ fn vararg(
 fn constant_matches(constant: &IrConst, ty: Ty) -> bool {
     match constant {
         IrConst::Boolean(_) => ty == Ty::Boolean,
+        IrConst::Byte(_) => ty == Ty::Byte,
+        IrConst::Short(_) => ty == Ty::Short,
+        IrConst::Float(_) => ty == Ty::Float,
         IrConst::Int(_) => ty == Ty::Int,
         IrConst::Long(_) => ty == Ty::Long,
         IrConst::Double(_) => ty == Ty::Double,
@@ -256,9 +259,10 @@ fn constant_matches(constant: &IrConst, ty: Ty) -> bool {
     }
 }
 
-/// The element type of the reference array type `ty` (`Array<out E>`, or `Array<E>`).
-fn reference_array_element(ty: Ty) -> Option<Ty> {
-    if !ty.is_reference_array() {
+/// The element type of the signed primitive array type `ty` (`IntArray`), or of the reference array
+/// type `ty` (`Array<out E>`, or `Array<E>`).
+fn array_element(ty: Ty) -> Option<Ty> {
+    if ty.is_unsigned_array() {
         return None;
     }
     let element = ty.array_elem()?;
