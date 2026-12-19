@@ -34,7 +34,11 @@ impl<'a> Emitter<'a> {
         let &[capture_ty] = parameters.as_slice() else {
             unreachable!("a nullable SAM wrapper constructor takes its function");
         };
-        self.emit_nullable_sam_wrapper(code, &internal.render(), *function, capture_ty);
+        let arm_cast = self
+            .sam_wrapper_realizations
+            .nullable_arm_cast(expression)
+            .map(|interface| self.cw.class_ref(&interface.render()));
+        self.emit_nullable_sam_wrapper(code, &internal.render(), *function, capture_ty, arm_cast);
         true
     }
 
@@ -159,6 +163,7 @@ impl<'a> Emitter<'a> {
         internal: &str,
         function: u32,
         capture_ty: Ty,
+        arm_cast: Option<u16>,
     ) {
         debug_assert_eq!(slot_words(capture_ty), 1);
         self.emit_value(function, code);
@@ -172,6 +177,9 @@ impl<'a> Emitter<'a> {
         self.emit_initialized_lambda_class(code, internal, &[capture_ty], |_, code| {
             super::load(capture_ty, slot, code);
         });
+        if let Some(class) = arm_cast {
+            code.checkcast(class);
+        }
         // `<init>` leaves the instance. The null arm is empty until `aconst_null`, so the linear
         // stack height after the constructor does not describe that arm.
         code.goto(done);
