@@ -693,6 +693,16 @@ impl PackageInventory {
         self.declaring_merged(identity)?.classifier(identity)
     }
 
+    /// The class with exactly this identity that no source names, because it is private or nested
+    /// in a private class.
+    #[cfg(test)]
+    pub(super) fn hidden_classifier(&self, identity: TypeName) -> Option<&LoadedClassifier> {
+        self.declaring_merged(identity)?
+            .hidden_classifiers
+            .get(&identity)
+            .map(Arc::as_ref)
+    }
+
     /// Whether `identity` is declared by a friend KLIB selected for this compilation.
     pub(super) fn classifier_is_friend(&self, identity: TypeName) -> bool {
         self.classifier(identity)
