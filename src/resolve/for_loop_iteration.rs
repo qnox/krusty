@@ -394,7 +394,7 @@ impl Checker<'_> {
         // would; source `Set<E>?` remains nullable and is still rejected.
         let iteration_ty = it.platform_lower_bound();
         if let Some(array_ty) = iteration_ty.unsigned_array_ty() {
-            self.record_unsigned_array_indexing(array_ty);
+            self.record_unsigned_array_indexing(self.span(iterable), array_ty);
         }
         // An array element type covers primitive arrays and a boxed `Array<T>`
         // (`Obj("kotlin/Array", [T])`) — iterate either as an array. The variable is a read of
@@ -630,21 +630,22 @@ impl Checker<'_> {
         }
         let receiver_ty = call.receiver;
         self.record_indexed_value_properties();
-        let unsigned_array_ty = receiver_ty.unsigned_array_ty().or_else(|| {
-            let crate::ast::Expr::Call { callee, .. } = self.file.expr(iterable) else {
-                return None;
-            };
-            let crate::ast::Expr::Member { receiver, .. } = self.file.expr(*callee) else {
-                return None;
-            };
-            self.expr_types
-                .get(receiver.0 as usize)
-                .copied()?
-                .platform_lower_bound()
-                .unsigned_array_ty()
-        });
-        if let Some(array_ty) = unsigned_array_ty {
-            self.record_unsigned_array_indexing(array_ty);
+        let crate::ast::Expr::Call { callee, .. } = self.file.expr(iterable) else {
+            return;
+        };
+        let crate::ast::Expr::Member { receiver, .. } = self.file.expr(*callee) else {
+            return;
+        };
+        let receiver = *receiver;
+        // The call's receiver as written: an unsigned array is a `Collection`, so the selected
+        // declaration receives it as `Iterable<T>` and only the operand keeps its array class.
+        let operand_ty = self
+            .expr_types
+            .get(receiver.0 as usize)
+            .copied()
+            .map(Ty::platform_lower_bound);
+        if let Some(array_ty) = operand_ty.and_then(Ty::unsigned_array_ty) {
+            self.record_unsigned_array_indexing(self.span(receiver), array_ty);
             return;
         }
         let class = receiver_ty.obj_internal();
@@ -655,13 +656,6 @@ impl Checker<'_> {
         if class != Some(wk::iterable()) && class != Some(wk::sequence()) {
             return;
         }
-        let crate::ast::Expr::Call { callee, .. } = self.file.expr(iterable) else {
-            return;
-        };
-        let crate::ast::Expr::Member { receiver, .. } = self.file.expr(*callee) else {
-            return;
-        };
-        let receiver = *receiver;
         crate::trace_compiler!(
             "resolve",
             "withIndex loop receiver {receiver:?} iterated as {receiver_ty:?}",
@@ -735,37 +729,42 @@ impl Checker<'_> {
 
     /// Select `size` and `get(Int)` on unsigned array class `array_ty`, once per checked file,
     /// matching kotlinc's `IndexedGetIterationHandler` for `UByteArray`/`UShortArray`/`UIntArray`/
-    /// `ULongArray`. If no library declares external identities for those members (standalone core
-    /// builtins without stdlib), skip recording so iteration stays an ordinary intrinsic array loop.
-    fn record_unsigned_array_indexing(&mut self, array_ty: Ty) {
+    /// `ULongArray`. An unsigned array class whose own members cannot be selected is a classpath
+    /// without its standard library declarations, which is reported at the loop.
+    fn record_unsigned_array_indexing(&mut self, span: Span, array_ty: Ty) {
         if self.iteration_plans.unsigned_arrays.contains_key(&array_ty) {
             return;
         }
-        let Some(element) = array_ty.array_elem() else {
-            return;
-        };
-        let Some(size) = self
-            .resolver()
-            .select_member_property(array_ty, "size")
-            .and_then(|selected| {
-                Some(LoopMemberProperty {
-                    property: selected.property?.getter.external_property_identity?,
-                    ty: selected.ty,
+        let selected = array_ty.array_elem().and_then(|element| {
+            let size = self
+                .resolver()
+                .select_member_property(array_ty, "size")
+                .and_then(|selected| {
+                    Some(LoopMemberProperty {
+                        property: selected.property?.getter.external_property_identity?,
+                        ty: selected.ty,
+                    })
                 })
-            })
-            .filter(|size| size.ty == Ty::Int)
-        else {
+                .filter(|size| size.ty == Ty::Int)?;
+            let get = self.indexed_get(array_ty, element).filter(|get| {
+                !matches!(
+                    get,
+                    super::ResolvedCall::Member(resolved) if resolved.member.external_identity.is_none()
+                )
+            })?;
+            Some((size, get))
+        });
+        let Some((size, get)) = selected else {
+            self.diags.error(
+                span,
+                format!(
+                    "krusty: 'for' over '{}' needs its `size` property and `get(Int)` operator, \
+                     which the classpath does not declare",
+                    array_ty.source_name()
+                ),
+            );
             return;
         };
-        let Some(get) = self.indexed_get(array_ty, element) else {
-            return;
-        };
-        if matches!(
-            &get,
-            super::ResolvedCall::Member(resolved) if resolved.member.external_identity.is_none()
-        ) {
-            return;
-        }
         crate::trace_compiler!(
             "resolve",
             "Unsigned array {array_ty:?} indexed through {size:?} and {get:?}"

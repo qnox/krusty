@@ -331,8 +331,8 @@ impl BodyFirChecker<'_> {
     }
 
     /// The `size` and `get` of an unsigned array class (`iterable_ty`) selected for indexing an
-    /// unsigned array loop. `None` when `iterable_ty` is not an unsigned array or when no library
-    /// declaration was selected.
+    /// unsigned array loop. `None` when `iterable_ty` is not an unsigned array; an unsigned array
+    /// whose members the resolver did not select was reported there and fails the body here.
     pub(super) fn unsigned_array_indexing(
         &self,
         span: crate::diag::Span,
@@ -341,9 +341,9 @@ impl BodyFirChecker<'_> {
         let Some(array_ty) = iterable_ty.unsigned_array_ty() else {
             return Ok(None);
         };
-        let Some(indexing) = self.info.unsigned_array_indexing(array_ty) else {
-            return Ok(None);
-        };
+        let indexing = self.info.unsigned_array_indexing(array_ty).ok_or_else(|| {
+            self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget)
+        })?;
         let size = self.property_target_at(
             Some(span),
             None,
