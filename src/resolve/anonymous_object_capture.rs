@@ -605,10 +605,13 @@ impl Checker<'_> {
         implicit_receivers
             .into_iter()
             // Lexical object/companion singletons are materialized from their published
-            // singleton identity and deliberately use `usize::MAX` instead of a scoped
-            // receiver coordinate. They are not closure captures.
-            .filter(|receiver| receiver.receiver_depth != usize::MAX)
+            // singleton identity and are not closure captures.
             .filter_map(|receiver| {
+                if receiver.receiver_depth == usize::MAX
+                    || self.is_singleton_class_receiver(&receiver)
+                {
+                    return None;
+                }
                 let class_label_identity = receiver
                     .class_receiver
                     .then(|| {
