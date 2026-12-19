@@ -4,34 +4,7 @@
 
 use super::common;
 
-const SRC: &str = "interface I {\n\
-    \x20   val x: Int\n\
-    \x20   fun doubled(): Int = x * 2\n\
-    \x20   fun add(n: Int): Int = x + n\n\
-    \x20   val y: Int get() = x + 1\n\
-    \x20   var z: Int\n\
-    \x20       get() = x + 2\n\
-    \x20       set(value) {}\n\
-    }\n\
-    interface G<T> { fun echo(t: T): T = t }\n\
-    @JvmInline value class V(override val x: Int) : I, G<String> { fun inside() = doubled() }\n\
-    @JvmInline value class S(val s: String) : I { override val x: Int get() = s.length }\n\
-    fun function(v: V) = v.doubled()\n\
-    fun argument(v: V) = v.add(3)\n\
-    fun getter(v: V) = v.y\n\
-    fun setter(v: V) { v.z = 7 }\n\
-    fun specialized(v: V) = v.echo(\"q\")\n\
-    fun safe(v: V?) = v?.doubled()\n\
-    fun reference(s: S) = s.doubled()\n\
-    fun supertype(i: I) = i.doubled()\n\
-    fun box(): String {\n\
-    \x20   val v = V(21)\n\
-    \x20   setter(v)\n\
-    \x20   val total = function(v) + argument(v) + getter(v) + v.inside() + reference(S(\"ab\"))\n\
-    \x20   if (total != 42 + 24 + 22 + 42 + 4) return \"total \" + total\n\
-    \x20   if (specialized(v) != \"q\" || safe(null) != null || safe(v) != 42) return \"fail\"\n\
-    \x20   return if (supertype(v) == 42) \"OK\" else \"supertype\"\n\
-    }\n";
+const SRC: &str = include_str!("box_regressions/inheritedDefaultCallsOnValueClassesRun.kt");
 
 const CALLERS: &[&str] = &[
     "public static final int function-Wv3fJ18(int)",
@@ -48,7 +21,7 @@ const CALLERS: &[&str] = &[
 fn a_value_class_receiver_calls_its_inherited_default_static() {
     let built = common::compare_with_kotlinc_plugin(
         "ValueClassInheritedDefaultCall",
-        SRC,
+        &common::portable_sources::for_jvm(SRC),
         "ValueClassInheritedDefaultCallKt",
         &[common::stdlib_jar()],
         "25",
@@ -70,7 +43,7 @@ fn a_value_class_receiver_calls_its_inherited_default_static() {
 fn a_value_class_member_calls_its_own_inherited_default_static() {
     let built = common::compare_with_kotlinc_plugin(
         "ValueClassInheritedDefaultInside",
-        SRC,
+        &common::portable_sources::for_jvm(SRC),
         "V",
         &[common::stdlib_jar()],
         "25",
@@ -84,11 +57,6 @@ fn a_value_class_member_calls_its_own_inherited_default_static() {
         common::method_instructions(&built.krusty, method),
         reference
     );
-}
-
-#[test]
-fn inherited_default_calls_on_value_classes_run() {
-    common::expect_box_same_as_kotlinc(SRC, "ValueClassInheritedDefaultCall");
 }
 
 #[test]

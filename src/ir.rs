@@ -44,6 +44,7 @@ mod checked_types;
 mod class_activation;
 mod companion_blocks;
 mod compiled_inline_calls;
+mod unit_only_scaffolding;
 pub use compiled_inline_calls::{CompiledInlineOperands, SameModuleInlining};
 mod constants;
 mod constructors;
@@ -527,6 +528,9 @@ pub enum IrExpr {
         /// A cast whose operand type and target erase to one classifier, as the checker planned:
         /// it changes only type arguments or nullability. `false` for every other operation.
         same_erased_upper_bound: bool,
+        /// A coercion whose operand type is already a subtype of the target, as the checker
+        /// proved: it reads the operand's value as it is.
+        upcast: bool,
         /// The parameter names the cast target's function types were written with, recorded by
         /// the checker for the `null cannot be cast` message. `None` when none was written.
         parameter_names: Option<Box<CastParameterNames>>,
