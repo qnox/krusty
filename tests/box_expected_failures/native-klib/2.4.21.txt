@@ -30,7 +30,6 @@ bridges/test22.kt
 bridges/test23.kt
 bridges/test24.kt
 callableReference/funInterfaceConstructor/funInterfaceConstructorEquality.kt
-callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
 casts/kt80795.kt
 classDelegation/multipleModules.kt
@@ -101,8 +100,6 @@ inline/crossinlineLambdaAllocation.kt
 inline/inline5.kt
 inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
-inlineClasses/boxReturnValueOnOverride/kt35234.kt
-inlineClasses/boxReturnValueOnOverride/kt35234Generic.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/dnnInValue.kt
 inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
