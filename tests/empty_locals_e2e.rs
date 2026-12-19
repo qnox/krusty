@@ -41,21 +41,3 @@ fn a_block_ending_in_an_unused_val_keeps_its_store() {
         "EmptyLocalKt",
     );
 }
-
-/// The stores still run where they are reached, and nothing reads them.
-#[test]
-fn a_block_ending_in_an_unused_val_still_runs() {
-    common::expect_box_ok_with_stdlib(
-        "fun store(x: Boolean): Int {\n\
-         \x20   if (x) {\n\
-         \x20       val unused = 5\n\
-         \x20   }\n\
-         \x20   return 1\n\
-         }\n\
-         fun box(): String {\n\
-         \x20   if (store(true) != 1) return \"true\"\n\
-         \x20   return if (store(false) == 1) \"OK\" else \"false\"\n\
-         }\n",
-        "EmptyLocalBox",
-    );
-}

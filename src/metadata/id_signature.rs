@@ -11,6 +11,7 @@ mod checked_types;
 mod city_hash;
 mod mangling;
 mod metadata_declarations;
+mod signature_tree;
 
 pub(crate) use checked_types::{kotlin_class_path, kotlin_qualified_name};
 pub use mangling::{
@@ -21,11 +22,17 @@ pub use mangling::{
     TypeParameterShape, TypeView,
 };
 pub use metadata_declarations::{
-    constructor_signature, enum_class_member_signatures, member_property_accessor_signature,
-    member_signature, metadata_class_signature, metadata_enum_entry_signature,
-    package_function_signature, package_property_accessor_signature, package_property_signature,
-    EnumClassMemberSignatures, MetadataAccessor, MetadataClass, MetadataContainer,
+    compiled_function_signature, constructor_signature, enum_class_member_signatures,
+    member_property_accessor_signature, member_signature, metadata_class_signature,
+    metadata_enum_entry_signature, package_function_signature, package_property_accessor_signature,
+    package_property_signature, CompiledSignatureTypes, EnumClassMemberSignatures,
+    MetadataAccessor, MetadataClass, MetadataContainer,
 };
+pub use signature_tree::SignatureTree;
+
+/// The signature mask flag kotlinc sets on every declaration a Native interop library serializes
+/// (`IdSignature.Flags.IS_NATIVE_INTEROP_LIBRARY`).
+const NATIVE_INTEROP_LIBRARY_MASK: u64 = 0b100;
 
 /// One exact qualified path in a public KLIB signature.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -123,6 +130,15 @@ impl KlibPublicIdSignature {
             member_id: self.member_id,
             mask: self.mask,
         })
+    }
+
+    /// This identity as a library that is not a Native interop library serializes it: the same
+    /// declaration without the interop flag its mask carries when an interop library does.
+    pub(crate) fn outside_interop_library(&self) -> Self {
+        Self {
+            mask: self.mask & !NATIVE_INTEROP_LIBRARY_MASK,
+            ..self.clone()
+        }
     }
 
     /// The function `name` that this class declares, identified by its mangled signature as
@@ -295,6 +311,16 @@ impl KlibAccessorIdSignature {
 
     pub fn property(&self) -> &KlibPublicIdSignature {
         &self.property
+    }
+
+    /// This identity as a library that is not a Native interop library serializes it: see
+    /// [`KlibPublicIdSignature::outside_interop_library`].
+    pub(crate) fn outside_interop_library(&self) -> Self {
+        Self {
+            property: self.property.outside_interop_library(),
+            mask: self.mask & !NATIVE_INTEROP_LIBRARY_MASK,
+            ..self.clone()
+        }
     }
 
     /// This accessor's exact identity as a member of `class`, whose property keeps its member id:
