@@ -97,6 +97,64 @@ impl super::Checker<'_> {
             })
     }
 
+    /// The number of leading context parameters of a local function declaration.
+    pub(super) fn local_function_context_count(&self, declaration: crate::ast::StmtId) -> usize {
+        match self.file.stmt(declaration) {
+            crate::ast::Stmt::LocalFun(function) => function.context_count,
+            _ => 0,
+        }
+    }
+
+    /// The number of leading context parameters a lexical callable declares.
+    pub(super) fn lexical_context_count(&self, origin: super::LexicalCallableOrigin) -> usize {
+        match origin {
+            super::LexicalCallableOrigin::Local(declaration) => {
+                self.local_function_context_count(declaration)
+            }
+            super::LexicalCallableOrigin::Member { .. } => 0,
+        }
+    }
+
+    /// Pick the scope values that fill a lexical callable's leading context parameters, whose
+    /// declared types (as far as the value arguments fixed them) are `wanted`. For a generic
+    /// callable the selected values' types are further inputs of the call's one inference
+    /// (`context(c: C) fun <C : Slot<X>> read(): X`): they bind into `inference`'s bindings, the
+    /// same map the value arguments filled, so a formal the value arguments left open is fixed by
+    /// the caller's single substitution rather than a later pass.
+    pub(super) fn context_arguments_for_lexical_call(
+        &self,
+        scope: &CheckerScope<'_>,
+        wanted: &[Ty],
+        mut inference: Option<(
+            &crate::libraries::GenericSig,
+            &mut crate::symbol_resolver::GSigBinds,
+        )>,
+        sig: &super::Signature,
+    ) -> Option<Vec<ResolvedContextArgument>> {
+        if wanted.is_empty() || wanted.len() > sig.params.len() {
+            return None;
+        }
+        let matched = self
+            .select_context_arguments_with_types(scope, wanted)
+            .ok()?;
+        if let Some((generic, bindings)) = inference.as_mut() {
+            if generic
+                .formals
+                .iter()
+                .any(|formal| !bindings.contains_key(formal.as_str()))
+            {
+                let call_sig = sig.call_sig();
+                super::callable_candidate_selection::bind_context_argument_types(
+                    bindings,
+                    &generic.params,
+                    matched.iter().map(|(_, actual)| *actual).enumerate(),
+                    |parameter| call_sig.parameter_contributes_to_inference(parameter),
+                );
+            }
+        }
+        Some(matched.into_iter().map(|(source, _)| source).collect())
+    }
+
     pub(super) fn select_context_arguments_with_types(
         &self,
         scope: &CheckerScope<'_>,
