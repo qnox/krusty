@@ -230,6 +230,7 @@ impl BodyLowering<'_> {
             }),
             crossinline_parameter: None,
             inlined: false,
+            shared_cell: false,
         })
     }
 }

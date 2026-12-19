@@ -246,17 +246,7 @@ impl Body<'_> {
         self.allocate(class)?;
         self.code.local_tee(object);
         for (index, (arg, param)) in args.iter().zip(params).enumerate() {
-            let element = self.ir.classes[class as usize]
-                .ctor_args
-                .get(index)
-                .and_then(|argument| argument.field_index)
-                .and_then(|field| {
-                    self.ir
-                        .shared_class_capture_fields
-                        .get(&(class, field))
-                        .copied()
-                });
-            if let Some(element) = element {
+            if let Some(element) = self.ir.constructor_shared_cell_element(class, index) {
                 self.pass_shared_capture(*arg, element)?;
             } else {
                 self.argument(*arg, param)?;
@@ -2048,6 +2038,7 @@ pub(super) fn define_class_functions(
                 ordinal: 0,
             };
             body.enter_constructor(id)?;
+            body.shared_cell_constructor_parameters(id, class.ctor_args.len())?;
             body.primary_constructor(id)?;
             let lowered = body.finish();
             let carriers = constructor_carriers(module, ir, id, &parameters)?;
@@ -2073,6 +2064,7 @@ pub(super) fn define_class_functions(
                 ordinal: ordinal as u32 + 1,
             };
             body.enter_constructor(id)?;
+            body.shared_cell_constructor_parameters(id, secondary.prefix_params.len())?;
             body.secondary_constructor(id, ordinal)?;
             let lowered = body.finish();
             let carriers = constructor_carriers(module, ir, id, &parameters)?;

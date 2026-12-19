@@ -464,16 +464,9 @@ impl BodyFirChecker<'_> {
                     return Err(self.failure(None, BodyCheckFailureKind::UnsupportedCallShape));
                 }
                 let (kind, shared_cell_holder) = match operand {
-                    ConstructorCaptureOperand::Class(binding) => (
-                        self.class_storage_read_kind(
-                            ClassCaptureBinding {
-                                shared_cell: false,
-                                ..binding
-                            },
-                            origin,
-                        )?,
-                        false,
-                    ),
+                    ConstructorCaptureOperand::Class(binding) => {
+                        (self.class_storage_holder_read_kind(binding, origin)?, false)
+                    }
                     ConstructorCaptureOperand::Local(binding) => {
                         (FirExprKind::ValueRead(binding.value), required.shared_cell)
                     }
@@ -980,14 +973,15 @@ impl BodyFirChecker<'_> {
         &self,
         binding: ClassCaptureBinding,
     ) -> Option<FirExprKind> {
-        (self.nested_body_depth == 0 && self.constructor_owns_capture(binding)).then_some(
-            FirExprKind::ConstructorCaptureRead {
-                owner: binding.owner,
-                field: binding.field,
-                shared_cell: binding.shared_cell,
-                site: crate::fir::FirConstructorCaptureSite::Parameter,
-            },
-        )
+        (!self.property_reference_delegate
+            && self.nested_body_depth == 0
+            && self.constructor_owns_capture(binding))
+        .then_some(FirExprKind::ConstructorCaptureRead {
+            owner: binding.owner,
+            field: binding.field,
+            shared_cell: binding.shared_cell,
+            site: crate::fir::FirConstructorCaptureSite::Parameter,
+        })
     }
 
     /// Lambda frames retain the root declaration that supplies the captured constructor value.
@@ -1042,17 +1036,40 @@ impl BodyFirChecker<'_> {
         crate::fir::FirConstructorCaptureSite::Captured { enclosing_depth }
     }
 
+    fn uses_constructor_prefix_capture(&self, binding: ClassCaptureBinding) -> bool {
+        self.reads_constructor_prefix_capture(binding.owner, binding.enclosing_depth)
+            || (binding.shared_cell && self.constructor_owns_capture(binding))
+    }
+
+    /// Read a capture as its physical storage/holder operand without dereferencing a shared cell.
+    pub(super) fn class_storage_holder_read_kind(
+        &mut self,
+        binding: ClassCaptureBinding,
+        origin: OriginId,
+    ) -> Result<FirExprKind, BodyCheckFailure> {
+        self.class_storage_read_kind_with_deref(binding, origin, false)
+    }
+
     pub(super) fn class_storage_read_kind(
         &mut self,
         binding: ClassCaptureBinding,
         origin: OriginId,
     ) -> Result<FirExprKind, BodyCheckFailure> {
-        if self.reads_constructor_prefix_capture(binding.owner, binding.enclosing_depth) {
+        self.class_storage_read_kind_with_deref(binding, origin, binding.shared_cell)
+    }
+
+    fn class_storage_read_kind_with_deref(
+        &mut self,
+        binding: ClassCaptureBinding,
+        origin: OriginId,
+        deref_shared: bool,
+    ) -> Result<FirExprKind, BodyCheckFailure> {
+        if self.uses_constructor_prefix_capture(binding) {
             let site = self.capture_constructor_prefix(binding, origin);
             return Ok(FirExprKind::ConstructorCaptureRead {
                 owner: binding.owner,
                 field: binding.field,
-                shared_cell: binding.shared_cell,
+                shared_cell: deref_shared,
                 site,
             });
         }
@@ -1062,7 +1079,7 @@ impl BodyFirChecker<'_> {
                 receiver,
                 path,
                 field: binding.field,
-                shared_cell: binding.shared_cell,
+                shared_cell: deref_shared,
             });
         }
         if let Some((receiver, path)) = self.prefix_outer_storage_receiver(binding, origin)? {
@@ -1071,7 +1088,7 @@ impl BodyFirChecker<'_> {
                 receiver,
                 path,
                 field: binding.field,
-                shared_cell: binding.shared_cell,
+                shared_cell: deref_shared,
             });
         }
         Ok(if binding.enclosing_depth != 0 {
@@ -1079,9 +1096,9 @@ impl BodyFirChecker<'_> {
                 owner: binding.owner,
                 enclosing_depth: binding.enclosing_depth,
                 field: binding.field,
-                shared_cell: binding.shared_cell,
+                shared_cell: deref_shared,
             }
-        } else if binding.shared_cell {
+        } else if deref_shared {
             FirExprKind::ClassStorageSharedRead {
                 owner: binding.owner,
                 field: binding.field,
@@ -1101,11 +1118,24 @@ impl BodyFirChecker<'_> {
         value: FirExprId,
         conversion: Option<FirConversion>,
     ) -> Result<FirExprKind, BodyCheckFailure> {
-        if self.reads_constructor_prefix_capture(binding.owner, binding.enclosing_depth) {
+        if self.uses_constructor_prefix_capture(binding) {
             let site = self.capture_constructor_prefix(binding, origin);
             return Ok(FirExprKind::ConstructorCaptureSharedWrite {
                 owner: binding.owner,
                 field: binding.field,
+                element: binding.ty,
+                value,
+                conversion,
+                site,
+            });
+        }
+        if let Some(FirExprKind::ConstructorCaptureRead {
+            owner, field, site, ..
+        }) = self.constructor_parameter_capture_read(binding)
+        {
+            return Ok(FirExprKind::ConstructorCaptureSharedWrite {
+                owner,
+                field,
                 element: binding.ty,
                 value,
                 conversion,
@@ -1171,6 +1201,11 @@ impl BodyFirChecker<'_> {
                         field: binding.field,
                         site: self.capture_constructor_prefix(binding, origin),
                     }
+                } else if let Some(FirExprKind::ConstructorCaptureRead {
+                    owner, field, site, ..
+                }) = self.constructor_parameter_capture_read(binding)
+                {
+                    FirLocalClassCaptureSource::ConstructorCapture { owner, field, site }
                 } else if let Some((receiver, path)) =
                     self.captured_class_storage_receiver(binding, origin)?
                 {
@@ -1959,7 +1994,7 @@ impl BodyFirChecker<'_> {
             self.class_receiver_binding_at(selected_depth)
         };
         if let Some(binding) = captured_binding {
-            let kind = self.enclosing_receiver_capture_read(binding, origin, selected)?;
+            let kind = self.enclosing_receiver_capture_read(binding, origin)?;
             let value = self.body.add_expr(FirExpr {
                 origin,
                 ty: selected_ty,
@@ -2065,7 +2100,7 @@ impl BodyFirChecker<'_> {
             capture_identity: None,
             lexical_binding: None,
         };
-        let kind = self.enclosing_receiver_capture_read(binding, origin, selected)?;
+        let kind = self.enclosing_receiver_capture_read(binding, origin)?;
         let value = self.body.add_expr(FirExpr {
             origin,
             ty: selected_ty,
@@ -2077,22 +2112,15 @@ impl BodyFirChecker<'_> {
         }))
     }
 
-    /// A context parameter read during construction takes its captured constructor argument, as
-    /// an explicitly named context binding does. A later body reads the captured field instead.
+    /// A captured receiver read during construction takes its constructor parameter, as
+    /// kotlinc's constructor code does. A later body reads the captured field instead.
     fn enclosing_receiver_capture_read(
         &mut self,
         binding: ClassCaptureBinding,
         origin: OriginId,
-        selected: &crate::resolve::ImplicitReceiverSelection,
     ) -> Result<FirExprKind, BodyCheckFailure> {
-        // A context, extension or lambda receiver is a value parameter in kotlinc, so construction
-        // code reads its constructor parameter. A class receiver (`classifier`) is an instance.
-        if selected.context_parameter
-            || (selected.classifier.is_none() && selected.singleton.is_none())
-        {
-            if let Some(read) = self.constructor_parameter_capture_read(binding) {
-                return Ok(read);
-            }
+        if let Some(read) = self.constructor_parameter_capture_read(binding) {
+            return Ok(read);
         }
         self.class_storage_read_kind(binding, origin)
     }

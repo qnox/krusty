@@ -443,8 +443,20 @@ impl Emitter<'_> {
         } else if discarded_join && self.emit_local_update_as_arm_value(body, result_ty, code) {
             self.diverges(body)
         } else {
-            self.emit_value(body, code);
-            self.adapt_physical_operand_for(body, self.value_ty(body), result_ty, code);
+            let source =
+                if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty)) {
+                    self.emit_coerced_shared_cell_reference(body, result_ty, code)
+                } else {
+                    None
+                };
+            let source = match source {
+                Some(source) => source,
+                None => {
+                    self.emit_value(body, code);
+                    self.value_ty(body)
+                }
+            };
+            self.adapt_physical_operand_for(body, source, result_ty, code);
             self.cast_reified_branch(body, result_ty, code);
             self.diverges(body)
         }

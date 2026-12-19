@@ -663,7 +663,6 @@ fn stored_captures(
             class.is_data
                 || !constructor_value
                 || capture.storage_ty.is_some()
-                || capture.shared_cell
                 || stored.contains(&field)
         })
         .collect()
@@ -1052,8 +1051,27 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             match step {
                 ClassInit::PropInit(index) => {
                     let property = &class.body_props[*index];
-                    for expression in property.init.into_iter().chain(property.delegate) {
-                        self.expression(expression, uses);
+                    if let Some(init) = property.init {
+                        self.expression(init, uses);
+                    }
+                    if let Some(delegate) = property.delegate {
+                        // Non-contextual property-reference delegates (`by x::p`) are lowered into
+                        // member accessors, so captures they name must stay stored. Contextual
+                        // property-reference delegates keep a `$delegate` field initialized in
+                        // `<init>`, so their captures stay construction-only.
+                        let callable_ref_delegate =
+                            matches!(self.checker.file.expr(delegate), Expr::CallableRef { .. })
+                                && !self
+                                    .checker
+                                    .context_args
+                                    .get(&delegate)
+                                    .is_some_and(|args| !args.is_empty());
+                        let previous = self.use_site;
+                        if callable_ref_delegate {
+                            self.use_site = CaptureUseSite::Body;
+                        }
+                        self.expression(delegate, uses);
+                        self.use_site = previous;
                     }
                 }
                 ClassInit::Block(body) => self.expression(*body, uses),
@@ -1515,7 +1533,16 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             .get(&statement)
             .and_then(|written| self.storage_use(*written))
         {
-            self.stored_use(field, uses);
+            if self.use_site != CaptureUseSite::Body
+                && self
+                    .captures
+                    .get(field as usize)
+                    .is_some_and(|capture| capture.shared_cell && capture.storage_ty.is_none())
+            {
+                uses.direct.push(field);
+            } else {
+                self.stored_use(field, uses);
+            }
         }
         let mut children = Vec::new();
         checker.file.any_child_stmt(statement, &mut |child| {
