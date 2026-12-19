@@ -634,7 +634,10 @@ fn resolved_member(
             }
         }
         (MemberPropertyAccess::Accessor(accessor), _) => IrExpr::Call {
-            callee: Box::new(Callee::Local(accessor)),
+            callee: Box::new(Callee::Local {
+                function: accessor,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: Some(receiver),
             args: value.into_iter().collect(),
         },

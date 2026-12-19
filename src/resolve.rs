@@ -10637,12 +10637,10 @@ impl<'a> Checker<'a> {
                 // earlier lambda solves reaches the lambdas after it whichever callable declared
                 // it. An extension's own inline flag decides its splicing; a top-level shape keeps
                 // the top-level family's.
-                let (selected_lambda_shape, selected_inline) = this_member_ext_lambda_plan
-                    .map(|shape| (Some(shape), shape.inline))
-                    .or_else(|| {
-                        ordinary_this_member_postponed.map(|shape| (Some(shape), shape.inline))
-                    })
-                    .unwrap_or((toplevel_lambda_shape.as_ref(), toplevel_inline));
+                let (selected_lambda_shape, selected_inline) = match this_member_ext_lambda_plan {
+                    Some(shape) => (Some(shape), shape.inline),
+                    None => (toplevel_lambda_shape.as_ref(), toplevel_inline),
+                };
                 lambda_call_shapes::seed_fixed_input_bindings(
                     selected_lambda_shape,
                     &mut known_generic_bindings,

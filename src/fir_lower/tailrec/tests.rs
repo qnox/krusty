@@ -947,7 +947,10 @@ fn reference_coerced_primitive_constant_in_self_call_needs_no_temporary() {
             any_ty,
         ));
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(FUNCTION)),
+            callee: Box::new(Callee::Local {
+                function: FUNCTION,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: None,
             args: vec![next_n, coerced],
         });

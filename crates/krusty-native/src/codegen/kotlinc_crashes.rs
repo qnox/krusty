@@ -11,7 +11,7 @@ const PRIMITIVE_BOUND_AFTER_INTERFACE_BOUND: &str =
 /// The function a call reaches, for the callees that name a function declared in this file.
 fn declared_function(callee: &Callee) -> Option<FunId> {
     match callee {
-        Callee::Local(function)
+        Callee::Local { function, .. }
         | Callee::LocalDefault(function)
         | Callee::LocalWithDefaults { function, .. }
         | Callee::ClassStatic { function, .. }

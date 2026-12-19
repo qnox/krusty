@@ -2987,7 +2987,7 @@ fn spliced_immediate_suspend_lambda_keeps_empty_line_and_skips_continuation() {
                 matches!(
                     ir.expr(call),
                     IrExpr::Call { callee, .. }
-                        if matches!(&**callee, Callee::Local(id) if *id == ping_id)
+                        if matches!(&**callee, Callee::Local { function: id, .. } if *id == ping_id)
                 )
             }),
         "outer InvokeFunction must be removed from suspend_calls while inner ping() stays"

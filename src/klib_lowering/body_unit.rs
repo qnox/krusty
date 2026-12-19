@@ -2581,7 +2581,7 @@ impl<'s> Linker<'_, 's> {
             );
         }
         let callee = inline_functions::Candidate::new(declared, function, &header, selected);
-        callee.declare(ir, self.root, identity)?;
+        callee.declare(ir, self.root, identity, &mut |name| self.is_interface(name))?;
         if !function.type_parameters.is_empty() {
             super::function_lowering::sign_type_parameters(
                 ir,

@@ -879,6 +879,7 @@ fn build_resume_entry(
         index: 0,
         receiver: step_receiver,
         args: Vec::new(),
+        type_arguments: Box::default(),
     });
     ir.set_logical_type(step, any);
     let returned = ir.add_expr(IrExpr::Return(Some(step)));
