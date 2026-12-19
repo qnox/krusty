@@ -1340,6 +1340,17 @@ fn native_official_dependency_uses_private_sealed_interface() {
     );
 }
 
+/// A library body reads an abstract accessor of a public interface nested in a private one.
+#[test]
+fn native_official_dependency_reads_an_accessor_of_a_class_nested_in_a_private_interface() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyReadsAccessorOfClassNestedInPrivateInterface.kt"
+        ),
+        "DependencyBodyReadsAccessorOfClassNestedInPrivateInterface",
+    );
+}
+
 /// A library body loops over a stepped progression: the progression is not a range literal, so
 /// the loop iterates through the iterator protocol and each call stays a reached declaration.
 #[test]

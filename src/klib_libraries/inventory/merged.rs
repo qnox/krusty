@@ -574,15 +574,14 @@ impl MergedPackage {
             .get_or_init(|| DependencyIdentities::of(self))
     }
 
-    /// The class contract of `classifier`, the class a singleton edge dispatches to.
+    /// The class contract of the published class `classifier`, the class a singleton edge
+    /// dispatches to. A hidden class has none by name: only its exact dependency identity names it
+    /// (`dependency_declaring_class`).
     pub(super) fn class_body_contract(
         &self,
         classifier: TypeName,
     ) -> Option<crate::libraries::KlibBodyClassContract> {
-        let class = self
-            .classifiers
-            .get(&classifier)
-            .or_else(|| self.hidden_classifiers.get(&classifier))?;
+        let class = self.classifiers.get(&classifier)?;
         Some(crate::libraries::KlibBodyClassContract {
             module: class.module.clone()?,
             signature: class.signature.clone(),
@@ -595,6 +594,7 @@ impl MergedPackage {
             is_expect: class.expect,
             is_external: class.is_external,
             primary_constructor: class.primary_constructor.clone(),
+            hidden: class.hidden,
         })
     }
 

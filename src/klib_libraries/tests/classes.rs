@@ -1253,6 +1253,14 @@ fn a_member_of_a_class_nested_in_a_private_class_is_found_only_by_its_exact_iden
             "p/Hidden.Nested"
         )))
     );
+    // The identity carries the fact that its class is hidden; the class's name carries no contract.
+    assert!(realization
+        .klib_body_class_contract
+        .as_ref()
+        .is_some_and(|contract| contract.hidden));
+    assert!(platform
+        .klib_body_class_contract(type_name("p/Hidden.Nested"))
+        .is_none());
 }
 
 #[test]
