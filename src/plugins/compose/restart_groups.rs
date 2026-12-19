@@ -2143,6 +2143,7 @@ mod tests {
     fn dummy_bound() -> BoundRuntimeFunction {
         BoundRuntimeFunction {
             target: ExternalCallableId::from_raw(0),
+            type_parameters: Vec::new(),
             params: vec![Ty::Int],
             ret: Ty::Int,
         }
