@@ -57,6 +57,22 @@ fun formatWithIndex(xs: UIntArray): String {
     return s
 }
 
+fun formatImplicitWithIndex(xs: UIntArray): String = with(xs) {
+    var s = ""
+    for ((i, x) in withIndex()) {
+        s += "$i:$x;"
+    }
+    s
+}
+
+fun UIntArray.formatExtensionWithIndex(): String {
+    var s = ""
+    for ((i, x) in withIndex()) {
+        s += "$i=$x;"
+    }
+    return s
+}
+
 fun box(): String {
     if (sumBytes(ubyteArrayOf(1u, 255u)) != 256u) return "fail bytes"
     if (sumShorts(ushortArrayOf(2u, 65535u)) != 65537u) return "fail shorts"
@@ -65,5 +81,9 @@ fun box(): String {
     if (sumTemp() != 15u) return "fail temp"
     val formatted = formatWithIndex(uintArrayOf(7u, 8u))
     if (formatted != "0:7;1:8;0:1:7;8;0,1,") return "fail indexed: $formatted"
+    val implicit = formatImplicitWithIndex(uintArrayOf(7u, 8u))
+    if (implicit != "0:7;1:8;") return "fail implicit: $implicit"
+    val extension = uintArrayOf(7u, 8u).formatExtensionWithIndex()
+    if (extension != "0=7;1=8;") return "fail extension: $extension"
     return "OK"
 }

@@ -35,17 +35,14 @@ impl BodyFirChecker<'_> {
             return Ok(None);
         }
         let declared_receiver = call.receiver;
-        let Expr::Call { callee, .. } = self.file.expr(iterable) else {
-            return Ok(None);
+        let operand = call.receiver_operand.map(Ty::platform_lower_bound);
+        let receiver_source = match self.file.expr(iterable) {
+            Expr::Call { callee, .. } => match self.file.expr(*callee) {
+                Expr::Member { receiver, .. } => Some(*receiver),
+                _ => None,
+            },
+            _ => None,
         };
-        let Expr::Member {
-            receiver: receiver_source,
-            ..
-        } = self.file.expr(*callee)
-        else {
-            return Ok(None);
-        };
-        let receiver_source = *receiver_source;
         let Some(FirExprKind::Call(call)) = self.body.expr(checked).map(|call| &call.kind) else {
             return Ok(None);
         };
@@ -72,6 +69,7 @@ impl BodyFirChecker<'_> {
         let Some(nested) = self.with_index_nested_header(
             statement,
             receiver_source,
+            operand,
             receiver.value,
             element,
             declared_receiver,
@@ -233,7 +231,8 @@ impl BodyFirChecker<'_> {
     fn with_index_nested_header(
         &mut self,
         statement: StmtId,
-        receiver_source: ExprId,
+        receiver_source: Option<ExprId>,
+        operand: Option<Ty>,
         receiver: FirExprId,
         element: LocalValueId,
         declared_receiver: Ty,
@@ -244,21 +243,27 @@ impl BodyFirChecker<'_> {
             .get(statement.0 as usize)
             .copied()
             .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+        // An unsigned array is indexed through its own members, whatever spelling its receiver has.
+        if let Some(receiver_ty) = operand.filter(|ty| ty.unsigned_array_ty().is_some()) {
+            if let Some(indexing) = self.unsigned_array_indexing(span, receiver_ty)? {
+                let element_ty = receiver_ty.array_read_elem().ok_or_else(|| {
+                    self.failure(Some(span), BodyCheckFailureKind::MissingSourceSpan)
+                })?;
+                return Ok(Some(FirLoopHeader::Iterable {
+                    variable: element,
+                    variable_ty: self.resolved_type(span, element_ty)?,
+                    kind: FirBuiltinIterableKind::UnsignedArray(Box::new(indexing)),
+                    iterable: receiver,
+                }));
+            }
+        }
+        let Some(receiver_source) = receiver_source else {
+            return Ok(None);
+        };
         let receiver_ty = self
             .info
             .semantic_ty(receiver_source)
             .platform_lower_bound();
-        if let Some(indexing) = self.unsigned_array_indexing(span, receiver_ty)? {
-            let element_ty = receiver_ty
-                .array_read_elem()
-                .ok_or_else(|| self.failure(Some(span), BodyCheckFailureKind::MissingSourceSpan))?;
-            return Ok(Some(FirLoopHeader::Iterable {
-                variable: element,
-                variable_ty: self.resolved_type(span, element_ty)?,
-                kind: FirBuiltinIterableKind::UnsignedArray(Box::new(indexing)),
-                iterable: receiver,
-            }));
-        }
         let indexed = receiver_ty
             .array_read_elem()
             .map(|element| (element, FirBuiltinIterableKind::Array))

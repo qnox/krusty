@@ -628,24 +628,15 @@ impl Checker<'_> {
         {
             return;
         }
-        let receiver_ty = call.receiver;
+        let (receiver_ty, operand) = (call.receiver, call.receiver_operand);
         self.record_indexed_value_properties();
-        let crate::ast::Expr::Call { callee, .. } = self.file.expr(iterable) else {
-            return;
-        };
-        let crate::ast::Expr::Member { receiver, .. } = self.file.expr(*callee) else {
-            return;
-        };
-        let receiver = *receiver;
-        // The call's receiver as written: an unsigned array is a `Collection`, so the selected
-        // declaration receives it as `Iterable<T>` and only the operand keeps its array class.
-        let operand_ty = self
-            .expr_types
-            .get(receiver.0 as usize)
-            .copied()
-            .map(Ty::platform_lower_bound);
-        if let Some(array_ty) = operand_ty.and_then(Ty::unsigned_array_ty) {
-            self.record_unsigned_array_indexing(self.span(receiver), array_ty);
+        // The operand the call was selected on: an unsigned array is a `Collection`, so the
+        // selected declaration receives it as `Iterable<T>` and only the operand keeps its class.
+        if let Some(array_ty) = operand
+            .map(Ty::platform_lower_bound)
+            .and_then(Ty::unsigned_array_ty)
+        {
+            self.record_unsigned_array_indexing(self.span(iterable), array_ty);
             return;
         }
         let class = receiver_ty.obj_internal();
@@ -656,6 +647,13 @@ impl Checker<'_> {
         if class != Some(wk::iterable()) && class != Some(wk::sequence()) {
             return;
         }
+        let crate::ast::Expr::Call { callee, .. } = self.file.expr(iterable) else {
+            return;
+        };
+        let crate::ast::Expr::Member { receiver, .. } = self.file.expr(*callee) else {
+            return;
+        };
+        let receiver = *receiver;
         crate::trace_compiler!(
             "resolve",
             "withIndex loop receiver {receiver:?} iterated as {receiver_ty:?}",
