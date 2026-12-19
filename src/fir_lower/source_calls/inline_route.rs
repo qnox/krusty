@@ -74,6 +74,26 @@ impl BodyLowering<'_> {
         }
     }
 
+    /// Whether `argument`, a literal written in the inline function being lowered, hands one of
+    /// that function's `crossinline` parameters to a suspend lambda, directly or through the
+    /// lambdas written around it. kotlinc regenerates such a lambda around the literal a call
+    /// binds to the parameter, so a call taking `argument` is inlined from the callee's compiled
+    /// body as in any suspend caller, and the calls it holds are kept with it.
+    pub(super) fn regenerates_crossinline_parameter(&self, argument: ExprId) -> bool {
+        let Some(function) = self.inline_declaration.and_then(|inline| {
+            let callable = self.index.callable_for_declaration(inline.declaration)?;
+            self.ir
+                .checked_callable_functions
+                .get(&callable.id)
+                .copied()
+        }) else {
+            return false;
+        };
+        let crossinline = crossinline_parameter_values(self.ir, function);
+        !crossinline.is_empty()
+            && reaches_suspend_lambda(self.ir, argument, &crossinline, &mut HashSet::default())
+    }
+
     fn compiled_body_exclusion(
         &mut self,
         target: CallableId,
@@ -92,6 +112,10 @@ impl BodyLowering<'_> {
         if self
             .inline_declaration
             .is_some_and(|inline| suspend(inline.declaration))
+            && !inline_lambdas
+                .iter()
+                .flatten()
+                .any(|&lambda| self.regenerates_crossinline_parameter(lambda))
         {
             return Some(ExpansionReason::SuspendCallee);
         }
@@ -237,19 +261,16 @@ fn retains_inline_suspend_parameter(ir: &crate::ir::IrFile, function: FunId) -> 
     let Some(body) = ir.functions[function as usize].body else {
         return false;
     };
-    let first = u32::from(
-        ir.functions[function as usize].dispatch_receiver.is_some()
-            && !ir.functions[function as usize].is_static,
-    );
-    let parameters = ir.declared_inline_modifiers(function);
-    let inline_parameters: HashSet<u32> = parameters
-        .iter()
-        .enumerate()
-        .filter(|(_, modifier)| **modifier == crate::types::InlineParameterModifier::Crossinline)
-        .map(|(position, _)| first + position as u32)
-        .collect();
+    let inline_parameters = crossinline_parameter_values(ir, function);
     !inline_parameters.is_empty()
         && reaches_suspend_lambda(ir, body, &inline_parameters, &mut HashSet::default())
+}
+
+/// The values of `function` that hold a `crossinline` parameter.
+fn crossinline_parameter_values(ir: &crate::ir::IrFile, function: FunId) -> HashSet<u32> {
+    ir.crossinline_parameter_values(function)
+        .into_iter()
+        .collect()
 }
 
 /// Whether `body`, which numbers its own values, captures one of `tainted` in a suspend lambda.
