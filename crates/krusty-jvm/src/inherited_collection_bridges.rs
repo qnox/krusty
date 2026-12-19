@@ -238,6 +238,27 @@ fn synthesize(
         }
     }
 
+    // kotlinc emits the bridges in the order of the class's fake overrides. A member a Kotlin
+    // superclass declares keeps that class's place in the chain; the members of its Java
+    // superclasses follow the Kotlin scope of the collection face, the mutable interface's own
+    // members before the read-only ones it inherits, not the order the Java class file lists them
+    // (`remove` precedes `contains`, although `AbstractCollection` declares them the other way
+    // round).
+    // A Java superclass's own fake overrides keep its class-file order.
+    found.sort_by_key(|member| {
+        if member.kotlin_declared || slots == SlotMapping::JavaReferences {
+            return 0;
+        }
+        1 + specifications
+            .iter()
+            .position(|specification| {
+                specification.source_name == member.specification.source_name
+                    && specification.descriptor == member.specification.descriptor
+                    && specification.kind == member.specification.kind
+            })
+            .unwrap_or(specifications.len())
+    });
+
     let preceding = members_of_preceding_interfaces(ir, classpath, class);
     found.sort_by_key(|member| {
         preceding

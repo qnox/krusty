@@ -166,3 +166,42 @@ fn a_java_member_inherited_through_a_kotlin_class_keeps_its_reference_slots_like
         &[library.krusty_out().to_path_buf()],
     );
 }
+
+const MUTABLE_BASES: &str = "package inherited
+
+class Keys : AbstractMutableSet<String>() {
+    override val size: Int get() = 0
+    override fun add(element: String): Boolean = false
+    override fun iterator(): MutableIterator<String> = ArrayList<String>().iterator()
+}
+
+class Entries : AbstractMutableCollection<String>() {
+    override val size: Int get() = 0
+    override fun add(element: String): Boolean = false
+    override fun iterator(): MutableIterator<String> = ArrayList<String>().iterator()
+}
+";
+
+/// The bridges of a `kotlin.collections.AbstractMutable*` subclass follow kotlinc's order of the
+/// class's fake overrides: the mutable interface's own `remove`, then the read-only `contains` it
+/// inherits, not the order `java.util.AbstractCollection`'s class file lists them (`contains`
+/// first). The declarations are compared in their emitted order.
+#[test]
+fn a_mutable_collection_base_orders_its_special_bridges_like_kotlinc() {
+    let classes =
+        common::classes_against_kotlinc_module(&[("MutableBases.kt", MUTABLE_BASES)]);
+    for class in ["inherited/Keys", "inherited/Entries"] {
+        let (reference, krusty) = classes.method_blocks(class);
+        let declarations = |blocks: &[(String, String)]| {
+            blocks
+                .iter()
+                .map(|(declaration, _)| declaration.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            declarations(&krusty),
+            declarations(&reference),
+            "{class}: methods in kotlinc's order"
+        );
+    }
+}
