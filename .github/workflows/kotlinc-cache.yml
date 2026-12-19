@@ -1,6 +1,6 @@
 # Merges kotlinc output deltas uploaded by queue runs (`mq/**`) into master's Actions caches.
 # Runs in master's cache scope (`workflow_run` on completed `ci` runs) without modifying cache
-# pruning or any other workflow cache. Each merge leaves one generation of the cache it merged into.
+# pruning or any other workflow cache. Each merge deletes the earlier generations of the cache it merged into.
 name: kotlinc cache
 
 on:
@@ -94,9 +94,9 @@ jobs:
           path: ${{ matrix.entry.path }}
           key: ${{ steps.restore.outputs.cache-primary-key }}
       # The generation this job saved, or the one it restored when the delta changed nothing, is
-      # current. Every other generation on master goes, including one a master run of ci.yml saved
-      # beside it: left behind, those fill the repository's cache storage until GitHub evicts
-      # entries that every run restores.
+      # current. Every generation on master created before it goes, including one a master run of
+      # ci.yml saved beside it: left behind, those fill the repository's cache storage until GitHub
+      # evicts entries that every run restores. One created after it stays for the next restore.
       - name: delete superseded cache entries and the delta artifact
         if: >-
           always() && steps.merge.outcome == 'success'
