@@ -579,6 +579,10 @@ pub(super) fn plan(
     );
     // Uses that lead the other uses of their line: a continuation's, placed at its function's start.
     let mut leading = HashSet::default();
+    // The uses of the file facade's own functions: kotlinc lowers the classes a file declares
+    // before its facade, which `FileClassLowering` appends after them, so their accessors follow
+    // every class's.
+    let mut facade_functions = HashSet::default();
     let mut companion_initializer_uses = HashSet::default();
     let mut companion_initializers = HashMap::default();
     for class in &ir.classes {
@@ -632,6 +636,15 @@ pub(super) fn plan(
             }
             None => {
                 let context_start = uses.len();
+                let facade_context = context.class.is_none_or(|class| {
+                    matches!(
+                        ir.classes[class].enclosure,
+                        Some(
+                            krusty::ir::IrEnclosure::Function(function)
+                                | krusty::ir::IrEnclosure::Lambda(function)
+                        ) if !ir.class_method_owners.contains_key(&function)
+                    )
+                });
                 let mut initializer_uses = Vec::new();
                 for &root in &context.roots {
                     let first_use = uses.len();
@@ -644,6 +657,9 @@ pub(super) fn plan(
                         body_exports_private_access(ir, &exporting_private_access, root),
                         &mut uses,
                     );
+                    if facade_context {
+                        facade_functions.extend(first_use..uses.len());
+                    }
                     // A synthesized accessor's uses stand at its line as a whole, whatever line
                     // its code marks.
                     if let Some(line) = synthesized_line {
@@ -669,6 +685,9 @@ pub(super) fn plan(
                             lifted_rank.extend((first_use..uses.len()).map(|index| (index, rank)));
                         }
                         leading.extend(first_use..uses.len());
+                        if !ir.class_method_owners.contains_key(&function) {
+                            facade_functions.extend(first_use..uses.len());
+                        }
                         for found in &mut uses[first_use..] {
                             found.line = line;
                         }
@@ -707,6 +726,7 @@ pub(super) fn plan(
     let mut uses = uses.into_iter().enumerate().collect::<Vec<_>>();
     uses.sort_by_key(|(index, found)| {
         (
+            facade_functions.contains(index),
             found.line,
             !leading.contains(index),
             lifted_rank.get(index).copied(),
