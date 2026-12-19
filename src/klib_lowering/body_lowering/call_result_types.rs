@@ -23,7 +23,7 @@ pub(super) fn checked_call_result(
     erased_receiver_formals: &[String],
     applied: Ty,
     serialized: Ty,
-    same_type: impl FnOnce(Ty, Ty) -> bool,
+    same_type: impl Fn(Ty, Ty) -> bool,
 ) -> Lowered<Ty> {
     let erased_class_formal = match declared.kind() {
         TyKind::TyParam(formal, _) => erased_receiver_formals
@@ -34,7 +34,7 @@ pub(super) fn checked_call_result(
     if (erased_class_formal
         && matches!(serialized.kind(), TyKind::TyParam(_, bound) if bound == applied))
         || same_type(applied, serialized)
-        || writes_arguments_as_one_representation(applied, serialized)
+        || writes_formal_arguments_as_one_representation(declared, applied, serialized, &same_type)
     {
         Ok(serialized)
     } else {
@@ -42,33 +42,64 @@ pub(super) fn checked_call_result(
     }
 }
 
-/// Whether `serialized` is `applied` with its type arguments written as the same representation:
-/// the nullability of an argument dropped (`arrayOfNulls<String>(n)` answers `Array<String?>`,
-/// which the inlined `Array(n) { ... }` constructor serializes as the `Array<String>` it is read
-/// as once its elements are stored), or an argument projected out (a star-captured `KClass<*>`
-/// passed for `getContextual<T>(KClass<T>)` leaves `KSerializer<out Any>?` for the applied
-/// `KSerializer<Any>?`), or an argument starred (the serialization plugin's `serializer(vararg)`
-/// answers its `KSerializer<*>` with the object's own `KSerializer<JsonNull>`). None changes the
-/// value's representation.
-fn writes_arguments_as_one_representation(applied: Ty, serialized: Ty) -> bool {
+/// Whether `serialized` is `applied` with the arguments that the callee's own declaration leaves
+/// to a type parameter written as the representation a producer emits for them. A call's
+/// declared result says which arguments those are, so another callee's result never matches:
+///
+/// - an argument the declaration spells as a nullable type parameter (`arrayOfNulls<T>(n)`
+///   answers `Array<T?>`) may be serialized without the `?` the call's type argument carries,
+///   as the inlined `Array(n) { ... }` constructor does once its elements are stored;
+/// - an argument the declaration spells as a type parameter may be serialized projected out
+///   (`getContextual<T>(KClass<T>)` answers `KSerializer<T>?`, which a star-captured `KClass<*>`
+///   argument leaves as the `KSerializer<out Any>?` of the producer);
+/// - an argument the declaration itself spells as a star (the serialization plugin's
+///   `serializer(vararg)` is declared `KSerializer<*>`) may be serialized as that star, whatever
+///   argument the call applies.
+///
+/// Each argument is compared on its own with `same_type`; a nested argument is never tolerated.
+fn writes_formal_arguments_as_one_representation(
+    declared: Ty,
+    applied: Ty,
+    serialized: Ty,
+    same_type: &impl Fn(Ty, Ty) -> bool,
+) -> bool {
     if applied.is_nullable() != serialized.is_nullable() {
         return false;
     }
-    let (TyKind::Obj(applied_name, applied_arguments), TyKind::Obj(name, arguments)) =
-        (applied.non_null().kind(), serialized.non_null().kind())
+    let (
+        TyKind::Obj(declared_name, declared_arguments),
+        TyKind::Obj(applied_name, applied_arguments),
+        TyKind::Obj(name, arguments),
+    ) = (
+        declared.non_null().kind(),
+        applied.non_null().kind(),
+        serialized.non_null().kind(),
+    )
     else {
         return false;
     };
     applied_name == name
+        && declared_name == name
+        && declared_arguments.len() == arguments.len()
         && applied_arguments.len() == arguments.len()
-        && applied_arguments
+        && declared_arguments
             .iter()
+            .zip(applied_arguments.iter())
             .zip(arguments.iter())
-            .all(|(left, right)| {
-                left == right
-                    || (left.is_nullable() && left.non_null() == *right)
-                    || matches!(right.kind(), TyKind::OutProjection(inner) if inner == *left)
-                    || matches!(right.kind(), TyKind::StarProjection(_))
+            .all(|((&declared, &applied), &serialized)| {
+                same_type(applied, serialized)
+                    || match (declared.kind(), serialized.kind()) {
+                        (TyKind::Nullable(inner), _)
+                            if matches!(inner.kind(), TyKind::TyParam(..)) =>
+                        {
+                            applied.is_nullable() && same_type(applied.non_null(), serialized)
+                        }
+                        (TyKind::TyParam(..), TyKind::OutProjection(inner)) => {
+                            same_type(applied, inner)
+                        }
+                        (TyKind::StarProjection(_), TyKind::StarProjection(_)) => true,
+                        _ => false,
+                    }
             })
 }
 
@@ -196,52 +227,173 @@ mod tests {
     }
 
     #[test]
-    fn a_call_may_write_its_arguments_as_the_same_representation() {
+    fn a_call_may_write_its_formal_arguments_as_the_same_representation() {
         let exact_type = |left, right| left == right;
-        let result = |applied: Ty, serialized: Ty| {
-            checked_call_result(applied, &[], applied, serialized, exact_type)
+        let result = |declared: Ty, applied: Ty, serialized: Ty| {
+            checked_call_result(declared, &[], applied, serialized, exact_type)
         };
         let disagreement = Err(KlibBodyDeclineReason::SignatureMismatch(
             "a call is typed apart from its callee's result".to_owned(),
         ));
-        // `arrayOfNulls<String>` answers `Array<String?>`, serialized as `Array<String>`.
-        let nullable_elements = Ty::obj_args("kotlin/Array", &[Ty::nullable(Ty::String)]);
-        let elements = Ty::obj_args("kotlin/Array", &[Ty::String]);
-        assert_eq!(result(nullable_elements, elements), Ok(elements));
-        assert_eq!(result(elements, nullable_elements), disagreement);
+        let any = Ty::obj("kotlin/Any");
+        let formal = Ty::ty_param("T", any);
+        let array = |argument| Ty::obj_args("kotlin/Array", &[argument]);
+        // `arrayOfNulls<String>` is declared `Array<T?>`, answers `Array<String?>`, and is
+        // serialized as `Array<String>`.
+        let declared = array(Ty::nullable(formal));
+        let nullable_elements = array(Ty::nullable(Ty::String));
+        let elements = array(Ty::String);
+        assert_eq!(result(declared, nullable_elements, elements), Ok(elements));
         assert_eq!(
-            result(Ty::obj_args("kotlin/Array", &[Ty::Int]), elements),
+            result(declared, elements, nullable_elements),
+            disagreement,
+            "the reverse direction"
+        );
+        assert_eq!(
+            result(declared, array(Ty::Int), elements),
+            disagreement,
+            "another element type"
+        );
+        assert_eq!(
+            result(declared, nullable_elements, Ty::nullable(elements)),
+            disagreement,
+            "a dropped outer `?`"
+        );
+        // An unrelated callee declares `List<T>`: its `String?` argument is not `String`.
+        let list = |argument| Ty::obj_args("kotlin/collections/List", &[argument]);
+        assert_eq!(
+            result(
+                list(formal),
+                list(Ty::nullable(Ty::String)),
+                list(Ty::String)
+            ),
+            disagreement
+        );
+        // A nested argument is compared whole.
+        assert_eq!(
+            result(
+                array(Ty::nullable(formal)),
+                array(array(Ty::nullable(Ty::String))),
+                array(array(Ty::String)),
+            ),
             disagreement
         );
         // A star-captured argument leaves the serialized result projected out.
-        let any = Ty::obj("kotlin/Any");
-        let applied = Ty::nullable(Ty::obj_args("fixture/Serializer", &[any]));
-        let projected = Ty::nullable(Ty::obj_args(
-            "fixture/Serializer",
-            &[Ty::out_projection(any)],
-        ));
-        assert_eq!(result(applied, projected), Ok(projected));
+        let serializer = |argument| Ty::nullable(Ty::obj_args("fixture/Serializer", &[argument]));
+        let declared = serializer(formal);
+        let applied = serializer(any);
+        let projected = serializer(Ty::out_projection(any));
+        assert_eq!(result(declared, applied, projected), Ok(projected));
         assert_eq!(
-            result(applied, projected.non_null()),
+            result(declared, applied, projected.non_null()),
             disagreement,
             "a nullable result stays nullable"
         );
         assert_eq!(
-            result(Ty::obj_args("fixture/Serializer", &[Ty::String]), projected),
+            result(declared, serializer(Ty::String), projected),
+            disagreement,
+            "another argument under the projection"
+        );
+        assert_eq!(
+            result(declared, projected, applied),
+            disagreement,
+            "the reverse direction"
+        );
+        assert_eq!(
+            result(
+                serializer(Ty::String),
+                serializer(Ty::String),
+                serializer(Ty::out_projection(Ty::String))
+            ),
+            disagreement,
+            "a declared concrete argument is never projected"
+        );
+        assert_eq!(
+            result(declared, applied, serializer(Ty::in_projection(any))),
+            disagreement,
+            "`in` is not `out`"
+        );
+        assert_eq!(
+            result(declared, applied, serializer(Ty::star_projection(any))),
+            disagreement,
+            "a star is not the applied argument"
+        );
+    }
+
+    #[test]
+    fn a_call_declared_starred_may_be_serialized_starred_argument_by_argument() {
+        let exact_type = |left, right| left == right;
+        let result = |declared: Ty, applied: Ty, serialized: Ty| {
+            checked_call_result(declared, &[], applied, serialized, exact_type)
+        };
+        let disagreement = Err(KlibBodyDeclineReason::SignatureMismatch(
+            "a call is typed apart from its callee's result".to_owned(),
+        ));
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let star = Ty::star_projection(any);
+        let serializer = |argument| Ty::obj_args("fixture/Serializer", &[argument]);
+        // `serializer(vararg)` is declared `Serializer<*>`; the object's own serializer is applied.
+        let declared = serializer(star);
+        assert_eq!(
+            result(declared, serializer(Ty::String), declared),
+            Ok(declared)
+        );
+        assert_eq!(
+            result(declared, serializer(Ty::String), serializer(Ty::String)),
+            Ok(serializer(Ty::String)),
+            "an exactly written result is as before"
+        );
+        assert_eq!(
+            result(declared, serializer(Ty::String), serializer(Ty::Int)),
+            disagreement,
+            "another argument is not the star"
+        );
+        // A nullable result stays nullable, in either direction.
+        assert_eq!(
+            result(
+                Ty::nullable(declared),
+                Ty::nullable(serializer(Ty::String)),
+                Ty::nullable(declared)
+            ),
+            Ok(Ty::nullable(declared))
+        );
+        assert_eq!(
+            result(
+                Ty::nullable(declared),
+                Ty::nullable(serializer(Ty::String)),
+                declared
+            ),
             disagreement
         );
-        // A starred argument leaves the serialized result starred, whatever the applied argument.
-        let starred = Ty::obj_args(
-            "fixture/Serializer",
-            &[Ty::star_projection(Ty::nullable(any))],
-        );
-        let serializer = Ty::obj_args("fixture/Serializer", &[Ty::String]);
-        assert_eq!(result(serializer, starred), Ok(starred));
-        assert_eq!(result(Ty::nullable(serializer), starred), disagreement);
         assert_eq!(
-            result(Ty::nullable(serializer), Ty::nullable(starred)),
-            Ok(Ty::nullable(starred)),
+            result(declared, serializer(Ty::String), Ty::nullable(declared)),
+            disagreement
         );
-        assert_eq!(result(serializer, Ty::nullable(starred)), disagreement);
+        // A callee that declares the argument concretely never answers a star.
+        assert_eq!(
+            result(serializer(Ty::String), serializer(Ty::String), declared),
+            disagreement
+        );
+        // Each argument is its own: `Pair<String, Int>` is `Pair<*, Int>` where the callee declares
+        // the first argument starred, and not `Pair<*, Long>`.
+        let pair = |first, second| Ty::obj_args("fixture/Pair", &[first, second]);
+        let declared = pair(star, Ty::Int);
+        assert_eq!(
+            result(declared, pair(Ty::String, Ty::Int), declared),
+            Ok(declared)
+        );
+        assert_eq!(
+            result(declared, pair(Ty::String, Ty::Int), pair(star, Ty::Long)),
+            disagreement
+        );
+        assert_eq!(
+            result(
+                pair(star, Ty::Long),
+                pair(Ty::String, Ty::Int),
+                pair(star, Ty::Long)
+            ),
+            disagreement,
+            "the second argument is applied as an Int"
+        );
     }
 }
