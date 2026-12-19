@@ -2554,11 +2554,6 @@ pub struct IrFile {
     /// where it was lowered, not from its shape: an adaptation or widening over the same call is
     /// another coercion. A target decides whether the conversion crosses a physical result slot.
     pub declaration_result_coercions: crate::fx_hash::HashSet<ExprId>,
-    /// Calls whose value carries kotlinc's `EnhancedNullability` (`ArrayList<Int>.get`, whose Java
-    /// result is enhanced to not-null by the `List<E>.get(): E` it overrides). The checker decides
-    /// it; a target maps it to its representation (the JVM keeps such a scalar the wrapper
-    /// reference).
-    pub enhanced_result_calls: crate::fx_hash::HashSet<ExprId>,
     /// The `ImplicitCoercion` JVM dependency-call realization places between a provider's physical
     /// result and the checked semantic result, keyed by that coercion. Like
     /// `declaration_result_coercions`, the mark comes from where the boundary was made.
