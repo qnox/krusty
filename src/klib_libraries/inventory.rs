@@ -610,6 +610,21 @@ impl PackageInventory {
             .dependency_constructor(identity)
     }
 
+    /// The one constructor published under `signature`, with the class that declares it.
+    pub(super) fn sole_constructor(
+        &self,
+        signature: &KlibPublicIdSignature,
+    ) -> Option<(
+        TypeName,
+        &LoadedClassifier,
+        &super::classifier_signatures::LoadedConstructor,
+    )> {
+        self.merged(declaring_package(&KlibDeclarationSignature::Public(
+            signature.clone(),
+        ))?)?
+        .sole_constructor(signature)
+    }
+
     /// The enum class whose implicit `values`, `valueOf` or `entries` getter is serialized under
     /// exactly `identity`.
     pub(super) fn dependency_enum_member(
