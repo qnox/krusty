@@ -1562,11 +1562,6 @@ pub struct TypeInfo {
 pub struct ResolvedExtensionCall {
     pub callable: crate::libraries::LibraryCallable,
     pub receiver: Ty,
-    /// The checked type of the receiver operand the call was selected on, including an implicit
-    /// one. `receiver` is the declaration's parameter type (`Iterable<T>` for a collection-like
-    /// class), which no longer names the class the operand has. `None` when the selection did not
-    /// record an operand.
-    pub receiver_operand: Option<Ty>,
     /// Logical value parameters only; the extension receiver is carried separately.
     pub params: Vec<Ty>,
     /// One entry per leading context parameter. `Some` is the in-scope value selection chose;
@@ -1628,7 +1623,6 @@ impl ResolvedExtensionCall {
         Self {
             callable,
             receiver,
-            receiver_operand: None,
             params,
             context_args: Vec::new(),
             source: None,
@@ -1656,7 +1650,6 @@ impl ResolvedExtensionCall {
         Self {
             callable,
             receiver,
-            receiver_operand: None,
             params,
             context_args,
             source,
@@ -43080,7 +43073,6 @@ impl<'a> Checker<'a> {
             // the declaration's generic `source_receiver` would publish `suspend () -> T`/its
             // erased bound in FIR and discard that checked substitution.
             resolved.receiver = selected_receiver;
-            resolved.receiver_operand = Some(rt);
             // Importing `object O`'s member extension (`import O.ext`) normalizes it into the
             // ordinary extension candidate family while retaining singleton dispatch on the
             // callable. The import adapter intentionally has no source key, but a same-module
@@ -43802,11 +43794,8 @@ impl<'a> Checker<'a> {
         // it directly without re-resolving. Keyed by the call `ExprId`; `None` for a synthesized operator
         // call (`a + b`) whose lowering is not an extension-emit read.
         if let Some(call) = call {
-            let mut resolved = ResolvedCall::library_extension(c.clone());
-            if let ResolvedCall::Extension(extension) = &mut resolved {
-                extension.receiver_operand = Some(receiver);
-            }
-            self.resolved_calls.insert(call, resolved);
+            self.resolved_calls
+                .insert(call, ResolvedCall::library_extension(c.clone()));
         }
         Some(c.ret)
     }
