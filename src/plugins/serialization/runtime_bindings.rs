@@ -450,7 +450,6 @@ impl SerializationRuntime {
         call
     }
 
-
     /// A call of the bound extension `function` on `receiver`, which is the declaration's first
     /// parameter, carried as the call's receiver like a checked call of an extension.
     pub(super) fn extension_call(
