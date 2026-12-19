@@ -2498,17 +2498,24 @@ fn native_links_a_library_s_value_classes_from_its_klib() {
 }
 
 /// `Nothing::class` has no instance to read a descriptor from, but Kotlin/Native still answers a
-/// class literal of it, named `Nothing`.
+/// class literal of it: equal to itself and distinct from other classes. The program is the
+/// portable regression every backend runs, which the JVM oracle checks first.
+#[test]
+fn native_a_class_literal_of_nothing_is_its_own_class() {
+    expect_native_klib_box(
+        include_str!("box_regressions/NothingClassLiteral.kt"),
+        "nativeNothingClassLiteral",
+    );
+}
+
+/// PLATFORM-SPECIFIC: the JVM answers `Nothing::class` with `java.lang.Void`, so its `simpleName`
+/// has no JVM oracle; the expected name is the official Kotlin/Native compiler's: `Nothing`.
 #[test]
 fn native_a_class_literal_of_nothing_names_the_nothing_class() {
-    // Kotlin/Native names `Nothing::class` like any other class literal; the JVM answers with
-    // `java.lang.Void`, so the program is not portable and stays out of `box_regressions`.
     let source = r#"
 fun box(): String {
-    val nothing = Nothing::class
-    if (nothing.simpleName != "Nothing") return "simpleName: ${nothing.simpleName}"
-    if (nothing != Nothing::class) return "not equal to itself"
-    if (nothing == String::class) return "equal to String::class"
+    val name = Nothing::class.simpleName
+    if (name != "Nothing") return "simpleName: $name"
     return "OK"
 }
 "#;
@@ -2518,12 +2525,9 @@ fun box(): String {
     };
     let outcome = lane.compile_and_run(
         &std::env::temp_dir(),
-        "nativeNothingClassLiteral",
-        &[(
-            "nativeNothingClassLiteral.kt".to_string(),
-            source.to_string(),
-        )],
+        "nativeNothingSimpleName",
+        &[("nativeNothingSimpleName.kt".to_string(), source.to_string())],
         source,
     );
-    assert_eq!(outcome, Outcome::Pass, "nativeNothingClassLiteral");
+    assert_eq!(outcome, Outcome::Pass, "nativeNothingSimpleName");
 }
