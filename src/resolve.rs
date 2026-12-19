@@ -31126,6 +31126,7 @@ impl<'a> Checker<'a> {
             }
         }
         if !self.fragment.is_type_use_annotations() {
+            self.check_class_context_clause(cl);
             self.check_class_function_supertypes(cl);
             self.check_class_missing_supertypes(cl, d, current_owner, is_anonymous_object);
         }
@@ -37336,8 +37337,7 @@ impl<'a> Checker<'a> {
                             );
                             ty
                         } else {
-                            self.diags
-                                .report_error(self.span(e), unresolved_reference(&n));
+                            self.report_unresolved_this_label(e, label);
                             Ty::Error
                         }
                     }
