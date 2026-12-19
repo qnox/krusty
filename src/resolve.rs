@@ -3244,23 +3244,6 @@ impl TypeInfo {
         self.expr_types[e.0 as usize].platform_lower_bound()
     }
 
-    pub fn callable_reference_type(&self, e: ExprId) -> Option<Ty> {
-        self.callable_reference_types
-            .get(&e)
-            .copied()
-            .or_else(|| self.ty(e).is_fun().then(|| self.ty(e)))
-    }
-
-    pub fn callable_reference_realized_type(&self, e: ExprId) -> Option<Ty> {
-        self.callable_reference_realized_types
-            .get(&e)
-            .copied()
-            .or_else(|| self.callable_reference_type(e))
-    }
-
-    pub fn callable_reference_is_reflective(&self, e: ExprId) -> bool {
-        self.reflective_callable_references.contains(&e)
-    }
     pub fn local_fun(&self, stmt_id: StmtId) -> Option<&LocalFunInfo> {
         match self.stmt_lowers.get(&stmt_id)? {
             StmtLowering::LocalFunction(info) => Some(info.as_ref()),
