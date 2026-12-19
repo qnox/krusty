@@ -577,6 +577,12 @@ pub(super) fn declarations(
                 .declaration_evidence()
                 .map_err(|reason| format!("an invalid class declaration: {reason:?}"))?
             {
+                // A member its library's metadata does not publish (private, internal, or of an
+                // internal class) has no provider record; it is emitted with its class when a
+                // body of the library reaches it, so it is no declaration evidence to freeze.
+                if is_unpublished_declaration(bodies, &declaration) {
+                    continue;
+                }
                 if state.declared.insert(declaration.clone()) {
                     state.declarations.push(
                         platform
@@ -999,6 +1005,21 @@ fn unpublished_member_class(
         identity,
         declaring_class(bodies, identity)?,
     )
+}
+
+/// Whether `identity` is a member its library's metadata does not publish.
+fn is_unpublished_declaration(
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> bool {
+    declaring_class(bodies, identity)
+        .zip(bodies.function(identity))
+        .is_some_and(|(declaring, (_, function))| {
+            crate::klib_lowering::is_unpublished_member(
+                function.base.flags,
+                declaring.class.base.flags,
+            )
+        })
 }
 
 /// Whether the serialized member `identity` is declared private, so only its class calls it.
