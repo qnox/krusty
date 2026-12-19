@@ -42,6 +42,11 @@ fn the_callee_declaring_class_is_unchanged() {
 }
 
 #[test]
+fn the_facade_requests_its_accessors_in_kotlincs_order() {
+    byte_identical("Crossinline_suspend_regenerationKt");
+}
+
+#[test]
 fn the_regenerated_scope_lambda_matches_kotlinc() {
     byte_identical("Crossinline_suspend_regenerationKt$once$2");
 }
