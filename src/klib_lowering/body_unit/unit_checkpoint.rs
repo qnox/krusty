@@ -15,6 +15,8 @@ impl UnitCheckpoint {
     pub(super) fn restore(self, unit: &mut DependencyBodyUnit) {
         let first = self.0.restore(&mut unit.ir);
         unit.functions.retain(|_, function| *function < first);
+        unit.file_private_identities
+            .retain(|function, _| *function < first);
         // A constructor this lowering declared published its identity, even when it joined a
         // class materialized before.
         let constructors = &unit.constructors;
@@ -43,8 +45,11 @@ impl UnitCheckpoint {
             .retain(|_, class| (class.class as usize) < unit.ir.classes.len());
         unit.local_functions
             .retain(|_, function| (function.function as usize) < unit.ir.functions.len());
-        unit.statics
-            .retain(|_, index| (*index as usize) < unit.ir.statics.len());
+        unit.statics.retain(|_, entry| {
+            (entry.index as usize) < unit.ir.statics.len()
+                && entry.reader < first
+                && entry.writer.is_none_or(|writer| writer < first)
+        });
         unit.file_initializations
             .retain(|_, function| *function < first);
         unit.ir
@@ -58,5 +63,56 @@ impl UnitCheckpoint {
                 .iter()
                 .any(|class| class.fq_name_id() == *owner)
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::IrFunction;
+    use crate::libraries::KlibDependencyCallable;
+    use crate::metadata::id_signature::KlibDeclarationSignature;
+    use crate::types::Ty;
+
+    fn declared_function() -> IrFunction {
+        IrFunction {
+            name: "f".to_owned(),
+            param_checks: Vec::new(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+        }
+    }
+
+    fn file_local(slot: u32) -> KlibDependencyCallable {
+        KlibDependencyCallable {
+            module: "demo".to_owned(),
+            declaration: KlibDeclarationSignature::FileLocal { file: 0, slot },
+        }
+    }
+
+    /// A declined lowering hands its function ids back, so the identity a file-private function
+    /// was linked from must not outlive the function it named: a reused id would otherwise sign
+    /// another declaration's formals onto a reference that records no identity of its own.
+    #[test]
+    fn restore_prunes_the_identities_of_functions_the_lowering_declared() {
+        let mut unit = DependencyBodyUnit::default();
+        let kept = unit.ir.add_fun(declared_function());
+        unit.file_private_identities.insert(kept, file_local(1));
+        let checkpoint = UnitCheckpoint::of(&unit);
+        let declined = unit.ir.add_fun(declared_function());
+        unit.file_private_identities.insert(declined, file_local(2));
+
+        checkpoint.restore(&mut unit);
+
+        assert_eq!(unit.file_private_identities.len(), 1);
+        assert_eq!(
+            unit.file_private_identities.get(&kept),
+            Some(&file_local(1))
+        );
+        assert_eq!(unit.ir.add_fun(declared_function()), declined);
+        assert!(!unit.file_private_identities.contains_key(&declined));
     }
 }

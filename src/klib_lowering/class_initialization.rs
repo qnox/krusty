@@ -165,10 +165,10 @@ impl<'a, 'b, 'c, 'f> ConstructorInitialization<'a, 'b, 'c, 'f> {
 
     /// The library objects the same admitted initialization reads as values.
     pub(crate) fn objects(&self) -> Result<Vec<KlibPublicIdSignature>, KlibBodyDeclineReason> {
-        Ok(self
-            .admitted()?
-            .map(|plan| initialization_objects(plan, self.bodies))
-            .unwrap_or_default())
+        match self.admitted()? {
+            Some(plan) => Ok(initialization_objects(plan, self.bodies)),
+            None => own_delegation_objects(self.selected, self.bodies, self.callees),
+        }
     }
 
     /// The members of an admitted class that dispatch reaches, which are emitted with the class
@@ -281,6 +281,8 @@ fn admit<'a, 'b>(
                 // A member bound to a runtime entry is realized there, so it does not keep its
                 // class on the target's side of the boundary.
                 _ if crate::klib_libraries::is_runtime_entry_ir(header.arena, function) => {}
+                // A member the target realizes as a load or store is likewise the target's.
+                _ if crate::klib_libraries::is_native_memory_access_ir(header.arena, function) => {}
                 _ => return false,
             }
         } else if !function.overridden.is_empty() || (open && modality != KotlinModality::Final) {
@@ -337,13 +339,7 @@ fn admit<'a, 'b>(
     // A class with a primary constructor is initialized by that one alone: each of its secondary
     // constructors delegates to it (`own_delegation`). Without one, the selected secondary
     // constructor initializes the class.
-    if !constructors.contains(&&header.function.base.symbol)
-        || header
-            .function
-            .regular_parameters
-            .iter()
-            .any(|parameter| parameter.vararg_element_type.is_some())
-    {
+    if !constructors.contains(&&header.function.base.symbol) {
         return Ok(None);
     }
     let supertypes = header
@@ -924,6 +920,47 @@ fn initialization_callees(
         .collect()
 }
 
+/// The expressions a constructor that delegates to another constructor of its own class runs:
+/// its parameter defaults, the delegation's arguments, and its own statements.
+fn own_delegation_roots(delegation: &OwnDelegation<'_, '_>) -> Vec<KlibIrExprId> {
+    parameter_defaults(delegation.header.function)
+        .into_iter()
+        .chain(delegation.arguments.iter().flatten().copied())
+        .chain(
+            delegation
+                .header
+                .arena
+                .statement_expression_roots(delegation.statements),
+        )
+        .collect()
+}
+
+/// The library objects such a constructor reads as values, as [`own_delegation_callees`] names
+/// the callables it calls.
+fn own_delegation_objects(
+    selected: KlibBodyCallable<'_>,
+    bodies: &KlibDeclarationBodies,
+    callees: &super::KlibCalleeFacts<'_>,
+) -> Result<Vec<KlibPublicIdSignature>, KlibBodyDeclineReason> {
+    let Some(delegation) = own_delegation(selected, bodies, callees)? else {
+        return Ok(Vec::new());
+    };
+    let roots = own_delegation_roots(&delegation);
+    let mut objects: Vec<KlibPublicIdSignature> = Vec::new();
+    for symbol in delegation
+        .header
+        .arena
+        .emitted_object_symbols_from(roots, super::EMITTED_CALL_FORMS)
+    {
+        if let KlibIrSignature::Public(signature) = &symbol.signature {
+            if !objects.contains(signature) {
+                objects.push(signature.clone());
+            }
+        }
+    }
+    Ok(objects)
+}
+
 /// Exact edges of a secondary constructor delegating to its class's primary constructor: the
 /// primary constructor, which initializes the instance, and the callees of the delegation's
 /// arguments and the constructor's own statements.
@@ -936,11 +973,7 @@ fn own_delegation_callees(
         return Ok(None);
     };
     let arena = delegation.header.arena;
-    let roots = parameter_defaults(delegation.header.function)
-        .into_iter()
-        .chain(delegation.arguments.iter().flatten().copied())
-        .chain(arena.statement_expression_roots(delegation.statements))
-        .collect();
+    let roots = own_delegation_roots(&delegation);
     Ok(Some(
         arena
             .emitted_callable_symbols_from(roots, super::EMITTED_CALL_FORMS)
