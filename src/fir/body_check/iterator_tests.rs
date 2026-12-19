@@ -246,6 +246,7 @@ fn unsigned_down_to_forms_a_checked_uint_range_loop() {
     assert_eq!(*counter, FirRangeCounterKind::UInt);
     assert_eq!(*operation, crate::fir::FirRangeOperation::DownTo);
     assert!(unsigned_compare.is_some());
+}
 
 #[test]
 fn explicit_nullable_range_loop_variable_keeps_declared_type() {
@@ -310,7 +311,6 @@ fn explicit_widened_array_loop_variable_keeps_element_and_declared_types() {
         variable_ty.get(),
         crate::types::Ty::obj_name(crate::types::wk::any())
     );
-}
 }
 
 /// Whether a plain loop over `iterable` selects `next` on the iterable's own source class: the
