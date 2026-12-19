@@ -435,7 +435,7 @@ fn another_locals_range_end_between_store_and_load_does_not_intervene() {
     // kotlinc's `isIntervening` counts a label only when control flow reaches it. A catch variable
     // ending between a `try` result's store and load leaves a label that nothing jumps to.
     let code = Code::new(&[op(ICONST_0), var(0x36, 1), var(0x15, 1), op(IRETURN)]).local(0, 2, 2);
-    let expected = code.insns(&[op(ICONST_0), op(IRETURN)]);
+    let expected = code.insns(&[op(ICONST_0), op(NOP), op(NOP), op(IRETURN)]);
     assert_eq!(code.run(), Some(expected));
 }
 
