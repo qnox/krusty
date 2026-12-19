@@ -157,7 +157,6 @@ classes/kt1120.kt
 classes/kt1157.kt
 classes/kt1247.kt
 classes/kt2224.kt
-classes/kt343.kt
 classes/kt471.kt
 classes/kt496.kt
 classes/kt5347.kt
@@ -345,7 +344,6 @@ coroutines/inlineSuspendTypealias.kt
 coroutines/inlinedTryCatchFinally.kt
 coroutines/intLikeVarSpilling/listThrowablePairInOneSlot.kt
 coroutines/intrinsicSemantics/intercepted.kt
-coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturn.kt
 coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
 coroutines/intrinsicSemantics/suspendCoroutineUninterceptedOrReturn.kt
 coroutines/iterateOverArray.kt
@@ -413,8 +411,6 @@ coroutines/tryFinallyWithHandleResult.kt
 coroutines/unitTypeReturn/coroutineNonLocalReturn.kt
 coroutines/unitTypeReturn/inlineUnitFunction.kt
 coroutines/unitTypeReturn/interfaceDelegation.kt
-coroutines/unitTypeReturn/suspendNonLocalReturn.kt
-coroutines/unitTypeReturn/suspendReturn.kt
 coroutines/unitTypeReturn/unitSafeCall.kt
 coroutines/unsafeTransform.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
@@ -522,7 +518,6 @@ evaluate/uintOperations.kt
 evaluate/ulongOperations.kt
 evaluate/useCorrectToString.kt
 evaluate/ushortOperations.kt
-exclExcl/kt48440.kt
 extensionFunctions/extensionFunctionAsAnExpression.kt
 extensionFunctions/extensionFunctionAsAnExpressionWithNestedType.kt
 extensionFunctions/extensionReceiverIsNotInlined.kt
@@ -542,7 +537,6 @@ finally/tryLoopTry.kt
 fir/contextSensitiveResolution/otherExpressionKindsPosition.kt
 fir/functionsDifferInTypeParameterBounds3.kt
 fir/localInvokeExtension.kt
-fir/nestedClassTypeParameterDeserialization.kt
 fp/remainderMixedIntFp.kt
 fp/remainderVsModDouble.kt
 fp/remainderVsModFloat.kt
@@ -628,7 +622,6 @@ inference/pcla/issues/kt74819e.kt
 inference/pcla/issues/kt76058.kt
 inference/pcla/memberScope.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedContexts/InsideLocalClass.kt
-inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedContexts/ThroughDelegatedLocalVariableMaterializeCase.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/GenericLocalClassWithLeakingTypeParameter.kt
 inference/pcla/specialCallsWithLambdas.kt
 inference/pcla/substituteStubTypeIntoCR.kt
@@ -678,9 +671,6 @@ inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric2.kt
 inlineClasses/boxNullableValueOfInlineClassWithNonNullUnderlyingType.kt
 inlineClasses/boxNullableValueOfInlineClassWithNonNullUnderlyingTypeGeneric.kt
 inlineClasses/boxNullableValueOfInlineClassWithNonNullUnderlyingTypeGeneric2.kt
-inlineClasses/boxNullableValueOfInlineClassWithPrimitiveUnderlyingType.kt
-inlineClasses/boxNullableValueOfInlineClassWithPrimitiveUnderlyingTypeGeneric.kt
-inlineClasses/boxNullableValueOfInlineClassWithPrimitiveUnderlyingTypeGeneric2.kt
 inlineClasses/boxResultInlineClassOfConstructorCallGeneric.kt
 inlineClasses/boxResultInlineClassOfConstructorCallGeneric2.kt
 inlineClasses/boxReturnValueInLambda/boxNullableIntGeneric2.kt
@@ -921,11 +911,8 @@ operatorConventions/operatorSetLambda.kt
 operatorConventions/overloadedSet.kt
 optimizations/kt20844.kt
 platformTypes/primitives/dec.kt
-platformTypes/primitives/equals.kt
 platformTypes/primitives/hashCode.kt
 platformTypes/primitives/inc.kt
-platformTypes/primitives/notEquals.kt
-platformTypes/primitives/plusAssign.kt
 primitiveTypes/equalityWithObject/intEqualsNullableIntWithSmartCasts.kt
 primitiveTypes/equalityWithObject/whenNullableBoxed.kt
 primitiveTypes/equalsHashCodeToString.kt
@@ -1041,7 +1028,6 @@ regressions/inlineJvmStaticDefaultStub.kt
 regressions/inlineLibraryFunctionReference.kt
 regressions/inlinePropertyReferenceIdentity.kt
 regressions/inlinedLibraryErrorInsideTry.kt
-regressions/integerLiteralNullableExpected.kt
 regressions/interfaceDelegateCaptureLifetimes.kt
 regressions/interfaceDelegationForwardsHiddenDeprecatedMembers.kt
 regressions/intersectionArgumentFixedByInvariantSibling.kt
@@ -1054,7 +1040,6 @@ regressions/kt1779.kt
 regressions/kt2470.kt
 regressions/kt344.kt
 regressions/kt47279.kt
-regressions/kt789.kt
 regressions/lambdaTailSmartCastPublishedType.kt
 regressions/libraryClassInheritedDefaults.kt
 regressions/libraryInterfaceTypeTests.kt
@@ -1068,7 +1053,6 @@ regressions/loneCarriageReturnLineBreaks.kt
 regressions/memberExtensionContextPropertyAcrossModules.kt
 regressions/memberLocalFunctions.kt
 regressions/multimodule/dependencyArrayView.kt
-regressions/multimodule/dependencyContextLambdaArguments.kt
 regressions/multimodule/dependencyInheritedAbstractMembers.kt
 regressions/multimodule/dependencyInnerClasses.kt
 regressions/multimodule/dependencyMapErasedKeyBarrier.kt
@@ -1091,7 +1075,6 @@ regressions/nestedSpreadArrayFactories.kt
 regressions/nonNullIntersectionPublishesAny.kt
 regressions/notNullDelegateLocalCapture.kt
 regressions/nothingBranchKeepsInferredResult.kt
-regressions/nullReceiverInvocationThrowsNpe.kt
 regressions/nullabilityForCommonCapturedSupertypes.kt
 regressions/objectCaptureOuterConstructorProperty.kt
 regressions/ordinaryAndSecondaryConstructorRoles.kt

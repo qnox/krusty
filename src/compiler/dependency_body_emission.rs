@@ -1847,6 +1847,11 @@ impl BodylessExternalPreparation<'_, '_> {
             self.pending.push_back(callee);
             return true;
         }
+        // A member bound to a runtime entry that no provider records, a private member of a class
+        // the unit emits members of, is emitted with its class and realized by the runtime entry.
+        if emitted_roots::is_unpublished_runtime_entry(self.bodies, &callee) {
+            return true;
+        }
         // An abstract member of a class the unit materializes is a slot of its dispatch
         // table, which every call of it dispatches through.
         match emitted_roots::member_class_constructors(

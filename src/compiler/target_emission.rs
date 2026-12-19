@@ -144,7 +144,7 @@ impl CheckedModule {
             let mut callables = std::mem::take(&mut retained.callables);
             let dependency_exports = std::mem::take(&mut retained.dependency_exports);
             let exports = {
-                let file = CheckedIrFile {
+                let mut file = CheckedIrFile {
                     ir,
                     kind: CheckedIrUnitKind::Source,
                     source: retained.source,
@@ -162,7 +162,7 @@ impl CheckedModule {
                     stems: &self.state.stems,
                     origins: self.state.file_origins(retained.raw_source),
                 };
-                let exports = metadata.record_ir_file(&file, state, diags);
+                let exports = metadata.record_ir_file(&mut file, state, diags);
                 ir = file.ir;
                 callables = file.callables;
                 exports

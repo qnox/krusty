@@ -15,7 +15,9 @@ use super::{ir_signature, signature_links, KlibCalleeOrigin, KlibDeclarationBodi
 use crate::fx_hash::HashSet;
 use crate::libraries::{KlibDeclarationSignature, KlibDependencyCallable};
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
-use crate::metadata::klib_ir::semantic_types::function_classifier_supertypes;
+use crate::metadata::klib_ir::semantic_types::{
+    function_classifier_supertypes, is_function_classifier_member,
+};
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrClass, KlibIrMember, KlibIrType};
 use crate::metadata::klib_ir::{KlibIrModuleTrees, KlibIrSignature};
 
@@ -120,9 +122,15 @@ impl KlibDeclarationBodies {
             }
             KlibCalleeOrigin::Missing => {}
         }
+        let mut builtin = false;
         let found = self
-            .inherited(body_module, declaration)
+            .inherited_through(body_module, declaration, &mut builtin)
             .map_err(|()| "an overridden declaration's class is not unique")?;
+        // A member the compiler declares on a builtin function classifier has no serialized
+        // declaration to name; the target realizes it.
+        if found.is_empty() && builtin {
+            return Ok(found);
+        }
         if found.is_empty() {
             return Err("an overridden declaration reaches no serialized declaration");
         }
@@ -164,6 +172,17 @@ impl KlibDeclarationBodies {
         body_module: &str,
         declaration: &KlibDeclarationSignature,
     ) -> Result<Vec<KlibDependencyCallable>, ()> {
+        self.inherited_through(body_module, declaration, &mut false)
+    }
+
+    /// [`Self::inherited`], recording in `builtin` that the walk reached a member of a builtin
+    /// function classifier. The compiler declares that member and no library serializes it.
+    fn inherited_through(
+        &self,
+        body_module: &str,
+        declaration: &KlibDeclarationSignature,
+        builtin: &mut bool,
+    ) -> Result<Vec<KlibDependencyCallable>, ()> {
         let mut found = Vec::new();
         // Breadth first, each class's supertypes in their declared order: the order kotlinc's
         // fake-override builder meets the inherited declarations in.
@@ -200,6 +219,11 @@ impl KlibDeclarationBodies {
                 continue;
             }
             let Some((arena, class, member)) = self.member_class(body_module, &declaration)? else {
+                *builtin |= matches!(
+                    &declaration,
+                    KlibDeclarationSignature::Public(member)
+                        if is_function_classifier_member(member)
+                );
                 // A class no tree serializes states its supertypes elsewhere: the language for
                 // a function classifier, the library's metadata for an interop struct.
                 let supertypes = language_function_supertypes(&declaration)
@@ -219,6 +243,15 @@ impl KlibDeclarationBodies {
                 continue;
             };
             let application = application.rooted_at(class);
+            let names = |signature: &KlibIrSignature| {
+                self.module_file_private_class(body_module, signature).map(
+                    |(package, enclosing, class)| {
+                        let path: Vec<&str> =
+                            enclosing.into_iter().chain([class.name.as_str()]).collect();
+                        format!("{}/{}", package.join("/"), path.join("."))
+                    },
+                )
+            };
             for &supertype in &class.supertypes {
                 let KlibIrType::Simple { classifier, .. } = arena.ty(supertype) else {
                     continue;
@@ -241,7 +274,7 @@ impl KlibDeclarationBodies {
                             .iter()
                             .map(|parameter| parameter.base.symbol.clone())
                             .collect::<Vec<_>>();
-                        application.of_supertype(arena, supertype, &parameters)
+                        application.of_supertype(arena, supertype, &parameters, &names)
                     }
                     None => applied_member::Application::default(),
                 };
@@ -260,6 +293,7 @@ impl KlibDeclarationBodies {
                         supertype_class,
                         &member,
                         &applied,
+                        &names,
                     ));
                 }
             }
@@ -275,6 +309,7 @@ impl KlibDeclarationBodies {
         class: &KlibIrClass,
         member: &KlibDeclarationSignature,
         applied: &applied_member::Application,
+        names: applied_member::PrivateClassNames<'_>,
     ) -> Vec<(KlibDeclarationSignature, applied_member::Application)> {
         let KlibDeclarationSignature::Public(wanted) = member else {
             return Vec::new();
@@ -288,7 +323,7 @@ impl KlibDeclarationBodies {
             .iter()
             .flat_map(|member| member_functions(arena, member))
             .filter(|function| function.name == *name)
-            .filter(|function| applied.member_id(arena, function) == Some(id))
+            .filter(|function| applied.member_id(arena, function, names) == Some(id))
             .filter_map(|function| member_signature(&function.base.symbol.signature))
             .map(|declaration| (declaration, applied_member::Application::default()))
             .collect()
