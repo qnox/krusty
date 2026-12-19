@@ -395,7 +395,12 @@ impl SerializationRuntime {
 
     /// Pass the checked type arguments `arguments` to `call`, a call of a generic bound
     /// declaration, in the declaration's own formal order.
-    pub(super) fn with_type_arguments(ir: &mut IrFile, call: ExprId, arguments: &[Ty]) -> ExprId {
+    pub(super) fn with_type_arguments(
+        ir: &mut IrFile,
+        call: ExprId,
+        function: &BoundRuntimeFunction,
+        arguments: &[Ty],
+    ) -> ExprId {
         let IrExpr::Call { callee, .. } = &mut ir.exprs[call as usize] else {
             unreachable!("a generic runtime call is a call")
         };
@@ -410,12 +415,13 @@ impl SerializationRuntime {
             unreachable!("a bound runtime call has an external callee")
         };
         let target = *target;
-        // The declarations the plugin binds name their one formal `T`; the checked call carries
-        // the declaration's signature at the type arguments it passes.
-        let bindings: crate::fx_hash::HashMap<String, Ty> = arguments
-            .first()
-            .map(|&value| ("T".to_owned(), value))
-            .into_iter()
+        // The checked call carries the declaration's signature at the type arguments it passes,
+        // each bound to the declaration's type parameter at its position.
+        let bindings: crate::fx_hash::HashMap<String, Ty> = function
+            .type_parameters
+            .iter()
+            .zip(arguments)
+            .map(|(formal, &value)| (formal.as_str().to_owned(), value))
             .collect();
         let declared_params: Box<[Ty]> = params.as_slice().into();
         let declared_ret = *ret;
@@ -582,6 +588,7 @@ impl SerializationRuntime {
 pub(super) fn record_for_test(ir: &mut IrFile) {
     let bound = |ret: Ty, params: Vec<Ty>, raw| BoundRuntimeFunction {
         target: crate::ir::ExternalCallableId::from_raw(raw),
+        type_parameters: Vec::new(),
         params,
         ret,
     };
@@ -595,6 +602,7 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
         ),
         add_element: BoundRuntimeFunction {
             target: TEST_ADD_ELEMENT,
+            type_parameters: Vec::new(),
             params: vec![Ty::String, Ty::Boolean],
             ret: Ty::Unit,
         },

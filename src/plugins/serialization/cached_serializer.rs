@@ -634,6 +634,7 @@ pub(super) fn lazy_publication(ir: &mut IrFile, supplier: ExprId) -> ExprId {
     super::runtime_bindings::SerializationRuntime::with_type_arguments(
         ir,
         lazy,
+        &runtime.lazy,
         &[super::kserializer_of(super::class_ty("kotlin/Any"))],
     )
 }

@@ -325,18 +325,6 @@ impl IrCheckedSubstitution {
             .collect()
     }
 
-    /// The plain (non-reified) type argument `value` a plugin passes for the type parameter at
-    /// `ordinal` of the dependency function `callable`.
-    pub fn dependency_argument(callable: ExternalCallableId, ordinal: u32, value: Ty) -> Self {
-        Self {
-            parameter: crate::fir::FirTypeParameterRef::External { callable, ordinal },
-            reified: false,
-            value,
-            reified_runtime: value,
-            additional_bounds: Vec::new(),
-        }
-    }
-
     /// This substitution for the same-ordinal type parameter of `callable`, when it binds a type
     /// parameter of a dependency function: a call rewritten to another generic dependency function
     /// that declares its parameters in the same order.

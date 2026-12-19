@@ -74,6 +74,7 @@ pub fn record_requirements(
             self.0.push(function.requirement());
             Ok(BoundRuntimeFunction {
                 target: ExternalCallableId::from_raw(0),
+                type_parameters: Vec::new(),
                 params: function.params.clone(),
                 ret: function.ret,
             })
@@ -95,6 +96,10 @@ pub fn record_requirements(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundRuntimeFunction {
     pub target: ExternalCallableId,
+    /// The selected declaration's type parameters, in its declared order. When non-empty, `params`
+    /// and `ret` are the declaration's own signature over them; the type arguments of a call are
+    /// bound to them by position.
+    pub type_parameters: Vec<crate::types::TyParamName>,
     pub params: Vec<Ty>,
     pub ret: Ty,
 }

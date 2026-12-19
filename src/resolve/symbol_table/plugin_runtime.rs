@@ -61,6 +61,8 @@ impl PluginRuntimeInventory {
 /// One overload the provider declares for a required runtime function.
 struct Declared {
     deprecated_hidden: bool,
+    /// The declaration's type parameters, in declared order.
+    formals: Vec<crate::types::TyParamName>,
     params: Vec<Ty>,
     ret: Ty,
     identity: Option<ExternalCallableId>,
@@ -120,6 +122,11 @@ fn declared_overloads(
         .filter(|candidate| candidate.kind == kind)
         .map(|candidate| Declared {
             deprecated_hidden: candidate.flags.deprecated_hidden,
+            formals: candidate
+                .generic_sig
+                .as_ref()
+                .map(|signature| signature.formals.clone())
+                .unwrap_or_default(),
             params: candidate.callable.params.clone(),
             ret: declared_result(candidate),
             identity: candidate.callable.external_identity,
@@ -207,6 +214,7 @@ fn declared_getters(source: &dyn SymbolSource, owner: TypeName, name: &str) -> V
         .filter(|property| property.kind == PropKind::Member)
         .map(|property| Declared {
             deprecated_hidden: property.deprecated_hidden,
+            formals: property.formals.clone(),
             params: property.getter.params.clone(),
             ret: property.ty,
             identity: property.getter.external_identity,
@@ -232,6 +240,7 @@ fn declared_extension_getters(
         .filter(|property| property.kind == PropKind::Extension)
         .map(|property| Declared {
             deprecated_hidden: property.deprecated_hidden,
+            formals: property.formals.clone(),
             params: property.getter.params.clone(),
             ret: property.ty,
             identity: property.getter.external_identity,
@@ -249,6 +258,7 @@ fn constructor_overloads(source: &dyn SymbolSource, owner: TypeName) -> Vec<Decl
                 .iter()
                 .map(|constructor| Declared {
                     deprecated_hidden: constructor.deprecated_hidden(),
+                    formals: Vec::new(),
                     params: constructor.params.clone(),
                     ret: Ty::obj_name(owner),
                     identity: constructor.external_identity,
@@ -292,10 +302,21 @@ fn select(
     let target = candidate
         .identity
         .ok_or_else(|| format!("`{}` has no dependency identity", described()))?;
+    // A generic declaration is bound at its own signature, so a call's type arguments name its
+    // type parameters, not the spelling the requirement used for them.
+    if candidate.formals.is_empty() {
+        return Ok(BoundRuntimeFunction {
+            target,
+            type_parameters: Vec::new(),
+            params: requirement.params.clone(),
+            ret: requirement.ret,
+        });
+    }
     Ok(BoundRuntimeFunction {
         target,
-        params: requirement.params.clone(),
-        ret: requirement.ret,
+        type_parameters: candidate.formals.clone(),
+        params: candidate.params.clone(),
+        ret: candidate.ret,
     })
 }
 
@@ -380,33 +401,36 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_extension_property_getter_is_selected_by_its_receiver() {
+    /// A top-level extension property `example.value` of `receiver` and type `ty` over `formals`.
+    fn extension_getter_property(
+        receiver: Ty,
+        ty: Ty,
+        formals: Vec<crate::types::TyParamName>,
+    ) -> crate::libraries::PropertyInfo {
         use crate::libraries::{
-            LibraryCallable, PropertyInfo, PropertyProducer, PropertyReadStability, PropertySet,
+            LibraryCallable, PropertyInfo, PropertyProducer, PropertyReadStability,
         };
         use crate::types::Visibility;
-        let package = type_name("example");
         let mut getter = LibraryCallable::library(
             type_name("example/ValueKt"),
             "getValue",
-            vec![Ty::String],
-            Ty::Int,
-            Ty::Int,
+            vec![receiver],
+            ty,
+            ty,
             "",
         );
         getter.external_identity = Some(ExternalCallableId::from_raw(9));
-        let property = PropertyInfo {
+        PropertyInfo {
             stores_backing_field: false,
             return_value_status: None,
             name: "value".to_owned(),
             kind: PropKind::Extension,
-            receiver: Some(Ty::String),
+            receiver: Some(receiver),
             associated_classifier: None,
             associated_access_owner: None,
             companion_associated: false,
-            formals: Vec::new(),
-            ty: Ty::Int,
+            formals,
+            ty,
             context_count: 0,
             context_param_names: Vec::new(),
             context_parameter_identities: Vec::new(),
@@ -432,7 +456,14 @@ mod tests {
             source_member: None,
             producer: PropertyProducer::KotlinAccessor,
             read_stability: PropertyReadStability::Unstable,
-        };
+        }
+    }
+
+    #[test]
+    fn an_extension_property_getter_is_selected_by_its_receiver() {
+        use crate::libraries::PropertySet;
+        let package = type_name("example");
+        let property = extension_getter_property(Ty::String, Ty::Int, Vec::new());
         let declared = Declarations {
             symbols: ResolvedSymbols {
                 callables: Callables::Properties(PropertySet {
@@ -464,6 +495,38 @@ mod tests {
             inventory.select(&getter(Ty::Int)).unwrap_err(),
             "the runtime on the classpath declares no single `example.value(Int): Int`"
         );
+    }
+
+    #[test]
+    fn a_generic_declaration_is_bound_at_its_own_type_parameters() {
+        use crate::libraries::PropertySet;
+        use crate::types::TyParamName;
+        let bound = Ty::obj("kotlin/Any");
+        let declared = Ty::ty_param("V", bound);
+        let required = Ty::ty_param("T", bound);
+        let property = extension_getter_property(declared, declared, TyParamName::all(&["V"]));
+        let declared_callables = Declarations {
+            symbols: ResolvedSymbols {
+                callables: Callables::Properties(PropertySet {
+                    overloads: vec![property],
+                }),
+                ..ResolvedSymbols::default()
+            },
+            queries: Cell::new(0),
+        };
+        let function = RuntimeFunction {
+            declaration: RuntimeDeclaration::PackageExtensionGetter(type_name("example")),
+            name: "value",
+            params: vec![required],
+            ret: required,
+            appended: Vec::new(),
+        };
+        let inventory =
+            PluginRuntimeInventory::freeze(&declared_callables, &[function.requirement()]);
+        let selected = inventory.select(&function).unwrap();
+        assert_eq!(selected.type_parameters, TyParamName::all(&["V"]));
+        assert_eq!(selected.params, vec![declared]);
+        assert_eq!(selected.ret, declared);
     }
 
     #[test]

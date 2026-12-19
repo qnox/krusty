@@ -825,7 +825,12 @@ fn wrap_nullable_serializer(ir: &mut IrFile, base: ExprId, serialized: Ty) -> Ex
         &runtime.nullable_serializer,
         base,
     );
-    runtime_bindings::SerializationRuntime::with_type_arguments(ir, call, &[serialized.non_null()])
+    runtime_bindings::SerializationRuntime::with_type_arguments(
+        ir,
+        call,
+        &runtime.nullable_serializer,
+        &[serialized.non_null()],
+    )
 }
 
 /// The element serializer for property `name` of type `ty` IF it is contextual (`name` ∈ `contextual`):
