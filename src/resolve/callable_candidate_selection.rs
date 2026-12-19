@@ -40,6 +40,22 @@ fn tower_receiver_rank(candidate: &SelectedCallable) -> u32 {
     }
 }
 
+/// Bind a callable's generic formals from the types of its selected context arguments: each
+/// context argument's type is unified with the declared type of the context parameter it fills.
+/// Every callable origin that selects context arguments binds through this one operation.
+pub(super) fn bind_context_argument_types(
+    bindings: &mut crate::symbol_resolver::GSigBinds,
+    declared_parameters: &[Ty],
+    context_actuals: impl Iterator<Item = (usize, Ty)>,
+    contributes_to_inference: impl Fn(usize) -> bool,
+) {
+    for (parameter, actual) in context_actuals {
+        if contributes_to_inference(parameter) {
+            crate::symbol_resolver::unify_ty(declared_parameters[parameter], actual, bindings);
+        }
+    }
+}
+
 impl Checker<'_> {
     /// Select one declaration from a provider's raw callable family. Receiver/name lookup has already
     /// produced the family; applicability, generic binding, and contextual argument shape are shared.
@@ -243,24 +259,20 @@ impl Checker<'_> {
                 );
             }
             let mut receiver_bindings = bindings.clone();
-            for (parameter, actual) in initial_shape
-                .context_actual_types
-                .iter()
-                .enumerate()
-                .filter_map(|(parameter, actual)| actual.map(|actual| (parameter, actual)))
-            {
-                if !candidate
-                    .call_sig
-                    .parameter_contributes_to_inference(parameter)
-                {
-                    continue;
-                }
-                crate::symbol_resolver::unify_ty(
-                    signature.params[parameter],
-                    actual,
-                    &mut bindings,
-                );
-            }
+            bind_context_argument_types(
+                &mut bindings,
+                &signature.params,
+                initial_shape
+                    .context_actual_types
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(parameter, actual)| actual.map(|actual| (parameter, actual))),
+                |parameter| {
+                    candidate
+                        .call_sig
+                        .parameter_contributes_to_inference(parameter)
+                },
+            );
             // Receiver, explicit-type-argument, and context-argument evidence is fixed before
             // ordinary value arguments participate. Preserve that boundary so an invariant
             // expected result can replace a provisional value-argument solution without replacing
