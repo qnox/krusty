@@ -311,7 +311,14 @@ impl BodyFirChecker<'_> {
                 .resolved_operator_call(expression, convention)
                 .cloned()
             {
-                self.local_operator_call_on_value(span, origin, &selected, operand, &[])?
+                self.local_operator_call_on_value(
+                    span,
+                    origin,
+                    crate::resolve::capture_field_order::CaptureReadSite::Expr(expression),
+                    &selected,
+                    operand,
+                    &[],
+                )?
             } else {
                 FirExprKind::Call(self.source_member_operator_call_on_value(
                     expression,

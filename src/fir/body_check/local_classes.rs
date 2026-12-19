@@ -864,17 +864,29 @@ impl BodyFirChecker<'_> {
         binding: ClassCaptureBinding,
     ) -> Result<FirExprKind, BodyCheckFailure> {
         let origin = self.expression_origin(expression)?;
+        self.capture_read_kind_at(
+            crate::resolve::capture_field_order::ConstructionRead::Expr(expression),
+            origin,
+            self.file.expr_span(expression),
+            binding,
+        )
+    }
+
+    pub(super) fn capture_read_kind_at(
+        &mut self,
+        read: crate::resolve::capture_field_order::ConstructionRead,
+        origin: OriginId,
+        span: Option<Span>,
+        binding: ClassCaptureBinding,
+    ) -> Result<FirExprKind, BodyCheckFailure> {
         if self
             .info
             .local_class_capture_layouts
             .construction_reads
-            .contains(&expression)
+            .contains(&read)
         {
             if !self.constructor_owns_capture(binding) {
-                return Err(self.failure(
-                    self.file.expr_span(expression),
-                    BodyCheckFailureKind::MissingStableCallTarget,
-                ));
+                return Err(self.failure(span, BodyCheckFailureKind::MissingStableCallTarget));
             }
             return Ok(FirExprKind::ConstructorCaptureRead {
                 owner: binding.owner,
@@ -957,7 +969,9 @@ impl BodyFirChecker<'_> {
             self.info
                 .local_class_capture_layouts
                 .construction_reads
-                .contains(&construction)
+                .contains(
+                    &crate::resolve::capture_field_order::ConstructionRead::Expr(construction),
+                )
         });
         if !constructed {
             return Ok(None);
