@@ -181,7 +181,6 @@ closures/captureOuterProperty/inProperty.kt
 closures/captureOuterProperty/inPropertyDeepObjectChain.kt
 closures/captureOuterProperty/inPropertyFromSuperClass.kt
 closures/captureOuterProperty/inPropertyFromSuperSuperClass.kt
-closures/capturedVarsOptimization/capturedVarsOfSize2.kt
 closures/capturedVarsOptimization/kt45446.kt
 closures/capturedVarsOptimization/withCoroutinesNoStdLib.kt
 closures/enclosingThis.kt
