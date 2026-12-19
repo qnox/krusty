@@ -38751,15 +38751,7 @@ impl<'a> Checker<'a> {
         nullable: bool,
     ) -> Ty {
         let t = {
-            let tt = self.with_unchecked_outermost_bounds(&ty, |checker| {
-                checker.runtime_type_ref_ty(scope, &ty)
-            });
-            let operand_ty = self.type_cast_operand(
-                scope,
-                operand,
-                (!tt.contains_error()).then_some(tt),
-                nullable,
-            );
+            let (operand_ty, tt) = self.type_cast_operand(scope, operand, &ty, nullable);
             if self.reject_bare_array_type_ref(&ty) {
                 return self.set(e, Ty::Error);
             }
