@@ -5,6 +5,23 @@ use crate::fx_hash::HashSet;
 use crate::symbol_resolver::ReifiedDeclarations;
 use crate::types::{Ty, TyKind};
 
+/// Per-parameter entry check emitted at a dependency-override bridge before forwarding to the
+/// override's slot or implementation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum BridgeArgumentCheck {
+    /// No check needed before converting to the implementation's parameter type.
+    None,
+    /// Ordinary cast check throwing `ClassCastException` on a mismatched operand.
+    Cast(Ty),
+    /// Collection special bridge guard returning the bridge's neutral value when an erased
+    /// operand does not match `tested` (if narrower than declared) or is `null` when
+    /// `rejects_null` is set.
+    SpecialReject {
+        tested: Option<Ty>,
+        rejects_null: bool,
+    },
+}
+
 impl IrFile {
     /// Freeze the bridge checks after common lowering has installed every function value adapter
     /// and completed its declaration signature. Targets only realize the selected tests.
@@ -21,7 +38,7 @@ impl IrFile {
                         .params
                         .iter()
                         .map(|&parameter| {
-                            parameter_test_type(self, declarations, adapter, parameter)
+                            parameter_test_type(self, declarations, Some(adapter), parameter)
                         })
                         .collect();
                     (adapter, parameters)
@@ -57,7 +74,7 @@ impl IrFile {
     fn override_entry_test(
         &self,
         classifiers: &dyn crate::backend::BackendClassifierSource,
-        function: FunId,
+        function: Option<FunId>,
         parameter: Ty,
     ) -> Option<Ty> {
         with_declarations(classifiers, |declarations| {
@@ -65,34 +82,48 @@ impl IrFile {
         })
     }
 
-    /// The type a bridge entering `function`, which implements the member `edge` overrides,
-    /// checks each argument against, in the member's parameter order. kotlinc's bridge casts an
-    /// argument only where the member declares the operand as a type that erases differently
-    /// from the override's own parameter. Two types of one classifier erase alike whatever their
-    /// arguments (`Result<T>` and `Result<Int>` of `Continuation.resumeWith`). A collection
-    /// member's special bridge tests no argument by a cast: it answers a foreign one with its
-    /// neutral result instead of throwing.
+    fn erased_differs_from_declared(tested: Ty, declared: Ty) -> bool {
+        match (tested.nominal_classifier(), declared.nominal_classifier()) {
+            (Some(tested), Some(declared)) => tested != declared,
+            _ => tested.non_null() != declared.non_null(),
+        }
+    }
+
+    /// The check a bridge entering `function`, which implements the member `edge` overrides,
+    /// applies to each argument in the member's parameter order. kotlinc's bridge casts an argument
+    /// only where the member declares the operand as a type that erases differently from the
+    /// override's own parameter. Two types of one classifier erase alike whatever their arguments
+    /// (`Result<T>` and `Result<Int>` of `Continuation.resumeWith`). A collection member's special
+    /// bridge tests its arguments via `SpecialReject` and answers a foreign one with its neutral
+    /// result instead of throwing.
     pub fn override_bridge_checks(
         &self,
         classifiers: &dyn crate::backend::BackendClassifierSource,
         edge: &super::IrFunctionOverride,
-        function: FunId,
-    ) -> Vec<Option<Ty>> {
-        let special_bridge = Self::special_collection_bridge(classifiers, edge);
+        function: Option<FunId>,
+    ) -> Vec<BridgeArgumentCheck> {
+        let special = Self::special_collection_bridge(classifiers, edge);
         edge.declared_parameters
             .iter()
             .zip(&edge.implementation_parameters)
             .map(|(&declared, &implementation)| {
-                if special_bridge {
-                    return None;
-                }
-                self.override_entry_test(classifiers, function, implementation)
-                    .filter(|tested| {
-                        match (tested.nominal_classifier(), declared.nominal_classifier()) {
-                            (Some(tested), Some(declared)) => tested != declared,
-                            _ => tested.non_null() != declared.non_null(),
+                let erased = self.override_entry_test(classifiers, function, implementation);
+                let tested =
+                    erased.filter(|&tested| Self::erased_differs_from_declared(tested, declared));
+                if special {
+                    let rejects_null = !implementation.upper_bound_admits_null()
+                        || erased.is_some_and(|ty| !ty.is_nullable());
+                    if tested.is_none() && !rejects_null {
+                        BridgeArgumentCheck::None
+                    } else {
+                        BridgeArgumentCheck::SpecialReject {
+                            tested,
+                            rejects_null,
                         }
-                    })
+                    }
+                } else {
+                    tested.map_or(BridgeArgumentCheck::None, BridgeArgumentCheck::Cast)
+                }
             })
             .collect()
     }
@@ -146,14 +177,14 @@ fn with_declarations<R>(
 fn parameter_test_type(
     ir: &IrFile,
     declarations: &ReifiedDeclarations<'_>,
-    function: FunId,
+    function: Option<FunId>,
     parameter: Ty,
 ) -> Option<Ty> {
     let tested = if let TyKind::DefinitelyNotNull(inner) = parameter.kind() {
-        ir.declared_parameter_erasure(inner, Some(function), None)?
+        ir.declared_parameter_erasure(inner, function, None)?
             .non_null()
     } else if parameter.non_null().is_ty_param() {
-        let erased = ir.declared_parameter_erasure(parameter, Some(function), None)?;
+        let erased = ir.declared_parameter_erasure(parameter, function, None)?;
         if parameter.is_nullable() {
             Ty::nullable(erased)
         } else {
@@ -180,4 +211,230 @@ fn parameter_test_type(
         tested
     };
     (!(tested.is_nullable() && tested.is_semantic_top())).then_some(tested)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::backend::{BackendClassifierFact, BackendClassifierSource};
+    use crate::fir::{ResolvedFunctionOverrideTarget, ResolvedParameterIdentity};
+    use crate::ir::{IrFunction, IrFunctionOverride};
+    use crate::libraries::{CollectionBarrier, CollectionBarrierOutcome};
+    use crate::types::{type_name, ClassifierRole, CollectionKind, MappedCollection};
+
+    struct StubClassifiers;
+
+    impl BackendClassifierSource for StubClassifiers {
+        fn classifier(
+            &self,
+            classifier: crate::types::TypeName,
+        ) -> Option<Arc<BackendClassifierFact>> {
+            let role = (classifier == type_name("kotlin/collections/MutableCollection")).then_some(
+                ClassifierRole::MappedCollection(MappedCollection {
+                    kind: CollectionKind::Collection,
+                    mutable: true,
+                }),
+            );
+            role.map(|role| {
+                Arc::new(BackendClassifierFact {
+                    klib_identity: None,
+                    runtime_exception: None,
+                    declaration_name: None,
+                    access: crate::libraries::ClassifierAccess::Public,
+                    is_kotlin: true,
+                    mapped_builtin: false,
+                    source: false,
+                    outer_instance: None,
+                    kind: crate::libraries::TypeKind::Interface,
+                    is_abstract: true,
+                    is_extensible: true,
+                    supertypes: Box::default(),
+                    annotations: Box::default(),
+                    own_type_parameter_count: 1,
+                    type_param_variances: vec![crate::types::TypeVariance::Invariant]
+                        .into_boxed_slice(),
+                    value_underlying: None,
+                    value_declaration: None,
+                    role: Some(role),
+                    companion: None,
+                    enum_entries_accessor: None,
+                    creator_field_type: None,
+                    annotation_constructor: None,
+                })
+            })
+        }
+    }
+
+    fn override_edge(
+        owner: &str,
+        name: &str,
+        barrier: Option<CollectionBarrier>,
+        declared_parameters: Vec<Ty>,
+        implementation_parameters: Vec<Ty>,
+    ) -> IrFunctionOverride {
+        let impl_owner = type_name("sample/Impl");
+        let overridden_owner = type_name(owner);
+        let external = crate::fir::ExternalCallableId::from_raw(1);
+        IrFunctionOverride {
+            implementation: ResolvedFunctionOverrideTarget::External(
+                crate::fir::ExternalCallableId::from_raw(2),
+            ),
+            implementation_function: None,
+            implementation_owner: impl_owner,
+            overridden: ResolvedFunctionOverrideTarget::External(external),
+            overridden_owner,
+            overridden_semantic_role: None,
+            collection_barrier: barrier,
+            overridden_is_interface: true,
+            name: name.to_string(),
+            overridden_parameter_identities: (0..declared_parameters.len())
+                .map(|ordinal| {
+                    ResolvedParameterIdentity::declared(
+                        ordinal as u32,
+                        "element",
+                        crate::types::ContextParameterKind::None,
+                    )
+                })
+                .collect(),
+            declared_parameters,
+            declared_result: Ty::Boolean,
+            applied_parameters: Vec::new(),
+            applied_result: Ty::Boolean,
+            implementation_parameters: implementation_parameters.clone(),
+            implementation_parameter_identities: (0..implementation_parameters.len())
+                .map(|ordinal| {
+                    ResolvedParameterIdentity::declared(
+                        ordinal as u32,
+                        "element",
+                        crate::types::ContextParameterKind::None,
+                    )
+                })
+                .collect(),
+            implementation_result: Ty::Boolean,
+            suspend: false,
+            has_kotlin_superclass_override: false,
+            depth: 0,
+        }
+    }
+
+    fn stub_function() -> IrFunction {
+        IrFunction {
+            name: "f".to_string(),
+            params: Vec::new(),
+            ret: Ty::Boolean,
+            body: None,
+            is_static: false,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn special_bridge_argument_checks_record_type_and_nullability_guards() {
+        let mut ir = IrFile::default();
+        let function = ir.functions.len() as FunId;
+        ir.functions.push(stub_function());
+        let any_nullable = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+        let any_non_null = Ty::obj_name(crate::types::wk::any());
+        let contains_barrier = CollectionBarrier {
+            checked_parameters: &[0],
+            outcome: CollectionBarrierOutcome::False,
+        };
+
+        let narrowed_non_null = override_edge(
+            "kotlin/collections/MutableCollection",
+            "remove",
+            None,
+            vec![any_nullable],
+            vec![Ty::Long],
+        );
+        assert_eq!(
+            ir.override_bridge_checks(&StubClassifiers, &narrowed_non_null, Some(function)),
+            vec![BridgeArgumentCheck::SpecialReject {
+                tested: Some(Ty::Long),
+                rejects_null: true,
+            }]
+        );
+
+        let narrowed_nullable = override_edge(
+            "kotlin/collections/MutableCollection",
+            "remove",
+            Some(contains_barrier),
+            vec![any_nullable],
+            vec![Ty::nullable(Ty::String)],
+        );
+        assert_eq!(
+            ir.override_bridge_checks(&StubClassifiers, &narrowed_nullable, Some(function)),
+            vec![BridgeArgumentCheck::SpecialReject {
+                tested: Some(Ty::nullable(Ty::String)),
+                rejects_null: false,
+            }]
+        );
+
+        let nothing_param = override_edge(
+            "kotlin/collections/List",
+            "contains",
+            Some(contains_barrier),
+            vec![any_nullable],
+            vec![Ty::Nothing],
+        );
+        assert_eq!(
+            ir.override_bridge_checks(&StubClassifiers, &nothing_param, Some(function)),
+            vec![BridgeArgumentCheck::SpecialReject {
+                tested: Some(Ty::Nothing),
+                rejects_null: true,
+            }]
+        );
+
+        let same_non_null = override_edge(
+            "kotlin/collections/MutableCollection",
+            "contains",
+            Some(contains_barrier),
+            vec![any_nullable],
+            vec![any_non_null],
+        );
+        assert_eq!(
+            ir.override_bridge_checks(&StubClassifiers, &same_non_null, Some(function)),
+            vec![BridgeArgumentCheck::SpecialReject {
+                tested: None,
+                rejects_null: true,
+            }]
+        );
+
+        let same_nullable = override_edge(
+            "kotlin/collections/MutableCollection",
+            "contains",
+            Some(contains_barrier),
+            vec![any_nullable],
+            vec![any_nullable],
+        );
+        assert_eq!(
+            ir.override_bridge_checks(&StubClassifiers, &same_nullable, Some(function)),
+            vec![BridgeArgumentCheck::None]
+        );
+    }
+
+    #[test]
+    fn ordinary_override_bridge_checks_record_cast_when_erasure_narrows() {
+        let mut ir = IrFile::default();
+        let function = ir.functions.len() as FunId;
+        ir.functions.push(stub_function());
+        let any_non_null = Ty::obj_name(crate::types::wk::any());
+        let ordinary = override_edge(
+            "sample/Custom",
+            "accept",
+            None,
+            vec![any_non_null, Ty::String],
+            vec![Ty::String, Ty::String],
+        );
+        assert_eq!(
+            ir.override_bridge_checks(&StubClassifiers, &ordinary, Some(function)),
+            vec![
+                BridgeArgumentCheck::Cast(Ty::String),
+                BridgeArgumentCheck::None,
+            ]
+        );
+    }
 }

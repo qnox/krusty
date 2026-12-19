@@ -26,6 +26,7 @@ pub struct KlibBodyClassContract {
     pub(crate) is_value: bool,
     pub(crate) is_inner: bool,
     pub(crate) is_expect: bool,
+    pub(crate) is_external: bool,
     /// Exact primary declaration, including a private primary that is not a public candidate.
     pub(crate) primary_constructor: Option<KlibPublicIdSignature>,
 }

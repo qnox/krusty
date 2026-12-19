@@ -113,6 +113,8 @@ pub(super) enum LinkedReferenceTarget {
         name: Box<str>,
         function: FunId,
     },
+    /// A top-level function private to its file, which the unit emits as `function`.
+    PrivateFunction { name: Box<str>, function: FunId },
 }
 
 impl LinkedCallableReference {
@@ -342,6 +344,14 @@ pub(super) trait CallLinker {
         self.link(ir, callee)
     }
 
+    fn link_super_accessor(
+        &mut self,
+        ir: &mut IrFile,
+        callee: &KlibAccessorIdSignature,
+    ) -> Lowered<LinkedAccessorCall> {
+        self.link_accessor(ir, callee)
+    }
+
     fn link_reference(
         &mut self,
         _ir: &mut IrFile,
@@ -440,9 +450,9 @@ pub(super) trait CallLinker {
 
     /// The function a file-local call invokes: a top-level function private to the lowered
     /// body's file, or a member of a file-local class. Template linkers keep the refusal.
-    /// The getter of an inherited property that a call of the fake override `callee` of a local
-    /// class stands for. `None` when `callee` is no such fake override.
-    fn inherited_getter(
+    /// The member function or property accessor that a call of the fake override `callee` of a
+    /// local class stands for. `None` when `callee` is no such fake override.
+    fn inherited_local_member(
         &self,
         _callee: &crate::metadata::klib_ir::KlibIrSignature,
     ) -> Lowered<Option<crate::metadata::klib_ir::KlibIrSignature>> {
@@ -455,6 +465,12 @@ pub(super) trait CallLinker {
         _callee: &crate::metadata::klib_ir::KlibIrSignature,
     ) -> Lowered<LinkedCallee> {
         unsupported("a call of a file-private declaration")
+    }
+
+    /// Declare the formals of the generic function `function`, which `link_local_function` linked
+    /// and a callable reference to it reflects.
+    fn reflect_local_formals(&mut self, _ir: &mut IrFile, _function: FunId) -> Lowered<()> {
+        unsupported("a reference to a file-private declaration")
     }
 
     /// What a call of the property accessor `callee` reaches: the dependency property it reads or
@@ -680,11 +696,23 @@ pub(super) fn constant_value(constant: &KlibIrConstant, ty: Ty) -> Lowered<(IrCo
     Ok((value, ty))
 }
 
+/// Where a dependency top-level property's backing field lives.
+#[derive(Clone)]
+pub(super) enum StaticStorage {
+    /// Stored in `ir.statics[index]` of this unit.
+    Local(u32),
+    /// Materialized in an earlier dependency support unit and reached through its published entry.
+    External {
+        module: Box<str>,
+        file: u32,
+        slot: u32,
+    },
+}
+
 /// The static storage a top-level property's backing field is realized as in a unit.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct StaticField {
-    /// The property's entry in the unit's `IrFile::statics`.
-    pub(super) index: u32,
+    pub(super) storage: StaticStorage,
     pub(super) ty: Ty,
     /// Whether a body may store to it: the field is not final.
     pub(super) writable: bool,
@@ -768,6 +796,9 @@ pub(super) struct BodyLowering<'a> {
     constructed_return: Option<blocks::ConstructedReturn>,
     /// The values the closures and local declarations nested in this body mention.
     nested_reads: HashSet<&'a KlibIrSymbol>,
+    /// `nested_reads` was computed for this body's statements, so a local absent from it is known
+    /// to be captured by no nested declaration.
+    frame_values_recorded: bool,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -807,6 +838,7 @@ impl<'a> BodyLowering<'a> {
             local_classes: HashMap::default(),
             local_functions: HashMap::default(),
             nested_reads: HashSet::default(),
+            frame_values_recorded: false,
         })
     }
 
@@ -1065,6 +1097,16 @@ impl<'a> BodyLowering<'a> {
             } if origin == "OBJECT_LITERAL" => return self.object_literal(statements),
             KlibIrExprKind::Block { .. } => {
                 return unsupported("a block of a compiler-introduced form");
+            }
+            // A composite is a block that opens no scope: the variables it declares stay visible
+            // after it. A body's locals are declared by their symbols, so the block lowers as a
+            // block does.
+            KlibIrExprKind::Composite {
+                statements,
+                origin: None,
+            } => {
+                self.ty(expression, "composite block")?;
+                return self.block(statements);
             }
             KlibIrExprKind::Composite { .. } => return unsupported("a composite block"),
             KlibIrExprKind::ReturnableBlock {
@@ -1333,7 +1375,16 @@ impl<'a> BodyLowering<'a> {
         // as a value of the parameter, as an atomicfu helper initializes a `T` from the `Any?` its
         // field intrinsic reads. kotlinc's backends represent both by the parameter's erasure; the
         // value crosses with the coercion a generic declaration's boundary places.
-        if expected.is_ty_param() && expected.ty_param_bound() == Some(actual) {
+        // The parameter may be used nullable (`T?`): its erasure is its bound, made nullable.
+        let parameter = expected.non_null();
+        let erasure = parameter.ty_param_bound().map(|bound| {
+            if expected.is_nullable() {
+                Ty::nullable(bound)
+            } else {
+                bound
+            }
+        });
+        if parameter.is_ty_param() && erasure == Some(actual) {
             let coerced = self.coercion(lowered, expected);
             return Ok(self.typed(coerced, expected));
         }

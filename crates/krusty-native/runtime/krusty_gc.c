@@ -237,12 +237,39 @@ static uintptr_t kt_load_word(const void *at) {
     return word;
 }
 
+/* ---- weak references -------------------------------------------------------------------------
+
+   `kotlin.native.ref.WeakReference` asks the runtime for a `WeakReferenceImpl` through
+   `Konan_getWeakReferenceImpl`. The runtime builds the library's own object through the
+   `makePermanentWeakReferenceImpl` export, which holds its referent in one field, and keeps the
+   pair here, in memory the collector does not scan. The collector never follows that field
+   (`kt_trace`), and after marking it empties the field of every object whose referent was not
+   reached, so `get()` answers `null` from then on. A referent outside the collected heap lives
+   for the whole run, so its reference is never emptied. */
+
+typedef struct {
+    KRef impl;
+    KRef referent;
+} KWeakEntry;
+
+static KWeakEntry *kt_weak_entries;
+static size_t kt_weak_count;
+static size_t kt_weak_capacity;
+/* The type of the library's weak reference object, known once the first one is made. */
+static const KType *kt_weak_reference_type;
+
 /* Drain the mark stack, tracing each object's reference fields PRECISELY from its type. */
 static void kt_trace(void) {
     while (kt_mark_top > 0) {
         uint8_t *object = (uint8_t *)kt_mark_stack[--kt_mark_top];
         const KType *type = ((KObjectHeader *)object)->type;
         if (type == NULL) {
+            continue;
+        }
+        /* A weak reference's object holds the referent in a field the collector must not follow:
+           the referent stays alive only through other paths, and `kt_weak_clear_dead` empties the
+           field when none was found. */
+        if (type == kt_weak_reference_type) {
             continue;
         }
         for (uint32_t i = 0; i < type->reference_count; i++) {
@@ -398,6 +425,59 @@ __attribute__((noinline)) static void kt_scan_registers_and_stack(uintptr_t stac
     kt_gc_scan_range((uintptr_t)&saved[0], stack_bottom);
 }
 
+static bool kt_is_marked(KRef reference) {
+    KChunk *chunk = kt_chunk_of((uintptr_t)reference);
+    if (chunk == NULL) {
+        return true;
+    }
+    uint32_t index = kt_slot_of(chunk, (uintptr_t)reference - (uintptr_t)chunk->objects);
+    return kt_bit(chunk->marked, index);
+}
+
+/* After marking: forget the weak references that died, and empty the field of each live one whose
+   referent was not reached. */
+static void kt_weak_clear_dead(void) {
+    size_t kept = 0;
+    for (size_t i = 0; i < kt_weak_count; i++) {
+        KWeakEntry entry = kt_weak_entries[i];
+        if (!kt_is_marked(entry.impl)) {
+            continue;
+        }
+        if (kt_is_marked(entry.referent)) {
+            kt_weak_entries[kept++] = entry;
+            continue;
+        }
+        const KType *type = ((KObjectHeader *)entry.impl)->type;
+        for (uint32_t field = 0; field < type->reference_count; field++) {
+            uintptr_t empty = 0;
+            __builtin_memcpy((uint8_t *)entry.impl + type->reference_offsets[field], &empty,
+                             sizeof empty);
+        }
+    }
+    kt_weak_count = kept;
+}
+
+static void kt_weak_register(KRef impl, KRef referent) {
+    if (kt_chunk_of((uintptr_t)referent) == NULL) {
+        return;
+    }
+    if (kt_weak_count == kt_weak_capacity) {
+        size_t capacity = kt_weak_capacity == 0 ? 256 : kt_weak_capacity * 2;
+        KWeakEntry *grown = (KWeakEntry *)kt_map(capacity * sizeof(KWeakEntry));
+        for (size_t i = 0; i < kt_weak_count; i++) {
+            grown[i] = kt_weak_entries[i];
+        }
+        if (kt_weak_entries != NULL) {
+            kt_unmap(kt_weak_entries, kt_weak_capacity * sizeof(KWeakEntry));
+        }
+        kt_weak_entries = grown;
+        kt_weak_capacity = capacity;
+    }
+    kt_weak_entries[kt_weak_count].impl = impl;
+    kt_weak_entries[kt_weak_count].referent = referent;
+    kt_weak_count++;
+}
+
 /* ---- collection ------------------------------------------------------------------------------ */
 
 /* Returns the bytes held by surviving objects. Dead small objects go on their chunk's reuse list;
@@ -500,6 +580,7 @@ void kt_gc_collect(void) {
        registers as it left them, and its exception in flight. */
     kt_threads_scan_released();
     kt_trace();
+    kt_weak_clear_dead();
     size_t live_bytes = kt_sweep();
     size_t objects_after = kt_gc_live_objects();
     kt_last_collection.epoch++;
@@ -632,6 +713,26 @@ void *kt_gc_allocate(const KType *type, uint32_t size) {
 void Kotlin_native_internal_GC_collect(void *receiver) {
     (void)receiver;
     kt_gc_collect();
+}
+
+/* The library's export that builds a weak reference object around its referent. The default is
+   what a program without the standard library's weak references leaves in place; the library's
+   own function replaces it, and the runtime reaches it only through this symbol. */
+__attribute__((weak)) KRef makePermanentWeakReferenceImpl(KRef referent) {
+    (void)referent;
+    return NULL;
+}
+
+/* `kotlin.native.ref.getWeakReferenceImpl`, which the standard library declares `external` with
+   `@GCUnsafeCall("Konan_getWeakReferenceImpl")`. */
+KRef Konan_getWeakReferenceImpl(KRef referent) {
+    KRef impl = makePermanentWeakReferenceImpl(referent);
+    if (impl == NULL) {
+        KT_SYS_FAIL("krusty: the library exports no weak reference object\n");
+    }
+    kt_weak_reference_type = ((KObjectHeader *)impl)->type;
+    kt_weak_register(impl, referent);
+    return impl;
 }
 
 /* ---- introspection, for tests ---------------------------------------------------------------- */

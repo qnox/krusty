@@ -48,6 +48,11 @@ impl MangledMembers {
     }
 }
 
+/// The JVM module-mangling suffix `$<module>` appended to internal members.
+pub(super) fn module_suffix(module_name: &str) -> String {
+    format!("${}", sanitize_module_name(module_name))
+}
+
 /// Append `$<module>` to every internal member that is not a facade or constructor, and to the
 /// bridges that publish that member's JVM name.
 pub(crate) fn mangle_internal_members(
@@ -56,7 +61,7 @@ pub(crate) fn mangle_internal_members(
     facade: &str,
     property_references: &crate::property_references::PropertyReferenceRealizations,
 ) {
-    let suffix = format!("${}", sanitize_module_name(module_name));
+    let suffix = module_suffix(module_name);
     let facade_name = krusty::types::type_name(facade);
     let targets = (0..ir.functions.len())
         .map(|fid| fid as FunId)

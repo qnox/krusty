@@ -112,13 +112,13 @@ struct ClassRole {
 /// Whether a source lambda class extends `kotlin.jvm.internal.Lambda`. kotlinc's lambda for a
 /// function type wider than `Function22` (a `FunctionN`) extends `Object` instead, except under
 /// an explicit `-Xlambdas=class`; a SAM-converted lambda always extends `Object`.
-pub(crate) fn extends_kotlin_lambda(
+fn extends_kotlin_lambda(
     has_source_origin: bool,
     is_sam: bool,
     arity: usize,
     class_lambdas: bool,
 ) -> bool {
-    has_source_origin && !is_sam && (class_lambdas || !krusty::jvm::names::uses_function_n(arity))
+    !is_sam && (class_lambdas || (has_source_origin && !krusty::jvm::names::uses_function_n(arity)))
 }
 
 #[derive(Clone, Copy)]
@@ -599,6 +599,12 @@ pub(super) fn emitted_roots(ir: &IrFile, every_emitted_root: bool) -> Vec<ExprId
     let mut roots = Vec::new();
     for (function, declaration) in ir.functions.iter().enumerate() {
         roots.extend(declaration.body);
+        roots.extend(
+            ir.facts(function as FunId)
+                .version_wrappers
+                .iter()
+                .map(|wrapper| wrapper.body),
+        );
         if let Some(defaults) = ir
             .facts(function as FunId)
             .params
@@ -634,23 +640,6 @@ pub(super) fn emitted_roots(ir: &IrFile, every_emitted_root: bool) -> Vec<ExprId
         roots.extend(ir.statics.iter().filter_map(|property| property.init));
     }
     roots
-}
-
-/// Whether the body declares a lambda whose independently emitted implementation cannot move with
-/// this class. Lifted local declarations are adopted by [`realize_class`] through their stable
-/// lifting identities.
-fn nests_unrealized_lambda(ir: &IrFile, body: ExprId, allow_nested_lambdas: bool) -> bool {
-    krusty::ir::value_namespace_expressions(ir, body)
-        .iter()
-        .any(|&expression| match &ir.exprs[expression as usize] {
-            // A specialized escaping implementation remains an independently emitted class whose
-            // JVM plan delegates to its already-owned implementation method. It does not have to
-            // move into the surrounding lambda class with ordinary lifted declarations.
-            IrExpr::Lambda { impl_fn, .. } => {
-                !allow_nested_lambdas && !ir.specialized_functions.contains_key(impl_fn)
-            }
-            _ => false,
-        })
 }
 
 /// The `inline` function whose default argument `fid` implements, when it is one.
@@ -689,10 +678,10 @@ fn default_expression_lambda(ir: &IrFile, expression: ExprId) -> Option<FunId> {
 /// Whether `node` is an argument of a call to an inline declaration, whose splice consumes the
 /// lambda's body in place of its value.
 fn inline_call_argument(ir: &IrFile, node: ExprId) -> bool {
-    let parameter_is_inline =
-        |call, parameter| crate::inline_parameters::is_inline_parameter(ir, call, parameter);
     ir.compiled_inline_calls().any(|(call, _)| {
-        let takes_body = |parameter| parameter_is_inline(call, parameter) == Some(true);
+        let takes_body = |parameter| {
+            crate::inline_parameters::is_inline_parameter(ir, call, parameter) == Some(true)
+        };
         match ir.exprs.get(call as usize) {
             Some(IrExpr::Call { args, .. }) => args
                 .iter()
@@ -716,12 +705,20 @@ fn inline_call_argument(ir: &IrFile, node: ExprId) -> bool {
         .copied()
         .filter(|&call| ir.compiled_inline_call(call).is_none())
         .any(|call| {
-            let Some(IrExpr::Call { args, .. }) = ir.exprs.get(call as usize) else {
+            let Some(IrExpr::Call {
+                dispatch_receiver,
+                args,
+                ..
+            }) = ir.exprs.get(call as usize)
+            else {
                 return false;
             };
             args.iter().enumerate().any(|(parameter, &argument)| {
-                argument == node && parameter_is_inline(call, parameter) != Some(false)
-            })
+                argument == node
+                    && crate::inline_parameters::is_inline_parameter(ir, call, parameter)
+                        != Some(false)
+            }) || (*dispatch_receiver == Some(node)
+                && crate::inline_parameters::is_inline_extension_receiver(ir, call))
         })
 }
 
@@ -776,7 +773,7 @@ pub(super) fn realize(
     let class_lambdas = modes.lambdas == crate::ir_emit::LambdaMode::Class;
     let adapt_factory = !class_lambdas;
     let methods = LambdaMethods::collect(ir);
-    let mut kotlin_lambda_sites = Vec::new();
+    let mut realized_lambda_sites = Vec::new();
     let mut lambdas = ir
         .exprs
         .iter()
@@ -794,6 +791,7 @@ pub(super) fn realize(
     lambdas.dedup();
     let inline_default_classes = inline_default_class_contexts(ir, &lambdas);
     let inline_scopes = inline_scope::InlineScopes::new(ir);
+    let in_crossinline_literals = crate::inline_parameters::lambdas_in_crossinline_literals(ir);
     let compiled_callees = ir
         .compiled_inline_calls()
         .map(|(_, function)| function)
@@ -862,11 +860,20 @@ pub(super) fn realize(
             if !reified_class
                 && (delegate_source.is_some()
                     || inline_default.is_some()
-                    || (inline_scoped && !fused_in_inline)
                     || runtime_reified
                     || inline_anonymous
+                    // kotlinc writes the lambda of an inline function's body as a class of its
+                    // own, since the function's callers regenerate it. A copy another expansion
+                    // makes (a lambda inside a `crossinline` literal, which the callee's object
+                    // regeneration realizes, or a specialization of the function) reuses the
+                    // class its original gets, so realizing it here would declare it twice.
+                    || (inline_scoped
+                        && !fused_in_inline
+                        && (in_crossinline_literals.contains(&fid)
+                            || ir.specialized_functions.contains_key(&fid)))
                     || (!ir.lambda_origins.contains_key(&fid) && !sam_reference)
                     || (modes.sam_conversions == crate::ir_emit::LambdaMode::Indy
+                        && !inline_scoped
                         && !target.suspend
                         && !fun_interface_delegates.contains_key(&fid)
                         && !factory_adaptation::sam_conflict(ir, classifiers, &target)))
@@ -891,29 +898,29 @@ pub(super) fn realize(
                 ir,
                 fid,
                 every_emitted_root,
-                inline_scope
-                    .filter(|_| reified_class || fused_in_inline)
-                    .map(|scope| scope.node),
-                true,
+                inline_scope.map(|scope| scope.node),
                 None,
             ) {
-                Ok((site, body, captures)) => realize_class(
-                    ir,
-                    fid,
-                    body,
-                    &site,
-                    &signature,
-                    &captures,
-                    ClassRole {
-                        // Explicit class mode carries source reflection metadata. An indy
-                        // factory-conflict class keeps kotlinc's metadata-free realization.
-                        lambda_origin,
-                        sam_reference,
-                        sam: Some(target),
-                        scope: inline_scope.filter(|_| reified_class || fused_in_inline),
-                        ..ClassRole::default()
-                    },
-                ),
+                Ok((site, body, captures)) => {
+                    realized_lambda_sites.push((site.class, site.node));
+                    realize_class(
+                        ir,
+                        fid,
+                        body,
+                        &site,
+                        &signature,
+                        &captures,
+                        ClassRole {
+                            // Explicit class mode carries source reflection metadata. An indy
+                            // factory-conflict class keeps kotlinc's metadata-free realization.
+                            lambda_origin,
+                            sam_reference,
+                            sam: Some(target),
+                            scope: inline_scope,
+                            ..ClassRole::default()
+                        },
+                    );
+                }
                 Err(shape) => {
                     krusty::trace_compiler!(
                         "value_classes",
@@ -931,10 +938,16 @@ pub(super) fn realize(
             continue;
         };
         let high_arity = krusty::jvm::names::uses_function_n(signature.params.len());
+        // A lambda written in a `crossinline` literal's body is a class: the literal is moved into
+        // an object the callee regenerates, which reaches the class and not a caller's method.
+        let in_crossinline_literal = in_crossinline_literals.contains(&fid)
+            && ir.functions[fid as usize].body.is_some()
+            && values.iter().all(|&node| !inline_call_argument(ir, node));
         if signature.suspend
             || (delegate_source.is_none()
                 && inline_default.is_none()
                 && !inline_scoped
+                && !in_crossinline_literal
                 && !class_lambdas
                 && !high_arity
                 && (!adapt_factory
@@ -1002,9 +1015,7 @@ pub(super) fn realize(
             }
             let body = ir.functions[fid as usize].body.ok_or(())?;
             let captures = captures(ir, fid, body, &sites[0]).ok_or(())?;
-            if nests_unrealized_lambda(ir, body, runtime_reified) {
-                return Err(());
-            }
+            realized_lambda_sites.push((sites[0].class, sites[0].node));
             realize_class(
                 ir,
                 fid,
@@ -1060,13 +1071,10 @@ pub(super) fn realize(
             fid,
             every_emitted_root,
             inline_scope.map(|scope| scope.node),
-            runtime_reified || inline_default.is_some() || inline_scoped || source_class_lambda,
             class_name,
         ) {
             Ok((site, body, captures)) => {
-                if source_class_lambda {
-                    kotlin_lambda_sites.push((site.class, site.node));
-                }
+                realized_lambda_sites.push((site.class, site.node));
                 realize_class(
                     ir,
                     fid,
@@ -1093,12 +1101,77 @@ pub(super) fn realize(
             }
         }
     }
-    enclose_in_lambda_classes(ir, &kotlin_lambda_sites);
+    enclose_in_lambda_classes(ir, &realized_lambda_sites);
     attach_function_delegates(ir, fun_interface_delegates);
     Ok(methods)
 }
 
-/// A `-Xlambdas=class` lambda is a declaration scope: a lambda class built in another lambda's body
+/// Realize lambdas synthesized by compiler plugins after frontend lowering (for example,
+/// serialization's lazy serializer factories) when the selected lambda strategy realizes
+/// lambdas as classes.
+pub(crate) fn realize_synthesized_lambdas(
+    ir: &mut IrFile,
+    from_expr: usize,
+    modes: crate::ir_emit::LambdaModes,
+) {
+    if modes.lambdas != crate::ir_emit::LambdaMode::Class {
+        return;
+    }
+    let mut lambdas = ir.exprs[from_expr..]
+        .iter()
+        .enumerate()
+        .filter_map(|(offset, expression)| match expression {
+            IrExpr::Lambda {
+                impl_fn, sam: None, ..
+            } if u32::try_from(from_expr + offset)
+                .ok()
+                .is_some_and(|node| ir.callable_reference_names.contains_key(&node)) =>
+            {
+                Some(*impl_fn)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if lambdas.is_empty() {
+        return;
+    }
+    lambdas.sort_unstable();
+    lambdas.dedup();
+    let mut reachable = ReachableLambdaIndex::default();
+    for fid in lambdas {
+        let values = reachable.reachable(ir, fid, true);
+        let Some(function_type) = values.first().and_then(|&node| ir.logical_type(node)) else {
+            continue;
+        };
+        let TyKind::Fun(signature) = function_type.non_null().kind() else {
+            continue;
+        };
+        reachable.invalidate();
+        match class_shape(ir, fid, true, None, None) {
+            Ok((site, body, captures)) => realize_class(
+                ir,
+                fid,
+                body,
+                &site,
+                signature,
+                &captures,
+                ClassRole {
+                    class_lambdas: true,
+                    ..ClassRole::default()
+                },
+            ),
+            Err(shape) => {
+                krusty::trace_compiler!(
+                    "value_classes",
+                    "synthesized lambda fid={fid} needs a class but is left unrealized: {shape}"
+                );
+                ir.jvm_unrealized_lambda_classes.insert(fid);
+            }
+        }
+    }
+}
+
+/// A realized lambda class is a declaration scope: a lambda class built in another lambda's body
 /// is enclosed by that lambda's class `invoke`, where an implementation method would leave it to
 /// the scope the outer lambda is written in.
 fn enclose_in_lambda_classes(ir: &mut IrFile, sites: &[(TypeName, ExprId)]) {
@@ -1162,15 +1235,11 @@ fn class_shape(
     fid: FunId,
     every_emitted_root: bool,
     inline_declaration: Option<ExprId>,
-    allow_nested_lambdas: bool,
     class_name: Option<TypeName>,
 ) -> Result<(Site, ExprId, Vec<Capture>), &'static str> {
     let site = site_in_roots(ir, fid, every_emitted_root, inline_declaration, class_name)
         .ok_or("no single named value outside an inline call")?;
     let body = ir.functions[fid as usize].body.ok_or("no body")?;
-    if nests_unrealized_lambda(ir, body, allow_nested_lambdas) {
-        return Err("its body declares an unrealized lambda");
-    }
     let captures = captures(ir, fid, body, &site).ok_or("a capture has no field identity")?;
     Ok((site, body, captures))
 }
@@ -1626,8 +1695,8 @@ fn declare_class(
         .map(|context| context.root_owner)
         .or(inline_scope.map(|scope| scope.owner));
     let public_inline = inline_owner.is_some();
-    let public_inline_abi = !ir.specialized_functions.contains_key(&fid)
-        && inline_owner.is_some_and(|owner| !ir.method_visibility(owner).is_private());
+    let public_inline_abi =
+        inline_owner.is_some_and(|owner| !ir.method_visibility(owner).is_private());
     let requires_reification = inline_owner.is_some_and(|owner| {
         type_requires_reification(ir, owner, site.function_type)
             || builds_reifying_lambda(ir, owner, fid, &mut Default::default())
@@ -1776,6 +1845,7 @@ fn become_invoke(
     function.dispatch_receiver = Some(internal);
     ir.set_method_visibility(fid, krusty::types::Visibility::Public);
     ir.synthetic_methods.remove(&fid);
+    ir.serialization_cache_methods.remove(&fid);
     ir.class_static_local_functions.remove(&fid);
     ir.lambda_own_params_from.remove(&fid);
     ir.lambda_origins.remove(&fid);

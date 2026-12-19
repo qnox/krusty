@@ -8,7 +8,7 @@
 //! error.
 
 use crate::fir::ExternalCallableId;
-use crate::libraries::{Callables, FnKind, PropKind};
+use crate::libraries::{Callables, FnKind, FunctionInfo, PropKind};
 use crate::plugins::runtime_declarations::{
     BoundRuntimeFunction, RuntimeDeclaration, RuntimeFunction, RuntimeRequirement,
 };
@@ -118,17 +118,77 @@ fn declared_overloads(
         .map(|candidate| Declared {
             deprecated_hidden: candidate.flags.deprecated_hidden,
             params: candidate.callable.params.clone(),
-            ret: candidate.callable.ret,
+            ret: declared_result(candidate),
             identity: candidate.callable.external_identity,
         })
         .collect()
 }
 
+/// The result a function declares: the one its generic signature records, which every provider
+/// normalizes over the declaration's own type parameters (`fun <T> remember(...): T` is `T`). A
+/// provider's call-site `ret` may be its target's erasure of it, which a requirement never spells.
+fn declared_result(candidate: &FunctionInfo) -> Ty {
+    candidate
+        .generic_sig
+        .as_ref()
+        .map_or(candidate.callable.ret, |signature| signature.ret)
+}
+
 /// Whether two declarations name the same type; type-use annotations do not distinguish types.
+/// A type variable the provider declares is spelled by an identity of its own, so a required
+/// variable names the declared one by its bound alone.
 fn same_declared_type(declared: Ty, required: Ty) -> bool {
     declared == required
         || crate::types::ty_without_type_use_annotations(declared)
             == crate::types::ty_without_type_use_annotations(required)
+        || match (declared.ty_param_bound(), required.ty_param_bound()) {
+            (Some(declared_bound), Some(required_bound)) => {
+                declared.is_nullable() == required.is_nullable()
+                    && same_declared_type(declared_bound, required_bound)
+            }
+            _ => false,
+        }
+        || (declared.is_nullable()
+            && required.is_nullable()
+            && same_declared_type(declared.non_null(), required.non_null()))
+        || same_declared_arguments(declared, required)
+        || same_declared_function(declared, required)
+}
+
+/// Two function types over the same declared parameter and result types.
+fn same_declared_function(declared: Ty, required: Ty) -> bool {
+    match (
+        declared.fun_params().zip(declared.fun_ret()),
+        required.fun_params().zip(required.fun_ret()),
+    ) {
+        (Some((declared_params, declared_ret)), Some((required_params, required_ret))) => {
+            declared.is_nullable() == required.is_nullable()
+                && declared_params.len() == required_params.len()
+                && declared_params
+                    .iter()
+                    .zip(required_params)
+                    .all(|(declared, required)| same_declared_type(*declared, *required))
+                && same_declared_type(declared_ret, required_ret)
+        }
+        _ => false,
+    }
+}
+
+/// Two parameterized class types of one classifier whose arguments each name the same declared type.
+fn same_declared_arguments(declared: Ty, required: Ty) -> bool {
+    match (declared.obj_parts(), required.obj_parts()) {
+        (Some((declared_class, declared_args)), Some((required_class, required_args))) => {
+            declared_class == required_class
+                && declared.is_nullable() == required.is_nullable()
+                && !declared_args.is_empty()
+                && declared_args.len() == required_args.len()
+                && declared_args
+                    .iter()
+                    .zip(required_args)
+                    .all(|(declared, required)| same_declared_type(*declared, *required))
+        }
+        _ => false,
+    }
 }
 
 /// The getters of the member properties `owner` declares under `name`.
@@ -289,6 +349,68 @@ mod tests {
             declared.queries.get(),
             1,
             "selecting never queries the provider"
+        );
+    }
+
+    #[test]
+    fn a_type_variable_inside_a_declared_argument_is_named_by_its_bound() {
+        let required = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let declared = Ty::ty_param("Other", Ty::nullable(Ty::obj("kotlin/Any")));
+        assert!(same_declared_type(
+            Ty::obj_args("example/Strategy", &[declared]),
+            Ty::obj_args("example/Strategy", &[required]),
+        ));
+        assert!(!same_declared_type(
+            Ty::obj_args("example/Strategy", &[Ty::String]),
+            Ty::obj_args("example/Strategy", &[required]),
+        ));
+        assert!(same_declared_type(
+            Ty::nullable(declared),
+            Ty::nullable(required),
+        ));
+        assert!(!same_declared_type(declared, Ty::nullable(required)));
+        assert!(same_declared_type(
+            Ty::fun(Vec::new(), declared),
+            Ty::fun(Vec::new(), required),
+        ));
+        assert!(!same_declared_type(
+            Ty::fun(Vec::new(), Ty::String),
+            Ty::fun(Vec::new(), required),
+        ));
+        assert!(!same_declared_type(
+            Ty::obj_args("example/Other", &[declared]),
+            Ty::obj_args("example/Strategy", &[required]),
+        ));
+    }
+
+    #[test]
+    fn a_generic_result_is_selected_by_the_declared_signature_not_a_targets_erasure() {
+        use crate::libraries::GenericSig;
+        let owner = type_name("example/Runtime");
+        let variable = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let (mut declared, mut runtime) = runtime(owner);
+        runtime.name = "run";
+        runtime.params = vec![variable];
+        runtime.ret = variable;
+        let Callables::Functions(functions) = &mut declared.symbols.callables else {
+            unreachable!()
+        };
+        let candidate = &mut functions.overloads[0];
+        // A JVM provider reports the call-site result erased; a KLIB reports the variable.
+        candidate.callable.params = vec![variable];
+        candidate.callable.ret = Ty::obj("kotlin/Any");
+        candidate.generic_sig = Some(GenericSig {
+            formals: Vec::new(),
+            formal_bounds: Vec::new(),
+            receiver: None,
+            params: vec![variable],
+            ret: variable,
+            return_policy: Default::default(),
+        });
+        let inventory = PluginRuntimeInventory::freeze(&declared, &[runtime.requirement()]);
+        assert_eq!(
+            inventory.select(&runtime).unwrap().target,
+            ExternalCallableId::from_raw(7)
         );
     }
 

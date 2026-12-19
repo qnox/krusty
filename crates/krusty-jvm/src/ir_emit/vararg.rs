@@ -68,17 +68,7 @@ pub(super) fn emit(
         return;
     }
     let ir = emitter.ir;
-    let mut flat = Vec::with_capacity(elements.len());
-    flatten_spread_literals(ir, elements, spreads, None, &mut flat);
-    let elements = flat.iter().map(|element| element.value).collect::<Vec<_>>();
-    let spreads = flat
-        .iter()
-        .map(|element| element.spread)
-        .collect::<Vec<_>>();
-    let components = flat
-        .iter()
-        .map(|element| element.component)
-        .collect::<Vec<_>>();
+    let (elements, spreads, components) = flatten_spread_inputs(ir, elements, spreads);
     let (elements, spreads) = (elements.as_slice(), spreads.as_slice());
     if !spreads.iter().any(|&spread| spread) {
         emit_packed_array(emitter, array, elements, &components, code);
@@ -99,6 +89,10 @@ pub(super) fn emit(
         return;
     }
 
+    let narrow = !array
+        .source
+        .is_some_and(|source| emitter.erased_results.contains(&source));
+
     // A spread builder is stored and reloaded around each element. An element that cannot carry
     // the reloaded builder (see `spills_operand_prefix`) is evaluated with every other element on
     // an empty stack first, preserving source order and exactly-once evaluation.
@@ -110,7 +104,14 @@ pub(super) fn emit(
         if element_type.is_jvm_scalar() {
             emit_primitive_copy(emitter, element_type, elements[0], temps.as_deref(), code);
         } else {
-            emit_reference_copy(emitter, array_type, elements[0], temps.as_deref(), code);
+            emit_reference_copy(
+                emitter,
+                array_type,
+                elements[0],
+                temps.as_deref(),
+                narrow,
+                code,
+            );
         }
     } else if element_type.is_jvm_scalar() {
         emit_primitive_spread(
@@ -133,6 +134,7 @@ pub(super) fn emit(
                 components: &components,
             },
             temps.as_deref(),
+            narrow,
             code,
         );
     }
@@ -156,6 +158,19 @@ struct Elements<'a> {
     values: &'a [u32],
     spreads: &'a [bool],
     components: &'a [Option<Ty>],
+}
+
+fn flatten_spread_inputs(
+    ir: &IrFile,
+    elements: &[u32],
+    spreads: &[bool],
+) -> (Vec<u32>, Vec<bool>, Vec<Option<Ty>>) {
+    let mut flat = Vec::with_capacity(elements.len());
+    flatten_spread_literals(ir, elements, spreads, None, &mut flat);
+    let values = flat.iter().map(|element| element.value).collect();
+    let flat_spreads = flat.iter().map(|element| element.spread).collect();
+    let components = flat.iter().map(|element| element.component).collect();
+    (values, flat_spreads, components)
 }
 
 /// kotlinc's `VarargLowering` does not copy an array literal spread into a vararg
@@ -197,16 +212,17 @@ fn element_box_adapter(components: &[Option<Ty>], index: usize, element_type: Ty
 }
 
 /// `Arrays.copyOf(array, array.length)` for one existing reference array. The erased overload
-/// returns `Object[]`; a declaration whose physical vararg slot is narrower receives the exact
-/// array checkcast before the call boundary.
+/// returns `Object[]`; standalone emitters request `narrow` when no downstream consumer adapts the
+/// stack array.
 fn emit_reference_copy(
     emitter: &mut Emitter<'_>,
     array_type: &Ty,
     element: u32,
     temps: Option<&[(u16, Ty, super::backend_temporaries::TemporaryLease)]>,
+    narrow: bool,
     code: &mut CodeBuilder,
 ) {
-    place_array_and_length(emitter, element, temps, false, code);
+    place_array_and_length(emitter, element, temps, !narrow, code);
     let copy = emitter.cw.methodref(
         "java/util/Arrays",
         "copyOf",
@@ -215,48 +231,34 @@ fn emit_reference_copy(
     code.invokestatic(copy, 2, 1);
     let object_array = "[Ljava/lang/Object;";
     let target = type_descriptor(ir_ty_to_jvm(array_type));
-    if target != object_array {
+    if narrow && target != object_array {
         let array_class = emitter.cw.class_ref(&target);
         code.checkcast(array_class);
     }
 }
 
-/// Emit a sole existing reference-array spread at a call boundary. `Arrays.copyOf(Object[], int)`
-/// physically leaves `Object[]`; the call's ordinary operand adapter narrows it only when the
-/// selected descriptor actually requires a more specific array class.
-pub(super) fn emit_consumed_reference_copy(
-    emitter: &mut Emitter<'_>,
+/// Whether this vararg lowers via `Arrays.copyOf(Object[], int)` or
+/// `SpreadBuilder.toArray(Object[])`, leaving an erased `Object[]` on the stack for the
+/// enclosing consumer to narrow only when its target type requires a specific array class.
+pub(super) fn produces_erased_reference_spread(
+    ir: &IrFile,
     array_type: &Ty,
     elements: &[u32],
     spreads: &[bool],
-    code: &mut CodeBuilder,
-) -> Option<Ty> {
-    let [element] = elements else {
-        return None;
-    };
-    if spreads != [true]
-        || array_jvm_element(array_type).is_jvm_scalar()
-        || matches!(
-            emitter.ir.expr(*element),
+) -> bool {
+    if spreads.len() != elements.len() || array_jvm_element(array_type).is_jvm_scalar() {
+        return false;
+    }
+    let (values, flat_spreads, _) = flatten_spread_inputs(ir, elements, spreads);
+    if !flat_spreads.iter().any(|&spread| spread) {
+        return false;
+    }
+    !(values.len() == 1
+        && flat_spreads[0]
+        && matches!(
+            ir.expr(values[0]),
             IrExpr::Vararg { .. } | IrExpr::NewArray { .. }
-        )
-    {
-        return None;
-    }
-    let temps = emitter
-        .spills_operand_prefix(*element)
-        .then(|| emitter.spill_to_temps(elements, code));
-    place_array_and_length(emitter, *element, temps.as_deref(), true, code);
-    let copy = emitter.cw.methodref(
-        "java/util/Arrays",
-        "copyOf",
-        "([Ljava/lang/Object;I)[Ljava/lang/Object;",
-    );
-    code.invokestatic(copy, 2, 1);
-    if let Some(temps) = temps {
-        emitter.release_operand_spills(&temps);
-    }
-    Some(Ty::obj_args("kotlin/Array", &[Ty::obj("java/lang/Object")]))
+        ))
 }
 
 fn emit_primitive_spread(
@@ -434,6 +436,7 @@ fn emit_reference_spread(
     element_type: Ty,
     elements: Elements<'_>,
     temps: Option<&[(u16, Ty, super::backend_temporaries::TemporaryLease)]>,
+    narrow: bool,
     code: &mut CodeBuilder,
 ) {
     let Elements {
@@ -491,10 +494,11 @@ fn emit_reference_spread(
         "([Ljava/lang/Object;)[Ljava/lang/Object;",
     );
     code.invokevirtual(to_array, 1, 1);
-    let array_class = emitter
-        .cw
-        .class_ref(&type_descriptor(ir_ty_to_jvm(array.ty)));
-    code.checkcast(array_class);
+    let target = type_descriptor(ir_ty_to_jvm(array.ty));
+    if narrow && target != "[Ljava/lang/Object;" {
+        let array_class = emitter.cw.class_ref(&target);
+        code.checkcast(array_class);
+    }
     emitter.release_temporary(builder_lease);
 }
 

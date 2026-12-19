@@ -5,21 +5,13 @@
 
 use super::common;
 
-const SRC: &str = "@JvmInline value class Wrapped(val a: Any?)\n\
-    var result: Any? = null\n\
-    fun keep(vc: Wrapped?) { result = vc }\n\
-    fun box(): String {\n\
-    \x20   keep(null)\n\
-    \x20   if (result != null) return \"fail null\"\n\
-    \x20   keep(Wrapped(\"O\"))\n\
-    \x20   return if (result == Wrapped(\"O\")) \"OK\" else \"fail value\"\n\
-    }\n";
+const SRC: &str = include_str!("box_regressions/aBoxedNullableValueClassPassedAsAnyRuns.kt");
 
 #[test]
 fn a_boxed_nullable_value_class_passed_as_any_keeps_its_box() {
     let built = common::compare_with_kotlinc_plugin(
         "NullableAnyCarrier",
-        SRC,
+        &common::portable_sources::for_jvm(SRC),
         "NullableAnyCarrierKt",
         &[common::stdlib_jar()],
         "25",
@@ -33,9 +25,4 @@ fn a_boxed_nullable_value_class_passed_as_any_keeps_its_box() {
         common::method_instructions(&built.krusty, method),
         reference
     );
-}
-
-#[test]
-fn a_boxed_nullable_value_class_passed_as_any_runs() {
-    common::expect_box_same_as_kotlinc(SRC, "ValueClassNullableAnyCarrier");
 }

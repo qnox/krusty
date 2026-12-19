@@ -2116,7 +2116,7 @@ fn publish_inherited_function_defaults(
 
 pub(crate) fn publish_override_plans(index: &mut ResolvedModuleIndex, table: &mut SymbolTable) {
     let mut slot_families = Vec::new();
-    let (plans, preorders, inherited_defaults, dependency_superclasses) = {
+    let (plans, preorders, inherited_defaults, dependency_superclasses, enum_abstract_obligations) = {
         let module = ModuleSymbols::new(table);
         let source =
             CompositeSource::new(vec![&module as &dyn SymbolSource, table.libraries.as_ref()]);
@@ -2185,13 +2185,40 @@ pub(crate) fn publish_override_plans(index: &mut ResolvedModuleIndex, table: &mu
             &template_superclasses,
             |name| table.class_by_type_name(name).is_some(),
         );
+        let enum_abstract_obligations = table
+            .classes
+            .values()
+            .filter_map(|class| {
+                let declaration = class.stable_declaration?;
+                let decl_header = index.declaration_header(declaration)?;
+                if !decl_header.flags.has(DeclarationFlags::ENUM)
+                    || decl_header.flags.has(DeclarationFlags::LOCAL_CLASS)
+                {
+                    return None;
+                }
+                let header = index.classifier_header(declaration)?;
+                Some((
+                    declaration,
+                    super::abstract_obligations::has_unimplemented_abstract_members(
+                        &source,
+                        table.libraries.as_ref(),
+                        Some(index),
+                        header.classifier,
+                    ),
+                ))
+            })
+            .collect::<Vec<_>>();
         (
             plans,
             preorders,
             inherited_defaults,
             dependency_superclasses,
+            enum_abstract_obligations,
         )
     };
+    for (declaration, has_unimplemented) in enum_abstract_obligations {
+        index.publish_unimplemented_abstract_members(declaration, has_unimplemented);
+    }
     index.publish_dependency_superclasses(dependency_superclasses);
     let function_edges = plans
         .iter()
