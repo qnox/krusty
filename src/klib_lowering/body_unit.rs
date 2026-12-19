@@ -60,6 +60,7 @@ mod program_linking;
 mod replacement;
 mod sam_placement;
 mod static_properties;
+pub use static_properties::{ExternalStaticField, MaterializedStaticEntry};
 mod unit_checkpoint;
 
 use unit_checkpoint::UnitCheckpoint;
@@ -276,10 +277,14 @@ pub struct DependencyBodyUnit {
     /// Member functions of those classes, keyed by the same library and their file-local signature.
     local_functions: HashMap<super::same_library_class::LocalIdentity, LocalFunction>,
     /// The static each top-level property's backing field is stored in, by that field.
-    statics: HashMap<static_properties::StaticIdentity, u32>,
+    statics: HashMap<static_properties::StaticIdentity, static_properties::MaterializedStatic>,
+    /// Dependency top-level properties already materialized in earlier support units.
+    external_statics: HashMap<static_properties::StaticIdentity, ExternalStaticField>,
     /// The initialization of each library file whose top-level functions this unit emits and whose
     /// initialization runs code, by its library and serialized file.
     file_initializations: HashMap<static_properties::FileIdentity, FunId>,
+    /// Library files whose initialization entry was already emitted by an earlier support unit.
+    external_file_initializations: HashSet<static_properties::FileIdentity>,
     /// The functions that already run their file's initialization first, or need none.
     initialized_functions: HashSet<FunId>,
     /// Whether the target stores constant top-level initializers before any code of their file
@@ -331,7 +336,9 @@ impl Default for DependencyBodyUnit {
             local_classes: HashMap::default(),
             local_functions: HashMap::default(),
             statics: HashMap::default(),
+            external_statics: HashMap::default(),
             file_initializations: HashMap::default(),
+            external_file_initializations: HashSet::default(),
             initialized_functions: HashSet::default(),
             presets_constant_statics: false,
             builtins: IrBuiltinOperators::new(),
@@ -844,16 +851,6 @@ impl DependencyBodyUnit {
         self
     }
 
-    /// The library and backing field of each top-level property this unit stores.
-    pub(crate) fn materialized_statics(&self) -> impl Iterator<Item = (&str, &KlibIrSymbol)> + '_ {
-        // In slot order, for the reason `callable_functions` is in function order.
-        let mut statics = self.statics.iter().collect::<Vec<_>>();
-        statics.sort_unstable_by_key(|(_, slot)| **slot);
-        statics
-            .into_iter()
-            .map(|((module, field), _)| (module.as_str(), field))
-    }
-
     /// Classes owned by this closed unit, keyed by their authenticated constructor.
     pub(crate) fn materialized_classes(
         &self,
@@ -976,7 +973,9 @@ impl DependencyBodyUnit {
             local_classes: &mut self.local_classes,
             local_functions: &mut self.local_functions,
             statics: &mut self.statics,
+            external_statics: &self.external_statics,
             file_initializations: &mut self.file_initializations,
+            external_file_initializations: &self.external_file_initializations,
             initialized_functions: &mut self.initialized_functions,
             presets_constant_statics: self.presets_constant_statics,
             pending: &mut pending,
@@ -1031,8 +1030,11 @@ struct Linker<'u, 's> {
         super::same_library_class::MaterializedLocalClass,
     >,
     local_functions: &'u mut HashMap<super::same_library_class::LocalIdentity, LocalFunction>,
-    statics: &'u mut HashMap<static_properties::StaticIdentity, u32>,
+    statics:
+        &'u mut HashMap<static_properties::StaticIdentity, static_properties::MaterializedStatic>,
+    external_statics: &'u HashMap<static_properties::StaticIdentity, ExternalStaticField>,
     file_initializations: &'u mut HashMap<static_properties::FileIdentity, FunId>,
+    external_file_initializations: &'u HashSet<static_properties::FileIdentity>,
     initialized_functions: &'u mut HashSet<FunId>,
     presets_constant_statics: bool,
     pending: &'u mut VecDeque<PendingBody<'s>>,

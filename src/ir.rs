@@ -30,23 +30,8 @@ pub type ExprId = u32;
 pub type FunId = u32;
 pub type ClassId = u32;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum IrNodeOrigin {
-    Fir(crate::fir::OriginId),
-    Synthetic {
-        cause: crate::fir::OriginId,
-        kind: crate::fir::SyntheticOriginKind,
-    },
-}
-
-impl IrNodeOrigin {
-    /// The checked FIR origin this node was lowered from, or was generated for.
-    pub fn fir_origin(self) -> crate::fir::OriginId {
-        match self {
-            Self::Fir(origin) | Self::Synthetic { cause: origin, .. } => origin,
-        }
-    }
-}
+mod origin;
+pub use origin::IrNodeOrigin;
 
 mod annotations;
 mod bindings;
@@ -190,7 +175,10 @@ pub use bridges::{
     Bridge, BridgeAccessorRole, BridgeKind, BridgeParameter, BridgePropertyImplementation,
     CollectionBarrierCheck, CollectionBarrierParameter, CollectionBarrierPlan,
 };
-pub use callee::{Callee, IrCallOperator, IrSuperCallKind, IrVirtualTarget, ValueClassAdapter};
+pub use callee::{
+    Callee, DependencySupportEntry, IrCallOperator, IrSuperCallKind, IrVirtualTarget,
+    ValueClassAdapter,
+};
 pub use catches::IrCatch;
 pub use class_activation::{IrActivationTriggers, IrClassActivation, IrClassActivationStep};
 pub use companion_blocks::{IrCompanionBlockProperty, IrCompanionBlocks, IrStaticPlacement};

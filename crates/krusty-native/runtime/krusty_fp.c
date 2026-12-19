@@ -18,6 +18,7 @@
  * decimal literals — with no disagreement.
  */
 
+#include "krusty_internal.h"
 #include "krusty_rt.h"
 #include "krusty_sys.h"
 
@@ -44,12 +45,12 @@ static kt_float fp_float_of_bits(uint32_t bits) {
     return pun.value;
 }
 
-#define KT_BIG_LIMBS 72
+#define KT_BIG_LIMBS 140
 typedef struct { uint32_t limb[KT_BIG_LIMBS]; int used; } KBig;
 
-/* The widest intermediate is about 36 limbs, for the smallest subnormal, so the array is twice
-   that and running out of it is a defect in this file rather than an input to handle. It stops the
-   program: a value clamped to fit would print a wrong number with nothing to say so. */
+/* The widest intermediate reaches ~130 limbs for 771-digit exact decimal halfways; running out
+   of it is a defect in this file rather than an input to handle. It stops the program: a value
+   clamped to fit would produce a wrong number with nothing to say so. */
 static void big_overflow(void) {
     KT_SYS_FAIL("krusty: float rendering outgrew its big-integer width\n");
 }
@@ -72,6 +73,7 @@ static void big_copy(KBig *dst, const KBig *src) {
 }
 
 static void big_shl(KBig *b, int bits) {
+    if (bits <= 0 || b->used == 0) return;
     int words = bits >> 5, rest = bits & 31;
     int top = b->used + words + 1;
     if (top > KT_BIG_LIMBS) big_overflow();
@@ -589,3 +591,194 @@ kt_double kt_next_up_double(kt_double value) { return fp_next_double(value, 1); 
 kt_double kt_next_down_double(kt_double value) { return fp_next_double(value, 0); }
 kt_float kt_next_up_float(kt_float value) { return fp_next_float(value, 1); }
 kt_float kt_next_down_float(kt_float value) { return fp_next_float(value, 0); }
+
+
+/* ---- decimal parsing ------------------------------------------------------------------------ */
+
+static void big_add_small(KBig *b, uint32_t add) {
+    uint64_t carry = add;
+    for (int i = 0; i < b->used && carry != 0; i++) {
+        uint64_t v = (uint64_t)b->limb[i] + carry;
+        b->limb[i] = (uint32_t)v;
+        carry = v >> 32;
+    }
+    if (carry != 0) {
+        if (b->used == KT_BIG_LIMBS) big_overflow();
+        b->limb[b->used++] = (uint32_t)carry;
+    }
+}
+
+static int big_bitlen(const KBig *b) {
+    if (b->used == 0) return 0;
+    uint32_t top = b->limb[b->used - 1];
+    int bits = (b->used - 1) * 32;
+    while (top != 0) {
+        top >>= 1;
+        bits++;
+    }
+    return bits;
+}
+
+static void big_shr1(KBig *b) {
+    uint32_t carry = 0;
+    for (int i = b->used - 1; i >= 0; i--) {
+        uint32_t next_carry = b->limb[i] & 1u;
+        b->limb[i] = (b->limb[i] >> 1) | (carry << 31);
+        carry = next_carry;
+    }
+    big_trim(b);
+}
+
+static void big_mul_pow5(KBig *b, int exp) {
+    while (exp >= 13) {
+        big_mul_small(b, 1220703125u); /* 5^13 */
+        exp -= 13;
+    }
+    while (exp > 0) {
+        big_mul_small(b, 5u);
+        exp--;
+    }
+}
+
+static void big_parse_digits(KBig *b, const char *bytes, kt_int len) {
+    b->used = 0;
+    kt_int i = 0;
+    while (i < len) {
+        uint32_t scale = 1u;
+        uint32_t chunk = 0u;
+        for (int k = 0; k < 9 && i < len; k++, i++) {
+            scale *= 10u;
+            chunk = chunk * 10u + (uint32_t)(bytes[i] - '0');
+        }
+        big_mul_small(b, scale);
+        big_add_small(b, chunk);
+    }
+}
+
+/* Exact IEEE-754 decimal-to-binary parsing of unsigned digits * 10^exp10.
+   770 decimal digits suffice to decide every binary halfway and sticky interval for IEEE-754
+   binary64 (and binary32), so any longer digit tail collapses into a single sticky digit `'1'`. */
+static uint64_t fp_parse_decimal_bits(
+    const char *bytes,
+    kt_int byte_len,
+    int64_t exp10,
+    int mant_bits,
+    int exp_bias,
+    int max_sci_exp,
+    int min_sci_exp
+) {
+    kt_int start = 0;
+    while (start < byte_len && bytes[start] == '0') start++;
+    if (start == byte_len) return 0;
+    kt_int end = byte_len;
+    while (end > start && bytes[end - 1] == '0') {
+        end--;
+        exp10++;
+    }
+
+    int64_t n = (int64_t)(end - start);
+    int64_t sci_exp = exp10 + (n - 1);
+    if (sci_exp > max_sci_exp) {
+        return (uint64_t)(2 * exp_bias + 1) << (mant_bits - 1);
+    }
+    if (sci_exp < min_sci_exp) {
+        return 0;
+    }
+
+    int sticky = 0;
+    if (n > 770) {
+        for (kt_int i = start + 770; i < end; i++) {
+            if (bytes[i] != '0') {
+                sticky = 1;
+                break;
+            }
+        }
+        end = start + 770;
+        exp10 += n - 770;
+    }
+
+    KBig num, den;
+    big_parse_digits(&num, bytes + start, end - start);
+    if (sticky) {
+        big_mul_small(&num, 10u);
+        big_add_small(&num, 1u);
+        exp10 -= 1;
+    }
+
+    big_set(&den, 1u);
+    if (exp10 > 0) {
+        big_mul_pow5(&num, (int)exp10);
+    } else if (exp10 < 0) {
+        big_mul_pow5(&den, (int)(-exp10));
+    }
+    int exp2 = (int)exp10;
+
+    int bn = big_bitlen(&num);
+    int bd = big_bitlen(&den);
+    int k = (bn - bd) + exp2;
+    KBig lhs, rhs;
+    big_copy(&lhs, &num);
+    big_copy(&rhs, &den);
+    if (bd > bn) big_shl(&lhs, bd - bn);
+    else if (bn > bd) big_shl(&rhs, bn - bd);
+    if (big_cmp(&lhs, &rhs) < 0) {
+        k -= 1;
+    }
+
+    int min_normal_exp = 1 - exp_bias;
+    int min_subnormal_exp = min_normal_exp - (mant_bits - 1);
+    if (k < min_subnormal_exp - 1) {
+        return 0;
+    }
+    int subnormal = k < min_normal_exp;
+    int ulp_exp = subnormal ? min_subnormal_exp : (k - (mant_bits - 1));
+    int shift = exp2 - ulp_exp;
+    if (shift > 0) big_shl(&num, shift);
+    else if (shift < 0) big_shl(&den, -shift);
+
+    KBig d;
+    big_copy(&d, &den);
+    big_shl(&d, mant_bits - 1);
+    uint64_t q = 0;
+    for (int i = mant_bits - 1; i >= 0; i--) {
+        if (big_cmp(&num, &d) >= 0) {
+            big_sub(&num, &d);
+            q |= 1ull << i;
+        }
+        if (i > 0) big_shr1(&d);
+    }
+
+    big_shl(&num, 1);
+    int cmp = big_cmp(&num, &den);
+    if (cmp > 0 || (cmp == 0 && (q & 1ull) != 0)) {
+        q += 1;
+    }
+
+    if (subnormal) {
+        return q;
+    }
+    int biased_exp = k + exp_bias;
+    if (q == (1ull << mant_bits)) {
+        q >>= 1;
+        biased_exp += 1;
+    }
+    int inf_exp = 2 * exp_bias + 1;
+    if (biased_exp >= inf_exp) {
+        return (uint64_t)inf_exp << (mant_bits - 1);
+    }
+    return ((uint64_t)biased_exp << (mant_bits - 1)) | (q & ((1ull << (mant_bits - 1)) - 1));
+}
+
+kt_double kt_parse_double_impl(KRef digits, kt_int exponent) {
+    if (digits == NULL) return 0.0;
+    return fp_double_of_bits(fp_parse_decimal_bits(
+        digits->as.string.bytes, digits->as.string.byte_length,
+        (int64_t)exponent, 53, 1023, 309, -325));
+}
+
+kt_float kt_parse_float_impl(KRef digits, kt_int exponent) {
+    if (digits == NULL) return 0.0f;
+    return fp_float_of_bits((uint32_t)fp_parse_decimal_bits(
+        digits->as.string.bytes, digits->as.string.byte_length,
+        (int64_t)exponent, 24, 127, 39, -46));
+}

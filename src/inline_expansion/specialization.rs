@@ -418,7 +418,8 @@ fn specialize_callee(
         }
         Callee::CrossFile { params, ret, .. }
         | Callee::Module { params, ret, .. }
-        | Callee::Super { params, ret, .. } => {
+        | Callee::Super { params, ret, .. }
+        | Callee::DependencySupportEntry { params, ret, .. } => {
             specialize_tys(params, bindings);
             specialize_ty(ret, bindings);
         }
