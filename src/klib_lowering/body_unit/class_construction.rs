@@ -5,7 +5,7 @@ use crate::fx_hash::HashSet;
 use crate::ir::{IrClass, IrCtorArg, IrCtorParameterProvenance, IrExpr, IrField};
 
 /// The field an inner class keeps its outer instance in, after the fields it declares.
-const OUTER_INSTANCE_FIELD: &str = "this$0";
+pub(in crate::klib_lowering) const OUTER_INSTANCE_FIELD: &str = "this$0";
 
 impl<'a> super::MemberClass<'a> {
     /// The outer instance of the class `header` declares, kept after its declared `fields`.
