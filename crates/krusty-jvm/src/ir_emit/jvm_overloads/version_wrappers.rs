@@ -399,14 +399,16 @@ fn emit_default_stub(
     emit_return(ret, &mut code);
     code.ensure_locals(emitter.frame.max());
     code.link();
-    emitter.cw.add_method(
+    if env.run.add_method(
+        emitter.cw,
         default_stub_access(ir, fid),
         &stub_name,
         &stub_descriptor,
         &code,
-    );
-    // The wrapper is deprecated, and so is the stub that stands in for it.
-    emitter
-        .cw
-        .mark_method_deprecated(&stub_name, &stub_descriptor);
+    ) {
+        // The wrapper is deprecated, and so is the stub that stands in for it.
+        emitter
+            .cw
+            .mark_method_deprecated(&stub_name, &stub_descriptor);
+    }
 }

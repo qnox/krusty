@@ -26,6 +26,7 @@ mod declaration_facts;
 mod field_storage;
 mod module_trees;
 mod reference_upgrade;
+pub(crate) mod signature_type;
 mod symbols;
 pub mod tree;
 mod tree_decoding;

@@ -18,7 +18,7 @@ pub(super) struct ConstructorOperands {
     /// The constructor of the module being compiled the call constructs through, for a class the
     /// module redeclares.
     pub(super) program: Option<crate::fir::DeclarationId>,
-    pub(super) local_access: Option<crate::ir::IrConstructorAccess>,
+    pub(super) local_target: Option<crate::ir::IrConstructorTarget>,
     /// The constructor of the class this unit materializes that a dependency constructor call
     /// selects.
     pub(super) materialized: Option<crate::ir::IrConstructorTarget>,
@@ -105,7 +105,7 @@ impl BodyLowering<'_> {
                 self.semantic(argument)
             })
             .collect::<Lowered<Vec<_>>>()?;
-        let (declaration, external_target, program, local_access, materialized, body) =
+        let (declaration, external_target, program, local_target, materialized, body) =
             match &access.symbol.signature {
                 KlibIrSignature::Public(callee)
                     if !self.linker.links_privately(&access.symbol.signature) =>
@@ -133,7 +133,7 @@ impl BodyLowering<'_> {
                         linked.declaration,
                         None,
                         None,
-                        Some(linked.access),
+                        Some(linked.target),
                         None,
                         None,
                     )
@@ -185,7 +185,7 @@ impl BodyLowering<'_> {
             declaration,
             external_target,
             program,
-            local_access,
+            local_target,
             materialized,
             body,
             params,
@@ -282,22 +282,63 @@ impl BodyLowering<'_> {
         constructor_type_arguments: u32,
         ty: Ty,
     ) -> Lowered<ExprId> {
-        let ConstructorOperands {
-            declaration,
-            external_target,
-            program,
-            local_access,
-            materialized,
-            body,
-            params,
-            args,
-            defaults,
-        } = self.constructor_operands(
+        let operands = self.constructor_operands(
             access,
             constructor_type_arguments,
             ty,
             super::ConstructorRole::Allocation,
         )?;
+        self.construct(operands, ty)
+    }
+
+    pub(super) fn constructor_reference_call(
+        &mut self,
+        access: &KlibIrMemberAccess,
+        parameters: &[Ty],
+        ty: Ty,
+    ) -> Lowered<(ExprId, crate::ir::IrCallableReferenceTarget)> {
+        let operands =
+            self.constructor_operands(access, 0, ty, super::ConstructorRole::Allocation)?;
+        if operands.declaration.enclosing_instance
+            || operands.params.as_slice() != parameters
+            || !operands.defaults.is_empty()
+        {
+            return Err(mismatch(
+                "a constructor reference does not forward the selected constructor's parameters",
+            ));
+        }
+        let declaration = match (operands.external_target, operands.program) {
+            (Some(declaration), None) => {
+                crate::ir::IrConstructorReferenceDeclaration::External(declaration)
+            }
+            (None, Some(declaration)) => {
+                crate::ir::IrConstructorReferenceDeclaration::Module(declaration)
+            }
+            _ => {
+                return unsupported(
+                    "a constructor reference without a checked declaration identity",
+                )
+            }
+        };
+        let target = crate::ir::IrCallableReferenceTarget::Constructor {
+            classifier: operands.declaration.classifier,
+            declaration,
+        };
+        Ok((self.construct(operands, ty)?, target))
+    }
+
+    fn construct(&mut self, operands: ConstructorOperands, ty: Ty) -> Lowered<ExprId> {
+        let ConstructorOperands {
+            declaration,
+            external_target,
+            program,
+            local_target,
+            materialized,
+            body,
+            params,
+            args,
+            defaults,
+        } = operands;
         match declaration.semantic_role {
             Some(crate::types::SemanticCallRole::KotlinArrayAllocation) => {
                 // The allocated type is the constructed class's application: `Array<T>` with its
@@ -361,9 +402,7 @@ impl BodyLowering<'_> {
         });
         // The construction selects its constructor by place, as a source construction records it:
         // a generic class's instantiated parameters need not spell its declared ones.
-        let target = local_access
-            .map(super::super::same_library_class::construction_target)
-            .or(materialized);
+        let target = local_target.or(materialized);
         if let Some(target) = target {
             self.ir.construction_targets.insert(site, target);
         }

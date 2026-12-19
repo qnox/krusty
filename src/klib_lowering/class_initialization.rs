@@ -14,13 +14,14 @@ use crate::libraries::{
 };
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{
-    KlibIrArguments, KlibIrBody, KlibIrExprId, KlibIrExprKind, KlibIrField, KlibIrFunction,
-    KlibIrMember, KlibIrMemberAccess, KlibIrStatement,
+    KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrExprId, KlibIrExprKind, KlibIrField,
+    KlibIrFunction, KlibIrMember, KlibIrMemberAccess, KlibIrStatement,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::metadata::semantic::{class_kind, KotlinModality};
 use crate::types::Ty;
 
+#[derive(Clone)]
 pub(super) enum InitializationStep<'a> {
     Field { index: u32, value: KlibIrExprId },
     Block(&'a [KlibIrStatement]),
@@ -87,6 +88,8 @@ pub(super) struct SuperclassCall {
     /// The delegation's arguments, in the superclass constructor's parameter order; none for
     /// each parameter it leaves to its default.
     pub(super) arguments: Vec<Option<KlibIrExprId>>,
+    /// The temporaries that evaluate reordered arguments, which the arguments read.
+    pub(super) temporaries: Vec<KlibIrStatement>,
     /// The superclass, and the parameters its selected constructor declares.
     pub(super) owner: crate::types::TypeName,
     pub(super) params: Vec<Ty>,
@@ -165,10 +168,10 @@ impl<'a, 'b, 'c, 'f> ConstructorInitialization<'a, 'b, 'c, 'f> {
 
     /// The library objects the same admitted initialization reads as values.
     pub(crate) fn objects(&self) -> Result<Vec<KlibPublicIdSignature>, KlibBodyDeclineReason> {
-        Ok(self
-            .admitted()?
-            .map(|plan| initialization_objects(plan, self.bodies))
-            .unwrap_or_default())
+        match self.admitted()? {
+            Some(plan) => Ok(initialization_objects(plan, self.bodies)),
+            None => own_delegation_objects(self.selected, self.bodies, self.callees),
+        }
     }
 
     /// The members of an admitted class that dispatch reaches, which are emitted with the class
@@ -339,13 +342,7 @@ fn admit<'a, 'b>(
     // A class with a primary constructor is initialized by that one alone: each of its secondary
     // constructors delegates to it (`own_delegation`). Without one, the selected secondary
     // constructor initializes the class.
-    if !constructors.contains(&&header.function.base.symbol)
-        || header
-            .function
-            .regular_parameters
-            .iter()
-            .any(|parameter| parameter.vararg_element_type.is_some())
-    {
+    if !constructors.contains(&&header.function.base.symbol) {
         return Ok(None);
     }
     let supertypes = header
@@ -460,12 +457,7 @@ fn superclass_delegation(
     initialize: &KlibIrExprId,
 ) -> Result<Option<SuperclassDelegation>, KlibBodyDeclineReason> {
     let contract = header.contract;
-    let KlibIrExprKind::DelegatingConstructorCall(access) = &header.arena.expr(*delegate).kind
-    else {
-        return Err(mismatch(
-            "a primary constructor does not delegate before initialization",
-        ));
-    };
+    let (temporaries, access) = delegation_call(header.arena, *delegate)?;
     if access.symbol.kind != KlibIrSymbolKind::Constructor
         || !matches!(&header.arena.expr(*initialize).kind,
             KlibIrExprKind::InstanceInitializerCall(class) if class == &header.class.base.symbol)
@@ -582,6 +574,7 @@ fn superclass_delegation(
                 Some(SuperclassCall {
                     constructor: constructor_identity,
                     arguments,
+                    temporaries: temporaries.to_vec(),
                     owner,
                     params: applied_params,
                     materialized: false,
@@ -607,6 +600,7 @@ fn superclass_delegation(
                 Some(SuperclassCall {
                     constructor: constructor_identity,
                     arguments,
+                    temporaries: temporaries.to_vec(),
                     owner: superclass.classifier,
                     params: applied_params,
                     materialized: true,
@@ -637,6 +631,38 @@ pub(super) struct OwnDelegation<'a, 'b> {
     pub(super) arguments: Vec<Option<KlibIrExprId>>,
     /// The statements the constructor runs after the delegation.
     pub(super) statements: &'b [KlibIrStatement],
+}
+
+/// A secondary constructor's delegation: the statements before it, the call, and the constructor's
+/// own statements after it. Named or reordered arguments wrap the call in a block of the
+/// temporaries that evaluate them, then the call.
+pub(super) fn constructor_delegation<'s>(
+    arena: &'s KlibIrArena,
+    statements: &'s [KlibIrStatement],
+) -> Result<
+    (
+        &'s [KlibIrStatement],
+        &'s KlibIrMemberAccess,
+        &'s [KlibIrStatement],
+    ),
+    KlibBodyDeclineReason,
+> {
+    let Some((KlibIrStatement::Expression(first), rest)) = statements.split_first() else {
+        return Err(mismatch("a secondary constructor does not delegate"));
+    };
+    let (temporaries, access) = delegation_call(arena, *first)?;
+    Ok((temporaries, access, rest))
+}
+
+/// The delegating call `expression` is, with the temporaries evaluating its reordered arguments
+/// before it ([`KlibIrArena::delegation`]).
+pub(super) fn delegation_call(
+    arena: &KlibIrArena,
+    expression: KlibIrExprId,
+) -> Result<(&[KlibIrStatement], &KlibIrMemberAccess), KlibBodyDeclineReason> {
+    arena.delegation(expression).ok_or_else(|| {
+        mismatch("a secondary constructor does not delegate before its own statements")
+    })
 }
 
 /// The delegation of the secondary constructor `selected` to another constructor of its class,
@@ -680,22 +706,19 @@ fn own_delegation_from<'a, 'b>(
     {
         return Ok(None);
     }
-    let Some(KlibIrBody::Block(statements)) = &header.function.body else {
-        return Ok(None);
-    };
-    let Some((KlibIrStatement::Expression(delegate), statements)) = statements.split_first() else {
-        return Err(mismatch("a secondary constructor does not delegate"));
-    };
-    let KlibIrExprKind::DelegatingConstructorCall(access) = &header.arena.expr(*delegate).kind
+    let Some((prefix, access, statements)) =
+        super::constructor_calls::secondary_body(header.arena, header.function)?
     else {
-        return Err(mismatch(
-            "a secondary constructor does not delegate before its own statements",
-        ));
+        return Ok(None);
     };
     // A delegation to a superclass keeps the boundary.
     let Some(target_signature) = constructor_of_same_class(access, primary_signature) else {
         return Ok(None);
     };
+    // Temporaries that evaluate the delegation's arguments keep the boundary.
+    if !prefix.is_empty() {
+        return Ok(None);
+    }
     let target = KlibDependencyCallable {
         module: contract.module.clone(),
         declaration: KlibDeclarationSignature::Public(target_signature.clone()),
@@ -800,8 +823,9 @@ pub(super) fn declared_instances_callees(
 }
 
 /// The expressions an initialization evaluates: the constructor's parameter defaults, which its
-/// default-argument entry runs, an enum's entry arguments, the superclass constructor's
-/// arguments, then each field initializer and initializer block.
+/// default-argument entry runs, an enum's entry arguments, the superclass constructor's arguments
+/// and the temporaries a reordered delegation evaluates them into, then each field initializer and
+/// initializer block.
 fn initialization_roots(plan: &ClassInitialization<'_, '_>) -> Vec<KlibIrExprId> {
     let mut roots = parameter_defaults(plan.header.function);
     roots.extend(
@@ -811,6 +835,11 @@ fn initialization_roots(plan: &ClassInitialization<'_, '_>) -> Vec<KlibIrExprId>
     );
     if let Some(superclass) = &plan.superclass {
         roots.extend(superclass.arguments.iter().flatten().copied());
+        roots.extend(
+            plan.header
+                .arena
+                .statement_expression_roots(&superclass.temporaries),
+        );
     }
     for step in &plan.steps {
         match step {
@@ -926,6 +955,47 @@ fn initialization_callees(
         .collect()
 }
 
+/// The expressions a constructor that delegates to another constructor of its own class runs:
+/// its parameter defaults, the delegation's arguments, and its own statements.
+fn own_delegation_roots(delegation: &OwnDelegation<'_, '_>) -> Vec<KlibIrExprId> {
+    parameter_defaults(delegation.header.function)
+        .into_iter()
+        .chain(delegation.arguments.iter().flatten().copied())
+        .chain(
+            delegation
+                .header
+                .arena
+                .statement_expression_roots(delegation.statements),
+        )
+        .collect()
+}
+
+/// The library objects such a constructor reads as values, as [`own_delegation_callees`] names
+/// the callables it calls.
+fn own_delegation_objects(
+    selected: KlibBodyCallable<'_>,
+    bodies: &KlibDeclarationBodies,
+    callees: &super::KlibCalleeFacts<'_>,
+) -> Result<Vec<KlibPublicIdSignature>, KlibBodyDeclineReason> {
+    let Some(delegation) = own_delegation(selected, bodies, callees)? else {
+        return Ok(Vec::new());
+    };
+    let roots = own_delegation_roots(&delegation);
+    let mut objects: Vec<KlibPublicIdSignature> = Vec::new();
+    for symbol in delegation
+        .header
+        .arena
+        .emitted_object_symbols_from(roots, super::EMITTED_CALL_FORMS)
+    {
+        if let KlibIrSignature::Public(signature) = &symbol.signature {
+            if !objects.contains(signature) {
+                objects.push(signature.clone());
+            }
+        }
+    }
+    Ok(objects)
+}
+
 /// Exact edges of a secondary constructor delegating to its class's primary constructor: the
 /// primary constructor, which initializes the instance, and the callees of the delegation's
 /// arguments and the constructor's own statements.
@@ -938,11 +1008,7 @@ fn own_delegation_callees(
         return Ok(None);
     };
     let arena = delegation.header.arena;
-    let roots = parameter_defaults(delegation.header.function)
-        .into_iter()
-        .chain(delegation.arguments.iter().flatten().copied())
-        .chain(arena.statement_expression_roots(delegation.statements))
-        .collect();
+    let roots = own_delegation_roots(&delegation);
     Ok(Some(
         arena
             .emitted_callable_symbols_from(roots, super::EMITTED_CALL_FORMS)
@@ -986,8 +1052,7 @@ fn delegation_within_class<'a, 'b>(
     let Some((KlibIrStatement::Expression(delegate), rest)) = statements.split_first() else {
         return Ok(None);
     };
-    let KlibIrExprKind::DelegatingConstructorCall(access) = &header.arena.expr(*delegate).kind
-    else {
+    let Some(access) = header.arena.delegation(*delegate).map(|(_, access)| access) else {
         return Ok(None);
     };
     let Some(target) = constructor_of_same_class(access, own) else {
@@ -1177,9 +1242,7 @@ fn delegated_constructor_signature<'a>(
     let Some(KlibIrStatement::Expression(delegate)) = statements.first() else {
         return None;
     };
-    let KlibIrExprKind::DelegatingConstructorCall(access) = &arena.expr(*delegate).kind else {
-        return None;
-    };
+    let (_, access) = arena.delegation(*delegate)?;
     Some(&access.symbol.signature)
 }
 

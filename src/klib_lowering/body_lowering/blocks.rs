@@ -52,15 +52,12 @@ impl<'a> BodyLowering<'a> {
         this: &KlibIrSymbol,
         statements: &[KlibIrStatement],
     ) -> Lowered<ExprId> {
-        let Some((KlibIrStatement::Expression(delegate), rest)) = statements.split_first() else {
-            return Err(mismatch("a secondary constructor does not delegate"));
-        };
-        let KlibIrExprKind::DelegatingConstructorCall(access) = &self.arena.expr(*delegate).kind
-        else {
-            return Err(mismatch(
-                "a secondary constructor does not delegate before its own statements",
-            ));
-        };
+        let (temporaries, access, rest) =
+            super::super::class_initialization::constructor_delegation(self.arena, statements)?;
+        let mut prefix = Vec::new();
+        for temporary in temporaries {
+            prefix.push(self.statement(temporary)?);
+        }
         let instance_type = self.header.result();
         let construction = self.constructor_call(access, 0, instance_type)?;
         let local = self.locals.temporary(this, instance_type, false)?;
@@ -70,7 +67,8 @@ impl<'a> BodyLowering<'a> {
             init: Some(construction),
             named: false,
         });
-        let run = self.block_with_prefix(vec![instance], rest)?;
+        prefix.push(instance);
+        let run = self.block_with_prefix(prefix, rest)?;
         let read = self.read(this)?;
         let returned = self.ir.add_expr(IrExpr::Return(Some(read)));
         self.ir.checked_return_depths.insert(returned, 0);
@@ -250,7 +248,8 @@ impl BodyLowering<'_> {
                 suspended.extend(self.suspend_written_proofs(statement));
                 stmts.push(self.statement(statement)?);
                 suspended.extend(self.end_written_proofs(statement));
-                let proofs = self.exit_guard_proofs(statement);
+                let mut proofs = self.exit_guard_proofs(statement);
+                proofs.extend(self.stored_value_proofs(statement));
                 guarded.extend(self.enter_null_proofs(proofs));
             }
             trailing
@@ -261,6 +260,10 @@ impl BodyLowering<'_> {
                 })
                 .transpose()
         })();
+        // Only a proof the block inherited comes back at its end: one the block entered itself
+        // (an `if` that leaves, a stored non-null value) is gone with it, even when a later store
+        // ended it first.
+        suspended.retain(|proof| !guarded.contains(proof));
         self.leave_null_proofs(guarded);
         self.restore_proofs(suspended);
         let value = lowered?;
