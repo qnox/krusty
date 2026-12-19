@@ -2438,10 +2438,15 @@ fn a_check_not_null_widened_to_a_non_null_supertype_lowers_and_rejects_mismatch(
         );
         Some(vec![body.ret(call)])
     });
-    assert_eq!(
-        nullable_result.declined("f", &[]),
-        "the KLIB body of `demo.f` (its serialized declaration disagrees with the selected one: `CHECK_NOT_NULL` is typed apart from its type argument)"
-    );
+    let mut nullable_result_unit = DependencyBodyUnit::default();
+    nullable_result_unit
+        .lower_function(
+            nullable_result.callable("f"),
+            &nullable_result.bodies,
+            &facts,
+        )
+        .expect("a CHECK_NOT_NULL typed as a nullable supertype of its type argument lowers");
+    validated(nullable_result_unit.ir());
 
     let unrelated_result = demo(&[("f", &[T::NullableString], T::Int)], |_, body| {
         let a = body.param(0);

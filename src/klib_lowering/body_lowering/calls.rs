@@ -417,8 +417,9 @@ impl BodyLowering<'_> {
     /// `operand!!`, lowered as checked FIR lowers the source assertion: the operand, checked for
     /// `null`, typed as its non-null type and widened to `ty` when `ty` is a non-null supertype.
     ///
-    /// The intrinsic is `CHECK_NOT_NULL<T0 : Any>(arg0: T0?): T0`: the call is normally typed by
-    /// its type argument, or by a non-null supertype of `T0`, and its operand is an argument of
+    /// The intrinsic is `CHECK_NOT_NULL<T0 : Any>(arg0: T0?): T0`: kotlinc types the call by what
+    /// consumes it, so it is typed by its type argument or by any supertype of `T0`, nullable or
+    /// not (`last = array[i]!!` into a `String?` property), and its operand is an argument of
     /// `T0?`, converted as any call's argument is. A compiler plugin may rewrite the operand after
     /// the type argument was inferred, as atomicfu replaces a reference atomic's read with the
     /// `Any?` read of its field.
@@ -433,9 +434,7 @@ impl BodyLowering<'_> {
         };
         let asserted = self.semantic(asserted)?;
         let operand = self.operand(operand, Ty::nullable(asserted))?;
-        // kotlinc types the call by what consumes it, so the assertion stored into a nullable
-        // property is the nullable form of its type argument.
-        if asserted.is_nullable() || (ty.is_nullable() && ty != Ty::nullable(asserted)) {
+        if asserted.is_nullable() {
             return Err(mismatch(
                 "`CHECK_NOT_NULL` is typed apart from its type argument",
             ));
