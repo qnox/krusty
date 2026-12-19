@@ -224,6 +224,34 @@ fn a_composable_callback_parameter_is_declared_as_kotlinc_declares_it() {
     assert_kotlinc_headers(CALLBACKS, "compose-klib-callbacks");
 }
 
+/// The composer a restartable function declares as `Composer?` is used as the composer it always
+/// is: a nullable value cast to the non-null type where a member is called on it or it is passed
+/// to a non-null parameter, so a consumer lowering the library's body needs no flow proof.
+#[test]
+fn a_nullable_composer_is_cast_where_a_non_null_one_is_used() {
+    let work = common::scratch_dir()
+        .expect("allocate the dump directory")
+        .join("compose-klib-composer-casts");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).expect("create the dump directory");
+    let Some(krusty) = krusty_library(&work, CALLBACKS) else {
+        return;
+    };
+    let dump = dump_ir(&krusty);
+    let casts = dump
+        .lines()
+        .filter(|line| {
+            line.contains("TYPE_OP type=androidx.compose.runtime.Composer ")
+                && line
+                    .contains("origin=IMPLICIT_CAST typeOperand=androidx.compose.runtime.Composer")
+        })
+        .count();
+    // Per composable: the receiver of `startRestartGroup`, of `changed`/`changedInstance`, of
+    // `endRestartGroup` and the `content` call's composer argument.
+    assert!(casts >= 2, "{dump}");
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
 /// `line` with each `|<description or hash>[` of a signature written `|[`: kotlinc's debug table
 /// names a signature by its mangled description and a library without one by its hash, and the
 /// consumer test proves each signature links.
