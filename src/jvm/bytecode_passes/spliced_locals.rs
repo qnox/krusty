@@ -11,7 +11,7 @@ use super::analysis::{analyze_liveness_with_graph, ControlFlowGraph, VariableLiv
 use super::insn_list::EditableMethod;
 use super::optimization_limits::fits_optimization;
 use crate::jvm::inliner::local_sorter::{instruction_slot, local_width, Sorter};
-use crate::jvm::method_node::{Insn, LabelId, MethodNode, Node};
+use crate::jvm::method_node::{InlineLocalRange, Insn, LabelId, MethodNode, Node};
 
 struct Positions {
     labels: Vec<usize>,
@@ -76,30 +76,13 @@ fn remap_range(
     nodes: Range<usize>,
     first_local: u16,
     liveness: &mut Option<BoundaryLiveness>,
-    preview: Option<(&MethodNode, &Positions, Range<usize>)>,
+    preprocessed_order: Option<&[(u16, u16)]>,
 ) -> Option<Remap> {
     let body = positions.instructions(nodes.clone());
     let mut sorter = Sorter::new(first_local);
-    if let Some((preview, preview_positions, preview_nodes)) = preview {
-        if preview_nodes.start <= preview_nodes.end && preview_nodes.end <= preview.nodes.len() {
-            let preview_body = preview_positions.instructions(preview_nodes.clone());
-            for node in &preview.nodes[preview_nodes] {
-                let Node::Insn(original) = node else {
-                    continue;
-                };
-                let mut scratch = original.clone();
-                if let Some((slot, width)) = instruction_slot(&mut scratch) {
-                    sorter.remap(*slot, width)?;
-                }
-            }
-            for local in &preview.local_variables {
-                let range =
-                    preview_positions.instructions(preview_positions.nodes(local.start, local.end));
-                if preview_body.start <= range.start && range.end <= preview_body.end {
-                    sorter.remap(local.slot, local_width(local))?;
-                }
-            }
-        }
+    // The inliner's sorter first meets the body as `preprocessNodeBeforeInline` left it.
+    for &(slot, width) in preprocessed_order.unwrap_or_default() {
+        sorter.remap(slot, width)?;
     }
     let mut moved = BTreeSet::new();
     let mut instructions = Vec::new();
@@ -158,6 +141,37 @@ fn remap_range(
     })
 }
 
+/// The slots a spliced body accesses, in the order the inliner's sorter first meets them once
+/// `preprocessNodeBeforeInline` has removed dead code and the body's temporaries: instruction
+/// accesses in node order, then the debug locals that survive inside the body. The range's labels
+/// are never removed by either pass, so they always place in the preprocessed copy.
+fn preprocessed_slot_order(method: &MethodNode, scope: &InlineLocalRange) -> Vec<(u16, u16)> {
+    let mut copy = method.clone();
+    // `false` means the analysis does not model this body and kotlinc leaves it as is.
+    super::dead_code::eliminate(&mut copy);
+    super::temporaries::eliminate_before_inlining(&mut copy, &(0..scope.first_local));
+    let positions = Positions::new(&copy);
+    let nodes = positions.nodes(scope.start, scope.end);
+    let body = positions.instructions(nodes.clone());
+    let mut order = Vec::new();
+    for node in &copy.nodes[nodes] {
+        let Node::Insn(original) = node else {
+            continue;
+        };
+        let mut scratch = original.clone();
+        if let Some((slot, width)) = instruction_slot(&mut scratch) {
+            order.push((*slot, width));
+        }
+    }
+    for local in &copy.local_variables {
+        let range = positions.instructions(positions.nodes(local.start, local.end));
+        if body.start <= range.start && range.end <= body.end {
+            order.push((local.slot, local_width(local)));
+        }
+    }
+    order
+}
+
 /// Apply the ranges in close order. An inner lambda's laid-out slots become inputs to the outer
 /// lambda's sorter, as when the inliner inserts its node before visiting the enclosing body.
 fn sort_ranges(method: &mut MethodNode, preprocess: bool) -> (bool, BTreeSet<LabelId>) {
@@ -189,23 +203,14 @@ fn sort_ranges(method: &mut MethodNode, preprocess: bool) -> (bool, BTreeSet<Lab
         }) {
             continue;
         }
-        let preview = preprocess.then(|| {
-            let mut copy = method.clone();
-            super::dead_code::eliminate(&mut copy);
-            super::temporaries::eliminate_before_inlining(&mut copy, &(0..scope.first_local));
-            let preview_positions = Positions::new(&copy);
-            let preview_nodes = preview_positions.nodes(scope.start, scope.end);
-            (copy, preview_positions, preview_nodes)
-        });
+        let order = preprocess.then(|| preprocessed_slot_order(method, &scope));
         let Some(remap) = remap_range(
             method,
             &positions,
             nodes.clone(),
             scope.first_local,
             &mut liveness,
-            preview
-                .as_ref()
-                .map(|(copy, pos, range)| (copy, pos, range.clone())),
+            order.as_deref(),
         ) else {
             continue;
         };
