@@ -441,13 +441,18 @@ pub(super) fn prepared_function(
             let vararg_element = vararg
                 .filter(|(at, _)| *at == index)
                 .map(|(_, element)| element);
+            // Any application is recorded exactly, or the declaration is not written.
+            let annotations = match ir.declared_parameters(function).annotations.get(index) {
+                Some(annotations) => super::annotation_ir::prepare(annotations, facts)?,
+                None => Vec::new(),
+            };
             super::body_tree::supported_type(ty, &scope_parameters).then_some(PreparedParameter {
                 name,
                 ty,
                 default,
                 vararg_element,
                 inline_modifier,
-                annotations: Vec::new(),
+                annotations,
             })
         })
         .collect::<Option<Vec<_>>>()?;

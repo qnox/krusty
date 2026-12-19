@@ -599,3 +599,140 @@ fn an_official_library_body_carries_an_interop_struct_through_a_type_parameter()
         "a struct held at a type parameter keeps its address and its class"
     );
 }
+
+const POINTER_EQUALITY_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import fixture.structs.krusty_fixture_record
+import fixture.structs.krusty_record
+import kotlinx.cinterop.pointed
+import kotlinx.cinterop.ptr
+
+fun samePointer(): Boolean {
+    val held: List<krusty_record> = listOf(krusty_fixture_record()!!.pointed)
+    val first = held[0].ptr
+    val second = krusty_fixture_record()!!.pointed.ptr
+    return first == second
+}
+";
+
+const POINTER_EQUALITY_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+
+import fixture.structs.krusty_fixture_record
+import fixture.structs.krusty_record
+import kotlinx.cinterop.CPointer
+import lib.samePointer
+
+data class Holder(val pointer: CPointer<krusty_record>)
+
+fun box(): String {
+    if (!samePointer()) return \"different pointers\"
+    val first = Holder(krusty_fixture_record()!!)
+    val second = Holder(krusty_fixture_record()!!)
+    if (first != second) return \"data class compares pointer fields by box\"
+    return if (first.hashCode() == second.hashCode()) \"OK\" else \"different hashes\"
+}
+";
+
+#[test]
+fn an_official_library_body_compares_two_pointers_to_one_interop_struct() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/native_cinterop/struct_fields.klib");
+    let Some(library) = official_library(
+        &scratch.0,
+        POINTER_EQUALITY_PRODUCER,
+        &["-l".to_owned(), structs.display().to_string()],
+    ) else {
+        return require("the Kotlin/Native distribution");
+    };
+    let mut objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(structs),
+            KlibLibraryInput::dependency(library),
+        ],
+        POINTER_EQUALITY_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    objects.push(c_object(
+        &c_compiler().expect("a host C compiler"),
+        &scratch.0,
+        RECORD_IMPLEMENTATION,
+    ));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "two pointers to one struct compare equal by address"
+    );
+}
+
+const ADDRESS_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import fixture.structs.krusty_fixture_record
+import kotlinx.cinterop.NativePtr
+import kotlinx.cinterop.pointed
+import kotlinx.cinterop.rawPtr
+
+fun sameAddress(): Boolean =
+    krusty_fixture_record()!!.pointed.rawPtr == krusty_fixture_record()!!.pointed.rawPtr
+
+fun addressIsSet(): Boolean = krusty_fixture_record()!!.pointed.rawPtr != NativePtr.NULL
+";
+
+const ADDRESS_CONSUMER: &str = "\
+import lib.addressIsSet
+import lib.sameAddress
+
+fun box(): String {
+    if (!addressIsSet()) return \"null address\"
+    return if (sameAddress()) \"OK\" else \"different addresses\"
+}
+";
+
+#[test]
+fn an_official_library_body_reads_the_address_of_an_interop_struct() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/native_cinterop/struct_fields.klib");
+    let Some(library) = official_library(
+        &scratch.0,
+        ADDRESS_PRODUCER,
+        &["-l".to_owned(), structs.display().to_string()],
+    ) else {
+        return require("the Kotlin/Native distribution");
+    };
+    let mut objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(structs),
+            KlibLibraryInput::dependency(library),
+        ],
+        ADDRESS_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    objects.push(c_object(
+        &c_compiler().expect("a host C compiler"),
+        &scratch.0,
+        RECORD_IMPLEMENTATION,
+    ));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "a library body reads the address of a C record through the inherited rawPtr accessor"
+    );
+}
