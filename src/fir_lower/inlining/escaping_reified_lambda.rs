@@ -915,7 +915,7 @@ fn a_lambda_returned_from_an_escaping_reified_lambda_is_a_template() {
             } => *classifier,
             other => panic!("{other:?}"),
         };
-        assert!(ir.is_reified_template_operation(scope, literal, parameter));
+        assert!(ir.is_reified_template_operation(scope, parameter));
     }
     assert!(
         parameter_class_literals(&ir, &call).is_empty(),

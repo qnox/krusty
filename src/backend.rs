@@ -52,7 +52,7 @@ pub use dependency_facts::referenced_dependencies;
 pub use dependency_facts::{
     BackendCallableFact, BackendCompilerIntrinsic, BackendPropertyFact, BackendSemanticCallRole,
     CheckedBackendCallables, DependencyCallableSignature, DependencyClassifier,
-    DependencyFactError, DependencyGetterSignature,
+    DependencyFactError, DependencyGetterSignature, InheritedDefaultHolder,
 };
 pub(crate) use dependency_inline_bodies::{
     CheckedDependencyInlineBodies, CheckedDependencyInlineBody, PrepareDependencyInlineBodies,

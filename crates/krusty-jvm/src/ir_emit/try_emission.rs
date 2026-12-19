@@ -418,7 +418,7 @@ impl Emitter<'_> {
                 .segments
         };
         let mut after_reachable = false;
-        if !body_diverges {
+        if !body_diverges && !code.is_dead() {
             if let Some(f) = finally {
                 // The result has just been stored and is loaded again at `after`, so it is live
                 // across the finalizer inlined here. A finalizer that introduces control flow — a
@@ -442,11 +442,20 @@ impl Emitter<'_> {
                 self.mark_block_exit(f, code);
             }
             if !fin_diverges {
-                code.goto(after);
-                after_reachable = true;
+                if code.is_dead() {
+                    code.record_dead_jump_target(after);
+                } else {
+                    code.goto(after);
+                    after_reachable = true;
+                }
             }
-        } else if let Some(f) = finally {
-            self.emit_dead_finalizer_copy(f, code);
+        } else {
+            if let Some(f) = finally {
+                self.emit_dead_finalizer_copy(f, code);
+            }
+            if !fin_diverges {
+                code.record_dead_jump_target(after);
+            }
         }
 
         // The `finally` catch-all must protect the body and each catch BODY, but NOT the inlined finally
@@ -563,7 +572,7 @@ impl Emitter<'_> {
                     }
                 }
             }
-            if !cbody_diverges {
+            if !cbody_diverges && !code.is_dead() {
                 if let Some(f) = finally {
                     // Same as the normal path: this catch stored the result, and `after` loads it.
                     let parked = result_slot.map(|slot| self.lease_temporary(slot, rt));
@@ -589,13 +598,25 @@ impl Emitter<'_> {
                     // finalizer, in the way and still needs it.
                     // Falling in leaves the stream live, so `after` is reached without a branch
                     // and its frame is still recorded for the edges that do branch to it.
-                    if finally.is_some() || ordinal + 1 != catches.len() {
-                        code.goto(after);
+                    let needs_jump = finally.is_some() || ordinal + 1 != catches.len();
+                    if code.is_dead() {
+                        if needs_jump {
+                            code.record_dead_jump_target(after);
+                        }
+                    } else {
+                        if needs_jump {
+                            code.goto(after);
+                        }
+                        after_reachable = true;
                     }
-                    after_reachable = true;
                 }
-            } else if let Some(f) = finally {
-                self.emit_dead_finalizer_copy(f, code);
+            } else {
+                if let Some(f) = finally {
+                    self.emit_dead_finalizer_copy(f, code);
+                }
+                if !fin_diverges && (finally.is_some() || ordinal + 1 != catches.len()) {
+                    code.record_dead_jump_target(after);
+                }
             }
             // Preserve catch declaration priority: register every body segment for this catch
             // before moving to the next typed catch.
