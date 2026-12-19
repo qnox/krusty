@@ -6,23 +6,7 @@
 
 use super::common;
 
-const SRC: &str = "@JvmInline value class Text(val string: String)\n\
-    @JvmInline value class Count(val n: Int)\n\
-    interface Reader { fun read(): String }\n\
-    fun local(t: Text): String {\n\
-    \x20   class Local { fun bar() = t.string }\n\
-    \x20   return Local().bar()\n\
-    }\n\
-    fun localCount(c: Count): Int {\n\
-    \x20   class Counted { fun bar() = c.n }\n\
-    \x20   return Counted().bar()\n\
-    }\n\
-    fun anonymous(t: Text): Reader = object : Reader { override fun read() = t.string }\n\
-    fun box(): String {\n\
-    \x20   if (local(Text(\"a\")) != \"a\" || localCount(Count(2)) != 2) return \"fail\"\n\
-    \x20   if (anonymous(Text(\"b\")).read() != \"b\") return \"fail\"\n\
-    \x20   return \"OK\"\n\
-    }\n";
+const SRC: &str = include_str!("box_regressions/hiddenConstructorsRun.kt");
 
 /// An inner class of a value class: its outer instance is the value class's carrier, and a read of
 /// the outer value class's property is that carrier.
@@ -63,17 +47,25 @@ fn assert_same_constructors(name: &str, source: &str, class: &str) {
 
 #[test]
 fn a_local_class_capturing_a_value_class_hides_its_constructor() {
-    assert_same_constructors("HiddenConstructor", SRC, "HiddenConstructorKt$local$Local");
     assert_same_constructors(
         "HiddenConstructor",
-        SRC,
+        &common::portable_sources::for_jvm(SRC),
+        "HiddenConstructorKt$local$Local",
+    );
+    assert_same_constructors(
+        "HiddenConstructor",
+        &common::portable_sources::for_jvm(SRC),
         "HiddenConstructorKt$localCount$Counted",
     );
 }
 
 #[test]
 fn an_anonymous_object_capturing_a_value_class_keeps_a_plain_constructor() {
-    assert_same_constructors("HiddenConstructor", SRC, "HiddenConstructorKt$anonymous$1");
+    assert_same_constructors(
+        "HiddenConstructor",
+        &common::portable_sources::for_jvm(SRC),
+        "HiddenConstructorKt$anonymous$1",
+    );
 }
 
 #[test]
@@ -100,11 +92,6 @@ fn an_inner_class_reads_its_outer_value_class_as_the_carrier() {
         reference
     );
     common::expect_box_same_as_kotlinc(INNER_SRC, "InnerHiddenConstructor");
-}
-
-#[test]
-fn hidden_constructors_run() {
-    common::expect_box_same_as_kotlinc(SRC, "HiddenConstructor");
 }
 
 /// Every marker accessor follows the class's members, the primary's first and then each

@@ -13,40 +13,14 @@
 use super::common;
 
 /// The fixture's line numbers are part of what kotlinc's class files record.
-const SOURCE: &str = r#"@JvmInline
-value class SameLine(val v: Int = 7)
-
-@JvmInline
-value class OwnLines(
-    val v: Int =
-        "abc".length
-)
-
-@JvmInline
-value class Secondary(val v: Int) {
-    constructor(
-        a: Int,
-        b: Int =
-            "xy".length
-    ) : this(a + b)
-}
-
-fun box(): String {
-    val got = "" + SameLine().v + OwnLines().v + Secondary(a = 1).v
-    return if (got == "733") "OK" else got
-}
-"#;
+const SOURCE: &str =
+    include_str!("box_regressions/omittedConstructorArgumentsTakeTheirDefaults.kt");
 
 #[test]
 fn the_default_stub_maps_the_constructor_and_its_defaults() {
     common::assert_classes_identical_to_kotlinc(
         "ConstructorDefaultLines",
-        SOURCE,
+        &common::portable_sources::for_jvm(SOURCE),
         &["SameLine", "OwnLines", "Secondary"],
     );
-}
-
-#[test]
-fn omitted_constructor_arguments_take_their_defaults() {
-    common::expect_box_ok_with_stdlib(SOURCE, "ConstructorDefaultLines");
 }
