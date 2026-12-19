@@ -248,6 +248,129 @@ fn unsigned_down_to_forms_a_checked_uint_range_loop() {
 }
 
 #[test]
+fn unsigned_array_for_each_selects_size_and_get_members() {
+    let (body, _) = checked_function_body_with_platform(
+        "@OptIn(ExperimentalUnsignedTypes::class)\n\
+         fun run(values: UIntArray): UInt {\n\
+             var sum = 0u\n\
+             for (value in values) { sum += value }\n\
+             return sum\n\
+         }\n",
+        "run",
+        jvm_stdlib_semantics(),
+    );
+    let FirExprKind::Block { statements, .. } = &body.expr(root_expression(&body)).unwrap().kind
+    else {
+        panic!("function body must be a FIR block")
+    };
+    let FirStatementKind::Loop {
+        header:
+            FirLoopHeader::Iterable {
+                kind: crate::fir::FirBuiltinIterableKind::UnsignedArray(indexing),
+                ..
+            },
+        ..
+    } = &body.statement(statements[1]).unwrap().kind
+    else {
+        panic!("for-loop over UIntArray must select UnsignedArray indexing")
+    };
+    let crate::fir::FirPropertyTarget::External {
+        receiver: Some(size_receiver),
+        parameters: size_params,
+        result: size_result,
+        ..
+    } = &indexing.size
+    else {
+        panic!("unsigned array size must select external property target")
+    };
+    assert_eq!(
+        size_receiver.get(),
+        crate::types::Ty::obj("kotlin/UIntArray")
+    );
+    assert!(size_params.is_empty());
+    assert_eq!(size_result.get(), crate::types::Ty::Int);
+    let FirCallTarget::External {
+        receiver: Some(get_receiver),
+        parameters: get_params,
+        result: get_result,
+        ..
+    } = &indexing.get
+    else {
+        panic!("unsigned array get must select external call target")
+    };
+    assert_eq!(
+        get_receiver.get(),
+        crate::types::Ty::obj("kotlin/UIntArray")
+    );
+    assert_eq!(get_params.len(), 1);
+    assert_eq!(get_params[0].get(), crate::types::Ty::Int);
+    assert_eq!(get_result.get(), crate::types::Ty::UInt);
+}
+
+#[test]
+fn unsigned_array_with_index_selects_size_and_get_members() {
+    let (body, _) = checked_function_body_with_platform(
+        "@OptIn(ExperimentalUnsignedTypes::class)\n\
+         fun run(values: UIntArray): UInt {\n\
+             var sum = 0u\n\
+             for ((i, value) in values.withIndex()) { sum += value + i.toUInt() }\n\
+             return sum\n\
+         }\n",
+        "run",
+        jvm_stdlib_semantics(),
+    );
+    let FirExprKind::Block { statements, .. } = &body.expr(root_expression(&body)).unwrap().kind
+    else {
+        panic!("function body must be a FIR block")
+    };
+    let FirStatementKind::Loop {
+        header: FirLoopHeader::WithIndex(with_index),
+        ..
+    } = &body.statement(statements[1]).unwrap().kind
+    else {
+        panic!("withIndex loop over UIntArray must form WithIndex loop")
+    };
+    let FirLoopHeader::Iterable {
+        kind: crate::fir::FirBuiltinIterableKind::UnsignedArray(indexing),
+        ..
+    } = &with_index.nested
+    else {
+        panic!("withIndex nested loop over UIntArray must select UnsignedArray indexing")
+    };
+    let crate::fir::FirPropertyTarget::External {
+        receiver: Some(size_receiver),
+        parameters: size_params,
+        result: size_result,
+        ..
+    } = &indexing.size
+    else {
+        panic!("unsigned array size must select external property target")
+    };
+    assert_eq!(
+        size_receiver.get(),
+        crate::types::Ty::obj("kotlin/UIntArray")
+    );
+    assert!(size_params.is_empty());
+    assert_eq!(size_result.get(), crate::types::Ty::Int);
+    let FirCallTarget::External {
+        receiver: Some(get_receiver),
+        parameters: get_params,
+        result: get_result,
+        ..
+    } = &indexing.get
+    else {
+        panic!("unsigned array get must select external call target")
+    };
+    assert_eq!(
+        get_receiver.get(),
+        crate::types::Ty::obj("kotlin/UIntArray")
+    );
+    assert_eq!(get_params.len(), 1);
+    assert_eq!(get_params[0].get(), crate::types::Ty::Int);
+    assert_eq!(get_result.get(), crate::types::Ty::UInt);
+}
+
+#[test]
 fn explicit_nullable_range_loop_variable_keeps_declared_type() {
     let (body, _) = checked_function_body(
         "fun run() {\n\

@@ -44,7 +44,6 @@ forLoop/forInRangeWithUpperBoundMinus1/set.kt
 forLoop/forInRangeWithUpperBoundMinus1/shortArray.kt
 forLoop/forInRangeWithUpperBoundMinus1/string.kt
 forLoop/unsigned/forInConstBoundUnsignedRange.kt
-forLoop/unsigned/forInUnsignedArrayWithIndex.kt
 ieee754/smartCastsForDouble.kt
 ieee754/smartCastsForFloat.kt
 inaccessibleTypeInArray.kt

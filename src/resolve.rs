@@ -42319,8 +42319,7 @@ impl<'a> Checker<'a> {
             // forcing the dependency-linkage branch.
             resolved.stable_declaration = selected.stable_declaration;
             resolved.context_args = context_args;
-            self.resolved_calls
-                .insert(e, ResolvedCall::Extension(Box::new(resolved)));
+            self.insert_extension_call(e, resolved, rt);
             self.record_selected_sam_mapped_arguments(scope, e, args, argument_names, &shape);
             return Some(ret);
         }

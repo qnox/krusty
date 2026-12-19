@@ -5,8 +5,8 @@
 use super::*;
 use crate::fir::{
     FirBuiltinIterableKind, FirCharSequenceIndexing, FirConversionKind, FirDestructureEntry,
-    FirExprKind, FirIndexedValueComponent, FirStatementId, FirStatementKind, FirWithIndexLoop,
-    LocalValueId,
+    FirExprKind, FirIndexedValueComponent, FirStatementId, FirStatementKind,
+    FirUnsignedArrayIndexing, FirWithIndexLoop, LocalValueId,
 };
 use crate::libraries::CompilerIntrinsic;
 use crate::resolve::ResolvedCall;
@@ -35,17 +35,14 @@ impl BodyFirChecker<'_> {
             return Ok(None);
         }
         let declared_receiver = call.receiver;
-        let Expr::Call { callee, .. } = self.file.expr(iterable) else {
-            return Ok(None);
-        };
-        let Expr::Member {
-            receiver: receiver_source,
-            ..
-        } = self.file.expr(*callee)
-        else {
-            return Ok(None);
-        };
-        let receiver_source = *receiver_source;
+        // `insert_extension_call` records the operand of every `withIndex()` selection; its
+        // absence is an inconsistent checked file, not a receiver to guess from the declaration.
+        let operand = self
+            .info
+            .with_index_operand(iterable)
+            .map(Ty::platform_lower_bound)
+            .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingStableCallTarget))?;
+        let receiver_source = crate::ast::explicit_call_receiver(self.file, iterable);
         let Some(FirExprKind::Call(call)) = self.body.expr(checked).map(|call| &call.kind) else {
             return Ok(None);
         };
@@ -72,6 +69,7 @@ impl BodyFirChecker<'_> {
         let Some(nested) = self.with_index_nested_header(
             statement,
             receiver_source,
+            operand,
             receiver.value,
             element,
             declared_receiver,
@@ -233,7 +231,8 @@ impl BodyFirChecker<'_> {
     fn with_index_nested_header(
         &mut self,
         statement: StmtId,
-        receiver_source: ExprId,
+        receiver_source: Option<ExprId>,
+        operand: Ty,
         receiver: FirExprId,
         element: LocalValueId,
         declared_receiver: Ty,
@@ -244,10 +243,24 @@ impl BodyFirChecker<'_> {
             .get(statement.0 as usize)
             .copied()
             .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
-        let receiver_ty = self
-            .info
-            .semantic_ty(receiver_source)
-            .platform_lower_bound();
+        // An unsigned array is indexed through its own members, whatever spelling its receiver has.
+        if operand.unsigned_array_ty().is_some() {
+            let receiver_ty = operand;
+            if let Some(indexing) = self.unsigned_array_indexing(span, receiver_ty)? {
+                let element_ty = receiver_ty.array_read_elem().ok_or_else(|| {
+                    self.failure(Some(span), BodyCheckFailureKind::MissingSourceSpan)
+                })?;
+                let element_ty = self.resolved_type(span, element_ty)?;
+                return Ok(Some(FirLoopHeader::Iterable {
+                    variable: element,
+                    element_ty,
+                    variable_ty: element_ty,
+                    kind: FirBuiltinIterableKind::UnsignedArray(Box::new(indexing)),
+                    iterable: receiver,
+                }));
+            }
+        }
+        let receiver_ty = operand;
         let indexed = receiver_ty
             .array_read_elem()
             .map(|element| (element, FirBuiltinIterableKind::Array))
@@ -277,6 +290,9 @@ impl BodyFirChecker<'_> {
                 })
                 .transpose();
         }
+        let Some(receiver_source) = receiver_source else {
+            return Ok(None);
+        };
         let Some(protocol) = self.info.iterator_protocol(receiver_source).cloned() else {
             return Ok(None);
         };
@@ -324,6 +340,43 @@ impl BodyFirChecker<'_> {
         let get = self.selected_call_target(Some(span), Some(&indexing.get))?;
         Ok(Some(FirCharSequenceIndexing {
             length,
+            get: get.target,
+        }))
+    }
+
+    /// The `size` and `get` of an unsigned array class (`iterable_ty`) selected for indexing an
+    /// unsigned array loop. `None` when `iterable_ty` is not an unsigned array; an unsigned array
+    /// whose members the resolver did not select was reported there and fails the body here.
+    pub(super) fn unsigned_array_indexing(
+        &self,
+        span: crate::diag::Span,
+        iterable_ty: Ty,
+    ) -> Result<Option<FirUnsignedArrayIndexing>, BodyCheckFailure> {
+        let Some(array_ty) = iterable_ty.unsigned_array_ty() else {
+            return Ok(None);
+        };
+        let indexing = self.info.unsigned_array_indexing(array_ty).ok_or_else(|| {
+            self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget)
+        })?;
+        let size = self.property_target_at(
+            Some(span),
+            None,
+            Some(super::properties::ExternalPropertyTarget {
+                declaring_receiver: None,
+                property: indexing.size.property,
+                receiver: Some(array_ty),
+                parameters: Vec::new(),
+                result: indexing.size.ty,
+                extension_receiver_parameter: None,
+                metadata_constant_read: false,
+                semantic_role: None,
+            }),
+            false,
+            &[],
+        )?;
+        let get = self.selected_call_target(Some(span), Some(&indexing.get))?;
+        Ok(Some(FirUnsignedArrayIndexing {
+            size,
             get: get.target,
         }))
     }
