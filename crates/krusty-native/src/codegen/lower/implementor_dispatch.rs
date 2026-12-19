@@ -256,6 +256,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let Some(object) = self.receiver(receiver)? else {
             return Ok(None);
         };
+        self.null_check(object)?;
         let arguments = self.arguments(args, params)?;
         if self.terminated {
             return Ok(None);
