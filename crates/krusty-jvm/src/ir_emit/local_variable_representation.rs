@@ -157,10 +157,8 @@ impl Emitter<'_> {
                 Some(IrDebugLocalProvenance::DefaultLambdaBranch)
             ) {
                 self.reserve_default_lambda_slot(statement);
-            } else if let Some((index, statement)) = self
-                .defaulted_parameters(&[statement])
-                .into_iter()
-                .next()
+            } else if let Some((index, statement)) =
+                self.defaulted_parameters(&[statement]).into_iter().next()
             {
                 self.reserve_defaulted_parameter_slot(index, statement);
             }
