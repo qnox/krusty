@@ -2233,6 +2233,7 @@ impl BodyFirChecker<'_> {
         let custom_range_loop = match self.file.stmt(statement) {
             Stmt::For {
                 name,
+                name_span: _,
                 ty,
                 range,
                 body,
@@ -2863,6 +2864,7 @@ impl BodyFirChecker<'_> {
             }
             Stmt::For {
                 name,
+                name_span: _,
                 ty,
                 range,
                 body,
@@ -2944,6 +2946,7 @@ impl BodyFirChecker<'_> {
             }
             Stmt::ForEach {
                 name,
+                name_span: _,
                 ty,
                 iterable,
                 body,

@@ -91,12 +91,13 @@ impl Parser<'_> {
         } else {
             None
         };
-        let (name, ty) = match &destructure {
-            Some(_) => (format!("$dest${}", start.lo), None),
+        let (name, name_span, ty) = match &destructure {
+            Some(_) => (format!("$dest${}", start.lo), start, None),
             None => {
                 let n = self.ident_or_error("loop variable");
+                let name_span = self.declaration_name_span;
                 let ty = self.eat(TokenKind::Colon).then(|| self.parse_type());
-                (n, ty)
+                (n, name_span, ty)
             }
         };
         self.expect(TokenKind::KwIn, "'in'");
@@ -153,6 +154,7 @@ impl Parser<'_> {
             return self.finish_loop(
                 Stmt::ForEach {
                     name,
+                    name_span,
                     ty,
                     iterable: rstart,
                     body,
@@ -225,6 +227,7 @@ impl Parser<'_> {
             return self.finish_loop(
                 Stmt::ForEach {
                     name,
+                    name_span,
                     ty,
                     iterable,
                     body,
@@ -240,6 +243,7 @@ impl Parser<'_> {
         self.finish_loop(
             Stmt::For {
                 name,
+                name_span,
                 ty,
                 range: ForRange {
                     start: rstart,

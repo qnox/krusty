@@ -2278,38 +2278,23 @@ fn explicit_loop_variable_types_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
-fn explicit_loop_variable_type_rejects_mismatched_and_narrowing_uses() {
-    let nullable_range = "\
-fun bad() {\n\
-    for (i: Int? in 1..3) {\n\
-        val a: Int = i\n\
-    }\n\
-}\n";
-    let diags = common::front_end_diagnostics_files_with_stdlib(&[nullable_range]);
-    assert_eq!(
-        diags,
-        vec!["initializer type mismatch: expected 'Int', actual 'Int?'.".to_string()],
-    );
-
-    let mismatched_range = "\
-fun badRange() {\n\
-    for (i: String in 1..3) {}\n\
-}\n";
-    let diags = common::front_end_diagnostics_files_with_stdlib(&[mismatched_range]);
-    assert_eq!(
-        diags,
-        vec!["type mismatch: inferred type is 'Int', but 'String' was expected.".to_string()],
-    );
-
-    let mismatched_list = "\
-open class Base\n\
-class Derived : Base()\n\
-fun badList(xs: List<Base>) {\n\
-    for (d: Derived in xs) {}\n\
-}\n";
-    let diags = common::front_end_diagnostics_files_with_stdlib(&[mismatched_list]);
-    assert_eq!(
-        diags,
-        vec!["type mismatch: inferred type is 'Base', but 'Derived' was expected.".to_string()],
-    );
+fn explicit_loop_variable_type_rejections_match_kotlinc() {
+    let programs = [
+        (
+            "nullable_range",
+            "fun bad() {\n    for (i: Int? in 1..3) {\n        val a: Int = i\n    }\n}\n",
+        ),
+        (
+            "mismatched_range",
+            "fun badRange() {\n    for (i: String in 1..3) {}\n}\n",
+        ),
+        (
+            "mismatched_list",
+            "open class Base\nclass Derived : Base()\nfun badList(xs: List<Base>) {\n    for (d: Derived in xs) {}\n}\n",
+        ),
+    ];
+    for (tag, source) in programs {
+        let result = common::compiler_diagnostics(&[("Loop.kt", source)], &[common::stdlib_jar()]);
+        common::expect_identical_rejection(&result, tag);
+    }
 }
