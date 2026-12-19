@@ -1396,6 +1396,28 @@ fn wasm_source_library_generic_superclasses_keep_constructor_and_call_frames() {
     }
 }
 
+#[test]
+fn wasm_library_not_null_assertion_into_a_nullable_property_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt"
+    );
+    let stem = "DependencyBodyAssertsNonNullIntoNullableProperty";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the not-null assertion module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a not-null assertion stored into a nullable property on {}",
+            target.name()
+        );
+    }
+}
+
 // PLATFORM-SPECIFIC: Wasm's checked-access default and host trap are independent of the portable
 // reference-array value/identity/effect-order case in the shared box inventory.
 const REFERENCE_ARRAY_BOUNDS: &str = r#"fun captured(index: Int): Throwable? {

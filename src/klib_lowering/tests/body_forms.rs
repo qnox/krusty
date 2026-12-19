@@ -2388,6 +2388,39 @@ fn a_check_not_null_widened_to_a_non_null_supertype_lowers_and_rejects_mismatch(
         } if *type_operand == Ty::obj("kotlin/Any")
     )));
 
+    let nullable_form = demo(
+        &[("f", &[T::NullableString], T::NullableString)],
+        |_, body| {
+            let a = body.param(0);
+            let string_ty = body.ty(T::String);
+            let call = body.expr(
+                T::NullableString,
+                KlibIrExprKind::Call {
+                    access: KlibIrMemberAccess {
+                        symbol: public_symbol(KlibIrSymbolKind::Function, check_not_null.clone()),
+                        arguments: KlibIrArguments::Flat(vec![Some(a)]),
+                        type_arguments: vec![Some(string_ty)],
+                        origin: None,
+                    },
+                    super_qualifier: None,
+                },
+            );
+            Some(vec![body.ret(call)])
+        },
+    );
+    let mut nullable_unit = DependencyBodyUnit::default();
+    nullable_unit
+        .lower_function(nullable_form.callable("f"), &nullable_form.bodies, &facts)
+        .expect("a CHECK_NOT_NULL typed as the nullable form of its type argument lowers");
+    validated(nullable_unit.ir());
+    assert!(nullable_unit.ir().exprs.iter().any(|expr| matches!(
+        expr,
+        crate::ir::IrExpr::NotNullAssert {
+            check: crate::ir::NullCheck::Source,
+            ..
+        }
+    )));
+
     let nullable_result = demo(&[("f", &[T::NullableString], T::NullableAny)], |_, body| {
         let a = body.param(0);
         let string_ty = body.ty(T::String);

@@ -433,7 +433,9 @@ impl BodyLowering<'_> {
         };
         let asserted = self.semantic(asserted)?;
         let operand = self.operand(operand, Ty::nullable(asserted))?;
-        if asserted.is_nullable() || ty.is_nullable() {
+        // kotlinc types the call by what consumes it, so the assertion stored into a nullable
+        // property is the nullable form of its type argument.
+        if asserted.is_nullable() || (ty.is_nullable() && ty != Ty::nullable(asserted)) {
             return Err(mismatch(
                 "`CHECK_NOT_NULL` is typed apart from its type argument",
             ));
