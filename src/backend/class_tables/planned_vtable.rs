@@ -291,6 +291,12 @@ pub(super) fn planned_class_table(
         if function.dispatch_receiver.is_none() || function.is_static {
             continue;
         }
+        // An earlier unit owns the class's tables, which hold none of the final members this unit
+        // adds: they are called directly.
+        if class.ownership == crate::ir::ClassOwnership::EarlierUnit {
+            direct_methods.insert(fid);
+            continue;
+        }
         let key = function_key(ir, id, fid);
         let slot = if ir.interface_delegation_forwarders.contains(&fid) {
             // The plan numbered every forwarder by its place among the class's forwarders.

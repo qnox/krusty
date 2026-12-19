@@ -1160,6 +1160,25 @@ mod tests {
     }
 
     #[test]
+    fn a_final_member_added_to_a_class_of_an_earlier_unit_is_called_directly() {
+        // The unit that owns the class laid out its table, which holds none of the members a later
+        // unit adds: a call reaches the added member by its own symbol, never through a slot.
+        let mut ir = IrFile::default();
+        let owned = class(&mut ir, "Owned", "kotlin/Any", 0);
+        ir.classes[owned as usize].fields = vec![field("value", Ty::Int)];
+        ir.classes[owned as usize].ownership = krusty::ir::ClassOwnership::EarlierUnit;
+        let added = add_method(
+            &mut ir,
+            owned,
+            function("added", "Owned", vec![Ty::Int], Ty::Unit, false),
+        );
+        let model = build(&ir).expect("an earlier unit's class is laid out");
+        assert!(model.is_direct(added));
+        assert_eq!(model.layout(owned).fields[0].offset, 8);
+        assert_eq!(model.layout(owned).instance_size, 16);
+    }
+
+    #[test]
     fn an_override_that_changes_representation_takes_a_bridge_and_a_slot_of_its_own() {
         // `A.f(Any?)` takes a reference and `B.f(Int)` an unboxed integer, so `A`'s slot cannot
         // hold `B`'s body. It holds a bridge that forwards to the slot `B`'s own body took, which
