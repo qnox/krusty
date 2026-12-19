@@ -198,19 +198,21 @@ impl BodyLowering<'_> {
             .iter()
             .map(|parameter| resolved(*parameter))
             .collect::<Lowered<Vec<_>>>()?;
+        let receiver = linked
+            .receiver
+            .or_else(|| {
+                linked
+                    .extension_receiver
+                    .then(|| linked.params.first().copied())
+                    .flatten()
+            })
+            .map(resolved)
+            .transpose()?;
         let target = FirPropertyTarget::External {
+            dispatch_type: receiver,
             property: linked.property,
             // The receiver a reference binds or leaves to `get`: the class's, or the extension's.
-            receiver: linked
-                .receiver
-                .or_else(|| {
-                    linked
-                        .extension_receiver
-                        .then(|| linked.params.first().copied())
-                        .flatten()
-                })
-                .map(resolved)
-                .transpose()?,
+            receiver,
             parameters: parameters.into_boxed_slice(),
             result: resolved(linked.ret)?,
             extension_receiver_parameter: None,

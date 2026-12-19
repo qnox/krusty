@@ -9617,17 +9617,19 @@ impl<'a> Checker<'a> {
                 };
                 if let Some(callable) = local_function {
                     let mut sig = callable.signature;
-                    let inferred_type_arguments = self.specialize_lexical_generic_callable(
-                        scope,
-                        call,
-                        &mut sig,
-                        local_call_applicability::LexicalCallArguments {
-                            args,
-                            names: arg_names.as_deref(),
-                            candidate_tys: candidate_arg_tys.as_ref(),
-                            callee: &fname,
-                        },
-                    );
+                    let (inferred_type_arguments, context_sources) = self
+                        .specialize_lexical_generic_callable(
+                            scope,
+                            call,
+                            &mut sig,
+                            local_call_applicability::LexicalCallArguments {
+                                args,
+                                names: arg_names.as_deref(),
+                                candidate_tys: candidate_arg_tys.as_ref(),
+                                callee: &fname,
+                                origin: callable.origin,
+                            },
+                        );
                     if let LexicalCallableOrigin::Member { receiver, owner } = callable.origin {
                         let arg_tys =
                             candidate_arg_tys.unwrap_or_else(|| self.arg_tys(scope, args));
@@ -9676,13 +9678,9 @@ impl<'a> Checker<'a> {
                     // the explicit args fill the remaining value params and every context param is
                     // satisfied by an in-scope source, resolve them and record the sources for the
                     // lowerer (mirrors the top-level context-parameter path).
-                    let ctx_count = match self.file.stmt(stmt_id) {
-                        Stmt::LocalFun(f) => f.context_count,
-                        _ => 0,
-                    };
+                    let ctx_count = self.local_function_context_count(stmt_id);
                     if ctx_count > 0 && ctx_count <= sig.params.len() {
-                        let ctx_types = &sig.params[..ctx_count];
-                        if let Some(sources) = self.select_context_arguments(scope, ctx_types) {
+                        if let Some(sources) = context_sources {
                             let value_count = sig.params.len() - ctx_count;
                             let missing_required = arg_names.is_none()
                                 && args.len() < value_count

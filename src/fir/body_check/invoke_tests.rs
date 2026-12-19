@@ -718,3 +718,26 @@ fn property_reference_invoke_records_nominal_reflection_owner() {
         ]
     );
 }
+
+#[test]
+fn safe_function_property_invoke_keeps_nullable_receiver_type() {
+    let (body, _) = checked_function_body(
+        "class Tx(val setup: (() -> Unit)?)\n\
+         fun Tx.run(): Unit? = setup?.invoke()\n",
+        "run",
+    );
+    let safe = body.expr(root_expression(&body)).expect("safe call");
+    let FirExprKind::SafeCall { receiver, .. } = safe.kind else {
+        panic!("safe function invoke must keep explicit SafeCall guard");
+    };
+    let receiver_expr = body.expr(receiver.value).expect("guarded receiver");
+    assert!(
+        receiver_expr.ty.get().is_nullable(),
+        "guarded safe-call receiver must stay nullable: {:?}",
+        receiver_expr.ty.get()
+    );
+    assert!(matches!(
+        receiver_expr.kind,
+        FirExprKind::PropertyRead { .. }
+    ));
+}
