@@ -103,7 +103,7 @@ fn rewrite(
     owned: &Range<u16>,
 ) -> Option<Elimination> {
     let mut changed = trivial_cleanup::remove_discarded_loads(body);
-    changed |= trivial_cleanup::remove_nops(body);
+    changed |= trivial_cleanup::remove_nops_before_rewrites(body);
     let folds = null_check_folds::fold(body, preserved_unreachable_labels, post_coroutine)?;
     changed |= folds.folded;
     let mut analyzed = method.clone();
@@ -120,9 +120,14 @@ fn rewrite(
         })
         .collect();
     changed |= stack_rules::apply(body, temporaries);
+    let pinned = if folds.null_targets.is_empty() {
+        BTreeSet::new()
+    } else {
+        null_check_folds::place_after_pops(body, method, &folds.null_targets)
+    };
+    changed |= trivial_cleanup::remove_nops(body);
     if !changed {
         return None;
     }
-    let pinned = null_check_folds::place_after_pops(body, method, &folds.null_targets);
     Some(Elimination { pinned })
 }
