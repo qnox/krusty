@@ -32,8 +32,6 @@ pub struct WasmBackend {
     /// An explicit `-Xwasm-enable-array-range-checks`; otherwise each file's reference release
     /// decides.
     array_range_checks: Option<bool>,
-    #[cfg(test)]
-    unnamed_sam_values: bool,
 }
 
 impl WasmBackend {
@@ -42,15 +40,7 @@ impl WasmBackend {
             target,
             entry: krusty::backend::ProgramEntry::new(Entry::Main),
             array_range_checks: None,
-            #[cfg(test)]
-            unnamed_sam_values: false,
         }
-    }
-
-    #[cfg(test)]
-    fn with_unnamed_sam_values(mut self) -> Self {
-        self.unnamed_sam_values = true;
-        self
     }
 
     /// Start the program in `entry` instead of `main`.
@@ -328,10 +318,6 @@ impl Backend for WasmBackend {
     ) -> Vec<Artifact> {
         if state.declined {
             return Vec::new();
-        }
-        #[cfg(test)]
-        if self.unnamed_sam_values && file.kind == krusty::backend::CheckedIrUnitKind::Source {
-            lower::mark_sam_placements_unnamed(&mut file.ir);
         }
         let mut decline = |state: &mut WasmModule, construct: String| {
             state.declined = true;
@@ -748,17 +734,6 @@ mod tests {
         (outputs, messages)
     }
 
-    fn compile_with_unnamed_sam_values(
-        target: WasmTarget,
-        entry: Entry,
-        sources: &[&str],
-    ) -> (Vec<Artifact>, Vec<String>) {
-        let backend = WasmBackend::new(target)
-            .with_entry(entry)
-            .with_unnamed_sam_values();
-        compile_program_with_backend(&backend, sources, reference_stdlib(target))
-    }
-
     fn compile(target: WasmTarget, source: &str) -> (Vec<Artifact>, Vec<String>) {
         compile_program(target, Entry::Box, &[source])
     }
@@ -927,26 +902,21 @@ mod tests {
         }
     }
 
-    /// A file dispatching `toString` on an erased receiver, and another file creating a value
-    /// whose `toString` this target has no body for, decline together, whichever file comes first.
-    /// A dependency SAM conversion with `UnnamedDependencyClass` placement has no spellable
-    /// container name and keeps its `toString` trap.
+    /// A lambda another file converts to a `fun interface` inside a local class prints the class
+    /// name kotlinc-wasm gives it, `Local.sam$Supplier$0`, so an erased `toString` reaching it is
+    /// lowered, whichever file comes first. `wasm_local_and_anonymous_sam_conversions_print_their_class_names`
+    /// in `tests/kotlin_box_wasm_conformance.rs` runs the printed names against kotlinc-wasm's.
     #[test]
-    fn an_erased_to_string_declines_on_another_files_unprinted_value() {
+    fn an_erased_to_string_reaches_another_files_local_class_sam_value() {
         let show = "fun show(value: Any?): String = value.toString()\n\
                     fun box(): String = \"OK\"";
-        let expected = vec![format!(
-            "{}a `toString` of `kotlin.Any?` reaching an object another file creates yet",
-            super::DECLINE_PREFIX
-        )];
         let other = "fun interface Supplier { fun get(): Int }\n\
                      fun converted(): String = show(Supplier { 1 })";
         for target in WasmTarget::ALL {
             for sources in [[show, other], [other, show]] {
-                let (outputs, diagnostics) =
-                    compile_with_unnamed_sam_values(target, Entry::Box, &sources);
-                assert_eq!(diagnostics, expected, "{sources:?}");
-                assert!(outputs.is_empty());
+                let (outputs, diagnostics) = compile_program(target, Entry::Box, &sources);
+                assert_eq!(diagnostics, Vec::<String>::new(), "{sources:?}");
+                assert!(!outputs.is_empty(), "{sources:?}");
             }
         }
     }
@@ -1044,25 +1014,17 @@ mod tests {
         }
     }
 
-    /// A function value converted to a `fun interface` with no printable container name is an
-    /// instance of it with no `toString` body, so rendering a value of that interface declines.
+    /// A function value converted to a `fun interface` in a local class prints the class name
+    /// kotlinc-wasm gives it, so rendering a value of that interface is lowered.
     #[test]
-    fn a_fun_interface_to_string_declines_on_a_converted_function_value() {
+    fn a_fun_interface_to_string_prints_a_local_class_conversion() {
         let source = "fun interface Supplier { fun get(): Int }\n\
                       fun box(): String { val supplier = Supplier { 1 }\n\
                       return if (\"$supplier\" == \"\") \"empty\" else \"OK\" }";
         for target in WasmTarget::ALL {
-            let (outputs, diagnostics) =
-                compile_with_unnamed_sam_values(target, Entry::Box, &[source]);
-            assert_eq!(
-                diagnostics,
-                vec![format!(
-                    "{}a `toString` of `Supplier` reaching a runtime object this target cannot \
-                     print; first witness: a lambda converted to `Supplier` yet",
-                    super::DECLINE_PREFIX
-                )]
-            );
-            assert!(outputs.is_empty());
+            let (outputs, diagnostics) = compile(target, source);
+            assert_eq!(diagnostics, Vec::<String>::new(), "{target:?}");
+            assert!(!outputs.is_empty(), "{target:?}");
         }
     }
 
@@ -1080,27 +1042,20 @@ mod tests {
         }
     }
 
-    /// A `var` can be assigned anything after its initializer, so rendering it still declines
-    /// while the file creates a function value with no `toString` body (`UnnamedDependencyClass`).
+    /// A `var` can be assigned anything after its initializer, so rendering it reaches the function
+    /// value the file creates, one converted to a `fun interface` in a local class, and prints it by
+    /// the class name kotlinc-wasm gives it.
     #[test]
-    fn an_erased_to_string_of_a_reassigned_var_declines() {
+    fn an_erased_to_string_of_a_reassigned_var_prints_a_local_class_sam_value() {
         let source = "fun interface Supplier { fun get(): Int }\n\
                       fun box(): String { val supplier = Supplier { 1 }\n\
                       var message: Any = \"O\"\n\
                       if (supplier.get() == 2) message = supplier\n\
                       return \"$message\" + \"K\" }";
         for target in WasmTarget::ALL {
-            let (outputs, diagnostics) =
-                compile_with_unnamed_sam_values(target, Entry::Box, &[source]);
-            assert_eq!(
-                diagnostics,
-                vec![format!(
-                    "{}a `toString` of `kotlin.Any` reaching a runtime object this target cannot \
-                     print; first witness: a lambda converted to `Supplier` yet",
-                    super::DECLINE_PREFIX
-                )]
-            );
-            assert!(outputs.is_empty());
+            let (outputs, diagnostics) = compile(target, source);
+            assert_eq!(diagnostics, Vec::<String>::new(), "{target:?}");
+            assert!(!outputs.is_empty(), "{target:?}");
         }
     }
 
