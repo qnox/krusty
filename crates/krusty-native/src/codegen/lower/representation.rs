@@ -436,11 +436,13 @@ impl BodyLowering<'_, '_, '_> {
         let unboxed_target = values.unboxed(target);
         match (unboxed_source, unboxed_target) {
             // One class on both sides, unboxed on both — `V` into `V?` where `V?` is carried as
-            // the value, or a carried class into its superclass (a cinterop struct as
+            // the value, or a carried class into its superclass or back (a cinterop struct as
             // `NativePointed`; only a class this target carries extends another): the change, if
             // any, is between the values' own carriers.
             (Some(from), Some(to))
-                if from == to || self.file.classifiers.is_subclassifier(from, to) =>
+                if from == to
+                    || self.file.classifiers.is_subclassifier(from, to)
+                    || self.file.classifiers.is_subclassifier(to, from) =>
             {
                 self.convert_carriers(
                     value,
