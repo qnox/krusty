@@ -77,6 +77,17 @@ impl std::fmt::Debug for DependencyTemplateCache {
     }
 }
 
+/// What a call of a dependency declaration that can be inlined becomes in this file.
+pub(crate) enum DependencyInlineDecision {
+    /// The call is expanded from the declaration's template.
+    Expand(DependencyInlineTemplate),
+    /// The call stays an ordinary call of the dependency declaration.
+    Ordinary,
+    /// The declaration must be inlined, this source expands every call, and no template exists:
+    /// the call has no legal form.
+    Unsupported,
+}
+
 impl DependencyTemplateCache {
     pub(crate) fn provide(&mut self, source: Rc<dyn DependencyInlineTemplates>) {
         self.source = Some(source);
@@ -106,6 +117,27 @@ impl DependencyTemplateCache {
         self.source
             .as_ref()
             .is_some_and(|source| source.compiler_implemented(target))
+    }
+
+    /// How a call of the inlinable dependency declaration `target` is realized: expanded from its
+    /// template, an ordinary call, or unsupported. Every call of a dependency declaration, and
+    /// every read of a dependency property's inline getter, decides through this one rule.
+    pub(crate) fn inline_decision(
+        &mut self,
+        ir: &mut IrFile,
+        target: ExternalCallableId,
+        must_inline: bool,
+    ) -> DependencyInlineDecision {
+        if self.compiler_implemented(target) {
+            return DependencyInlineDecision::Ordinary;
+        }
+        match self.template(ir, target).cloned() {
+            Some(template) => DependencyInlineDecision::Expand(template),
+            None if must_inline && self.provides_templates() => {
+                DependencyInlineDecision::Unsupported
+            }
+            None => DependencyInlineDecision::Ordinary,
+        }
     }
 
     /// The template of `target` in `ir`, lowering it the first time it is asked for.
