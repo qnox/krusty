@@ -125,51 +125,10 @@ pub(super) fn upgrade_adapted_block(
     Some(KlibIrExprKind::RichFunctionReference {
         bound_values: bound_values(&access.arguments)?,
         reflection_target: Some(reflection_target.clone()),
-        overridden: function_invocation(arena, ty?)?,
+        overridden: function_type(arena, ty?, false)?.0,
         invoke: *adapter,
         flags: 0,
         origin: Some(ADAPTED_ORIGIN.to_owned()),
-    })
-}
-
-/// The `invoke` member of the non-suspend function type `ty`, which every type argument gives.
-fn function_invocation(arena: &KlibIrArena, ty: KlibIrTypeId) -> Option<KlibIrSymbol> {
-    let KlibIrType::Simple {
-        classifier,
-        nullability,
-        arguments,
-        ..
-    } = arena.ty(ty)
-    else {
-        return None;
-    };
-    let KlibIrSignature::Public(class) = &classifier.signature else {
-        return None;
-    };
-    if classifier.kind != KlibIrSymbolKind::Class
-        || *nullability == KlibIrNullability::MarkedNullable
-    {
-        return None;
-    }
-    let family = function_classifiers::classifier(classifier_name(class).ok()?)?;
-    if family.is_reflective()
-        || family.is_suspend()
-        || arguments.len() != family.arity() + 1
-        || arguments
-            .iter()
-            .any(|argument| matches!(argument, KlibIrTypeArgument::Star))
-    {
-        return None;
-    }
-    let operands = (0..family.arity())
-        .map(|index| format!("1:{index}"))
-        .collect::<Vec<_>>()
-        .join(";");
-    Some(KlibIrSymbol {
-        kind: KlibIrSymbolKind::Function,
-        signature: KlibIrSignature::Public(
-            class.member_function("invoke", &format!("invoke({operands}){{}}")),
-        ),
     })
 }
 
@@ -181,6 +140,16 @@ fn function_invocation(arena: &KlibIrArena, ty: KlibIrTypeId) -> Option<KlibIrSy
 fn reference_type(
     arena: &KlibIrArena,
     ty: KlibIrTypeId,
+) -> Option<(KlibIrSymbol, Vec<KlibIrTypeId>, KlibIrTypeId)> {
+    function_type(arena, ty, true)
+}
+
+/// The same for the non-null, non-suspend function type `ty`: a `FunctionN` or, when `reflective`
+/// allows it, a `KFunctionN`.
+fn function_type(
+    arena: &KlibIrArena,
+    ty: KlibIrTypeId,
+    reflective: bool,
 ) -> Option<(KlibIrSymbol, Vec<KlibIrTypeId>, KlibIrTypeId)> {
     let KlibIrType::Simple {
         classifier,
@@ -200,7 +169,10 @@ fn reference_type(
         return None;
     }
     let family = function_classifiers::classifier(classifier_name(class).ok()?)?;
-    if family.is_suspend() || arguments.len() != family.arity() + 1 {
+    if (!reflective && family.is_reflective())
+        || family.is_suspend()
+        || arguments.len() != family.arity() + 1
+    {
         return None;
     }
     let mut types = arguments

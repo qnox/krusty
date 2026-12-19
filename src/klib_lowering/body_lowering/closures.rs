@@ -133,7 +133,11 @@ impl<'a> BodyLowering<'a> {
                 "a closure's declaration disagrees with its function type",
             ));
         }
-        let proven_parameters = widened_parameters(function, own, &signature.params);
+        let proven_parameters = widened_parameters(
+            bound_function.as_ref().unwrap_or(function),
+            own,
+            &signature.params,
+        );
         // A suspend lambda's invocation takes its continuation after its parameters; common CPS
         // lowering adds that parameter to the implementation it records as a suspend function.
         let arity = signature
