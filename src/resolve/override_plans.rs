@@ -637,6 +637,12 @@ fn publish_inherited_interface_function_plans(
                     .filter(|candidate| {
                         candidate.visibility != Visibility::Private
                             && !candidate.flags.is_abstract
+                            && is_inherited_by(
+                                candidate.visibility,
+                                crate::symbol_resolver::function_declaration_identity(candidate)
+                                    .owner,
+                                implementation_owner,
+                            )
                             && may_supply_inherited_implementation(
                                 source,
                                 crate::symbol_resolver::function_declaration_identity(candidate)
@@ -738,6 +744,18 @@ fn publish_inherited_interface_function_plans(
             }
         }
     }
+}
+
+/// Whether `implementation_owner` inherits a member of `declaring` with `visibility`. A Java
+/// package-private member stays in its declaring package: a class of another package does not
+/// inherit it, so it implements no interface member there (kotlinc's `isVisibleForOverriding`).
+fn is_inherited_by(
+    visibility: Visibility,
+    declaring: crate::types::TypeName,
+    implementation_owner: crate::types::TypeName,
+) -> bool {
+    visibility != Visibility::PackagePrivate
+        || declaring.namespace() == implementation_owner.namespace()
 }
 
 fn publish_inherited_interface_property_plans(
