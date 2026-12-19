@@ -2813,6 +2813,7 @@ fn callee_kind(callee: &Callee) -> &'static str {
         | Callee::ModuleWithDefaults { .. }
         | Callee::ModuleDefaultEntry { .. }
         | Callee::ModuleConstructorDefaultEntry { .. } => "same-module",
+        Callee::DependencySupportEntry { .. } => "dependency-support",
         Callee::External { .. } => "dependency",
         Callee::Static { .. } => "static",
         Callee::Virtual { .. } => "virtual",

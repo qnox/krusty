@@ -136,6 +136,9 @@ impl CallableRegistry {
                 "a type test against a class (`{}`) without its declaring file's entry",
                 classifier.render().replace('/', ".")
             )),
+            Some(InstanceEntry::DependencySupport(_)) => {
+                Err("a dependency support entry without its declaring unit's entry".to_owned())
+            }
             None => Ok(()),
         }
     }
@@ -1128,6 +1131,7 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,

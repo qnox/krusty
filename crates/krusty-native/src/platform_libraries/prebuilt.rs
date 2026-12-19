@@ -16,9 +16,37 @@ use std::path::{Path, PathBuf};
 /// One carried library: the Kotlin release and Kotlin/Native target it is for, and its bytes.
 type CarriedLibrary = (&'static str, &'static str, &'static [u8]);
 
-/// Every platform library krusty carries. The first generated libraries land with their own
-/// change; until then every stock library is read as given.
-const CARRIED: &[CarriedLibrary] = &[];
+/// Every platform library krusty carries; a library not listed here is read as the stock one.
+const CARRIED: &[CarriedLibrary] = &[
+    (
+        "2.4.21",
+        "linux_x64",
+        include_bytes!(
+            "../../platform/2.4.21/linux_x64/org.jetbrains.kotlin.native.platform.iconv.klib"
+        ),
+    ),
+    (
+        "2.4.21",
+        "linux_x64",
+        include_bytes!(
+            "../../platform/2.4.21/linux_x64/org.jetbrains.kotlin.native.platform.posix.klib"
+        ),
+    ),
+    (
+        "2.5.0",
+        "linux_x64",
+        include_bytes!(
+            "../../platform/2.5.0/linux_x64/org.jetbrains.kotlin.native.platform.iconv.klib"
+        ),
+    ),
+    (
+        "2.5.0",
+        "linux_x64",
+        include_bytes!(
+            "../../platform/2.5.0/linux_x64/org.jetbrains.kotlin.native.platform.posix.klib"
+        ),
+    ),
+];
 
 /// Paths of the libraries carried for `release` on `target`, written out under krusty's cache.
 pub(super) fn materialized(
