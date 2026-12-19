@@ -1357,6 +1357,7 @@ fn prepare_inherited_default_calls(ir: &mut IrFile) -> Result<(), ModuleRealizat
             krusty::fir::ResolvedFunctionOverrideTarget::External(provider) => {
                 ir.exprs[raw] = IrExpr::Call {
                     callee: Box::new(Callee::External {
+                        delegated_forwarder: None,
                         target: provider,
                         default_provider: Some(provider),
                         params,

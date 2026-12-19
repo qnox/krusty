@@ -200,7 +200,10 @@ fn delegate_property_calls(
     let candidates = available
         .properties()
         .iter()
-        .filter(|property| property.kind == crate::libraries::PropKind::Member);
+        .filter(|property| property.kind == crate::libraries::PropKind::Member)
+        // A field overrides no interface property: `HashMap.size` never displaces the getter the
+        // forwarder forwards.
+        .filter(|property| property.producer != crate::libraries::PropertyProducer::Field);
     let (getter, setter) = effective_property(source, index, delegate, candidates)?;
     let (_, property_type) = applied_property_signature(source, index, delegate, getter)?;
     let context_parameters = forwarded

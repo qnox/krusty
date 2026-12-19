@@ -638,6 +638,7 @@ impl Realizer<'_> {
         self.add_checked(
             IrExpr::Call {
                 callee: Box::new(Callee::External {
+                    delegated_forwarder: None,
                     target: function.function,
                     default_provider: None,
                     params: function.parameters.clone(),
@@ -660,6 +661,7 @@ impl Realizer<'_> {
         let call = self.add_checked(
             IrExpr::Call {
                 callee: Box::new(Callee::External {
+                    delegated_forwarder: None,
                     target: function.function,
                     default_provider: None,
                     params: function.parameters.clone(),

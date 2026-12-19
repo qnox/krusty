@@ -608,21 +608,24 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// A closed range and a collection are worn by objects the runtime builds and by classes of this
     /// file, so a member of either is dispatched below: each class of this file, then the runtime
     /// function that realizes the member on an instance the runtime makes. A special
-    /// bridge whose answer is `Boolean` or `Int` (`contains`, `remove`, `indexOf`) is dispatched
-    /// the same way, and an argument that is not the override's element answers the bridge's
-    /// rejection instead of being cast. A bridge with any other answer, such as `Map.get`, stays
-    /// with the runtime.
+    /// bridge (`contains`, `remove`, `indexOf`, `Map.remove`) is dispatched the same way, and an
+    /// argument that is not the override's element answers the bridge's rejection (`false`, `-1`
+    /// or `null`) instead of being cast. Only a `Map` read whose runtime entry point applies the
+    /// bridge itself through the program class's thunks (`Map.get`) stays with the runtime.
     fn runtime_owns_member(
         &self,
         internal: krusty::types::TypeName,
         signature: super::super::super::intrinsics::FunctionSignature<'_>,
     ) -> bool {
-        let ty = Ty::obj_name(internal);
-        let bridge = self
-            .file
-            .mapped_collection(ty)
-            .is_some_and(|collection| collection.has_special_bridge(signature.name));
-        bridge && !matches!(signature.ret, Ty::Boolean | Ty::Int)
+        self.file
+            .mapped_collection(Ty::obj_name(internal))
+            .is_some_and(|collection| {
+                collection.has_special_bridge(signature.name)
+                    && super::super::super::intrinsics::map_thunk_guards_bridge(
+                        collection,
+                        signature.name,
+                    )
+            })
     }
 
     /// A dependency member called on a receiver whose static type is a class of this file that

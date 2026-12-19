@@ -583,8 +583,13 @@ impl BodyLowering<'_> {
                 }
             }
         }
+        let delegated_forwarder = dispatch_receiver
+            .is_some()
+            .then(|| self.delegated_forwarder(dispatch_class, target))
+            .flatten();
         let call = self.ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder,
                 target,
                 default_provider,
                 params: parameter_types,
@@ -828,6 +833,7 @@ impl BodyLowering<'_> {
                 let default = self.ir.add_expr(IrExpr::Const(IrConst::Int(*default)));
                 let capacity_call = self.ir.add_expr(IrExpr::Call {
                     callee: Box::new(Callee::External {
+                        delegated_forwarder: None,
                         target: call.declaration,
                         default_provider: None,
                         params: call.parameters.iter().map(|ty| ty.get()).collect(),
@@ -989,6 +995,7 @@ impl BodyLowering<'_> {
         };
         let append_call = self.ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target: append_target,
                 default_provider: None,
                 params: append_params,
