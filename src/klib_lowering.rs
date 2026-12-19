@@ -55,8 +55,8 @@ mod type_evidence;
 pub use crate::libraries::KlibBodyCallable as KlibCallable;
 #[cfg(test)]
 pub(crate) use body_unit::derive_emitted_body;
-pub use body_unit::DependencyBodyUnit;
 pub(crate) use body_unit::{emitted_body, is_private_class_member, EmittedDependencyCallable};
+pub use body_unit::{DependencyBodyUnit, ExternalStaticField, MaterializedStaticEntry};
 pub use callee_facts::KlibCalleeFacts;
 pub(crate) use callee_facts::{CallEdge, DeclaredInstancesInitialization};
 pub(crate) use class_initialization::{

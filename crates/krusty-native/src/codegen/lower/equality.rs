@@ -137,7 +137,8 @@ impl BodyLowering<'_, '_, '_> {
         right: u32,
         ty: Ty,
     ) -> Result<Option<Value>, Unsupported> {
-        if self.carrier(ty) != Carrier::Ref {
+        // An address field is compared as the word it is, so it is read unboxed.
+        if self.carrier(ty) != Carrier::Ref || self.is_address_word(self.file.values.project(ty)) {
             let left = self.coerce(left, ty)?;
             let right = self.coerce(right, ty)?;
             if self.terminated {
@@ -165,6 +166,12 @@ impl BodyLowering<'_, '_, '_> {
     ) -> Result<Value, Unsupported> {
         // A value class compares by the value it holds, by the rule for THAT value's type.
         let ty = self.file.values.project(ty);
+        // An address (`NativePtr`, `CPointer`, the word beneath them) is carried as a machine word
+        // that is no object: it is equal to another when the words are, and `kt_equals` would read
+        // its header.
+        if self.is_address_word(ty) {
+            return Ok(self.builder.ins().icmp(IntCC::Equal, left, right));
+        }
         if self.carrier(ty) != Carrier::Ref {
             // `Double.equals` is not `==`: it reads the bits, so `NaN` equals itself and the two
             // zeroes are distinct. Comparing the reinterpreted integers is exactly that rule, and
@@ -185,5 +192,16 @@ impl BodyLowering<'_, '_, '_> {
         Ok(self
             .runtime_call("kt_equals", &[any(), any()], Ty::Boolean, &[left, right])?
             .expect("`kt_equals` returns a Boolean"))
+    }
+
+    /// Whether `ty` is one of the pointer classes, or the word they wrap, which this target carries
+    /// as the machine address itself.
+    fn is_address_word(&self, ty: Ty) -> bool {
+        ty.non_null().obj_internal().is_some_and(|class| {
+            krusty::backend::address_carriers::is_declared_address_class(
+                self.file.classifiers,
+                class,
+            )
+        })
     }
 }
