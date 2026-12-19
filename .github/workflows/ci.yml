@@ -1206,15 +1206,26 @@ jobs:
         uses: infragnite/package-cache-action@3301abc273091e9b02fb391abdfd3a887a18ef4f # main
         with:
           gradle: 'false'
-      - name: restore plugin host runtime (${{ matrix.version }})
-        id: plugin-host-runtime
+      # The pinned toolchains (about 320 MB) are the plugin-host job's entry, read here and never
+      # saved again: a copy per version held the same jars twice more. What a row adds is the
+      # adapters it compiles for its Kotlin version (under 1 MB), kept in an entry of their own.
+      - name: restore plugin host runtime
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/krusty/plugin-host
-          key: plugin-host-conformance-${{ matrix.version }}-${{ hashFiles('crates/krusty-plugin-host/src/pins/*.tsv', 'crates/krusty-plugin-host/adapter/*', 'crates/krusty-plugin-host/ksp-adapter/**') }}
+          key: plugin-host-plugin-host-${{ hashFiles('crates/krusty-plugin-host/src/pins/*.tsv', 'crates/krusty-plugin-host/adapter/*', 'crates/krusty-plugin-host/ksp-adapter/**') }}
           restore-keys: |
-            plugin-host-conformance-${{ matrix.version }}-
             plugin-host-plugin-host-
+      - name: restore plugin host adapters (${{ matrix.version }})
+        id: plugin-host-adapters
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/krusty/plugin-host/adapter
+            ~/.cache/krusty/plugin-host/ksp-adapter
+          key: plugin-host-adapters-conformance-${{ matrix.version }}-${{ hashFiles('crates/krusty-plugin-host/src/pins/*.tsv', 'crates/krusty-plugin-host/adapter/*', 'crates/krusty-plugin-host/ksp-adapter/**') }}
+          restore-keys: |
+            plugin-host-adapters-conformance-${{ matrix.version }}-
       - name: provision plugin jars (${{ matrix.version }})
         run: |
           export KRUSTY_MAVEN_REPOSITORY="https://cache:${PACKAGE_CACHE_TOKEN}@${PACKAGE_CACHE_URL#https://}/maven"
@@ -1775,12 +1786,14 @@ jobs:
           key: ${{ steps.wasm-klibs.outputs.cache-primary-key }}
       - *save-maven-deps
       - *save-maven-deps-entry
-      - name: save plugin host runtime (${{ matrix.version }})
-        if: github.ref == 'refs/heads/master' && matrix.target == 'jvm' && steps.plugin-host-runtime.outputs.cache-hit != 'true'
+      - name: save plugin host adapters (${{ matrix.version }})
+        if: github.ref == 'refs/heads/master' && matrix.target == 'jvm' && steps.plugin-host-adapters.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/krusty/plugin-host
-          key: ${{ steps.plugin-host-runtime.outputs.cache-primary-key }}
+          path: |
+            ~/.cache/krusty/plugin-host/adapter
+            ~/.cache/krusty/plugin-host/ksp-adapter
+          key: ${{ steps.plugin-host-adapters.outputs.cache-primary-key }}
       - name: save box corpus (${{ matrix.version }})
         if: github.ref == 'refs/heads/master' && steps.box-corpus.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
