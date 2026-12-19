@@ -1416,6 +1416,9 @@ fn realize_expressions(
                         )
                         .ok_or(target)?;
                         args.insert(0, dispatch_receiver.take().ok_or(target)?);
+                        // `Array.iterator()` and primitive-array `iterator()` are kotlinc's
+                        // `ArrayIterator` intrinsic, which marks its line before its receiver.
+                        default_call_operands.record_intrinsic_call(expression);
                         **callee = Callee::Static {
                             owner: krusty::types::type_name(&helper.owner),
                             name: helper.name,
@@ -1423,6 +1426,9 @@ fn realize_expressions(
                             inline: callable.inline,
                         };
                     } else {
+                        if is_array_clone(&callable, &physical_name, &descriptor) {
+                            default_call_operands.record_intrinsic_call(expression);
+                        }
                         let (owner, interface) = crate::member_dispatch::virtual_owner(
                             &dispatch_classifiers,
                             callable.physical_owner,
@@ -2195,6 +2201,22 @@ fn is_java_class_property(owner: &krusty::types::TypeName, name: &str, descripto
     *owner == krusty::types::type_name("kotlin/jvm/JvmClassMappingKt")
         && name == "getJavaClass"
         && descriptor == "(Lkotlin/reflect/KClass;)Ljava/lang/Class;"
+}
+
+/// Whether the selected callable is `Array.clone()` or a primitive array's `clone()`, kotlinc's
+/// `Clone` intrinsic, which marks its line before its receiver.
+fn is_array_clone(
+    callable: &krusty::backend::BackendCallableFact,
+    name: &str,
+    descriptor: &str,
+) -> bool {
+    matches!(
+        callable.declaration_owner,
+        Some(krusty::types::SemanticCallableOwner::Classifier(owner))
+            if Ty::obj_name(owner).is_array()
+    ) && callable.physical_owner == krusty::types::wk::java_object()
+        && name == "clone"
+        && descriptor == "()Ljava/lang/Object;"
 }
 
 /// Publish the type the selected declaration gives its physical continuation parameter, which the
