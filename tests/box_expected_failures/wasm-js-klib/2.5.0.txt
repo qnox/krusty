@@ -38,7 +38,6 @@ bridges/test5.kt
 callableReference/callableReferenceOfCompanionConst.kt
 callableReference/function/booleanNotIntrinsic.kt
 callableReference/function/local/enumExtendsTrait.kt
-callableReference/generticReferences.kt
 casts/asForConstants.kt
 casts/asToNothing.kt
 casts/kt65197.kt
@@ -65,7 +64,6 @@ coroutines/controlFlow/doWhileStatement.kt
 coroutines/controlFlow/whileStatement.kt
 coroutines/controlFlow_while1.kt
 coroutines/defaultParameterLambdaInSuspend.kt
-coroutines/deserializedSuspendFunctionProperty.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
 coroutines/featureIntersection/suspendInlineSuspendFinally.kt
 coroutines/featureIntersection/tailrec/controlFlowIf.kt

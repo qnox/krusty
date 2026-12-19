@@ -67,7 +67,6 @@ coroutines/controlFlow/doWhileStatement.kt
 coroutines/controlFlow/whileStatement.kt
 coroutines/controlFlow_while1.kt
 coroutines/defaultParameterLambdaInSuspend.kt
-coroutines/deserializedSuspendFunctionProperty.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
 coroutines/featureIntersection/suspendInlineSuspendFinally.kt
 coroutines/featureIntersection/tailrec/controlFlowIf.kt
