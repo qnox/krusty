@@ -439,7 +439,7 @@ impl BodyFirChecker<'_> {
         let ty = ResolvedTy::new(Ty::obj_name(classifier.classifier))
             .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
 
-        self.materialize_classifier_dispatch_receiver(owner, ty, origin, span, true)?
+        self.materialize_classifier_dispatch_receiver(owner, ty, origin, span, true, None)?
             .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))
             .map(Some)
     }
@@ -459,6 +459,7 @@ impl BodyFirChecker<'_> {
         origin: OriginId,
         span: Option<Span>,
         current_receiver: bool,
+        object: Option<&crate::resolve::SingletonValue>,
     ) -> Result<Option<FirReceiver>, BodyCheckFailure> {
         let classifier = self
             .index
@@ -502,16 +503,13 @@ impl BodyFirChecker<'_> {
             }));
         }
 
-        // A named singleton enclosing this callable is its object value, not a captured receiver.
-        // The resolver records the same fact on a selection when the receiver is enclosing; only a
-        // callable boundary the resolver cannot see (a lambda or local function in the object's own
-        // member) is decided here, from the declaration's singleton flag.
-        if self.is_named_singleton_classifier(classifier.declaration) {
+        // A named object enclosing this callable is its object value, not a captured receiver.
+        if let Some(object) = object {
             let value = self.body.add_expr(FirExpr {
                 origin,
                 ty,
                 kind: FirExprKind::SingletonValue {
-                    classifier: classifier.classifier,
+                    classifier: object.classifier,
                 },
             });
             return Ok(Some(FirReceiver {
@@ -739,6 +737,7 @@ impl BodyFirChecker<'_> {
                 origin,
                 span,
                 selected.current,
+                selected.object_receiver.as_ref(),
             )? {
                 return Ok(Some(receiver));
             }
@@ -869,6 +868,7 @@ impl BodyFirChecker<'_> {
             origin,
             span,
             selected.current,
+            selected.object_receiver.as_ref(),
         )? {
             return Ok(Some(receiver));
         }

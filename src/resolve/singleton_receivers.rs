@@ -45,6 +45,19 @@ impl Checker<'_> {
                 .is_some_and(|classifier| self.classifier_is_object(classifier))
     }
 
+    /// The object value a class receiver of a named `object` or `companion object` denotes.
+    pub(super) fn named_object_receiver(
+        &self,
+        receiver: &ImplicitReceiver,
+    ) -> Option<SingletonValue> {
+        if !self.is_singleton_class_receiver(receiver) {
+            return None;
+        }
+        let classifier = receiver.declared_ty.non_null().obj_internal()?;
+        self.classifier_singleton_value(classifier)
+            .filter(|singleton| singleton.classifier == classifier)
+    }
+
     /// Singleton value denoted by `receiver` when selected as a scoped `this`, or `None` when
     /// it must be loaded from its runtime slot (such as an extension/lambda receiver parameter).
     pub(super) fn selected_implicit_singleton(

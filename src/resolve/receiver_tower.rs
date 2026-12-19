@@ -512,6 +512,11 @@ pub struct ImplicitReceiverSelection {
     /// Exact singleton declaration when the selected receiver is a lexical object rather than a
     /// scoped `this` value. `None` means lowering must materialize the selected scoped receiver.
     pub singleton: Option<SingletonValue>,
+    /// The named `object` or `companion object` a class-receiver rung is, whether or not this
+    /// selection materializes it directly. A callable nested in the object's own member (a lambda
+    /// or local function) has no receiver slot of its own, so checked FIR reads the object's
+    /// value from this fact rather than capturing the receiver.
+    pub object_receiver: Option<SingletonValue>,
     /// The selected rung is a context parameter rather than a dispatch, extension or lambda
     /// receiver. kotlinc reads a context parameter passed as an implicit context argument with no
     /// source offsets, while it reads a receiver at the call's own.
@@ -532,6 +537,7 @@ impl ImplicitReceiverSelection {
             classifier: None,
             context_binding: None,
             singleton: None,
+            object_receiver: None,
             context_parameter: false,
             context_receiver_role: None,
             construction_sites: Vec::new(),
@@ -620,6 +626,7 @@ impl Checker<'_> {
             classifier: self.class_receiver_classifier(&receiver),
             context_binding: None,
             singleton: self.selected_implicit_singleton(&receiver, receiver.ty, receiver.current),
+            object_receiver: self.named_object_receiver(&receiver),
             context_parameter: receiver
                 .receiver_role
                 .is_some_and(ReceiverDeclarationRole::is_context_parameter),

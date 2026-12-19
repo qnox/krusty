@@ -141,6 +141,7 @@ impl super::Checker<'_> {
                             actual,
                             receiver.current,
                         ),
+                        object_receiver: self.named_object_receiver(&receiver),
                         context_parameter: receiver
                             .receiver_role
                             .is_some_and(ReceiverDeclarationRole::is_context_parameter),
@@ -187,6 +188,7 @@ impl super::Checker<'_> {
             let (selected, actual) = match selected {
                 ContextValue::ImplicitReceiver {
                     ty,
+                    identity,
                     current,
                     receiver_depth,
                     context_name,
@@ -201,7 +203,7 @@ impl super::Checker<'_> {
                     let receiver = self
                         .implicit_receivers(scope)
                         .into_iter()
-                        .find(|receiver| receiver.receiver_depth == receiver_depth)
+                        .find(|receiver| receiver.identity == identity)
                         .ok_or(MissingContextParameter { index, ty: want })?;
                     let receiver_role = receiver.receiver_role;
                     let context_binding = context_receiver_binding(
@@ -219,6 +221,7 @@ impl super::Checker<'_> {
                             classifier: self.class_receiver_classifier(&receiver),
                             context_binding,
                             singleton: self.selected_implicit_singleton(&receiver, ty, current),
+                            object_receiver: self.named_object_receiver(&receiver),
                             context_parameter: receiver_role
                                 .is_some_and(ReceiverDeclarationRole::is_context_parameter),
                             context_receiver_role: receiver_role
