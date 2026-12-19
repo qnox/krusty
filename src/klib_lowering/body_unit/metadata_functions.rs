@@ -46,6 +46,7 @@ impl<'s> Linker<'_, 's> {
         let params = selected.params().to_vec();
         Ok(LinkedCallee {
             callee: Callee::External {
+                delegated_forwarder: None,
                 target: emitted.target(),
                 default_provider: None,
                 params: params.clone(),

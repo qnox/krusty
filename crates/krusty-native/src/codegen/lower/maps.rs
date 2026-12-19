@@ -222,6 +222,28 @@ pub(super) fn set_runtime_member(
     )
 }
 
+/// The runtime function answering a member of a map receiver, with the types it is carried at,
+/// or `None` when the receiver is no map or the runtime does not realize the member.
+///
+/// As for [`set_runtime_member`], it says what the runtime does with a map IT made; the caller
+/// asks the object (`kt_is_runtime_collection`) and sends any other object through the stub.
+pub(super) fn map_runtime_member(
+    file: &FileLowering<'_>,
+    ty: Ty,
+    signature: super::super::super::intrinsics::FunctionSignature<'_>,
+) -> Option<(&'static str, Vec<Ty>, Ty)> {
+    if !is_map(file, ty) {
+        return None;
+    }
+    map_symbol(
+        classifier_shapes::collection_declaration(
+            file.classifiers,
+            signature.owner.semantic_classifier()?,
+        )?,
+        signature,
+    )
+}
+
 /// The exact declaration a set member was selected from; see
 /// [`classifier_shapes::collection_declaration`].
 fn set_declaration(
