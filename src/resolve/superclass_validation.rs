@@ -10,6 +10,27 @@ const SUPERTYPE_WITHOUT_PRIMARY: &str =
     "supertype initialization is impossible without a primary constructor.";
 
 impl Checker<'_> {
+    /// Report the context clause a class declared although `ContextParameters` is on.
+    pub(super) fn check_class_context_clause(&mut self, class: &ClassDecl) {
+        if self.discover_anonymous_captures || self.signature_defaults_only {
+            return;
+        }
+        let Some(clause) = &class.rejected_context else {
+            return;
+        };
+        self.diags.error(
+            clause.span,
+            "context parameters on classes are unsupported.".to_owned(),
+        );
+        for &span in &clause.unnamed {
+            self.diags.error(
+                span,
+                "context parameters must be named. Use '_' to declare an anonymous context parameter."
+                    .to_owned(),
+            );
+        }
+    }
+
     /// Report mixed function supertypes from the checked types of the written parent references.
     pub(super) fn check_class_function_supertypes(&mut self, class: &ClassDecl) {
         if self.discover_anonymous_captures || self.signature_defaults_only {
