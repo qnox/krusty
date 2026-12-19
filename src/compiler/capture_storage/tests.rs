@@ -913,8 +913,15 @@ fn anonymous_object_and_local_subclass_retire_unread_capture_storage_while_inner
     assert_eq!(sub_val.constructor_prefix_count, 1);
     assert!(!sub_val.ctor_args[0].is_field);
     let sub_var = local_named(&local_val_and_var, "SubVar");
-    assert_eq!(sub_var.fields.len(), 1);
-    assert_eq!(sub_var.ctor_args[0].field_index, Some(0));
+    // kotlinc keeps a shared `var` that only the super constructor call reads in the constructor's
+    // `Ref$ObjectRef` parameter alone: `SubVar(Ref$ObjectRef<String>)` declares no field.
+    assert!(sub_var.fields.is_empty());
+    assert_eq!(sub_var.constructor_prefix_count, 1);
+    assert_eq!(sub_var.ctor_args[0].field_index, None);
+    assert!(sub_var.ctor_args[0]
+        .capture
+        .as_ref()
+        .is_some_and(|capture| capture.shared_cell));
     let inner = local_val_and_var
         .classes
         .iter()
@@ -964,8 +971,10 @@ fn anonymous_object_and_local_subclass_retire_unread_capture_storage_while_inner
          }\n",
     );
     let write_init_cls = local_named(&write_in_init, "WriteInit");
-    assert_eq!(write_init_cls.fields.len(), 1);
-    assert_eq!(write_init_cls.ctor_args[0].field_index, Some(0));
+    // kotlinc writes the shared cell from `<init>` through its constructor parameter alone:
+    // `WriteInit(Ref$ObjectRef<String>)` declares no field.
+    assert!(write_init_cls.fields.is_empty());
+    assert_eq!(write_init_cls.ctor_args[0].field_index, None);
 }
 
 #[test]
