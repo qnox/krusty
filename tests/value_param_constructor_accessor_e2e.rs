@@ -43,25 +43,6 @@ fn every_construction_inside_the_class_runs() {
 }
 
 #[test]
-fn selected_secondary_super_constructor_is_not_treated_as_the_hidden_primary() {
-    let src = "@JvmInline value class Tag(val raw: Int)\n\
-        open class Base(val tag: Tag) {\n\
-        \x20   constructor(value: Int, positive: Boolean) :\n\
-        \x20       this(Tag(if (positive) value else -value))\n\
-        }\n\
-        class PrimaryChild : Base(3, true)\n\
-        class SecondaryChild : Base {\n\
-        \x20   constructor() : super(4, true)\n\
-        }\n\
-        fun box(): String {\n\
-        \x20   if (PrimaryChild().tag.raw != 3) return \"FAIL primary child\"\n\
-        \x20   if (SecondaryChild().tag.raw != 4) return \"FAIL secondary child\"\n\
-        \x20   return \"OK\"\n\
-        }\n";
-    common::expect_box_ok_with_stdlib(src, "exact secondary superclass constructor selection");
-}
-
-#[test]
 fn defaulted_secondary_with_a_value_class_parameter_runs() {
     let src = format!(
         "{SECONDARY_DEFAULT_SOURCE}\

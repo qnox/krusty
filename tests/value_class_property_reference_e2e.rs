@@ -725,37 +725,13 @@ fn a_nullable_value_class_property_is_realized_like_kotlincs() {
 /// `unbox-impl`, whatever the property's visibility, and reports the property's own getter
 /// (`getX()I`) to reflection. krusty called the box's `getX()` for a public property and, for a
 /// private one, gave the value class an `access$getX$p` bridge and called that.
-const STORAGE_REFERENCES: &str = r#"@JvmInline
-value class Z(val x: Int) {
-    companion object {
-        val xref = Z::x
-    }
-}
-
-@JvmInline
-value class S(private val s: String) {
-    companion object {
-        val sref = S::s
-    }
-}
-
-@JvmInline
-value class P(private val y: Long) {
-    fun yref() = P::y
-}
-
-fun box(): String {
-    val ok = Z.xref.get(Z(4)) == 4 && S.sref.get(S("s")) == "s" && S.sref.invoke(S("t")) == "t" &&
-        P(1L).yref().get(P(2L)) == 2L && Z.xref.name == "x" && S.sref.name == "s"
-    return if (ok) "OK" else "fail"
-}
-"#;
+const STORAGE_REFERENCES: &str = include_str!("box_regressions/underlyingPropertyReferencesRun.kt");
 
 #[test]
 fn underlying_property_references_read_through_unbox_impl() {
     common::assert_classes_identical_to_kotlinc(
         "ValueClassStorageReference",
-        STORAGE_REFERENCES,
+        &common::portable_sources::for_jvm(STORAGE_REFERENCES),
         &[
             "Z",
             "S",
@@ -765,9 +741,4 @@ fn underlying_property_references_read_through_unbox_impl() {
             "P$yref$1",
         ],
     );
-}
-
-#[test]
-fn underlying_property_references_run() {
-    common::expect_box_ok_with_stdlib(STORAGE_REFERENCES, "ValueClassStorageReference");
 }

@@ -282,7 +282,7 @@ pub(super) fn emit_func_ref_class(
         });
         let signature = capture_constructor_signature.as_deref();
         if cross_package || inline_reachable {
-            finish_code_sig::<0x0001>(
+            env.run.finish_code_sig::<0x0001>(
                 &mut cw,
                 "<init>",
                 &descriptor,
@@ -291,7 +291,7 @@ pub(super) fn emit_func_ref_class(
                 signature,
             );
         } else {
-            finish_code_sig::<0x0000>(
+            env.run.finish_code_sig::<0x0000>(
                 &mut cw,
                 "<init>",
                 &descriptor,
@@ -343,9 +343,11 @@ pub(super) fn emit_func_ref_class(
         let locals =
             function_reference_invoke::reference_constructor_locals(&mut cw, &fq, &parameters);
         if cross_package || inline_reachable {
-            finish_code::<0x0001>(&mut cw, "<init>", descriptor, &mut ctor, locals_count);
+            env.run
+                .finish_code::<0x0001>(&mut cw, "<init>", descriptor, &mut ctor, locals_count);
         } else {
-            finish_code::<0x0000>(&mut cw, "<init>", descriptor, &mut ctor, locals_count);
+            env.run
+                .finish_code::<0x0000>(&mut cw, "<init>", descriptor, &mut ctor, locals_count);
         }
         cw.set_method_debug("<init>", descriptor, None, &locals);
     } else if runtime_bound_receiver {
@@ -379,9 +381,11 @@ pub(super) fn emit_func_ref_class(
         // The ctor's access mirrors the class's: a PUBLIC synthetic is constructed from other
         // packages by spliced code.
         if cross_package || inline_reachable {
-            finish_code::<0x0001>(&mut cw, "<init>", descriptor, &mut ctor, 2);
+            env.run
+                .finish_code::<0x0001>(&mut cw, "<init>", descriptor, &mut ctor, 2);
         } else {
-            finish_code::<0x0000>(&mut cw, "<init>", descriptor, &mut ctor, 2);
+            env.run
+                .finish_code::<0x0000>(&mut cw, "<init>", descriptor, &mut ctor, 2);
         }
         cw.set_method_debug("<init>", descriptor, None, &locals);
         if env.java_parameters {
@@ -399,9 +403,11 @@ pub(super) fn emit_func_ref_class(
         ctor.ret_void();
         let locals = function_reference_invoke::reference_constructor_locals(&mut cw, &fq, &[]);
         if cross_package || inline_reachable {
-            finish_code::<0x0001>(&mut cw, "<init>", "()V", &mut ctor, 2);
+            env.run
+                .finish_code::<0x0001>(&mut cw, "<init>", "()V", &mut ctor, 2);
         } else {
-            finish_code::<0x0000>(&mut cw, "<init>", "()V", &mut ctor, 2);
+            env.run
+                .finish_code::<0x0000>(&mut cw, "<init>", "()V", &mut ctor, 2);
         }
         cw.set_method_debug("<init>", "()V", None, &locals);
     } else {
@@ -424,9 +430,11 @@ pub(super) fn emit_func_ref_class(
         ctor.ret_void();
         let locals = function_reference_invoke::reference_constructor_locals(&mut cw, &fq, &[]);
         if cross_package || inline_reachable {
-            finish_code::<0x0001>(&mut cw, "<init>", "()V", &mut ctor, 1);
+            env.run
+                .finish_code::<0x0001>(&mut cw, "<init>", "()V", &mut ctor, 1);
         } else {
-            finish_code::<0x0000>(&mut cw, "<init>", "()V", &mut ctor, 1);
+            env.run
+                .finish_code::<0x0000>(&mut cw, "<init>", "()V", &mut ctor, 1);
         }
         cw.set_method_debug("<init>", "()V", None, &locals);
     }
@@ -445,17 +453,21 @@ pub(super) fn emit_func_ref_class(
             &mut cw,
             env,
         );
+        let invoke_bridge = function_reference_invoke::reference_invoke_bridge(fr);
         function_reference_invoke::emit_reference_invoke_bridge(
             ir,
+            env.run,
             &mut cw,
             &fq,
-            &function_reference_invoke::reference_invoke_bridge(fr),
-            fr.is_suspend,
-            invoke,
-            physical_arity,
+            function_reference_invoke::InvokeBridgeTarget {
+                bridge: &invoke_bridge,
+                suspend: fr.is_suspend,
+                invoke,
+                arity: physical_arity,
+            },
         );
         if singleton {
-            emit_singleton_instance_clinit(&mut cw, &fq);
+            emit_singleton_instance_clinit(env.run, &mut cw, &fq);
             add_singleton_instance_field(&mut cw, &fq);
         }
         return super::metadata_policy::finish_reference_class(cw, env, ir, c);
@@ -711,10 +723,11 @@ pub(super) fn emit_func_ref_class(
         );
     }
     inv.areturn();
-    finish_code::<0x0001>(&mut cw, "invoke", &invoke_desc, &mut inv, invoke_locals);
+    env.run
+        .finish_code::<0x0001>(&mut cw, "invoke", &invoke_desc, &mut inv, invoke_locals);
     // kotlinc visits a carrier's fields after its methods.
     if singleton {
-        emit_singleton_instance_clinit(&mut cw, &fq);
+        emit_singleton_instance_clinit(env.run, &mut cw, &fq);
         add_singleton_instance_field(&mut cw, &fq);
     }
     super::metadata_policy::finish_reference_class(cw, env, ir, c)

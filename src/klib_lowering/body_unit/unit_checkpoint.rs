@@ -43,8 +43,11 @@ impl UnitCheckpoint {
             .retain(|_, class| (class.class as usize) < unit.ir.classes.len());
         unit.local_functions
             .retain(|_, function| (function.function as usize) < unit.ir.functions.len());
-        unit.statics
-            .retain(|_, index| (*index as usize) < unit.ir.statics.len());
+        unit.statics.retain(|_, entry| {
+            (entry.index as usize) < unit.ir.statics.len()
+                && entry.reader < first
+                && entry.writer.is_none_or(|writer| writer < first)
+        });
         unit.file_initializations
             .retain(|_, function| *function < first);
         unit.ir
