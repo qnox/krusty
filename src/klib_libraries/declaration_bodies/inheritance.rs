@@ -47,6 +47,11 @@ impl KlibDeclarationBodies {
             [] => KlibCalleeOrigin::Missing,
             [one] => KlibCalleeOrigin::Exact(one.clone()),
             several => {
+                // The origin of a fake override is the declaration it IS, so a class body that
+                // overrides an interface default is a legitimate origin and any set of bodies is
+                // reduced to those no other overrides. The implementation walk below
+                // (`inherited_implementations`) instead decides what a class inherits: there a class body
+                // among several stays ambiguous and only interface defaults are reduced.
                 let implemented = several
                     .iter()
                     .filter(|identity| self.function_has_body(identity) == Some(true))

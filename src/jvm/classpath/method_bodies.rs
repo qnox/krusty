@@ -110,9 +110,9 @@ impl crate::jvm::inline::MethodBodies for Classpath {
         name: &str,
         inherited_holder_descriptor: &str,
     ) -> bool {
-        let Some(original) = crate::jvm::names::descriptor_without_receiver(
-            inherited_holder_descriptor,
-        ) else {
+        let Some(original) =
+            crate::jvm::names::descriptor_without_receiver(inherited_holder_descriptor)
+        else {
             return false;
         };
         let holder = crate::types::type_name_nested_child(republisher, "DefaultImpls");
