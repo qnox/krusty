@@ -446,9 +446,7 @@ impl BodyLowering<'_, '_, '_> {
             Callee::Intrinsic { operation, .. }
                 if operation
                     .enum_reflection_classifier()
-                    .is_some_and(|classifier| {
-                        self.is_unresolved_reified_operation(site, classifier)
-                    }) =>
+                    .is_some_and(|classifier| self.is_unresolved_reified_operation(classifier)) =>
             {
                 for argument in args {
                     let _ = self.expression(*argument)?;

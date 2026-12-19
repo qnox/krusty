@@ -2031,7 +2031,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         | IrTypeOp::NotInstanceOf
                         | IrTypeOp::Cast
                         | IrTypeOp::CastNonNull
-                ) && self.is_unresolved_reified_operation(id, type_operand)
+                ) && self.is_unresolved_reified_operation(type_operand)
                 {
                     // The operand precedes kotlinc's reified-operation marker, keeping its effects.
                     let _ = self.expression(arg)?;
@@ -2482,7 +2482,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             IrExpr::LocalPropertyReference(_) => self.local_property_reference(id),
             IrExpr::KClassLiteral {
                 classifier, value, ..
-            } => self.class_literal(id, classifier, value),
+            } => self.class_literal(classifier, value),
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::RangeConstruction {
                     operation,

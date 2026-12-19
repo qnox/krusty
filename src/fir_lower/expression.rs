@@ -1445,6 +1445,14 @@ impl BodyLowering<'_> {
                 let unit_method = self.unit_method_lambda.take() == Some(expression_id);
                 let lambda = self.checked_lambda(*callable, body, suspend, unit_method)?;
                 self.record_generated_class_provenance(expression_id, lambda as usize);
+                // A lambda written in a parameter default is declared by the function that owns
+                // the default, though the default fragment itself has no enclosure for the
+                // classes it declares.
+                if self.enclosure.is_none() && self.in_default_argument {
+                    if let Some(owner) = self.expansion_enclosure {
+                        self.ir.callable_reference_enclosures.insert(lambda, owner);
+                    }
+                }
                 // Every lambda keeps its place in the naming walk, whether or not a target writes
                 // a class for it: a spliced lambda's inline-depth marker is spelled after it.
                 if let IrExpr::Lambda { impl_fn, .. } = self.ir.exprs[lambda as usize] {

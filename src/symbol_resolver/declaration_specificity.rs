@@ -71,6 +71,23 @@ pub(crate) fn declaration_dominance_maxima(
         .collect()
 }
 
+/// Break an overload specificity tie by comparing the declarations' uninstantiated call shapes.
+pub(crate) fn unique_by_declaration_specificity<'a, T: Copy>(
+    src: &dyn SymbolSource,
+    tied: &[T],
+    function_of: impl Fn(T) -> &'a FunctionInfo,
+    arguments: usize,
+) -> Option<T> {
+    let shapes = tied
+        .iter()
+        .map(|&candidate| declared_call_shape(function_of(candidate), arguments).map(Some))
+        .collect::<Option<Vec<_>>>()?;
+    match declaration_dominance_maxima(src, &shapes).as_slice() {
+        [selected] => Some(tied[*selected]),
+        _ => None,
+    }
+}
+
 pub(super) fn most_specific_indices(
     parameter_shapes: &[&[Ty]],
     at_least_as_specific: impl Fn(usize, Ty, Ty) -> bool,
