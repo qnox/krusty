@@ -41,6 +41,7 @@ pub(super) enum T {
     Int,
     IntArray,
     Double,
+    Float,
     Boolean,
     String,
     Unit,
@@ -124,6 +125,7 @@ impl T {
             T::Int => "Int",
             T::IntArray => "IntArray",
             T::Double => "Double",
+            T::Float => "Float",
             T::Boolean => "Boolean",
             T::String => "String",
             T::Unit => "Unit",
@@ -272,6 +274,7 @@ impl T {
                 name: formal.name.to_owned(),
                 id: KotlinTypeParameterId(formal.id),
                 nullable: self.nullable(),
+                type_annotations: Box::default(),
             };
         }
         KotlinType::Class {

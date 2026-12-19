@@ -39,7 +39,10 @@ pub(super) struct OverrideStaticCall {
 
 impl OverrideStatics {
     /// Index the override edges of this file's value classes by the declaration they override.
-    pub(super) fn plan(ir: &IrFile) -> Self {
+    pub(super) fn plan(
+        ir: &IrFile,
+        boxed_parameters: &crate::collection_boxed_parameters::CollectionBoxedParameters,
+    ) -> Self {
         let module_functions = ir
             .checked_callable_functions
             .iter()
@@ -68,7 +71,10 @@ impl OverrideStatics {
                         ResolvedFunctionOverrideTarget::External(_) => return None,
                     },
                 };
-                let parameters = edge.implementation_parameters.clone().into_boxed_slice();
+                let mut parameters = edge.implementation_parameters.clone().into_boxed_slice();
+                if boxed_parameters.boxes(function) && !parameters.is_empty() {
+                    parameters[0] = Ty::nullable(parameters[0]);
+                }
                 Some((
                     (edge.implementation_owner, edge.overridden),
                     OverrideStatic {

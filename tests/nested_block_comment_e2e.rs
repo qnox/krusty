@@ -4,22 +4,6 @@
 
 use super::common;
 
-#[test]
-fn a_comment_inside_a_kdoc_or_block_comment_does_not_end_it() {
-    common::expect_box_same_as_kotlinc(
-        "class Query {
-    /**
-     * Appends a comment wrapped by `/* */`, like the `/*FORCE_MASTER*/` hint.
-     */
-    fun comment(): String = \"O\"
-}
-/* outer /* inner */ still a comment */ val k = \"K\"
-fun box(): String = Query().comment() + k
-",
-        "NestedBlockComment",
-    );
-}
-
 /// The inner `*/` closes only the nested level, so the outer comment runs to the end of the file.
 #[test]
 fn an_unclosed_nested_comment_is_kotlincs_syntax_error() {

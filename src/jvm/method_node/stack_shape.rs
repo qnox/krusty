@@ -7,7 +7,7 @@
 //! analysis `FastStackAnalyzer` with `FixStackInterpreter` answers there.
 
 use super::nodes::{Constant, Insn, LabelId, MethodNode, Node};
-use crate::jvm::bytecode::{InlineCallBracket, InlineCallBrackets};
+use crate::jvm::bytecode::{InlineCallBracket, InlineCallBrackets, TryStackPairs};
 use crate::jvm::bytecode_passes::coroutines::markers::{
     is_after_inline_marker, is_before_inline_marker,
 };
@@ -359,6 +359,10 @@ pub fn stack_shapes(node: &MethodNode) -> Result<Vec<Option<Vec<Category>>>, Sha
         .iter()
         .map(|block| Ok((at(block.start)?, at(block.end)?, at(block.handler)?)))
         .collect::<Result<Vec<_>, ShapeError>>()?;
+    let try_pairs = TryStackPairs::of_nodes(
+        &node.nodes,
+        handlers.iter().map(|&(start, _, handler)| (start, handler)),
+    );
 
     let mut shapes: Vec<Option<Vec<Category>>> = vec![None; count];
     let mut work = Vec::new();
@@ -415,6 +419,9 @@ pub fn stack_shapes(node: &MethodNode) -> Result<Vec<Option<Vec<Category>>>, Sha
         }
         brackets
             .follow(index, &mut stack, |opening| shapes[opening].clone())
+            .map_err(|_| ShapeError::UnpairedInlineMarker(index))?;
+        try_pairs
+            .follow(index, &mut stack, |save| shapes[save].clone())
             .map_err(|_| ShapeError::UnpairedInlineMarker(index))?;
         match insn {
             Insn::Jump { target, .. } => enter(&mut shapes, &mut work, at(*target)?, &stack)?,

@@ -23,6 +23,7 @@ mod builtin_operation_tests;
 mod call_result_tests;
 #[cfg(test)]
 mod call_target_tests;
+mod callable_reference_adapters;
 mod char_sequence_loops;
 mod checked;
 mod checked_arguments;
@@ -344,6 +345,8 @@ pub(crate) fn lower_body_with_context(
                     value,
                     target,
                 ));
+                lowering.ir.copy_position(value, converted);
+                lowering.ir.copy_inline_copy_mark(value, converted);
                 lowering.ir.set_logical_type(converted, target);
                 converted
             } else {
@@ -471,6 +474,9 @@ struct BodyLowering<'a> {
     declaration_lambda: Option<crate::ir::FunId>,
     /// Whether the expression currently being lowered belongs to a default-argument fragment.
     in_default_argument: bool,
+    /// Interface-delegation field initializers run after `super(...)`, once `this` and `this$0`
+    /// are initialized.
+    in_interface_delegation_initializer: bool,
     /// The checked block this body's root evaluates, when it is one, and the block it lowered to.
     /// A callable body publishes the lowered block as its own scope (see
     /// [`crate::ir::IrFile::callable_scopes`]).
@@ -821,6 +827,7 @@ impl<'a> BodyLowering<'a> {
             callables_reading_inline_parameters: Default::default(),
             declaration_lambda: None,
             in_default_argument: body.is_default_fragment(),
+            in_interface_delegation_initializer: false,
             expression_depth: 0,
             elvis_chain_start: None,
             root_block: root_scope_block(body),
@@ -1035,12 +1042,13 @@ impl<'a> BodyLowering<'a> {
                     kind: crate::fir::SyntheticOriginKind::GeneratedControlFlow,
                 });
         }
-        // A statement whose root is an expression that ends an inlined call (`d.code;`) keeps that
-        // provenance: the JVM still forgets the caller's line after the discarded root.
+        // A statement whose root is an expression that ends an inlined call (`d.code;`) or a
+        // directly invoked lambda/reference keeps that provenance.
         if !matches!(
             self.ir.fir_origins.get(&root),
             Some(IrNodeOrigin::Synthetic {
-                kind: crate::fir::SyntheticOriginKind::InlinedCall,
+                kind: crate::fir::SyntheticOriginKind::InlinedCall
+                    | crate::fir::SyntheticOriginKind::DirectInvokeBlock,
                 ..
             })
         ) {
@@ -1180,7 +1188,15 @@ pub(super) fn implicit_return_end(ir: &IrFile, value: ExprId) -> Option<u32> {
     // value that region returns, keep their own ends for SMAP and do not replace the call.
     // `suspendCoroutineUninterceptedOrReturn` is an inline call too, whose block is its body.
     let is_inline_call = |expression| {
-        ir.inline_regions.contains(&expression) || ir.is_unintercepted_suspension(expression)
+        ir.inline_regions.contains(&expression)
+            || ir.is_unintercepted_suspension(expression)
+            || matches!(
+                ir.fir_origins.get(&expression),
+                Some(crate::ir::IrNodeOrigin::Synthetic {
+                    kind: crate::fir::SyntheticOriginKind::DirectInvokeBlock,
+                    ..
+                })
+            )
     };
     let mut inline_call_end = is_inline_call(value);
     let mut returned = value;
