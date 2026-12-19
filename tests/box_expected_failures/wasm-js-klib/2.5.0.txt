@@ -35,10 +35,8 @@ bridges/test23.kt
 bridges/test24.kt
 bridges/test3.kt
 bridges/test5.kt
-callableReference/arrayOfNulls.kt
 callableReference/callableReferenceOfCompanionConst.kt
 callableReference/function/booleanNotIntrinsic.kt
-callableReference/function/enumValueOfMethod.kt
 callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
 callableReference/generticReferences.kt
@@ -114,9 +112,7 @@ delegatedProperty/valByMapDelegatedProperty.kt
 delegation/delegationDifferentModule.kt
 delegation/kt30102_comparable.kt
 enum/defaultCtor/noPrimaryConstructor.kt
-extensionFunctions/extensionFunctionDifferentReceivers.kt
 extensionFunctions/thisMethodInObjectLiteral.kt
-extensionProperties/extensionPropertyDifferentReceiver.kt
 extensionProperties/genericContextOverride.kt
 fakeOverride/intersectionInLocal.kt
 fir/multipleDefaultsFalsePositiveDelegation.kt
@@ -142,7 +138,6 @@ inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInI
 inlineClasses/dnnInValue.kt
 inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
 inlineClasses/kt25771.kt
-inlineClasses/kt27140Generic.kt
 inlineClasses/toStringCallingPrivateFunGeneric.kt
 innerClass/inheritanceMultipleModules1.kt
 innerClass/multipleModules.kt
@@ -222,7 +217,6 @@ traits/kt5393_property.kt
 typeErasure/outerClassWithTypeParameterAndChainOfInnerClassesWithTypeParameters.kt
 typeErasure/outerClassWithTypeParameterAndInnerClassWithTypeParameter.kt
 unit/kt3634.kt
-unsignedTypes/generic.kt
 wasm-new-exception-handling/tryCatchFinallyWithHandleResult.kt
 wasm-new-exception-handling/tryCatchWithHandleResult.kt
 wasm-new-exception-handling/tryFinallyInsideInlineLambda.kt

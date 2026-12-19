@@ -1181,6 +1181,9 @@ pub struct IrClass {
     /// before this class's own parameters (an inner `U` is id 1 when outer `T` is id 0).
     pub captured_type_params: Vec<String>,
     pub supertypes: Vec<Ty>,
+    /// How many of the interfaces among [`Self::supertypes`] the declaration lists before its
+    /// superclass. kotlinc orders inherited fake overrides by supertype declaration order.
+    pub interfaces_before_superclass: u32,
     /// Instance fields. The first `ctor_param_count` are the primary-constructor parameters (stored
     /// directly from args, in order); any after them are class-body properties initialized by `init_body`.
     /// The properties this class declares — the DECLARATION, alongside the backing `fields` that store
@@ -1518,11 +1521,11 @@ pub struct IrFile {
     /// `NullPointerException`. [`IrFile::record_klib_checks`] decides it for the file's
     /// compilation; the KLIB backends realize it and never ask the profile.
     pub null_receiver_is_unchecked: IrKlibChecks<bool>,
-    /// Whether kotlinc-native fails compiling a call of a function whose type parameter has a
+    /// Where the KLIB kotlinc fails compiling a call of a function whose type parameter has a
     /// primitive class bound after an interface bound
-    /// ([`crate::kotlin_version::Quirk::NativePrimitiveBoundAfterInterfaceBoundCrashes`]); the
-    /// Native backend reproduces that failure.
-    pub native_primitive_bound_crashes: bool,
+    /// ([`crate::kotlin_version::Quirk::PrimitiveBoundAfterInterfaceBoundCrashes`]); the backends
+    /// reproduce that failure.
+    pub primitive_bound_crashes: IrKlibChecks<bool>,
     /// Checked file-level annotation applications. These are declaration metadata, not syntax;
     /// backend plugins consume their folded values without retaining or reopening the source AST.
     pub file_annotations: DeclarationAnnotations,

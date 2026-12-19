@@ -339,6 +339,14 @@ impl Backend for WasmBackend {
             decline(state, "a `main` that takes its arguments".to_string());
             return Vec::new();
         }
+        if let Some(message) = krusty::backend::kotlinc_crashes::failed_lowering(
+            &file.ir,
+            krusty::backend::kotlinc_crashes::KlibCompiler::Wasm,
+        ) {
+            state.declined = true;
+            diags.error(krusty::diag::Span::new(0, 0), message.to_string());
+            return Vec::new();
+        }
         krusty::backend::construction_entries::publish_constructors(
             &mut file.ir,
             (file.module_name, file.classifiers.module()),
@@ -357,7 +365,10 @@ impl Backend for WasmBackend {
             return Vec::new();
         }
         krusty::backend::dispatch_entries::realize(&mut file.ir, &file.dependency_exports);
-        let Ok(properties) = krusty::backend::local_properties::realize(&mut file.ir) else {
+        let Ok(properties) = krusty::backend::local_properties::realize_with(
+            &mut file.ir,
+            krusty::backend::local_properties::MemberAccess::Resolved,
+        ) else {
             decline(state, "a local delegated property".to_string());
             return Vec::new();
         };

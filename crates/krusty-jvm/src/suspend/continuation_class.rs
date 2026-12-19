@@ -334,6 +334,7 @@ pub(super) fn build_continuation_class(
         type_params: Vec::new(),
         captured_type_params: Vec::new(),
         supertypes: vec![],
+        interfaces_before_superclass: 0,
         properties: Vec::new(),
         fields,
         ctor_param_count: 0,

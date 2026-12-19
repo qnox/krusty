@@ -1582,10 +1582,20 @@ fn outcome(
         .and_then(|stem| stem.to_str())
         .unwrap_or("Case");
     if super::box_inventory::owned(file) {
+        // kotlinc on the JVM may itself fail on a program (a crash, a class the JVM refuses to
+        // load). A program that names a key fixing such a defect on the JVM has no JVM answer to
+        // require here. The JVM box lane checks that kotlinc fails and that krusty without the
+        // keys fails the same way; the fixed program below must answer `OK`.
+        let jvm_defect = krusty::kotlin_version::QuirkFixes::changes_answer_on(
+            &source,
+            krusty::kotlin_version::KotlincPlatform::Jvm,
+        );
         if let Err(error) = timed(Stage::JvmOracle, || {
             super::box_reference_classes::checked_box(&source, stem)
         }) {
-            return Outcome::Harness(format!("required JVM oracle: {error}"));
+            if !jvm_defect {
+                return Outcome::Harness(format!("required JVM oracle: {error}"));
+            }
         }
     }
     // A case outside the lane has no lane oracle: kotlinc-native cannot compile a JVM-only module.
@@ -1625,11 +1635,31 @@ fn outcome(
                 let unfixed = krusty::kotlin_version::QuirkFixes::without_test_directives(&source);
                 let reproduced =
                     lane_outcome(lane, &KlibRoute::new(false), scratch, file, stem, unfixed);
-                if !dies_before_answering(&reproduced) {
+                // kotlinc-wasm's own module the host refuses to compile is a program never built:
+                // krusty rejects it, as it rejects what kotlinc-native cannot compile.
+                let unbuildable = error.contains("CompileError: WebAssembly.Module()")
+                    && matches!(reproduced, Outcome::Frontend(_));
+                if !dies_before_answering(&reproduced) && !unbuildable {
                     return Outcome::Harness(format!(
                         "without its quirk keys, krusty's program must die as {compiler}'s does \
                          ({error}), got {reproduced:?}"
                     ));
+                }
+            }
+            // kotlinc rejected or crashed compiling the program, as a quirk can make it do: krusty
+            // must reject it too without the keys.
+            Ok(super::box_klib_bytes::ReferenceAnswer::Rejected(reason)) if names_fixes => {
+                if let Some(failure) =
+                    rejection_without_keys(lane, scratch, file, stem, &source, compiler, &reason)
+                {
+                    return failure;
+                }
+            }
+            Ok(super::box_klib_bytes::ReferenceAnswer::Crashed(reason)) if names_fixes => {
+                if let Some(failure) =
+                    rejection_without_keys(lane, scratch, file, stem, &source, compiler, &reason)
+                {
+                    return failure;
                 }
             }
             Ok(super::box_klib_bytes::ReferenceAnswer::Returned(answer)) if answer == "OK" => {}
@@ -1643,12 +1673,38 @@ fn outcome(
                     "the pinned {compiler} oracle rejected the program: {reason}"
                 ));
             }
+            Ok(super::box_klib_bytes::ReferenceAnswer::Crashed(reason)) => {
+                return Outcome::Harness(format!(
+                    "the pinned {compiler} oracle crashed on the program: {reason}"
+                ));
+            }
             Err(error) => {
                 return Outcome::Harness(format!("required {compiler} oracle: {error}"));
             }
         }
     }
     lane_outcome(lane, klib_route, scratch, file, stem, source)
+}
+
+/// `Some(failure)` unless `source` without its quirk keys is rejected, as the reference compiler
+/// rejected or crashed on it for `reason`.
+fn rejection_without_keys(
+    lane: &dyn Lane,
+    scratch: &Path,
+    file: &Path,
+    stem: &str,
+    source: &str,
+    compiler: &str,
+    reason: &str,
+) -> Option<Outcome> {
+    let unfixed = krusty::kotlin_version::QuirkFixes::without_test_directives(source);
+    let reproduced = lane_outcome(lane, &KlibRoute::new(false), scratch, file, stem, unfixed);
+    (!matches!(reproduced, Outcome::Frontend(_))).then(|| {
+        Outcome::Harness(format!(
+            "without its quirk keys, krusty must reject the program as {compiler} does \
+             ({reason}), got {reproduced:?}"
+        ))
+    })
 }
 
 /// What the lane makes of `source` once its oracles agree: krusty compiles and runs it.
