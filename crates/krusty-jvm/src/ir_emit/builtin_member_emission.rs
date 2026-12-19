@@ -128,6 +128,21 @@ impl Emitter<'_> {
             code.invokevirtual(method, 0, 1);
             return;
         }
+        if let Some(wrapper) = self.primitive_type_parameter_wrapper(receiver, semantic) {
+            if let Some(boxed) = self.smart_cast_box(receiver) {
+                let source = self.emit_consumed_operand(boxed, code);
+                self.coerce_reference_on_stack(source, Ty::nullable(semantic), code);
+            } else {
+                self.emit_value(receiver, code);
+                self.box_scalar_operand(semantic, code);
+            }
+            self.mark_dispatch_line(expression, code);
+            let method = self
+                .cw
+                .methodref(wrapper, "toString", "()Ljava/lang/String;");
+            code.invokevirtual(method, 0, 1);
+            return;
+        }
         self.emit_value(receiver, code);
         let descriptor = match semantic {
             Ty::Int | Ty::Short | Ty::Byte => "(I)Ljava/lang/String;",
@@ -141,5 +156,52 @@ impl Emitter<'_> {
         self.mark_dispatch_line(expression, code);
         let method = self.cw.methodref("java/lang/String", "valueOf", descriptor);
         code.invokestatic(method, slot_words(semantic) as i32, 1);
+    }
+
+    /// JVM wrapper internal name when `receiver` holds a non-null type parameter bounded by a JVM
+    /// scalar (`T : Int`), whose explicit `toString()` dispatches virtually on the boxed wrapper
+    /// rather than through `String.valueOf(primitive)`.
+    fn primitive_type_parameter_wrapper(
+        &self,
+        receiver: krusty::ir::ExprId,
+        semantic: Ty,
+    ) -> Option<&'static str> {
+        if !semantic.is_jvm_scalar() {
+            return None;
+        }
+        let mut current = receiver;
+        loop {
+            if let Some(logical) = self.ir.logical_type(current) {
+                if matches!(
+                    logical.kind(),
+                    krusty::types::TyKind::TyParam(..) | krusty::types::TyKind::Var(..)
+                ) && !logical.is_nullable()
+                    && ir_ty_to_jvm(&logical) == semantic
+                {
+                    return Some(match semantic {
+                        Ty::Int => "java/lang/Integer",
+                        Ty::Long => "java/lang/Long",
+                        Ty::Boolean => "java/lang/Boolean",
+                        Ty::Char => "java/lang/Character",
+                        Ty::Double => "java/lang/Double",
+                        Ty::Float => "java/lang/Float",
+                        Ty::Byte => "java/lang/Byte",
+                        Ty::Short => "java/lang/Short",
+                        _ => return None,
+                    });
+                }
+            }
+            if let krusty::ir::IrExpr::TypeOp {
+                op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } = self.ir.expr(current)
+            {
+                current = *arg;
+            } else {
+                break;
+            }
+        }
+        None
     }
 }
