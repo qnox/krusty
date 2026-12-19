@@ -175,6 +175,16 @@ impl Emitter<'_> {
         {
             return;
         }
+        let distributed_to = (op == IrTypeOp::ImplicitCoercion)
+            .then(|| {
+                let target = ir_ty_to_jvm(&stored_value_ty(type_operand));
+                self.conditional_distributing_to(arg, target)
+                    .map(|conditional| (conditional, target))
+            })
+            .flatten();
+        if let Some((conditional, target)) = distributed_to {
+            self.branch_casts.insert(conditional, target);
+        }
         let (physical_arg, semantic_arg) = match op {
             IrTypeOp::ImplicitCoercion => {
                 self.emit_implicit_coercion_operand(arg, type_operand, code)
@@ -293,7 +303,12 @@ impl Emitter<'_> {
                 self.emit_non_null_cast(operation, physical_arg, semantic_arg, code);
             }
             IrTypeOp::ImplicitCoercion => {
-                self.emit_implicit_coercion(arg, type_operand, physical_arg, code);
+                // A conditional's branches applied the conversion when they produced the value.
+                if distributed_to
+                    .is_none_or(|(conditional, _)| self.branch_casts.remove(&conditional).is_some())
+                {
+                    self.emit_implicit_coercion(arg, type_operand, physical_arg, code);
+                }
             }
             IrTypeOp::SafeCast => {}
         }
