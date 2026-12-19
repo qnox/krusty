@@ -2536,6 +2536,22 @@ impl<'s> Linker<'_, 's> {
             self.functions.insert(identity.clone(), declared);
             return Ok(declared);
         }
+        // A member bound to a runtime entry is declared without a body and called through it.
+        if let Some(symbol) = crate::klib_libraries::runtime_entry_symbol(arena, function) {
+            let declared = declare_function(ir, &header);
+            ir.runtime_bindings.insert(
+                declared,
+                crate::ir::RuntimeBinding::Entry(symbol.to_owned()),
+            );
+            self.functions.insert(identity.clone(), declared);
+            if let Some(formals) = self.private_members.get_mut(identity) {
+                *formals = header.own_formals(function);
+            }
+            if let Some(receiver) = header.value_receiver() {
+                self.member_receivers.insert(identity.clone(), receiver);
+            }
+            return Ok(declared);
+        }
         let statements = block_statements(function)?;
         // A suspend member of a generic materialized class builds a continuation frame that declares
         // the class's formals, so the class publishes its signature as an installed class does.

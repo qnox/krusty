@@ -194,7 +194,10 @@ fn private_class_member_header<'b>(
     bodies: &'b KlibDeclarationBodies,
 ) -> Result<PrivateMemberHeader<'b>, KlibBodyDeclineReason> {
     let member = super::super::class_headers::authenticate_private_member(class, identity, bodies)?;
-    block_statements(member.function)?;
+    // A member bound to a runtime entry has no body: the entry realizes it.
+    if !crate::klib_libraries::is_runtime_entry_ir(member.arena, member.function) {
+        block_statements(member.function)?;
+    }
     let header = super::super::function_lowering::raw_function_header_with_class(
         None,
         HeaderPurpose::PrivateClassMember(
