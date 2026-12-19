@@ -944,6 +944,22 @@ struct SingletonEdge {
     class_contract: Option<crate::libraries::KlibBodyClassContract>,
 }
 
+/// The holder a class's forwarder of an inherited dependency default calls, decided once when the
+/// dependency facts are frozen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InheritedDefaultHolder {
+    /// The dependency interface the class inherits the default through republishes it on a holder
+    /// of its own.
+    Republished(crate::libraries::NonvirtualCallRealization),
+    /// The declaring interface's own holder is the only body: the class inherits the default
+    /// through the declaring interface itself, or through a dependency interface that does not
+    /// republish it.
+    Declaring,
+    /// The class inherits the default through an interface of this module. kotlinc forwards to that
+    /// interface's own holder, which is not written for a dependency default.
+    SourceIntermediate,
+}
+
 /// The physical method header of a dependency member, as its provider realized it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DependencyMemberHeader {
@@ -982,6 +998,9 @@ pub struct CheckedBackendCallables {
     /// The runtime declarations native plugins selected at the handoff for their generated code,
     /// with the parameters a plugin's transform appended to each.
     plugin_runtime: HashMap<ExternalCallableId, Box<[Ty]>>,
+    /// Where each dependency holder default a class inherits is called, keyed by the default and
+    /// the direct superinterface the class inherits it through.
+    inherited_default_holders: HashMap<(ExternalCallableId, TypeName), InheritedDefaultHolder>,
     char_sequence_protocol: Option<CharSequenceProtocol>,
 }
 
@@ -1146,6 +1165,32 @@ impl CheckedBackendCallables {
         facts.freeze_member_headers(ir, provider)?;
         facts.freeze_superclass_override_declarations(ir, provider, classifiers)?;
         Ok(facts)
+    }
+
+    /// Freeze the one holder decision of every dependency holder default a class inherits.
+    fn freeze_inherited_default_holders(
+        &mut self,
+        ir: &crate::ir::IrFile,
+        provider: &dyn SymbolSource,
+    ) {
+        for default in ir.inherited_defaults.values().flatten() {
+            let crate::fir::InheritedDefaultBody::DependencyHolder(identity) = default.body else {
+                continue;
+            };
+            let holder = if default.dispatch_interface == default.declaring_interface {
+                InheritedDefaultHolder::Declaring
+            } else if let Some(holder) =
+                provider.republished_default_holder(default.dispatch_interface, identity)
+            {
+                InheritedDefaultHolder::Republished(holder)
+            } else if provider.classifier(default.dispatch_interface).is_some() {
+                InheritedDefaultHolder::Declaring
+            } else {
+                InheritedDefaultHolder::SourceIntermediate
+            };
+            self.inherited_default_holders
+                .insert((identity, default.dispatch_interface), holder);
+        }
     }
 
     fn freeze_superclass_override_declarations(
@@ -1336,6 +1381,7 @@ impl CheckedBackendCallables {
                 Self::freeze_callable_in(&mut facts.sam_declarations, identity, &mut callable)?;
             }
         }
+        facts.freeze_inherited_default_holders(ir, provider);
         let mut singleton_dispatches = ir
             .external_singleton_dispatches
             .iter()
@@ -1735,6 +1781,27 @@ impl CheckedBackendCallables {
         self.callables
             .get(&identity)
             .or_else(|| self.superclass_override_declarations.get(&identity))
+    }
+
+    /// The holder decision frozen for the dependency default `identity` a class inherits through
+    /// the direct superinterface `dispatch_interface`.
+    pub fn inherited_default_holder(
+        &self,
+        identity: ExternalCallableId,
+        dispatch_interface: TypeName,
+    ) -> Option<&InheritedDefaultHolder> {
+        self.inherited_default_holders
+            .get(&(identity, dispatch_interface))
+    }
+
+    /// The source interface and dependency default of the first (in identity order) inherited
+    /// default no holder decision can serve, for a backend to decline with.
+    pub fn first_source_intermediate_default(&self) -> Option<(ExternalCallableId, TypeName)> {
+        self.inherited_default_holders
+            .iter()
+            .filter(|(_, holder)| matches!(holder, InheritedDefaultHolder::SourceIntermediate))
+            .map(|(&(identity, interface), _)| (identity, interface))
+            .min_by_key(|&(identity, _)| identity)
     }
 
     /// A SAM declaration's frozen header, without selecting an executable dependency body.

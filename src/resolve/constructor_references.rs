@@ -182,7 +182,7 @@ impl Checker<'_> {
                 sam.suspend,
             );
             let signature = Ty::fun(vec![sam_function], target);
-            if let Some(expected) = expected_function {
+            let reference_type = if let Some(expected) = expected_function {
                 let TyKind::Fun(actual) = signature.kind() else {
                     unreachable!()
                 };
@@ -195,7 +195,15 @@ impl Checker<'_> {
                 ) {
                     return None;
                 }
-            }
+                let result = if expected.ret == Ty::Unit {
+                    Ty::Unit
+                } else {
+                    target
+                };
+                expected.with_components(vec![sam_function], result)
+            } else {
+                signature
+            };
             self.expr_lowers.insert(
                 expression,
                 ExprLowering::SamConstructorReference {
@@ -207,7 +215,7 @@ impl Checker<'_> {
                         .map(|declaration| declaration.name().into()),
                 },
             );
-            return Some(signature);
+            return Some(reference_type);
         }
         if classifier.inheritance.is_abstract {
             self.reject_abstract_construction(internal, self.span(expression));
@@ -635,5 +643,38 @@ impl Checker<'_> {
             },
         );
         signature
+    }
+}
+
+impl Checker<'_> {
+    /// The nested classifier `name` that `owner` or one of its supertypes declares, which a
+    /// bound reference through an instance of `owner` can construct.
+    pub(super) fn inherited_nested_classifier(
+        &self,
+        owner: TypeName,
+        name: &str,
+    ) -> InheritedNestedClassifier {
+        let source = self.fed_source();
+        crate::symbol_resolver::inherited_nested_classifier_name(
+            name,
+            vec![owner],
+            |current| {
+                crate::symbol_resolver::direct_supertypes(&source, Ty::obj_name(current))
+                    .into_iter()
+                    .filter_map(Ty::kotlin_class_internal)
+                    .collect()
+            },
+            |candidate| source.classifier(candidate).is_some(),
+        )
+    }
+}
+
+impl Checker<'_> {
+    /// Whether `receiver` can be the outer instance of the inner classifier `inner`.
+    pub(super) fn bound_receiver_is_outer_of(&self, receiver: Ty, inner: TypeName) -> bool {
+        self.fed_source()
+            .classifier(inner)
+            .and_then(|classifier| classifier.outer_instance)
+            .is_some_and(|outer| self.receiver_is_assignable(receiver, Ty::obj_name(outer)))
     }
 }

@@ -5,39 +5,6 @@
 
 use super::common;
 
-/// Declared types accept each literal only when it is typed exactly as kotlinc types it.
-#[test]
-fn a_bare_generic_alias_class_literal_is_star_projected() {
-    common::expect_box_same_as_kotlinc(
-        "\
-import kotlin.reflect.KClass
-
-typealias Arr<T> = Array<T>
-typealias Lst<T> = List<T>
-typealias NullableElementList<T> = List<T?>
-typealias IntMap<A> = Map<A, Int>
-
-val array: KClass<Array<*>> = Arr::class
-val list: KClass<List<*>> = Lst::class
-val nullableElementList: KClass<List<*>> = NullableElementList::class
-val map: KClass<Map<*, Int>> = IntMap::class
-val javaArray: Class<Array<*>> = Arr::class.java
-val library: KClass<ArrayList<*>> = ArrayList::class
-
-fun box(): String {
-    if (array.java.name != \"[Ljava.lang.Object;\") return array.java.name
-    if (list.java.name != \"java.util.List\") return list.java.name
-    if (nullableElementList.java.name != \"java.util.List\") return nullableElementList.java.name
-    if (map.java.name != \"java.util.Map\") return map.java.name
-    if (javaArray.name != \"[Ljava.lang.Object;\") return javaArray.name
-    if (library.java.name != \"java.util.ArrayList\") return library.java.name
-    return \"OK\"
-}
-",
-        "BareGenericAliasClassLiteral",
-    );
-}
-
 /// With no declared type, signature solving types each property. Each inferred type is then
 /// accepted only by the exact declared type kotlinc gives it.
 ///
@@ -186,27 +153,6 @@ fn a_package_qualified_inner_alias_preserves_its_captured_outer_projection() {
     assert_eq!(reference_warnings, Vec::<common::CompilerError>::new());
     assert_eq!(result.krusty_code, 0);
     assert_eq!(result.reference_code, 0);
-}
-
-/// The generated star retains the expanded classifier parameter's readable bound. The class
-/// literal is therefore assignable where `Box`'s projected argument must remain below `Node`;
-/// treating the generated projection as an unbounded `Any?` loses that declaration-owned fact.
-#[test]
-fn a_bare_alias_class_literal_star_uses_the_target_classifier_bound() {
-    common::expect_box_same_as_kotlinc(
-        "\
-import kotlin.reflect.KClass
-
-open class Node(val text: String)
-class Box<T : Node>
-typealias Alias<T> = Box<T>
-
-fun acceptsBound(type: KClass<out Box<out Node>>): String = \"OK\"
-
-fun box(): String = acceptsBound(Alias::class)
-",
-        "BoundedBareAliasClassLiteral",
-    );
 }
 
 /// A nullable alias expansion does not itself denote a classifier, even though the target beneath

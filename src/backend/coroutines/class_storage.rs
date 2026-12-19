@@ -338,7 +338,12 @@ impl MachineStorage for ContinuationFields {
         let Some(logical_result) =
             recorded_suspension_result(ir, call).or_else(|| ir.checked_type(call))
         else {
-            return Err(ReentryDecline::UnsupportedCallShape);
+            crate::trace_compiler!(
+                "suspend",
+                "suspension {call} has no result type: {:?}",
+                ir.expr(call)
+            );
+            return Err(ReentryDecline::unsupported_call_shape());
         };
         let source_declaration = if ir.suspend_calls.contains_key(&call) {
             match ir.expr(call) {
@@ -389,7 +394,7 @@ impl MachineStorage for ContinuationFields {
                         params.push(continuation_ty);
                         *ret = any;
                     }
-                    _ => return Err(ReentryDecline::UnsupportedCallShape),
+                    _ => return Err(ReentryDecline::unsupported_call_shape()),
                 }
                 args.push(completion);
                 copied
@@ -419,7 +424,7 @@ impl MachineStorage for ContinuationFields {
                 *ret = any;
                 copied
             }
-            _ => return Err(ReentryDecline::UnsupportedCallShape),
+            _ => return Err(ReentryDecline::unsupported_call_shape()),
         };
         ir.call_declared_ret.insert(call, any);
         ir.take_physical_type(call);
