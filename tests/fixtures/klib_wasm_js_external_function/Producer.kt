@@ -87,6 +87,28 @@ fun privateTick(): Int {
     return ticks
 }
 
+external fun hostMaybeInt(value: Int?): Int?
+
+external fun hostMaybeBoolean(value: Boolean?): Boolean?
+
+external fun hostMaybeLong(value: Long?): Long?
+
+external fun hostMaybeChar(value: Char?): Char?
+
+external fun hostMaybeUnsigned(value: UInt?): UInt?
+
+external fun hostNullableCallback(visit: (Int?, Boolean?) -> Long?): Int
+
+fun nullableScalars(): Boolean =
+    hostMaybeInt(4) == 5 && hostMaybeInt(null) == null &&
+        hostMaybeBoolean(true) == false && hostMaybeBoolean(null) == null &&
+        hostMaybeLong(5L) == 6L && hostMaybeLong(null) == null &&
+        hostMaybeChar('a') == 'b' && hostMaybeChar(null) == null &&
+        hostMaybeUnsigned(4_000_000_000u) == 4_000_000_001u && hostMaybeUnsigned(null) == null
+
+fun nullableCallback(): Int =
+    hostNullableCallback { number, flag -> if (number == null) (if (flag == true) 7L else null) else number.toLong() * 2 }
+
 external fun hostNarrowCallback(visit: (Byte, Short) -> Int): Int
 
 fun narrowCallback(): Int = hostNarrowCallback { byte, short -> byte * 1000 + short }
