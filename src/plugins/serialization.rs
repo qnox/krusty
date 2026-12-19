@@ -820,7 +820,12 @@ fn is_nullable(ty: &Ty) -> bool {
 /// descriptor's `serialName` gains the trailing `?`.
 fn wrap_nullable_serializer(ir: &mut IrFile, base: ExprId) -> ExprId {
     let runtime = runtime_bindings::SerializationRuntime::of(ir);
-    runtime_bindings::SerializationRuntime::call(ir, &runtime.nullable_serializer, None, vec![base])
+    runtime_bindings::SerializationRuntime::call(
+        ir,
+        &runtime.nullable_serializer,
+        Some(base),
+        Vec::new(),
+    )
 }
 
 /// The element serializer for property `name` of type `ty` IF it is contextual (`name` ∈ `contextual`):

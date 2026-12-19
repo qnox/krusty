@@ -469,17 +469,15 @@ pub(super) fn record(
     rejections: &mut Vec<crate::plugins::PluginRejection>,
 ) {
     let serializable = type_name(super::SERIALIZABLE_FQ);
-    let Some(first) = ir.classes.iter().find(|class| {
+    let declares_serializable = ir.classes.iter().find(|class| {
         class
             .applied_annotations
             .applications()
             .any(|annotation| annotation.internal == serializable)
-    }) else {
-        return;
-    };
-    match SerializationRuntime::bind(runtime) {
-        Ok(bound) => ir.plugin_facts.record(bound),
-        Err(why) => {
+    });
+    match (SerializationRuntime::bind(runtime), declares_serializable) {
+        (Ok(bound), _) => ir.plugin_facts.record(bound),
+        (Err(why), Some(first)) => {
             let start = crate::plugins::line_start(source.text, first.decl_line);
             rejections.push(crate::plugins::PluginRejection {
                 refusal: false,
@@ -487,6 +485,9 @@ pub(super) fn record(
                 message: why,
             });
         }
+        // A file that declares no serializable class generates no serializer of its own. When the
+        // runtime is absent it cannot call it either, so there is nothing to refuse.
+        (Err(_), None) => {}
     }
 }
 
