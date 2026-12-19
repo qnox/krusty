@@ -74,17 +74,8 @@ fn declaring_receiver(
     source: &dyn crate::symbol_source::SymbolSource,
     selected: &ResolvedMember,
 ) -> Option<Ty> {
-    applied_declaring_class(source, selected.member.owner?, selected.receiver)
-}
-
-/// `receiver` applied as `owner` when `owner` is generic and `receiver` names one of its proper
-/// subclasses: the application that binds the declaring class's type parameters.
-pub(super) fn applied_declaring_class(
-    source: &dyn crate::symbol_source::SymbolSource,
-    owner: crate::types::TypeName,
-    receiver: Ty,
-) -> Option<Ty> {
-    let receiver = receiver.non_null();
+    let owner = selected.member.owner?;
+    let receiver = selected.receiver.non_null();
     if receiver.kotlin_class_internal()? == owner
         || source.classifier(owner)?.type_params.is_empty()
     {

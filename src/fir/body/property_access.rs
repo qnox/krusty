@@ -54,9 +54,10 @@ pub enum FirPropertyTarget {
         /// The language role the provider attached to the selected getter. Constant evaluation
         /// folds a read of an `@IntrinsicConstEvaluation` declaration by it.
         semantic_role: Option<crate::types::SemanticCallRole>,
-        /// The dispatch receiver applied as the property's generic declaring class when the
-        /// receiver names one of its proper subclasses, as a call publishes it.
-        declaring_receiver: Option<ResolvedTy>,
+        /// The type an inline getter's expansion binds its class parameters from: the receiver
+        /// applied as the property's generic declaring class when it names a proper subclass,
+        /// otherwise the receiver itself.
+        dispatch_type: Option<ResolvedTy>,
         dispatch: FirPropertyDispatch,
     },
 }

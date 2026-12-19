@@ -471,7 +471,7 @@ impl BodyDecoder<'_, '_> {
                     target: property_id,
                     dispatch: FirPropertyDispatch::Ordinary,
                     receiver_ty,
-                    declaring_receiver: None,
+                    dispatch_type: receiver_ty,
                     parameters: &param_resolved,
                     result: result_resolved,
                     extension_receiver_parameter: None,

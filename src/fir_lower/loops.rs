@@ -343,7 +343,7 @@ impl BodyLowering<'_> {
         receiver_value: ExprId,
     ) -> Result<ExprId, FirLoweringFailure> {
         let crate::fir::FirPropertyTarget::External {
-            declaring_receiver: _,
+            dispatch_type,
             property,
             receiver,
             parameters,
@@ -358,7 +358,7 @@ impl BodyLowering<'_> {
         };
         let read = self
             .external_property_access(super::source_calls::ExternalPropertyRequest {
-                declaring_receiver: None,
+                dispatch_type: *dispatch_type,
                 target: *property,
                 dispatch: dispatch.clone(),
                 receiver_ty: *receiver,

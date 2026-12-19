@@ -119,9 +119,8 @@ pub(crate) struct ExternalPropertyRequest<'a> {
     pub(crate) target: ExternalPropertyId,
     pub(crate) dispatch: crate::fir::FirPropertyDispatch,
     pub(crate) receiver_ty: Option<ResolvedTy>,
-    /// The checked dispatch receiver applied as the property's generic declaring class, when the
-    /// receiver names a subclass of it.
-    pub(crate) declaring_receiver: Option<ResolvedTy>,
+    /// The checked type the getter's expansion binds its class parameters from.
+    pub(crate) dispatch_type: Option<ResolvedTy>,
     pub(crate) parameters: &'a [ResolvedTy],
     pub(crate) result: ResolvedTy,
     pub(crate) extension_receiver_parameter: Option<u32>,
@@ -324,7 +323,7 @@ impl BodyLowering<'_> {
             target,
             dispatch,
             receiver_ty,
-            declaring_receiver,
+            dispatch_type,
             parameters,
             result,
             extension_receiver_parameter,
@@ -363,9 +362,7 @@ impl BodyLowering<'_> {
                                     template,
                                     parameter_types: &parameter_types,
                                     dispatch_receiver,
-                                    dispatch_type: declaring_receiver
-                                        .or(receiver_ty)
-                                        .map(|receiver| receiver.get()),
+                                    dispatch_type: dispatch_type.map(|receiver| receiver.get()),
                                     extension_receiver,
                                     extension_receiver_parameter,
                                     arguments,

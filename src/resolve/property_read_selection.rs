@@ -34,9 +34,6 @@ pub(super) struct PropertyReadMemberSelection {
     pub(super) shadowing_kotlin_property: Option<crate::symbol_resolver::ShadowingKotlinProperty>,
     /// Whether a second read through the same receiver returns the same value.
     pub(super) read_stability: PropertyPathStability,
-    /// The receiver applied as the declaring class of the selected property when that class is
-    /// generic and the receiver names one of its proper subclasses.
-    pub(super) declaring_receiver: Option<Ty>,
 }
 
 pub(super) enum PropertyReadAmbiguity {
@@ -344,7 +341,6 @@ impl Checker<'_> {
                         stable_declaration: local.stable_declaration,
                         access: Some((local.visibility, local.owner)),
                         shadowing_kotlin_property: None,
-                        declaring_receiver: None,
                         read_stability: PropertyPathStability::for_read(
                             local.read_stability,
                             receiver
@@ -479,11 +475,6 @@ impl Checker<'_> {
                         .and_then(|property| property.stable_declaration),
                     access: (visibility != Visibility::Public).then_some((visibility, owner)),
                     shadowing_kotlin_property,
-                    declaring_receiver: super::declaring_receivers::applied_declaring_class(
-                        &self.fed_source(),
-                        owner,
-                        receiver,
-                    ),
                     read_stability: selected_property.as_ref().map_or(
                         PropertyPathStability::Unstable,
                         |property| {

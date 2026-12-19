@@ -202,7 +202,7 @@ impl BodyFirChecker<'_> {
         };
         Ok(FirExprKind::PropertyRead {
             target: FirPropertyTarget::External {
-                declaring_receiver: None,
+                dispatch_type: Some(resolved(target.receiver.ty)?),
                 property,
                 receiver: Some(resolved(target.receiver.ty)?),
                 parameters: Box::new([]),
@@ -256,7 +256,7 @@ impl BodyFirChecker<'_> {
         let value_type = resolved(*value_type)?;
         Ok(FirExprKind::PropertyWrite {
             target: FirPropertyTarget::External {
-                declaring_receiver: None,
+                dispatch_type: Some(resolved(target.receiver.ty)?),
                 property,
                 receiver: Some(resolved(target.receiver.ty)?),
                 parameters: Box::new([value_type]),
@@ -1135,7 +1135,6 @@ impl BodyFirChecker<'_> {
                 compiler_intrinsic: _,
                 owner_storage,
                 metadata_constant_read,
-                declaring_receiver: member_declaring_receiver,
                 ..
             }) => {
                 // A classifier-qualified companion property has a syntactic qualifier but no
@@ -1222,7 +1221,7 @@ impl BodyFirChecker<'_> {
                                             })?,
                                     };
                                 Some(ExternalPropertyTarget {
-                                    declaring_receiver: member_declaring_receiver,
+                                    declaring_receiver: None,
                                     property: identity,
                                     receiver: Some(receiver_ty),
                                     parameters: accessor.params.clone(),
@@ -1828,7 +1827,7 @@ impl BodyFirChecker<'_> {
                 .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))
         };
         Ok(FirPropertyTarget::External {
-            declaring_receiver: declaring_receiver.map(resolved).transpose()?,
+            dispatch_type: declaring_receiver.or(receiver).map(resolved).transpose()?,
             property,
             receiver: receiver.map(resolved).transpose()?,
             parameters: parameters
