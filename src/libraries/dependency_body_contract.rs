@@ -56,14 +56,14 @@ impl DependencyBodyProviderSnapshot {
     }
 }
 
-/// The exact producer graph from which one target session may retain dependency support.
+/// The exact provider inputs from which one target session may retain dependency support.
 ///
-/// The list contains every selected archive reachable from the platform stdlib through producer
-/// manifest edges, including metadata-only edge nodes. Input order is not semantic, so construction
-/// sorts the already canonical provider identities before comparison.
+/// Manifest-order-independent graphs canonicalize the archives reachable from the stdlib.
+/// Whole-program links record the program's order because it determines the prevailing provider.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DependencyBodySnapshot {
     providers: Box<[DependencyBodyProviderSnapshot]>,
+    whole_program_link: Option<crate::klib_libraries::KlibSignatureLink>,
 }
 
 impl DependencyBodySnapshot {
@@ -71,6 +71,17 @@ impl DependencyBodySnapshot {
         providers.sort_unstable();
         Self {
             providers: providers.into_boxed_slice(),
+            whole_program_link: None,
+        }
+    }
+
+    pub(crate) fn for_whole_program(
+        providers: Vec<DependencyBodyProviderSnapshot>,
+        link: crate::klib_libraries::KlibSignatureLink,
+    ) -> Self {
+        Self {
+            providers: providers.into_boxed_slice(),
+            whole_program_link: Some(link),
         }
     }
 }

@@ -27,6 +27,7 @@ mod class_initializers;
 mod closure_headers;
 pub(super) use class_initializers::{
     constructor_template_header, initializer_header, local_initializer_header, local_member_header,
+    LocalInitializerInstance,
 };
 mod declared_type_parameters;
 pub(super) use closure_headers::{closure_header, local_function_header, CaptureParameter};
@@ -357,7 +358,15 @@ pub(super) fn prepared_inline_header(
                 parameter.name
             )));
         };
-        if erasures.insert(name.as_str().to_owned(), erasure).is_some() {
+        // A reified parameter is not erased: the copy keeps it, so a call site can bind it. It
+        // maps to itself, since a substitution would otherwise replace an unbound parameter by
+        // its bound.
+        let kept = if parameter.is_reified() {
+            *formal
+        } else {
+            erasure
+        };
+        if erasures.insert(name.as_str().to_owned(), kept).is_some() {
             return Err(mismatch(format!(
                 "the type parameter `{}` repeats a class type parameter's identity",
                 parameter.name

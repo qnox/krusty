@@ -286,8 +286,13 @@ const FLOATING_POINT_TEMPLATE_TEXT: &str =
 const INTEGER_DIVISION_BY_ZERO_MESSAGE: &str =
     include_str!("kotlinc_defects/integerDivisionByZeroMessage.kt");
 
-/// `WhileBreakPublishesFalseEdge`: `while (x !is String) break` then `(x as? String)`.
-const WHILE_BREAK_FALSE_EDGE: &str = "fun afterBreak(x: Any): String {\n\
+/// `WhileBreakPublishesFalseEdge`: `while (x !is String) break` then `(x as? String)`, and the
+/// `do`/`while` form `afterDoBreak`, which kotlinc-native answers the same way before 2.5.
+const WHILE_BREAK_FALSE_EDGE: &str = "fun afterDoBreak(x: Any): String {\n\
+    do { break } while (x !is String)\n\
+    return (x as? String) ?: \"kept\"\n\
+}\n\
+fun afterBreak(x: Any): String {\n\
     while (x !is String) break\n\
     return (x as? String) ?: \"kept\"\n\
 }\n\
@@ -321,7 +326,7 @@ fun box(): String {\n\
     if (afterJoin(1) != \"kept\") return \"join\"\n\
     if (afterInner(1) != \"kept\") return \"inner\"\n\
     if (afterClosure(1) != \"kept\") return \"closure\"\n\
-    return afterBreak(1)\n\
+    return afterBreak(1) + \"/\" + afterDoBreak(1)\n\
 }\n";
 
 /// `LinkBindsASignatureToTheLastLibraryDeclaringIt`: two libraries each declare `shared.answer`,
@@ -890,6 +895,30 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::InlineObjectRenamedFieldRepeatsADeclaredName => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("box_regressions/aRenamedOuterInstanceSkipsEveryFieldNameTheObjectDeclares.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer(
+                "ERROR:ClassFormatError:Duplicate field name \"this$0$inline_fun$1\" with \
+                 signature \"LA;\" in class file A$go$$inlined$wrap$1"
+                    .to_string(),
+            ),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::NativePrimitiveBoundAfterInterfaceBoundCrashes => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/primitiveBoundAfterInterfaceBound.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Rejected,
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NullablePrimitiveUnboxTraps => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: NULL_ARRAY_ELEMENT_UNBOX,
@@ -919,8 +948,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             source: WHILE_BREAK_FALSE_EDGE,
             java: &[],
             separate_fragments: false,
-            with_defect: Outcome::Answer("1".to_string()),
-            fixed: Outcome::Answer("kept".to_string()),
+            with_defect: Outcome::Answer("1/1".to_string()),
+            fixed: Outcome::Answer("kept/kept".to_string()),
             wasm: None,
             otherwise: &[],
         }),
@@ -1286,6 +1315,7 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
             common::kotlin_native_box_run_with(source, &arguments).map(|run| match run {
                 common::NativeBoxRun::Answer(answer) => Outcome::Answer(answer),
                 common::NativeBoxRun::Signal(signal) => Outcome::Signal(signal),
+                common::NativeBoxRun::Rejected => Outcome::Rejected,
             })
         }
         // The Wasm lane's own test links a module graph's program from kotlinc-wasm's KLIBs.
@@ -1982,4 +2012,33 @@ fn kotlinc_native_compares_the_contexts_of_a_fused_conversion() {
     if let Some(outcome) = kotlinc_outcome(KotlincPlatform::Native, &case) {
         assert_eq!(outcome, case.fixed, "kotlinc on Native");
     }
+}
+
+/// krusty reports kotlinc-native's failure on a primitive bound after an interface bound as one
+/// error, and compiles the program once the defect is fixed.
+#[test]
+fn krusty_reports_native_primitive_bound_failure_with_and_without_the_fix() {
+    let source = include_str!("kotlinc_defects/primitiveBoundAfterInterfaceBound.kt");
+    let compilation = common::FragmentCompilation::Together;
+    let Some((default, diagnostics)) =
+        krusty_native_outcome_and_diagnostics(source, compilation, &[])
+    else {
+        return;
+    };
+    assert_eq!(default, Outcome::Rejected);
+    assert_eq!(
+        diagnostics,
+        "<work>/box.kt:1:1: error: backend Internal error: kotlinc-native fails lowering a call \
+         of a function whose type parameter has a primitive class bound after an interface \
+         bound\n// A type parameter bounded by an interface first and by a primitive class \
+         second. kotlinc-native\n^\n"
+    );
+    assert_eq!(
+        krusty_native_outcome(
+            source,
+            compilation,
+            &[QuirkKind::Defect.fix_argument().expect("a defect flag")]
+        ),
+        Some(Outcome::Answer("OK".to_string()))
+    );
 }

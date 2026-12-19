@@ -176,14 +176,20 @@ impl<'a> InstanceStorageFrame<'a> {
         declaring: &'a KlibIrSymbol,
         receiver: Ty,
         fields: &[super::super::same_library_class::LocalStoredField<'a>],
+        value: bool,
     ) -> Self {
+        // A value class's initialization reads its one field, the value it was constructed from.
         Self::local(
             class,
             declaring,
             receiver,
             fields,
             Vec::new(),
-            Access::Initializer,
+            if value {
+                Access::ValueReadOnly
+            } else {
+                Access::Initializer
+            },
         )
     }
 
@@ -195,6 +201,7 @@ impl<'a> InstanceStorageFrame<'a> {
         receiver: Ty,
         fields: &[super::super::same_library_class::LocalStoredField<'a>],
         properties: Vec<(&'a KlibIrSymbol, &'a KlibIrSymbol)>,
+        value: bool,
     ) -> Self {
         Self::local(
             class,
@@ -202,7 +209,11 @@ impl<'a> InstanceStorageFrame<'a> {
             receiver,
             fields,
             properties,
-            Access::Member,
+            if value {
+                Access::ValueReadOnly
+            } else {
+                Access::Member
+            },
         )
     }
 

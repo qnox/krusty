@@ -53,6 +53,14 @@ pub(super) fn attach(file: &mut File, src: &str) {
             }
         }
     }
+    for stmt in &mut file.stmt_arena {
+        if let crate::ast::Stmt::Destructure { entries, .. } = stmt {
+            for entry in entries {
+                entry.entry_line = span_line_at(entry.entry_span, entry.entry_span.lo);
+                entry.property_line = span_line_at(entry.property_span, entry.property_span.lo);
+            }
+        }
+    }
     file.stmt_lines = file
         .stmt_spans
         .iter()
@@ -162,6 +170,9 @@ pub(super) fn attach(file: &mut File, src: &str) {
                     if *offset != 0 {
                         *offset = line_at(*offset);
                     }
+                }
+                if let Some(base_span) = c.base_class_span {
+                    c.primary_ctor_lines.super_call_line = span_line_at(base_span, base_span.lo);
                 }
                 // A class's methods live INSIDE the class decl, not in `decl_arena` — walk them too,
                 // or every member method keeps line 0 and gets no `LineNumberTable`.

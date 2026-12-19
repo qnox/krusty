@@ -429,9 +429,9 @@ updated entries via `scripts/kotlinc-cache-delta.py`, and queue runs upload incr
 merged into master's caches by `.github/workflows/kotlinc-cache.yml` regardless of job outcome.
 The outer key names only the Kotlin version: a change to how references are planned, invoked, or
 laid out bumps `REF_CACHE_SALT` in `tests/box_reference_classes.rs`, which re-keys every entry,
-while any other harness edit keeps the cache. A read refreshes an entry's `OK`/`REJECTED` marker
-time, and `scripts/kotlinc-cache-delta.py` drops entries unread for a week, so the cache
-tracks the current suite instead of growing with every input it ever compiled. The Native and Wasm
+while any other harness edit keeps the cache. A read refreshes the time of an entry's marker
+(`OK`, or `REJECTED`, `REFUSED` or `NO_VERDICT` for a failure that is the case's own), and
+`scripts/kotlinc-cache-delta.py` drops entries unread for a week, so the cache tracks the current suite instead of growing with every input it ever compiled. The Native and Wasm
 rows keep their own copy (`box-reference-classes-<target>-<version>-…`) for the JVM oracles of their
 focused tests. A row without one starts from the JVM row's cache, and only the entries that row read
 or compiled are pruned/saved or uploaded as deltas. Each entry additionally uses the recorded-byte archive's process-memoized content
@@ -905,11 +905,11 @@ Performance-relevant harness state:
   explicit `*_ref` helpers (`compile_lib_ref`, `run_box_against_ref`, `Fixture::reference_lib`) —
   grep `_ref(` for the current emission/consumption gap inventory.
 - In-process JVM compiles run on persistent compiler threads (`tests/common/compiler_threads.rs`),
-  one per concurrent test. libtest starts a new thread for every test, so a classpath loaded on
-  the test's own thread would be decoded again by each test; a compiler thread keeps its loaded
-  classpaths (those made only of unchanged archives, the eight most recently used) for the whole
-  run. A harness helper that compiles calls `on_compiler_thread` around the compile and
-  `cached_classpath` inside it, and prints on the calling thread, where libtest captures output.
+  one per concurrent test, which gives a compile the stack depth it needs. Each compile builds a
+  `Classpath` of its own with `fresh_classpath` over the shared decoded libraries, so no classpath
+  state is shared between tests. A harness helper that compiles calls `on_compiler_thread` around
+  the compile and `fresh_classpath` inside it, and prints on the calling thread, where libtest
+  captures output.
 - The dependency-lib differential is ON BY DEFAULT: every krusty-built lib is also compiled with
   the reference kotlinc and the same `box()` result is asserted against both classpaths. Disable
   explicitly with `KRUSTY_LIB_CROSSCHECK=0` for a fast local loop. The assertion is BEHAVIORAL
