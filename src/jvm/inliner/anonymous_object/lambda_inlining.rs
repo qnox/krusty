@@ -271,6 +271,10 @@ impl ClassRoles for WithOwnCopy<'_> {
         self.classes.regenerated_class(internal)
     }
 
+    fn is_when_mappings(&self, internal: &str) -> bool {
+        self.classes.is_when_mappings(internal)
+    }
+
     fn class_file(&self, internal: &str) -> Option<Vec<u8>> {
         self.classes.class_file(internal)
     }
