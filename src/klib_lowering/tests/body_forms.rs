@@ -856,14 +856,14 @@ fn an_equality_the_checker_would_classify_otherwise_declines() {
 #[test]
 fn a_not_in_of_a_membership_call_negates_the_call() {
     const SHAPES: [Shape; 2] = [("has", &[T::Int], T::Boolean), ("f", &[T::Int], T::Boolean)];
-    let lowered = |origin: Option<&'static str>| {
+    let lowered = |outer_origin: Option<&'static str>, inner_origin: Option<&'static str>| {
         let demo = demo(&SHAPES, move |name, body| {
             let a = body.param(0);
             let value = match name {
                 "f" => {
                     let signature = body.signatures["has"].clone();
-                    let has = body.call_signature(signature, vec![a], origin, T::Boolean);
-                    body.builtin(not(), vec![has], origin)
+                    let has = body.call_signature(signature, vec![a], inner_origin, T::Boolean);
+                    body.builtin(not(), vec![has], outer_origin)
                 }
                 _ => body.boolean(true),
             };
@@ -875,9 +875,11 @@ fn a_not_in_of_a_membership_call_negates_the_call() {
         lowered_body(&unit, f)
     };
     // `x !in c` is `!c.contains(x)`, as the bare negation of the same call lowers.
-    assert_eq!(lowered(Some("NOT_IN")), lowered(None));
+    let plain_negation = lowered(None, None);
+    assert_eq!(lowered(Some("NOT_IN"), Some("NOT_IN")), plain_negation);
+    assert_eq!(lowered(Some("NOT_IN"), Some("IN")), plain_negation);
     assert_eq!(
-        lowered(Some("NOT_IN")),
+        plain_negation,
         "scope {scope {return@Some(0) negation Eq(call has(v0!: Int): Boolean, \
          Boolean(false)): Boolean: Nothing}: Nothing}"
     );
@@ -2386,6 +2388,39 @@ fn a_check_not_null_widened_to_a_non_null_supertype_lowers_and_rejects_mismatch(
         } if *type_operand == Ty::obj("kotlin/Any")
     )));
 
+    let nullable_form = demo(
+        &[("f", &[T::NullableString], T::NullableString)],
+        |_, body| {
+            let a = body.param(0);
+            let string_ty = body.ty(T::String);
+            let call = body.expr(
+                T::NullableString,
+                KlibIrExprKind::Call {
+                    access: KlibIrMemberAccess {
+                        symbol: public_symbol(KlibIrSymbolKind::Function, check_not_null.clone()),
+                        arguments: KlibIrArguments::Flat(vec![Some(a)]),
+                        type_arguments: vec![Some(string_ty)],
+                        origin: None,
+                    },
+                    super_qualifier: None,
+                },
+            );
+            Some(vec![body.ret(call)])
+        },
+    );
+    let mut nullable_unit = DependencyBodyUnit::default();
+    nullable_unit
+        .lower_function(nullable_form.callable("f"), &nullable_form.bodies, &facts)
+        .expect("a CHECK_NOT_NULL typed as the nullable form of its type argument lowers");
+    validated(nullable_unit.ir());
+    assert!(nullable_unit.ir().exprs.iter().any(|expr| matches!(
+        expr,
+        crate::ir::IrExpr::NotNullAssert {
+            check: crate::ir::NullCheck::Source,
+            ..
+        }
+    )));
+
     let nullable_result = demo(&[("f", &[T::NullableString], T::NullableAny)], |_, body| {
         let a = body.param(0);
         let string_ty = body.ty(T::String);
@@ -2403,10 +2438,15 @@ fn a_check_not_null_widened_to_a_non_null_supertype_lowers_and_rejects_mismatch(
         );
         Some(vec![body.ret(call)])
     });
-    assert_eq!(
-        nullable_result.declined("f", &[]),
-        "the KLIB body of `demo.f` (its serialized declaration disagrees with the selected one: `CHECK_NOT_NULL` is typed apart from its type argument)"
-    );
+    let mut nullable_result_unit = DependencyBodyUnit::default();
+    nullable_result_unit
+        .lower_function(
+            nullable_result.callable("f"),
+            &nullable_result.bodies,
+            &facts,
+        )
+        .expect("a CHECK_NOT_NULL typed as a nullable supertype of its type argument lowers");
+    validated(nullable_result_unit.ir());
 
     let unrelated_result = demo(&[("f", &[T::NullableString], T::Int)], |_, body| {
         let a = body.param(0);

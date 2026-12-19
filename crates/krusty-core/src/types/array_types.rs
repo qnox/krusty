@@ -74,6 +74,25 @@ impl Ty {
         }
     }
 
+    /// The type Kotlin declares for a `vararg` parameter whose recorded array type is `self`: a
+    /// reference vararg of element `E` is declared `Array<out E>`, though common IR records the
+    /// invariant `Array<E>` its body reads. A primitive array is declared as recorded. `None` for a
+    /// reference array with no element.
+    pub fn declared_vararg(self) -> Option<Ty> {
+        if !self.is_reference_array() {
+            return Some(self);
+        }
+        let element = self.array_elem()?;
+        let element = match element.kind() {
+            TyKind::OutProjection(inner) => inner,
+            _ => element,
+        };
+        Some(Ty::obj_args_name(
+            wk::array(),
+            &[Ty::out_projection(element)],
+        ))
+    }
+
     /// Whether this is an unsigned specialized array (`UIntArray`, …): a value class over the
     /// signed array of its width, which Kotlin renders, compares and hashes through its own members
     /// rather than as an array.

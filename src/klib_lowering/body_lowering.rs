@@ -91,6 +91,9 @@ pub(super) struct LinkedCallee {
     /// Whether each of [`Self::params`] declares a default a call may leave it to, for a function
     /// this unit lowers; empty for every other callee, which no call may omit an argument of.
     pub(super) parameter_defaults: Vec<bool>,
+    /// The vararg parameter of a function this unit lowers: a call that leaves it out without a
+    /// default passes an empty pack.
+    pub(super) vararg: Option<usize>,
     /// The facts a target dispatches the call by, as for a source call of the same declaration.
     pub(super) edge: super::CallEdge,
 }
@@ -342,6 +345,14 @@ pub(super) trait CallLinker {
         callee: &KlibPublicIdSignature,
     ) -> Lowered<LinkedCallee> {
         self.link(ir, callee)
+    }
+
+    fn link_super_accessor(
+        &mut self,
+        ir: &mut IrFile,
+        callee: &KlibAccessorIdSignature,
+    ) -> Lowered<LinkedAccessorCall> {
+        self.link_accessor(ir, callee)
     }
 
     fn link_reference(
@@ -689,11 +700,23 @@ pub(super) fn constant_value(constant: &KlibIrConstant, ty: Ty) -> Lowered<(IrCo
     Ok((value, ty))
 }
 
+/// Where a dependency top-level property's backing field lives.
+#[derive(Clone)]
+pub(super) enum StaticStorage {
+    /// Stored in `ir.statics[index]` of this unit.
+    Local(u32),
+    /// Materialized in an earlier dependency support unit and reached through its published entry.
+    External {
+        module: Box<str>,
+        file: u32,
+        slot: u32,
+    },
+}
+
 /// The static storage a top-level property's backing field is realized as in a unit.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct StaticField {
-    /// The property's entry in the unit's `IrFile::statics`.
-    pub(super) index: u32,
+    pub(super) storage: StaticStorage,
     pub(super) ty: Ty,
     /// Whether a body may store to it: the field is not final.
     pub(super) writable: bool,
@@ -705,7 +728,7 @@ pub(super) enum LinkedAccessorCall {
     Property(LinkedAccessor),
     /// The accessor function this unit emits, called as any function of the unit is: a member of
     /// a class the unit materializes, or a top-level accessor, generic ones among them.
-    Function(LinkedCallee),
+    Function(Box<LinkedCallee>),
     /// The property `property` of `owner`, a class the module being compiled redeclares, which
     /// the program links the library's accessor to: read or written, as `write` says, as another
     /// file of the module accesses it. `ty` is the property's type.

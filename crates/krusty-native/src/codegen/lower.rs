@@ -36,7 +36,6 @@ mod frame_objects;
 mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
-use declared_capabilities::implemented_collections;
 pub use declared_capabilities::ProgramDeclarations;
 mod atomic_accesses;
 mod functions;
@@ -347,6 +346,7 @@ pub fn lower_file(
         static_classes: HashMap::default(),
         comdat_objects: Vec::new(),
         nominal_descriptors: HashMap::default(),
+        address_box_descriptors: HashMap::default(),
         strings: HashMap::default(),
         string_objects: HashMap::default(),
         classes: Vec::new(),
@@ -364,7 +364,6 @@ pub fn lower_file(
         reference_ordinals: 0,
         dependency_properties,
         dependency_property_skips: HashMap::default(),
-        implemented_collections: implemented_collections(ir, classifiers),
         // Filled once the class model can be consulted: which classes are walkable is which ones
         // a thunk could be emitted for, and only the model knows that.
         unwalkable_collections: krusty::fx_hash::HashSet::default(),
@@ -594,6 +593,8 @@ struct FileLowering<'a> {
     comdat_objects: Vec<DataId>,
     /// The nominal descriptors of dependency classifiers this file asked about, by identity.
     nominal_descriptors: HashMap<krusty::backend::KlibClassIdentity, DataId>,
+    address_box_descriptors:
+        HashMap<krusty::backend::KlibClassIdentity, nominal_descriptors::AddressBoxType>,
     /// String literal data, deduplicated by content.
     strings: HashMap<Vec<u8>, DataId>,
     /// The interned string OBJECT for each distinct literal text — one slot per text, filled on
@@ -633,14 +634,6 @@ struct FileLowering<'a> {
     /// A receiver typed by one of these may be an object of the program's rather than one the
     /// runtime made, and the tables that answer a dependency member answer only for the runtime's.
     implemented_dependencies: krusty::fx_hash::HashSet<krusty::types::TypeName>,
-    /// The collection SHAPES this file declares a class of its own behind.
-    ///
-    /// A receiver typed by one of those goes to the runtime's own dispatch, which knows only the
-    /// collections this runtime MAKES — a range and a list. An object of the program's own behind
-    /// that type would have its vtable read for an entry it does not have, so a receiver of a
-    /// shape listed here declines by name instead of being answered wrongly. A receiver of any
-    /// OTHER shape is answered as usual; see [`implemented_collections`].
-    implemented_collections: krusty::fx_hash::HashSet<super::super::intrinsics::CollectionShape>,
     /// Accessors synthesized for each dependency-property reference, keyed by expression site.
     dependency_properties:
         &'a krusty::fx_hash::HashMap<u32, super::super::dependency_references::DependencyProperty>,
@@ -2810,6 +2803,7 @@ fn callee_kind(callee: &Callee) -> &'static str {
         | Callee::ModuleWithDefaults { .. }
         | Callee::ModuleDefaultEntry { .. }
         | Callee::ModuleConstructorDefaultEntry { .. } => "same-module",
+        Callee::DependencySupportEntry { .. } => "dependency-support",
         Callee::External { .. } => "dependency",
         Callee::Static { .. } => "static",
         Callee::Virtual { .. } => "virtual",

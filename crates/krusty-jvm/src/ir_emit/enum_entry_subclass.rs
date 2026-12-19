@@ -183,13 +183,16 @@ pub(super) fn emit_enum_entry_subclass(
     ctor.ret_void();
     ctor.ensure_locals(ctor_max);
     ctor.link();
-    cw.add_method_sig(
+    if !env.run.add_method_sig(
+        &mut cw,
         0x0000,
         "<init>",
         &ctor_desc,
         &ctor,
         ctor_signature.as_deref(),
-    );
+    ) {
+        return env.run.finish_class(cw);
+    }
     // The constructor maps to its entry's line and lists the receiver and the enum prefix.
     let locals = [
         ("this".to_string(), format!("L{fq_name};"), 0),

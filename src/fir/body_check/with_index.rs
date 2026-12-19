@@ -35,10 +35,13 @@ impl BodyFirChecker<'_> {
             return Ok(None);
         }
         let declared_receiver = call.receiver;
+        // `insert_extension_call` records the operand of every `withIndex()` selection; its
+        // absence is an inconsistent checked file, not a receiver to guess from the declaration.
         let operand = self
             .info
             .with_index_operand(iterable)
-            .map(Ty::platform_lower_bound);
+            .map(Ty::platform_lower_bound)
+            .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingStableCallTarget))?;
         let receiver_source = crate::ast::explicit_call_receiver(self.file, iterable);
         let Some(FirExprKind::Call(call)) = self.body.expr(checked).map(|call| &call.kind) else {
             return Ok(None);
@@ -229,7 +232,7 @@ impl BodyFirChecker<'_> {
         &mut self,
         statement: StmtId,
         receiver_source: Option<ExprId>,
-        operand: Option<Ty>,
+        operand: Ty,
         receiver: FirExprId,
         element: LocalValueId,
         declared_receiver: Ty,
@@ -241,7 +244,8 @@ impl BodyFirChecker<'_> {
             .copied()
             .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
         // An unsigned array is indexed through its own members, whatever spelling its receiver has.
-        if let Some(receiver_ty) = operand.filter(|ty| ty.unsigned_array_ty().is_some()) {
+        if operand.unsigned_array_ty().is_some() {
+            let receiver_ty = operand;
             if let Some(indexing) = self.unsigned_array_indexing(span, receiver_ty)? {
                 let element_ty = receiver_ty.array_read_elem().ok_or_else(|| {
                     self.failure(Some(span), BodyCheckFailureKind::MissingSourceSpan)
@@ -254,26 +258,30 @@ impl BodyFirChecker<'_> {
                 }));
             }
         }
-        let receiver_ty = operand.unwrap_or(declared_receiver);
+        let receiver_ty = operand;
         let indexed = receiver_ty
             .array_read_elem()
             .map(|element| (element, FirBuiltinIterableKind::Array))
             .or((receiver_ty == Ty::String).then_some((Ty::Char, FirBuiltinIterableKind::String)));
         if let Some((element_ty, kind)) = indexed {
+            let element_ty = self.resolved_type(span, element_ty)?;
             return Ok(Some(FirLoopHeader::Iterable {
                 variable: element,
-                variable_ty: self.resolved_type(span, element_ty)?,
+                element_ty,
+                variable_ty: element_ty,
                 kind,
                 iterable: receiver,
             }));
         }
         if declared_receiver.obj_internal() == Some(crate::types::wk::char_sequence()) {
+            let element_ty = self.resolved_type(span, Ty::Char)?;
             return self
                 .char_sequence_indexing(span, declared_receiver)?
                 .map(|indexing| {
                     Ok(FirLoopHeader::Iterable {
                         variable: element,
-                        variable_ty: self.resolved_type(span, Ty::Char)?,
+                        element_ty,
+                        variable_ty: element_ty,
                         kind: FirBuiltinIterableKind::CharSequence(Box::new(indexing)),
                         iterable: receiver,
                     })
@@ -287,9 +295,13 @@ impl BodyFirChecker<'_> {
             return Ok(None);
         };
         let element_ty = self.resolved_type(span, protocol.elem_ty)?;
-        if let Some(header) =
-            self.progression_loop_header(element, element_ty, receiver_source, receiver)?
-        {
+        if let Some(header) = self.progression_loop_header(
+            element,
+            element_ty,
+            element_ty,
+            receiver_source,
+            receiver,
+        )? {
             return Ok(Some(header));
         }
         self.iterator_loop_header_from_protocol(statement, element, element_ty, receiver, &protocol)

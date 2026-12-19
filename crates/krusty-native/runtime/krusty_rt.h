@@ -601,11 +601,7 @@ kt_boolean kt_mutable_list_remove(KRef self, KRef value);
 kt_boolean kt_mutable_list_remove_all(KRef self, KRef elements);
 kt_boolean kt_mutable_list_retain_all(KRef self, KRef elements);
 void kt_mutable_list_clear(KRef self);
-/* `list += element` and `list += elements`: Kotlin's `plusAssign`, which is `add`/`addAll` and
-   answers `Unit`. */
-void kt_mutable_list_plus_assign(KRef self, KRef value);
 void kt_mutable_list_add_all(KRef self, KRef elements);
-void kt_mutable_list_add_all_reading_first(KRef self, KRef elements);
 /* `addAll(index, elements)`: whether the argument held any element. */
 kt_boolean kt_mutable_list_add_all_at(KRef self, kt_int index, KRef elements);
 kt_boolean kt_mutable_list_add_all_at_reading_first(KRef self, kt_int index, KRef elements);
@@ -1083,6 +1079,7 @@ extern const KType kt_type_hash_map;
 extern const KType kt_type_hash_set;
 /* `Map.Entry` and `MutableMap.MutableEntry`, the interfaces an entry implements. */
 extern const KType kt_type_map_entry;
+extern const KType kt_type_map_entry_ref;
 extern const KType kt_type_mutable_map_entry;
 
 /* A `HashMap` or `EmptyMap`. */
@@ -1328,6 +1325,18 @@ kt_boolean kt_ktype_is_marked_nullable(KRef self);
    `krusty_fp.c`, which is where the whole of that question lives. */
 kt_int kt_render_double(kt_double value, char *out);
 kt_int kt_render_float(kt_float value, char *out);
+
+/* Kotlin/Native `FloatingPointParser` seams: parse an unsigned decimal digit string `digits`
+   multiplied by `10^exponent` to the exact IEEE-754 round-to-nearest-ties-to-even `Double` or
+   `Float`. Defined in `krusty_fp.c`. */
+kt_double kt_parse_double_impl(KRef digits, kt_int exponent);
+kt_float  kt_parse_float_impl(KRef digits, kt_int exponent);
+
+/* `@GCUnsafeCall("Kotlin_native_int_bits_to_float")` and `("Kotlin_native_long_bits_to_double")`:
+   the Kotlin/Native 2.4 hex-string parser reads a bit pattern as the `Float` or `Double` it is.
+   Defined in `krusty_fp.c`. */
+kt_float  Kotlin_native_int_bits_to_float(kt_int bits);
+kt_double Kotlin_native_long_bits_to_double(kt_long bits);
 
 KRef kt_box_byte(kt_byte value);
 KRef kt_box_short(kt_short value);

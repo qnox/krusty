@@ -51,6 +51,7 @@ pub(crate) use fake_overrides::emitted_body;
 mod initializer_capability_tests;
 pub(super) mod inline_functions;
 mod local_class;
+mod member_accessors;
 mod metadata_functions;
 mod pending_bodies;
 use pending_bodies::{lower_pending_body, PendingBody, PendingInitialization};
@@ -59,6 +60,7 @@ mod program_linking;
 mod replacement;
 mod sam_placement;
 mod static_properties;
+pub use static_properties::{ExternalStaticField, MaterializedStaticEntry};
 mod unit_checkpoint;
 
 use unit_checkpoint::UnitCheckpoint;
@@ -275,10 +277,14 @@ pub struct DependencyBodyUnit {
     /// Member functions of those classes, keyed by the same library and their file-local signature.
     local_functions: HashMap<super::same_library_class::LocalIdentity, LocalFunction>,
     /// The static each top-level property's backing field is stored in, by that field.
-    statics: HashMap<static_properties::StaticIdentity, u32>,
+    statics: HashMap<static_properties::StaticIdentity, static_properties::MaterializedStatic>,
+    /// Dependency top-level properties already materialized in earlier support units.
+    external_statics: HashMap<static_properties::StaticIdentity, ExternalStaticField>,
     /// The initialization of each library file whose top-level functions this unit emits and whose
     /// initialization runs code, by its library and serialized file.
     file_initializations: HashMap<static_properties::FileIdentity, FunId>,
+    /// Library files whose initialization entry was already emitted by an earlier support unit.
+    external_file_initializations: HashSet<static_properties::FileIdentity>,
     /// The functions that already run their file's initialization first, or need none.
     initialized_functions: HashSet<FunId>,
     /// Whether the target stores constant top-level initializers before any code of their file
@@ -330,7 +336,9 @@ impl Default for DependencyBodyUnit {
             local_classes: HashMap::default(),
             local_functions: HashMap::default(),
             statics: HashMap::default(),
+            external_statics: HashMap::default(),
             file_initializations: HashMap::default(),
+            external_file_initializations: HashSet::default(),
             initialized_functions: HashSet::default(),
             presets_constant_statics: false,
             builtins: IrBuiltinOperators::new(),
@@ -843,16 +851,6 @@ impl DependencyBodyUnit {
         self
     }
 
-    /// The library and backing field of each top-level property this unit stores.
-    pub(crate) fn materialized_statics(&self) -> impl Iterator<Item = (&str, &KlibIrSymbol)> + '_ {
-        // In slot order, for the reason `callable_functions` is in function order.
-        let mut statics = self.statics.iter().collect::<Vec<_>>();
-        statics.sort_unstable_by_key(|(_, slot)| **slot);
-        statics
-            .into_iter()
-            .map(|((module, field), _)| (module.as_str(), field))
-    }
-
     /// Classes owned by this closed unit, keyed by their authenticated constructor.
     pub(crate) fn materialized_classes(
         &self,
@@ -975,7 +973,9 @@ impl DependencyBodyUnit {
             local_classes: &mut self.local_classes,
             local_functions: &mut self.local_functions,
             statics: &mut self.statics,
+            external_statics: &self.external_statics,
             file_initializations: &mut self.file_initializations,
+            external_file_initializations: &self.external_file_initializations,
             initialized_functions: &mut self.initialized_functions,
             presets_constant_statics: self.presets_constant_statics,
             pending: &mut pending,
@@ -1030,8 +1030,11 @@ struct Linker<'u, 's> {
         super::same_library_class::MaterializedLocalClass,
     >,
     local_functions: &'u mut HashMap<super::same_library_class::LocalIdentity, LocalFunction>,
-    statics: &'u mut HashMap<static_properties::StaticIdentity, u32>,
+    statics:
+        &'u mut HashMap<static_properties::StaticIdentity, static_properties::MaterializedStatic>,
+    external_statics: &'u HashMap<static_properties::StaticIdentity, ExternalStaticField>,
     file_initializations: &'u mut HashMap<static_properties::FileIdentity, FunId>,
+    external_file_initializations: &'u HashSet<static_properties::FileIdentity>,
     initialized_functions: &'u mut HashSet<FunId>,
     presets_constant_statics: bool,
     pending: &'u mut VecDeque<PendingBody<'s>>,
@@ -1695,73 +1698,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         ir: &mut IrFile,
         callee: &KlibAccessorIdSignature,
     ) -> Result<LinkedAccessorCall, KlibBodyDeclineReason> {
-        let unsupported = || {
-            KlibBodyDeclineReason::UnsupportedOperation(
-                "a call through a property accessor signature",
-            )
-        };
-        let identity = self.accessor_identity(callee)?;
-        if let Some(linked) = self.program_accessor(ir, &identity)? {
-            return Ok(linked);
-        }
-        if let Some(linked) = self.js_external(ir, &identity) {
-            return Ok(LinkedAccessorCall::Function(linked));
-        }
-        // An accessor the unit emits is called as any function of the unit is: a member of a class
-        // it materializes, as the class's other members are, or a top-level accessor.
-        if let Some(linked) = self.installed_member(ir, &identity)? {
-            return Ok(LinkedAccessorCall::Function(linked));
-        }
-        if let Some(linked) = self.materialized_member_accessor(ir, &identity)? {
-            return Ok(LinkedAccessorCall::Function(linked));
-        }
-        if let Some(linked) = self.private_class_member(ir, &identity)? {
-            return Ok(LinkedAccessorCall::Function(linked));
-        }
-        if let Some(linked) = self.top_level_accessor(ir, &identity)? {
-            return Ok(LinkedAccessorCall::Function(linked));
-        }
-        // A complete retained export or positive target plan owns this edge. Other accessors
-        // retain the explicit unsupported boundary instead of acquiring a header-only body path.
-        if !self
-            .sources
-            .externals
-            .get(&identity)
-            .is_some_and(|external| external.realizes_accessor())
-            && !self.is_earlier_abstract_accessor(&identity)
-        {
-            return Err(unsupported());
-        }
-        let (selected, mut linked) = self.provider_accessor(&identity)?;
-        // The exact external callable names an accessor's own formals in the substitutions its
-        // read carries; an accessor without formals of its own needs no such name.
-        if linked.type_parameters.is_empty() {
-            return Ok(LinkedAccessorCall::Property(linked));
-        }
-        let (callable, realization) = self
-            .sources
-            .declarations
-            .external_callable_by_dependency(&identity)
-            .ok_or(KlibBodyDeclineReason::Unjoined)?;
-        let selected_accessor = selected.accessor().ok_or_else(|| {
-            KlibBodyDeclineReason::SignatureMismatch(
-                "the selected accessor has no property identity".to_owned(),
-            )
-        })?;
-        let realized_accessor = realization.klib_body_accessor.as_ref().ok_or_else(|| {
-            KlibBodyDeclineReason::SignatureMismatch(
-                "the selected external callable is not a property accessor".to_owned(),
-            )
-        })?;
-        if realized_accessor.property != selected_accessor.property
-            || realized_accessor.role != selected_accessor.role
-        {
-            return Err(KlibBodyDeclineReason::SignatureMismatch(
-                "the external callable resolves another accessor of the property".to_owned(),
-            ));
-        }
-        linked.callable = Some(callable);
-        Ok(LinkedAccessorCall::Property(linked))
+        self.link_accessor_call(ir, callee)
     }
 
     fn link_emitted_property(
@@ -1841,6 +1778,14 @@ impl<'s> CallLinker for Linker<'_, 's> {
         callee: &KlibPublicIdSignature,
     ) -> Result<LinkedCallee, KlibBodyDeclineReason> {
         self.link_super_call(ir, callee)
+    }
+
+    fn link_super_accessor(
+        &mut self,
+        ir: &mut IrFile,
+        callee: &KlibAccessorIdSignature,
+    ) -> Result<LinkedAccessorCall, KlibBodyDeclineReason> {
+        self.link_super_accessor_call(ir, callee)
     }
 
     fn link(
@@ -1967,6 +1912,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                     .map(|signature| signature.formal_bounds.clone()),
                 class_type_parameters,
                 parameter_defaults: parameter_defaults(declaration),
+                vararg: parameter_vararg(declaration),
                 edge: if emitted.is_target_member() {
                     self.external_member_edge(&identity)
                         .map_err(callee_declined)?
@@ -2071,6 +2017,7 @@ impl<'s> Linker<'_, 's> {
         let selected = selected_callable_for_header(selected, None, arena, declaration)?;
         let function = self.top_level_callee(ir, identity, selected, arena, declaration)?;
         let parameter_defaults = parameter_defaults(declaration);
+        let vararg = parameter_vararg(declaration);
         let declaration = &ir.functions[function as usize];
         Ok(LinkedCallee {
             callee: Callee::Local(function),
@@ -2087,58 +2034,9 @@ impl<'s> Linker<'_, 's> {
                 .map(|signature| signature.formal_bounds.clone()),
             class_type_parameters: Vec::new(),
             parameter_defaults,
+            vararg,
             edge: super::CallEdge::default(),
         })
-    }
-
-    /// The accessor of a property of a class whose members the unit emits, when it has a body or
-    /// is abstract.
-    fn materialized_member_accessor(
-        &mut self,
-        ir: &mut IrFile,
-        identity: &KlibDependencyCallable,
-    ) -> Result<Option<LinkedCallee>, KlibBodyDeclineReason> {
-        if self.sources.externals.contains_key(identity) {
-            return Ok(None);
-        }
-        let Some(KlibCalleeFact::Selected(callables)) = self.sources.callees.get(identity) else {
-            return Ok(None);
-        };
-        let selected = callables[0];
-        if selected.accessor().is_none()
-            || !selected
-                .class_contract()
-                .is_some_and(crate::libraries::KlibBodyClassContract::emits_members)
-        {
-            return Ok(None);
-        }
-        let Some((arena, declaration)) = self.sources.bodies.function(identity) else {
-            return Ok(None);
-        };
-        // An abstract accessor is declared with its class, as an abstract member function is,
-        // and a call of it dispatches to the instance's override.
-        let abstract_ = is_abstract_member(declaration);
-        if !abstract_ && !matches!(declaration.body, Some(KlibIrBody::Block(_))) {
-            return Ok(None);
-        }
-        // An abstract accessor of a class an earlier unit realized is that unit's dispatch slot,
-        // which no body here implements.
-        if abstract_
-            && !self.functions.contains_key(identity)
-            && self.class_realized_earlier(selected)
-        {
-            return Ok(None);
-        }
-        let selected = selected_callable_for_header_purpose(
-            Some(SelectedKlibCallables::Variants(callables)),
-            HeaderPurpose::Body(None),
-            arena,
-            declaration,
-            Some(self.sources.bodies),
-        )?
-        .expect("a selected bucket holds a callable");
-        self.value_member(ir, identity, selected, arena, declaration)
-            .map(Some)
     }
 
     /// Whether this unit materializes the class declaring the member `candidate`: a value class,
@@ -2253,6 +2151,7 @@ impl<'s> Linker<'_, 's> {
                 .map(|signature| signature.formal_bounds.clone()),
             class_type_parameters,
             parameter_defaults: Vec::new(),
+            vararg: None,
             edge: self.external_member_edge(identity)?,
         })
     }
@@ -2344,21 +2243,6 @@ impl<'s> Linker<'_, 's> {
         }
     }
 
-    /// Whether `identity` is an abstract accessor of a class an earlier unit realized and this
-    /// unit does not declare: a call of it dispatches through the member's frozen declaration.
-    fn is_earlier_abstract_accessor(&self, identity: &KlibDependencyCallable) -> bool {
-        let Some(KlibCalleeFact::Selected(callables)) = self.sources.callees.get(identity) else {
-            return false;
-        };
-        let Some((_, declaration)) = self.sources.bodies.function(identity) else {
-            return false;
-        };
-        is_abstract_member(declaration)
-            && !self.functions.contains_key(identity)
-            && self.class_realized_earlier(callables[0])
-            && self.sources.callees.reference_target(identity).is_some()
-    }
-
     /// A call of the value class member `selected`, which this unit emits as a member of its
     /// materialized class.
     fn value_member(
@@ -2409,6 +2293,7 @@ impl<'s> Linker<'_, 's> {
                 .map(|signature| signature.formal_bounds.clone()),
             class_type_parameters: self.class_type_parameters(Some(selected))?,
             parameter_defaults: parameter_defaults(declaration),
+            vararg: parameter_vararg(declaration),
             edge: super::CallEdge::default(),
         })
     }
@@ -2518,6 +2403,7 @@ impl<'s> Linker<'_, 's> {
             type_parameter_bounds: Some(Vec::new()),
             class_type_parameters: self.class_type_parameters(selected)?,
             parameter_defaults: Vec::new(),
+            vararg: None,
             edge: super::CallEdge::default(),
         })
     }
@@ -2839,6 +2725,17 @@ fn selected_callable_for_header_purpose<'callable>(
     })
 }
 
+/// The position of `declaration`'s vararg parameter among the parameters its lowered function
+/// declares, in the order [`parameter_defaults`] lists them.
+fn parameter_vararg(declaration: &KlibIrFunction) -> Option<usize> {
+    declaration
+        .context_parameters
+        .iter()
+        .chain(&declaration.extension_receiver)
+        .chain(&declaration.regular_parameters)
+        .position(|parameter| parameter.vararg_element_type.is_some())
+}
+
 /// Whether each value parameter of `declaration`, in the order its lowered function declares
 /// them, has a serialized default a call may leave it to.
 fn parameter_defaults(declaration: &KlibIrFunction) -> Vec<bool> {
@@ -2849,50 +2746,6 @@ fn parameter_defaults(declaration: &KlibIrFunction) -> Vec<bool> {
         .chain(&declaration.regular_parameters)
         .map(|parameter| parameter.default_value.is_some())
         .collect()
-}
-
-impl<'s> Linker<'_, 's> {
-    /// The declaration an accessor signature of the active module's body names.
-    fn accessor_identity(
-        &self,
-        callee: &KlibAccessorIdSignature,
-    ) -> Result<KlibDependencyCallable, KlibBodyDeclineReason> {
-        let signature = KlibDeclarationSignature::Accessor(callee.clone());
-        match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, &signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => Ok(identity),
-            KlibCalleeOrigin::Missing => Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a call through a property accessor signature",
-            )),
-            KlibCalleeOrigin::Ambiguous => Err(KlibBodyDeclineReason::AmbiguousCalleeOrigin(
-                Box::new(callee.property().clone()),
-            )),
-        }
-    }
-
-    /// The accessor the provider selected for `identity`, with its authenticated contract.
-    fn provider_accessor(
-        &self,
-        identity: &KlibDependencyCallable,
-    ) -> Result<(KlibBodyCallable<'s>, LinkedAccessor), KlibBodyDeclineReason> {
-        let selected = match self.sources.callees.get(identity) {
-            Some(KlibCalleeFact::Selected(callables)) => callables[0],
-            Some(KlibCalleeFact::Ambiguous) => {
-                return Err(KlibBodyDeclineReason::SignatureMismatch(
-                    "conflicting provider contracts for a getter declaration".to_owned(),
-                ))
-            }
-            None => return Err(KlibBodyDeclineReason::Unjoined),
-        };
-        let linked = super::accessor_calls::authenticate_export(selected, self.sources.bodies)?
-            .ok_or(KlibBodyDeclineReason::UnsupportedOperation(
-                "a dependency property accessor without an exact accessor contract",
-            ))?;
-        Ok((selected, linked))
-    }
 }
 
 impl Linker<'_, '_> {
