@@ -549,6 +549,16 @@ impl MergedPackage {
                         function,
                     )
                 }
+                PublishedFunction::PrivateMember { classifier, index } => {
+                    let loaded = &self.classifiers[&classifier];
+                    (
+                        crate::libraries::CallablePlacement::Member {
+                            owner: classifier,
+                            owner_is_interface: loaded.shape.is_interface(),
+                        },
+                        &loaded.private_externals[index],
+                    )
+                }
                 PublishedFunction::Shared(Store::Companion { classifier, index }) => {
                     let extension = &self.companion_functions[&classifier][index];
                     (extension.placement(classifier), &extension.loaded)
