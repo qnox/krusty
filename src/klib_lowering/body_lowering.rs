@@ -187,6 +187,19 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// The static function that fills the arguments a call of the dependency member `callee`
+    /// leaves out and calls the member through its dispatch receiver, when the member is bodyless
+    /// (an interface function) and so exports no default-argument entry of its own. `linked` is
+    /// the call's link of `callee`.
+    fn default_forwarder(
+        &mut self,
+        _ir: &mut IrFile,
+        _callee: &KlibPublicIdSignature,
+        _linked: &LinkedCallee,
+    ) -> Lowered<Option<FunId>> {
+        Ok(None)
+    }
+
     /// The same authenticated primitive call shape that dependency planning treats as a leaf.
     /// Template linkers retain their ordinary checked external-call boundary by default.
     fn common_primitive(
