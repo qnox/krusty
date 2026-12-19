@@ -504,7 +504,22 @@ impl Filler<'_> {
                                 ir.classes[id as usize].fq_name()
                             ));
                         };
-                        found.insert(key, Implementation::Slot(slot));
+                        // A covariant return of references carries values alike; a specialized
+                        // member (`T` to `Int`) enters through a bridge in the interface's slot.
+                        let entry = if same_representation(
+                            self.representation,
+                            &ir.functions[edge.implementation as usize],
+                            &ir.functions[edge.overridden as usize],
+                        ) {
+                            Implementation::Slot(slot)
+                        } else {
+                            Implementation::Bridged(Slot::Bridge {
+                                declared: edge.overridden,
+                                target_slot: Some(slot),
+                                target: edge.implementation,
+                            })
+                        };
+                        found.insert(key, entry);
                     }
                 }
             }
