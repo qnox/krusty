@@ -3,6 +3,24 @@
 
 use super::*;
 
+impl TypeInfo {
+    pub fn callable_reference_type(&self, e: ExprId) -> Option<Ty> {
+        self.callable_reference_types
+            .get(&e)
+            .copied()
+            .or_else(|| self.ty(e).is_fun().then(|| self.ty(e)))
+    }
+
+    /// The function type a member reference on a star-projected receiver is realized with: its
+    /// input positions carry the star's upper bound where the checked type reads `Nothing`.
+    pub fn callable_reference_realized_type(&self, e: ExprId) -> Option<Ty> {
+        self.callable_reference_realized_types
+            .get(&e)
+            .copied()
+            .or_else(|| self.callable_reference_type(e))
+    }
+}
+
 impl<'a> Checker<'a> {
     /// The function type each member reference on a star-projected receiver is realized with.
     /// The checked type reads a star in an input position as `Nothing`, which admits no value;
@@ -26,7 +44,7 @@ impl<'a> Checker<'a> {
                     *receiver,
                     member,
                 )?;
-                Some((expression, realized))
+                Some((expression, realized.approximate_lambda_captures()))
             })
             .collect()
     }
