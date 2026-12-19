@@ -14,7 +14,7 @@ use crate::libraries::{
 use crate::metadata::klib_ir::signature_type::KlibIrSignatureType;
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrExprId, KlibIrFunction, KlibIrMemberAccess,
-    KlibIrNullability, KlibIrStatement, KlibIrType,
+    KlibIrNullability, KlibIrType,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::types::{Ty, TyKind, TypeName};
@@ -49,19 +49,11 @@ pub(super) fn require_constructor_kind(
     Ok(())
 }
 
-/// A constructor's initial delegation, preceded by the temporaries that evaluate its arguments
-/// and followed by the statements the constructor runs afterwards.
-type SecondaryBody<'a> = (
-    &'a [KlibIrStatement],
-    &'a KlibIrMemberAccess,
-    &'a [KlibIrStatement],
-);
-
 /// The constructor's initial delegation and the statements it runs afterwards.
 pub(super) fn secondary_body<'a>(
     arena: &'a KlibIrArena,
     function: &'a KlibIrFunction,
-) -> Result<Option<SecondaryBody<'a>>, KlibBodyDeclineReason> {
+) -> Result<Option<super::class_initialization::ConstructorDelegation<'a>>, KlibBodyDeclineReason> {
     let Some(KlibIrBody::Block(statements)) = &function.body else {
         return Ok(None);
     };
