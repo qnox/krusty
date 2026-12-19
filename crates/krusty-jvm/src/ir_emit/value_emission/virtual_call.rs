@@ -260,6 +260,31 @@ impl super::super::Emitter<'_> {
             realized_result = realization.descriptor != descriptor;
             descriptor = realization.descriptor.clone();
         }
+        // A class that forwards the member to an interface delegate declares it itself, with the
+        // supertype's type arguments applied, and kotlinc calls that declaration.
+        let mut forwarded = false;
+        if protected_bridge.is_none() && !self.ir.jvm_overridden_call_realizations.contains_key(&e)
+        {
+            if let Some(krusty::ir::IrVirtualTarget::Function(target)) = target {
+                let forwarder =
+                    self.value_ty(recv)
+                        .non_null()
+                        .obj_internal()
+                        .and_then(|receiver| {
+                            crate::overridden_calls::delegated_forwarder_realization(
+                                self.ir,
+                                self.override_results,
+                                receiver,
+                                *target,
+                            )
+                        });
+                if let Some(forwarder) = forwarder {
+                    name = forwarder.physical_name;
+                    descriptor = forwarder.descriptor;
+                    forwarded = true;
+                }
+            }
+        }
         if self.emit_primitive_inc_dec_virtual(&owner, &name, &descriptor, recv, args, code) {
             return;
         }
@@ -410,6 +435,7 @@ impl super::super::Emitter<'_> {
         let widened_ret = ty_from_descriptor_ret(&descriptor);
         let declared_ret = ty_from_descriptor_ret(&declared_descriptor);
         if declared_ret != widened_ret
+            && !forwarded
             && declared_ret.is_reference()
             && !(realized_result && self.erased_results.contains(&e))
             && (realized_result

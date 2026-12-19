@@ -175,6 +175,9 @@ pub struct IrPrimaryCtorLines {
     /// Where a target lowering rebuilt the whole constructor body. Its delegation and trailing
     /// return both use this line; 0 keeps the checked body's distinct source positions.
     pub rebuilt_body_line: u32,
+    /// The primary supertype delegation's own line (`base_class_span`), where kotlinc maps an
+    /// inner class's implicit outer receiver passed to an inner superclass constructor.
+    pub super_call_line: u32,
 }
 
 impl super::IrClass {

@@ -355,7 +355,7 @@ impl Emitter<'_> {
         // Every other `when`, an `if` included, still marks its own line there: a condition on a
         // later line marks that one at the same offset, and both entries stay.
         if let Some(&line) = self.ir.whens.source_lines.get(&expression) {
-            code.mark_line(line);
+            self.mark_expression_line(expression, line, code);
             code.nop();
         } else {
             self.mark_line_before_operands(expression, code);

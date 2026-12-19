@@ -521,7 +521,7 @@ impl FileLowering<'_> {
             return Ok(None);
         }
         let exact = match entry {
-            Slot::Function(function) => {
+            Slot::Function(function) | Slot::ValueBridge { function, .. } => {
                 let declaration = &self.ir.functions[*function as usize];
                 declaration.params.is_empty() && declaration.ret == Ty::Int
             }

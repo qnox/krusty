@@ -34,10 +34,22 @@ pub(super) struct CaptureField {
     pub(super) cell: Option<Ty>,
 }
 
-/// An object literal's delegation to a superclass constructor: the operands evaluated where the
-/// object is constructed, the constructor's declared parameters and the constructor itself.
+/// A superclass constructor argument slot of an object literal: either a provided value read back
+/// from the anonymous class's forwarded prefix parameters, or an omitted parameter defaulted by
+/// the superclass constructor entry.
+enum SuperForwardSlot {
+    Forwarded(usize),
+    Omitted(Ty),
+}
+
+/// An object literal's delegation to a superclass constructor: the provided operands evaluated where
+/// the object is constructed, the slot mapping (provided or omitted) for the superclass
+/// constructor's frame, the omitted value-parameter ordinals, the constructor's declared
+/// parameters, and the constructor itself.
 struct SuperclassForwards {
     operands: Vec<(ExprId, Ty)>,
+    slots: Vec<SuperForwardSlot>,
+    defaults: Vec<u32>,
     params: Vec<Ty>,
     target: IrConstructorTarget,
     /// The provider's constructor, when the target lays the superclass out itself.
@@ -49,6 +61,8 @@ impl SuperclassForwards {
     fn none() -> Self {
         Self {
             operands: Vec::new(),
+            slots: Vec::new(),
+            defaults: Vec::new(),
             params: Vec::new(),
             target: IrConstructorTarget::UNRESTRICTED_PRIMARY,
             external: None,
@@ -453,15 +467,30 @@ impl<'a> BodyLowering<'a> {
         self.initialize_object(class, class_id, owner, &capture_fields, &storage, &stored)?;
         let operands = forwarded.operands.clone();
         {
-            let reads = (0..operands.len())
-                .map(|ordinal| {
-                    let slot = 1 + capture_count + u32::try_from(ordinal).expect("fits u32");
-                    self.ir.add_expr(IrExpr::GetValue(slot))
+            let reads = forwarded
+                .slots
+                .into_iter()
+                .map(|slot| match slot {
+                    SuperForwardSlot::Forwarded(ordinal) => {
+                        let slot = 1 + capture_count + u32::try_from(ordinal).expect("fits u32");
+                        self.ir.add_expr(IrExpr::GetValue(slot))
+                    }
+                    SuperForwardSlot::Omitted(ty) => {
+                        let absent = self.ir.add_expr(IrExpr::AbsentArgument { ty });
+                        self.ir.set_logical_type(absent, ty);
+                        absent
+                    }
                 })
                 .collect();
             let declaration = &mut self.ir.classes[class_id as usize];
+            let classifier = declaration.fq_name_id();
             declaration.super_args = reads;
             declaration.super_ctor_params = forwarded.params;
+            if !forwarded.defaults.is_empty() {
+                self.ir
+                    .super_constructor_default_arguments
+                    .insert(classifier, forwarded.defaults);
+            }
             if let Some(external) = forwarded.external {
                 let name = declaration.fq_name;
                 self.ir.external_super_constructors.insert(name, external);
@@ -697,9 +726,6 @@ impl<'a> BodyLowering<'a> {
                 "an object literal delegates to another class than its superclass",
             ));
         }
-        if !operands.defaults.is_empty() {
-            return unsupported("an object literal omitting a superclass constructor argument");
-        }
         // A superclass this library realizes is reached by the constructor place materialization
         // recorded. One the target lays out itself is reached by the provider's constructor, as a
         // source class extending it is.
@@ -735,12 +761,35 @@ impl<'a> BodyLowering<'a> {
                 )
             }
         };
-        let pairs = operands
-            .args
-            .into_iter()
-            .zip(operands.params.iter().copied());
+        let prefix = usize::from(operands.declaration.enclosing_instance);
+        let mut provided = operands.args.into_iter();
+        let mut forwarded = Vec::with_capacity(operands.params.len());
+        let mut slots = Vec::with_capacity(operands.params.len());
+        for (ordinal, &param_ty) in operands.params.iter().enumerate() {
+            let is_default = ordinal >= prefix
+                && operands
+                    .defaults
+                    .contains(&u32::try_from(ordinal - prefix).expect("fits u32"));
+            if is_default {
+                slots.push(SuperForwardSlot::Omitted(param_ty));
+            } else {
+                let arg = provided.next().ok_or_else(|| {
+                    mismatch("a superclass constructor delegation lost a provided argument")
+                })?;
+                let index = forwarded.len();
+                forwarded.push((arg, param_ty));
+                slots.push(SuperForwardSlot::Forwarded(index));
+            }
+        }
+        if provided.next().is_some() {
+            return Err(mismatch(
+                "a superclass constructor delegation left an unmapped argument",
+            ));
+        }
         Ok(SuperclassForwards {
-            operands: pairs.collect(),
+            operands: forwarded,
+            slots,
+            defaults: operands.defaults,
             // The superclass constructor's own declared frame, as a source class records it: a
             // backend couples it to the constructor's physical frame, while each operand above is
             // carried at its type in this object's instantiation.
@@ -1181,6 +1230,7 @@ impl<'a> BodyLowering<'a> {
             returnable_targets: std::mem::take(&mut self.returnable_targets),
             returnable_frames: std::mem::take(&mut self.returnable_frames),
             null_proven: std::mem::take(&mut self.null_proven),
+            frame_values_recorded: std::mem::take(&mut self.frame_values_recorded),
         })
     }
 
@@ -1231,6 +1281,7 @@ impl<'a> BodyLowering<'a> {
             returnable_targets: std::mem::take(&mut self.returnable_targets),
             returnable_frames: std::mem::take(&mut self.returnable_frames),
             null_proven: std::mem::take(&mut self.null_proven),
+            frame_values_recorded: std::mem::take(&mut self.frame_values_recorded),
         })
     }
 
@@ -1294,6 +1345,7 @@ impl<'a> BodyLowering<'a> {
         self.returnable_targets = frame.returnable_targets;
         self.returnable_frames = frame.returnable_frames;
         self.null_proven = frame.null_proven;
+        self.frame_values_recorded = frame.frame_values_recorded;
     }
 
     fn record_function_override(
@@ -1453,6 +1505,7 @@ struct MemberFrame<'a> {
     returnable_targets: Vec<KlibIrSymbol>,
     returnable_frames: Vec<super::compiler_blocks::ReturnableFrame>,
     null_proven: HashSet<super::safe_calls::NullProvenRead>,
+    frame_values_recorded: bool,
 }
 
 /// An object literal property, with the modality its serialized declaration flags state: only an
