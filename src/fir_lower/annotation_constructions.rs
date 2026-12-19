@@ -58,9 +58,10 @@ pub(super) fn finalize_defaults(ir: &mut IrFile) -> Result<(), FirFileLoweringFa
 }
 
 /// Decide where each construction is evaluated. kotlinc substitutes an omitted element's
-/// declaration default at the construction, so a construction inside that default runs in the
-/// scopes of every construction omitting the element, transitively; one inside a default nothing
-/// here omits runs nowhere in this source.
+/// declaration default at the construction, and any annotation instantiation that has declaration
+/// defaults emits its `<init>(..., int, DefaultConstructorMarker)` stub with all of them, so a
+/// construction inside any declaration default runs in the scopes of every enclosing construction,
+/// transitively; one inside a default of an uninstantiated annotation runs nowhere in this source.
 pub(super) fn assign_evaluation_scopes(ir: &mut IrFile) {
     let mut roots = ir
         .annotation_constructions
@@ -85,17 +86,18 @@ pub(super) fn assign_evaluation_scopes(ir: &mut IrFile) {
         .filter(|expression| !in_defaults.contains(expression))
         .collect::<Vec<_>>();
     while let Some(consumer) = pending.pop() {
-        let IrExpr::New { defaults, .. } = ir.expr(consumer) else {
+        if !matches!(ir.expr(consumer), IrExpr::New { .. }) {
             continue;
-        };
+        }
         let construction = &ir.annotation_constructions[&consumer];
-        let omitted = defaults
+        let defaults = construction
+            .defaults
             .iter()
-            .filter_map(|parameter| construction.defaults.get(*parameter as usize).copied())
             .flatten()
+            .copied()
             .collect::<Vec<_>>();
         let scopes = construction.scopes.clone();
-        for nested in constructions_under(ir, omitted) {
+        for nested in constructions_under(ir, defaults) {
             let Some(construction) = ir.annotation_constructions.get_mut(&nested) else {
                 continue;
             };

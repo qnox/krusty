@@ -33,4 +33,10 @@ globalThis.hostUnsigned = (byte, short, int, long) => {
 };
 globalThis.hostWide = (visit) => visit(66, 1n, 4000000000, 18446744073709551615n);
 
+globalThis.hostPrivateAdd = (left, right) => left + right;
+globalThis.hostPrivateTick = (handler, delay) => {
+    if (delay !== 1) throw new Error("unexpected delay");
+    handler();
+};
+
 globalThis.hostNarrowCallback = (visit) => visit(255, 65535);

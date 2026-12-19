@@ -11,7 +11,6 @@ annotations/instances/annotationWithTypeParameters.kt
 annotations/instances/inInlineFunction.kt
 annotations/instances/instanceEquality.kt
 annotations/instances/multimoduleTypeParams.kt
-annotations/instances/nested.kt
 annotations/instances/repeatableInstantiation.kt
 annotations/instances/varargInAnnotationParameterInstantiation.kt
 annotations/intrinsicConstEvaluationInSources.kt
@@ -429,7 +428,6 @@ dataClasses/unitComponent.kt
 deadCodeElimination/intersectingVariableRange.kt
 defaultArguments/captureInTailrec.kt
 defaultArguments/constructor/anonymousObjectAsDefaultParam.kt
-defaultArguments/function/defaultLambdaInline.kt
 defaultArguments/implementedByFake.kt
 defaultArguments/implementedByFake2.kt
 defaultArguments/implementedByFake3.kt
@@ -438,7 +436,6 @@ defaultArguments/kt36853_nestedObject.kt
 defaultArguments/kt36853a.kt
 defaultArguments/kt46189.kt
 defaultArguments/kt48391.kt
-defaultArguments/kt52702.kt
 defaultArguments/suspendLambdaInTailrecDefault.kt
 delegatedProperty/DelegationByFunctionWithEnumUpperBound.kt
 delegatedProperty/beforeDeclarationContainerOptimization.kt

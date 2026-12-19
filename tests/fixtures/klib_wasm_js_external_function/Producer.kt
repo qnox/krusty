@@ -75,6 +75,18 @@ fun unsigned(): UInt = hostUnsigned(250u, 65000u, 4_000_000_000u, 18_446_744_073
 
 fun wide(): ULong = hostWide { c, l, u, ul -> if (c == 'B' && l == 1L && u == 4_000_000_000u && ul == 18_446_744_073_709_551_615uL) -1L else 0L }
 
+private external fun hostPrivateAdd(left: Int, right: Int): Int
+
+private external fun hostPrivateTick(handler: () -> Unit, delay: Int)
+
+fun privateSum(): Int = hostPrivateAdd(20, 22)
+
+fun privateTick(): Int {
+    var ticks = 0
+    hostPrivateTick({ ticks += 3 }, 1)
+    return ticks
+}
+
 external fun hostNarrowCallback(visit: (Byte, Short) -> Int): Int
 
 fun narrowCallback(): Int = hostNarrowCallback { byte, short -> byte * 1000 + short }

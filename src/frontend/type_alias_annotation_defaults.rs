@@ -152,12 +152,14 @@ fn same_default(
                 classifier: expect_class,
                 members: expect_members,
                 values: expect,
+                defaults: expect_defaults,
                 ..
             },
             DefaultValue::Annotation {
                 classifier: actual_class,
                 members: actual_members,
                 values: actual,
+                defaults: actual_defaults,
                 ..
             },
         ) => {
@@ -169,7 +171,13 @@ fn same_default(
                             && same_member_type(*expect_ty, *actual_ty, realized)
                     },
                 )
-                && same_arguments(expect, actual, realized)
+                && expect.len() == actual.len()
+                && member_values(expect, expect_defaults)
+                    .zip(member_values(actual, actual_defaults))
+                    .all(|(expect, actual)| match (expect, actual) {
+                        (Some(expect), Some(actual)) => same_default(expect, actual, realized),
+                        (expect, actual) => expect.is_none() && actual.is_none(),
+                    })
         }
         (DefaultValue::KClass(expect), DefaultValue::KClass(actual)) => {
             same_class_literal(*expect, *actual, realized)
@@ -231,6 +239,18 @@ fn same_class_literal(left: Ty, right: Ty, realized: &impl Fn(TypeName) -> TypeN
         (None, None) => true,
         _ => false,
     }
+}
+
+/// The value each member of a nested annotation instance takes: the one it writes, else its
+/// declaration's default.
+fn member_values<'a>(
+    values: &'a [Option<DefaultValue>],
+    defaults: &'a [Option<DefaultValue>],
+) -> impl Iterator<Item = Option<&'a DefaultValue>> {
+    values
+        .iter()
+        .zip(defaults)
+        .map(|(value, default)| value.as_ref().or(default.as_ref()))
 }
 
 fn same_arguments(

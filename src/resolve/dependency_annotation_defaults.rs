@@ -187,18 +187,22 @@ fn element_default(
             let declared_defaults = dependency_annotation_defaults(libraries, &nested, &members);
             let values = members
                 .iter()
-                .zip(declared_defaults)
+                .zip(&declared_defaults)
                 .map(|((member, ty), declared)| {
                     match values.iter().find(|(name, _)| name == member) {
-                        Some((_, value)) => element_default(libraries, value, *ty),
-                        None => declared,
+                        Some((_, value)) => element_default(libraries, value, *ty).map(Some),
+                        // An omitted member takes the declaration's default, if it has one.
+                        None => declared.is_some().then_some(None),
                     }
                 })
                 .collect::<Option<Vec<_>>>()?;
             Some(DefaultValue::Annotation {
                 classifier: *internal,
+                // A classpath annotation has no declaration in this module.
+                constructor: None,
                 members,
                 values,
+                defaults: declared_defaults,
                 arguments,
             })
         }
