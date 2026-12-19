@@ -168,7 +168,7 @@ fn indy_mode_below_the_type_switch_target_warns_like_kotlinc() {
         // The JVM's own `Picked up` notice is not part of either compiler's output.
         let diagnostics = |text: &str| {
             text.lines()
-                .filter(|line| !line.starts_with("Picked up "))
+                .filter(|line| !krusty_test_support::jvm_launcher_banner::is_launcher_banner(line))
                 .collect::<Vec<_>>()
                 .join("\n")
         };

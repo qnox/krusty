@@ -7,6 +7,7 @@ use crate::metadata::id_signature::{package_function_signature, MetadataClass, M
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::symbol_source::SymbolSource;
 use crate::types::Ty;
+use std::sync::Mutex;
 
 /// The dispatch classifier named by a reference and its applied declaring superclass/interface.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -29,31 +30,56 @@ pub enum KlibReferenceOrigin {
     Ambiguous,
 }
 
-/// Immutable identity bindings shared by compilations over the same archive generation.
+/// Identity bindings shared by compilations over the same archive generation.
+///
+/// A reference is bound while the compilation checks the body that names it, when the checked
+/// body graph reaches that body: hierarchy selection and signature projection are finished
+/// before lowering starts, and lowering only looks a binding up. Opening binds nothing, so no
+/// tree is decoded for a reference nothing reaches. A binding is made against the libraries as
+/// they opened and kept for every compilation that shares the generation.
 #[derive(Default)]
 pub struct KlibReferenceBindings {
-    references: HashMap<(String, KlibDeclarationSignature), KlibReferenceOrigin>,
+    libraries: Option<std::sync::Arc<KlibLibraries>>,
+    bound: Mutex<HashMap<(String, KlibDeclarationSignature), KlibReferenceOrigin>>,
 }
 
 impl KlibReferenceBindings {
-    pub(super) fn freeze(libraries: &KlibLibraries) -> Self {
+    /// Bindings made against `opened`, the libraries as they opened.
+    pub(super) fn over(opened: std::sync::Arc<KlibLibraries>) -> Self {
         Self {
-            references: libraries
-                .inline_bodies
-                .callable_references()
-                .into_iter()
-                .chain(libraries.bodies.expanded_declaration_references())
-                .map(|(module, reference)| {
-                    let binding = normalize_reference(libraries, &module, &reference);
-                    ((module, reference), binding)
-                })
-                .collect(),
+            libraries: Some(opened),
+            bound: Mutex::default(),
         }
     }
 
-    /// Lookup only: hierarchy selection and signature projection finished before publication.
+    /// Bind the `references` that the bodies of `module` name, unless they are bound already.
+    pub fn bind(
+        &self,
+        module: &str,
+        references: impl IntoIterator<Item = KlibDeclarationSignature>,
+    ) {
+        let Some(libraries) = &self.libraries else {
+            return;
+        };
+        let mut bound = self
+            .bound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for reference in references {
+            let key = (module.to_owned(), reference);
+            if let std::collections::hash_map::Entry::Vacant(slot) = bound.entry(key) {
+                let origin = normalize_reference(libraries, module, &slot.key().1);
+                slot.insert(origin);
+            }
+        }
+    }
+
+    /// Lookup only: hierarchy selection and signature projection finished when the body that
+    /// names `reference` was bound. A reference no reached body names is missing.
     pub fn get(&self, module: &str, reference: &KlibDeclarationSignature) -> KlibReferenceOrigin {
-        self.references
+        self.bound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&(module.to_owned(), reference.clone()))
             .cloned()
             .unwrap_or(KlibReferenceOrigin::Missing)
@@ -135,19 +161,18 @@ fn hierarchy_binding(
         return KlibReferenceOrigin::Missing;
     };
     let reachable = libraries.bodies.body_provider_modules(module);
-    let Some((owner, classifier)) =
-        libraries
-            .inventory
-            .all_classifiers()
-            .find(|(_, classifier)| {
-                classifier.signature.package() == signature.package()
-                    && classifier.signature.declaration().segments()
-                        == &signature.declaration().segments()[..1]
-                    && classifier
-                        .module
-                        .as_ref()
-                        .is_some_and(|module| reachable.contains(module))
-            })
+    let Some((owner, classifier)) = libraries
+        .inventory
+        .classifiers_of(signature.package())
+        .find(|(_, classifier)| {
+            classifier.signature.package() == signature.package()
+                && classifier.signature.declaration().segments()
+                    == &signature.declaration().segments()[..1]
+                && classifier
+                    .module
+                    .as_ref()
+                    .is_some_and(|module| reachable.contains(module))
+        })
     else {
         return KlibReferenceOrigin::Missing;
     };
@@ -182,7 +207,7 @@ fn hierarchy_binding(
                 owner: declaring_owner,
                 ..
             },
-            signed,
+            loaded,
         )) = libraries.inventory.dependency_function(identity)
         else {
             continue;
@@ -190,7 +215,7 @@ fn hierarchy_binding(
         if owner == declaring_owner {
             continue;
         }
-        let declaration = &signed.declaration;
+        let declaration = &loaded.declaration;
         let result = realization
             .callable
             .generic_sig

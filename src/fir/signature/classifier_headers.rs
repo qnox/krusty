@@ -29,6 +29,9 @@ pub struct ResolvedClassifierHeader {
     /// Closed direct subclass identities for a sealed classifier. Pass 1 computes this from stable
     /// declarations; common-IR lowering copies it without reopening a symbol table.
     pub sealed_subclasses: Box<[TypeName]>,
+    /// Whether this classifier leaves inherited abstract members unimplemented (computed from
+    /// normalized hierarchy obligations in Pass 1).
+    pub has_unimplemented_abstract_members: bool,
 }
 
 /// Parent types checked at their original source ordinals. Hierarchy normalization may drop a
@@ -383,11 +386,22 @@ impl ResolvedModuleIndex {
                         interface_delegations,
                         context_parameters,
                         sealed_subclasses,
+                        has_unimplemented_abstract_members: false,
                     },
                 )
                 .is_none(),
             "a stable classifier may publish only one semantic header"
         );
         Ok(())
+    }
+
+    pub(crate) fn publish_unimplemented_abstract_members(
+        &mut self,
+        declaration: DeclarationId,
+        has_unimplemented: bool,
+    ) {
+        if let Some(header) = self.classifiers.get_mut(&declaration) {
+            header.has_unimplemented_abstract_members = has_unimplemented;
+        }
     }
 }

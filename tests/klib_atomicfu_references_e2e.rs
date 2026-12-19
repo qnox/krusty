@@ -18,7 +18,7 @@
 //! `Any?`, as the operand of a `CHECK_NOT_NULL` whose type argument is the atomic's declared type.
 //!
 //! The programs are the shared `multimodule/atomicfuDependencyFields.kt`,
-//! `multimodule/atomicfuDependencyLoop.kt` and `multimodule/atomicfuDependencyNotNull.kt` regressions, which every lane runs from krusty's own
+//! `multimodule/atomicfuDependencyLoop.kt` and `multimodule/atomicfuDependencyNotNull.kt` and `multimodule/atomicfuDependencyGenericReceiver.kt` and `multimodule/atomicfuDependencyArrayElementsAsTypeParameter.kt` regressions, which every lane runs from krusty's own
 //! library. This leaf builds each library with kotlinc-native instead, under each producer
 //! configuration, and runs the consumer against the bodies it serialized; the JVM oracle runs the
 //! program against the atomicfu runtime first.
@@ -27,11 +27,17 @@ use crate::common;
 use krusty::diag::DiagSink;
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 
+const NULLABLE_ASSERTION: &str =
+    include_str!("box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt");
 const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
 const NESTED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNestedLambdas.kt");
 const OUTER: &str = include_str!("box_regressions/multimodule/atomicfuDependencyOuterAtomic.kt");
 const NOT_NULL: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNotNull.kt");
+const GENERIC_RECEIVER: &str =
+    include_str!("box_regressions/multimodule/atomicfuDependencyGenericReceiver.kt");
+const ARRAY_ELEMENTS: &str =
+    include_str!("box_regressions/multimodule/atomicfuDependencyArrayElementsAsTypeParameter.kt");
 
 /// The program's library and consumer sources, by file stem.
 fn modules(program: &str) -> [(String, String); 2] {
@@ -70,6 +76,13 @@ fn dependency_atomicfu_plain_property_references_update_their_field() {
             "-XXLanguage:-IrRichCallableReferencesInKlibs",
         ],
     );
+}
+
+/// A library body stores a `!!` read into a nullable property, which kotlinc types as the
+/// property's nullable type, the library built by kotlinc-native like ktor's utils.
+#[test]
+fn a_dependency_stores_a_not_null_assertion_into_a_nullable_property() {
+    atomicfu_consumer_runs(NULLABLE_ASSERTION, &[]);
 }
 
 #[test]
@@ -116,6 +129,43 @@ fn a_dependency_asserts_its_reference_atomic_read_non_null() {
 #[test]
 fn a_dependency_asserts_its_reference_atomic_read_non_null_in_a_lambda_it_passes() {
     atomicfu_consumer_runs(NOT_NULL, &["-Xklib-ir-inliner=disabled"]);
+}
+
+/// A member of a generic class is called on a reference atomic's read, which the field intrinsic
+/// returns as `Any?` with no cast to the class.
+#[test]
+fn a_dependency_calls_a_generic_member_on_its_reference_atomic_read() {
+    atomicfu_consumer_runs(GENERIC_RECEIVER, &[]);
+}
+
+#[test]
+fn a_dependency_calls_a_generic_member_on_its_reference_atomic_read_in_an_uninlined_producer() {
+    atomicfu_consumer_runs(GENERIC_RECEIVER, &["-Xklib-ir-inliner=disabled"]);
+}
+
+/// The elements of a generic class's atomic array are mapped to the class's own type parameter,
+/// nullable: each read is the `Any?` the array's accessor returns where the lambda declares `T?`.
+#[test]
+fn a_dependency_maps_its_atomic_array_elements_to_its_nullable_type_parameter() {
+    atomicfu_consumer_runs(ARRAY_ELEMENTS, &[]);
+}
+
+#[test]
+fn a_dependency_maps_its_atomic_array_elements_to_its_nullable_type_parameter_in_an_uninlined_producer(
+) {
+    atomicfu_consumer_runs(ARRAY_ELEMENTS, &["-Xklib-ir-inliner=disabled"]);
+}
+
+#[test]
+fn a_dependency_maps_its_atomic_array_elements_to_its_nullable_type_parameter_in_a_plain_reference_producer(
+) {
+    atomicfu_consumer_runs(
+        ARRAY_ELEMENTS,
+        &[
+            "-Xklib-ir-inliner=disabled",
+            "-XXLanguage:-IrRichCallableReferencesInKlibs",
+        ],
+    );
 }
 
 /// Produce `program`'s atomicfu library with `producer_arguments`, then compile and run its

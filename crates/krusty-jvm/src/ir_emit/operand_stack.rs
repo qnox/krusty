@@ -90,6 +90,26 @@ impl Emitter<'_> {
         slot
     }
 
+    /// Emit one operand bound for a known physical parameter slot, retaining its erased reference
+    /// representation so the slot adapter emits any required `checkcast` (or omits it for `Object`).
+    pub(super) fn emit_slot_operand(&mut self, o: u32, slot: Ty, code: &mut CodeBuilder) -> Ty {
+        // A reference slot takes an array element or a call that already returned its
+        // wrapper. Unboxing that value and boxing a new one is not what kotlinc emits,
+        // and the producer is not a proof the value is non-null.
+        if !ir_ty_to_jvm(&slot).is_jvm_scalar() {
+            if let Some(wrapper) = self.emit_retained_array_element(o, code) {
+                return wrapper;
+            }
+            if let Some(wrapper) = self.emit_retained_wrapper(o, code) {
+                return wrapper;
+            }
+        }
+        match self.emit_erased_scalar_box(o, slot, code) {
+            Some(erased) => erased,
+            None => self.emit_consumed_operand(o, code),
+        }
+    }
+
     /// Push `ops` onto the stack in order. If a later op cannot carry the ones before it (see
     /// [`Self::spills_operand_prefix`]), evaluate all ops into temps first, then load them.
     pub(super) fn emit_operands(&mut self, ops: &[u32], code: &mut CodeBuilder) {
@@ -98,12 +118,14 @@ impl Emitter<'_> {
 
     /// Whether an operand held on the stack below `e` must be spilled to a temporary.
     ///
-    /// A `try` clears the operand stack on handler entry, a transfer to a loop outside the subtree
-    /// cannot see a value left on the stack, and a suspension cannot carry an unrecorded prefix.
-    /// An ordinary inline branch is not such a boundary. A closure's template is not in this
-    /// subtree either: it runs in the closure method, so a `use` spliced there does not spill the
-    /// receiver of the call that creates the closure. An inline call that splices the template
-    /// does, because the handler is then in this method.
+    /// A transfer to a loop outside the subtree cannot see a value left on the stack, and a
+    /// suspension cannot carry an unrecorded prefix. `try`/`catch` is not pre-spilled here:
+    /// `emit_try` brackets its live entry stack with `saveStackBeforeTry`/`restoreStackInTryCatch`
+    /// so FixStack saves and reloads it into the body and typed handlers. An ordinary inline
+    /// branch is not such a boundary. A closure's template is not in this subtree either: it runs
+    /// in the closure method, so a `use` spliced there does not spill the receiver of the call
+    /// that creates the closure. An inline call that splices the template does, because the handler
+    /// is then in this method.
     pub(super) fn must_spill_across(&self, e: u32) -> bool {
         let mut visited_finalizers = HashSet::default();
         self.must_spill_across_with(e, &mut visited_finalizers)
@@ -114,7 +136,6 @@ impl Emitter<'_> {
             return true;
         }
         match self.ir.expr(e) {
-            IrExpr::Try { .. } => true,
             IrExpr::Break { label } | IrExpr::Continue { label } => {
                 self.loop_transfer_must_spill(label, visited_finalizers)
             }
@@ -472,27 +493,7 @@ impl Emitter<'_> {
     ) -> Ty {
         match operand_use {
             OperandUse::Materialized => self.emit_consumed_operand(o, code),
-            OperandUse::Slots(slots) => {
-                // The entry points refuse a slot count that disagrees with the operands, so every
-                // operand has its slot. Only an operand that is not an erased scalar result bound
-                // for a reference slot takes the ordinary materialization.
-                let slot = slots[operand_index];
-                // A reference slot takes an array element or a call that already returned its
-                // wrapper. Unboxing that value and boxing a new one is not what kotlinc emits,
-                // and the producer is not a proof the value is non-null.
-                if !ir_ty_to_jvm(&slot).is_jvm_scalar() {
-                    if let Some(wrapper) = self.emit_retained_array_element(o, code) {
-                        return wrapper;
-                    }
-                    if let Some(wrapper) = self.emit_retained_wrapper(o, code) {
-                        return wrapper;
-                    }
-                }
-                match self.emit_erased_scalar_box(o, slot, code) {
-                    Some(erased) => erased,
-                    None => self.emit_consumed_operand(o, code),
-                }
-            }
+            OperandUse::Slots(slots) => self.emit_slot_operand(o, slots[operand_index], code),
             OperandUse::ReferenceComparison => match self.erased_scalar_result(o) {
                 Some((source, slot)) => {
                     self.emit_value(source, code);
@@ -536,10 +537,10 @@ impl Emitter<'_> {
         self.emit_reference_comparison_operands(&[lhs, rhs], code);
     }
 
-    /// Preserve a completed left operand across a branchy right operand. This is safe when
-    /// the right side has no exception handler, suspension, or transfer to an enclosing loop.
-    /// Ordinary inline splice branches preserve the prefix through final-body dataflow. This avoids
-    /// artificial locals for JVM integer/long bit operations.
+    /// Preserve a completed left operand across a branchy right operand. This is safe when the
+    /// right side does not suspend or transfer to an enclosing loop (`must_spill_across`).
+    /// Ordinary inline branches and `try`/`catch` stack markers preserve the prefix through
+    /// FixStack and final-body dataflow, avoiding artificial pre-spill locals.
     pub(super) fn emit_binary_operands_with_live_prefix(
         &mut self,
         lhs: u32,

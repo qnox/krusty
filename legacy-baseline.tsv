@@ -15,7 +15,7 @@
 5	uses	bind_ext_ret_tracking
 3	uses	bind_defaulted_ext_ret
 3	uses	bind_defaulted_ext_ret_slots
-14	uses	merge_generic_bindings
+13	uses	merge_generic_bindings
 10	uses	merge_generic_bindings_from
 8	uses	merge_generic_upper_bindings
 8	uses	complete_bottom_constraint_bindings
@@ -24,11 +24,11 @@
 30	uses	unify_ty_from_symbols
 42	uses	unify_inferred_ty
 7	uses	unify_inferred_ty_with_source
-7	uses	unify_ty_common
+6	uses	unify_ty_common
 4	uses	unify_member_extension_slot
-274	uses	ty_subst_keep_unbound
+271	uses	ty_subst_keep_unbound
 # Common-supertype joins that one join replaces.
-11	uses	semantic_common_supertype
+10	uses	semantic_common_supertype
 8	uses	semantic_common_supertype_inner
 6	uses	applied_common_supertype
 16	uses	common_super_type
@@ -38,6 +38,6 @@
 8	uses	merge_inferred_lower_bounds_from_symbols
 5	uses	try_branch_join
 # Call selection without a shared applicability ranking.
-173	fns	select_
+171	fns	select_
 # The temporary signature bridge, which must disappear.
-31046	lines	src/resolve/streaming_signature_bridge*
+30885	lines	src/resolve/streaming_signature_bridge*

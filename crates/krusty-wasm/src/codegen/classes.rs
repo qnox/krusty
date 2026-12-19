@@ -175,14 +175,15 @@ pub(super) enum BridgedMember {
         target: FunId,
     },
     /// A dependency interface's method that `target` overrides with a parameter that erases
-    /// differently (`Comparable<T>.compareTo` reaching `Enum.compareTo(E)`): the bridge wears the
-    /// member's `parameters`, checks each argument against its entry of `checks` as kotlinc's
-    /// bridge casts it, and forwards through `target_slot`, or calls `target` where the class holds no
-    /// slot for it.
+    /// differently (`Comparable<T>.compareTo` reaching `Enum.compareTo(E)`) or with a collection
+    /// special bridge guard: the bridge wears the member's `parameters`, checks each argument
+    /// against its entry of `checks`, and forwards through `target_slot`, or calls `target` where
+    /// the class holds no slot for it.
     CheckedDependencyMethod {
         parameters: Box<[Ty]>,
-        /// The type each operand is tested against, as `IrFile::override_bridge_checks` selects.
-        checks: Box<[Option<Ty>]>,
+        /// The check each operand receives, as `IrFile::override_bridge_checks` selects.
+        checks: Box<[krusty::ir::function_bridge_parameters::BridgeArgumentCheck]>,
+        rejection: Option<super::laid_out_classes::BridgeRejection>,
         result: Ty,
         target_slot: Option<u32>,
         target: FunId,

@@ -13,7 +13,7 @@ fn flags(set: &[u64]) -> DeclarationFlags {
 /// Whether a property with `set` flags, declared in an interface or a class (a value class or
 /// not) with `visibility`, dispatches.
 fn dispatches(set: &[u64], interface: bool, value_class: bool, visibility: Visibility) -> bool {
-    member_property_modifiers(flags(set), interface).dispatches(value_class, visibility)
+    member_property_modifiers(flags(set), visibility, interface).dispatches(value_class, visibility)
 }
 
 #[test]
@@ -84,4 +84,14 @@ fn a_value_class_property_never_dispatches() {
         true,
         Visibility::Public
     ));
+}
+
+#[test]
+fn a_private_interface_property_has_final_modality() {
+    let modifiers = member_property_modifiers(
+        flags(&[DeclarationFlags::CUSTOM_GETTER]),
+        Visibility::Private,
+        true,
+    );
+    assert_eq!(modifiers.modality, crate::ir::IrPropertyModality::Final);
 }

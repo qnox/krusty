@@ -287,7 +287,9 @@ fn override_formal_bounds_match(
             None | Some([]) => vec![Ty::nullable(Ty::obj("kotlin/Any"))],
             Some(declared) => declared
                 .iter()
-                .map(|bound| crate::types::ty_canonicalize_params(*bound, shape.formals))
+                .map(|bound| {
+                    crate::types::ty_canonicalize_params(bound.canonical_semantic(), shape.formals)
+                })
                 .collect(),
         }
     };

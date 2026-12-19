@@ -556,6 +556,21 @@ No verified compilation reported an error.
             '| `krusty::resolve` | 17.5% | 45.0% | Alpha, zeta |',
         ])
 
+    def test_bazel_runtime_unsupported_fallback_classifies_as_unsupported_not_refused(self):
+        with tempfile.TemporaryDirectory() as work:
+            p = project('zeta', [
+                row(':a', False, 2, 0, fallback='krusty does not implement everything the target uses'),
+                row(':b', False, 2, 0, fallback="krusty does not implement everything it requests (kotlinc argument '-foo')"),
+            ])
+            with open(f'{work}/zeta.json', 'w') as f:
+                json.dump(p, f)
+            text = subprocess.run([sys.executable, os.path.join(HERE, 'summarize.py'), f'{work}/zeta.json'],
+                                  check=True, capture_output=True, text=True).stdout
+        self.assertEqual(
+            text.splitlines()[2],
+            '| zeta | not fetched | 1,200 | 30 | ok | 0 / 2 | 1 | 1 | 0 | 0 | 0 | 0 | 0 / 4 (0.0%) |',
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

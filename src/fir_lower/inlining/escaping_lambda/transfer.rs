@@ -98,6 +98,13 @@ pub(in super::super) fn plan(
             .filter(|(_, capture)| {
                 substituted_inline_lambdas.contains(capture)
                     && !anonymous_owned_substitution_edges.contains(&(copy, **capture))
+                    // Direct capture splicing does not own a suspend lambda's continuation-carrying
+                    // invoke shape; retain it as an ordinary closure capture for both source and
+                    // dependency template closures.
+                    && !matches!(
+                        ir.expr(**capture),
+                        IrExpr::Lambda { impl_fn, .. } if ir.suspend_funs.contains(impl_fn)
+                    )
             })
             .map(|(parameter, &lambda)| InlineCapture { parameter, lambda })
             .collect::<Vec<_>>();
