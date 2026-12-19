@@ -677,11 +677,7 @@ pub(crate) fn class_message<'a>(
             if *kind == crate::types::ContextParameterKind::LegacyReceiver {
                 continue;
             }
-            let name = if *kind == crate::types::ContextParameterKind::Anonymous {
-                "<unused var>"
-            } else {
-                name
-            };
+            let name = crate::metadata::declaration_records::context_parameter_name(*kind, name);
             let mut parameter = Pb::new();
             parameter.field_varint(2, st.local(name) as u64); // ValueParameter.name = 2
             st.put_type(&mut parameter, 3, 5, &ty); // ValueParameter.type(_id) = 3 / 5
@@ -918,12 +914,9 @@ pub(crate) fn class_message<'a>(
             if flags != 0 {
                 vp.field_varint(1, flags); // ValueParameter.flags = 1
             }
-            let recorded_name =
-                if context_kind == Some(&crate::types::ContextParameterKind::Anonymous) {
-                    "<unused var>"
-                } else {
-                    pname.as_str()
-                };
+            let recorded_name = context_kind.map_or(pname.as_str(), |&kind| {
+                crate::metadata::declaration_records::context_parameter_name(kind, pname)
+            });
             vp.field_varint(2, st.local(recorded_name) as u64);
             // A `vararg` parameter is SPELLED as its element but RECORDED as the array; see the
             // package-function writer for why the spelling is lifted rather than applied.
