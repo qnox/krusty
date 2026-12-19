@@ -2199,25 +2199,7 @@ impl BodyLowering<'_> {
     ) -> Result<ExprId, FirLoweringFailure> {
         let mut operands = Vec::with_capacity(2);
         for (source, is_nullable) in sides {
-            let mut value = self.expression(source)?;
-            // An operand the checker compares as nullable whose own type is the primitive (an
-            // enhanced Java result such as `ArrayList<Int>.get`) is read at its wrapper, not
-            // unboxed before the null test.
-            if is_nullable {
-                let ty = self
-                    .body
-                    .expr(source)
-                    .ok_or(FirLoweringFailure::MissingExpression(source))?
-                    .ty
-                    .get();
-                if let Some(nullable) = ty.nullable_boxed().filter(|nullable| *nullable != ty) {
-                    value = self.ir.add_expr(IrExpr::type_op(
-                        IrTypeOp::ImplicitCoercion,
-                        value,
-                        nullable,
-                    ));
-                }
-            }
+            let value = self.expression(source)?;
             operands.push(match promoted {
                 None => value,
                 Some(promoted) if is_nullable => {

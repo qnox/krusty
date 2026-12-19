@@ -136,14 +136,14 @@ impl BodyFirChecker<'_> {
         // `E!` bound to `Int`, as `ArrayList<Int>.get` returns it) may still be null at run time,
         // so equality compares it as it does `Int?`: a null check, then the unbox. A floating
         // operand stays a plain float: kotlinc compares it by `Number.floatValue` and IEEE order.
-        let [lhs_ty, rhs_ty] = [(lhs, lhs_ty), (rhs, rhs_ty)].map(|(operand, ty)| {
-            if self.info.enhanced_values.contains(&operand) && !matches!(ty, Ty::Float | Ty::Double)
-            {
-                ty.nullable_boxed().unwrap_or(ty)
-            } else {
-                ty
-            }
+        // The checker records the read at the wrapper as an implicit conversion of that operand;
+        // lowering only realizes it.
+        let enhanced = [(lhs, lhs_ty), (rhs, rhs_ty)].map(|(operand, ty)| {
+            (self.info.enhanced_values.contains(&operand) && !matches!(ty, Ty::Float | Ty::Double))
+                .then(|| ty.nullable_boxed().filter(|wrapper| *wrapper != ty))
+                .flatten()
         });
+        let [lhs_ty, rhs_ty] = [enhanced[0].unwrap_or(lhs_ty), enhanced[1].unwrap_or(rhs_ty)];
         crate::trace_compiler!(
             "fir",
             "checked equality expression={expression:?} lhs={lhs_ty:?} rhs={rhs_ty:?}"
@@ -171,8 +171,8 @@ impl BodyFirChecker<'_> {
             };
             return Ok(FirExprKind::NullableNumericComparison {
                 operation,
-                lhs: self.expression(lhs)?,
-                rhs: self.expression(rhs)?,
+                lhs: self.equality_operand(lhs, enhanced[0])?,
+                rhs: self.equality_operand(rhs, enhanced[1])?,
                 lhs_primitive: resolved(self, lhs, lhs_primitive)?,
                 rhs_primitive: resolved(self, rhs, rhs_primitive)?,
                 comparison: resolved(self, expression, comparison)?,
@@ -202,8 +202,8 @@ impl BodyFirChecker<'_> {
         }
         Ok(FirExprKind::NullablePrimitiveComparison {
             operation,
-            nullable: self.expression(nullable)?,
-            primitive: self.expression(primitive)?,
+            nullable: self.equality_operand(nullable, enhanced[usize::from(!nullable_first)])?,
+            primitive: self.equality_operand(primitive, enhanced[usize::from(nullable_first)])?,
             primitive_ty: self.resolved_type(
                 self.file
                     .expr_span(primitive)
@@ -212,6 +212,37 @@ impl BodyFirChecker<'_> {
             )?,
             nullable_first,
         })
+    }
+
+    /// An equality operand read at `wrapper` when the checker selected that view of it (an
+    /// enhanced primitive-typed call result compared as its nullable wrapper), else as checked.
+    fn equality_operand(
+        &mut self,
+        operand: ExprId,
+        wrapper: Option<Ty>,
+    ) -> Result<FirExprId, BodyCheckFailure> {
+        let value = self.expression(operand)?;
+        let Some(wrapper) = wrapper else {
+            return Ok(value);
+        };
+        let span = self
+            .file
+            .expr_span(operand)
+            .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+        let to = self.resolved_type(span, wrapper)?;
+        let origin = self
+            .body
+            .expr(value)
+            .map(|checked| checked.origin)
+            .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+        Ok(self.body.add_implicit_conversion(
+            value,
+            to,
+            FirConversion {
+                origin,
+                kind: FirConversionKind::NullabilityWidening { to },
+            },
+        ))
     }
 
     pub(super) fn builtin_binary_expression(
