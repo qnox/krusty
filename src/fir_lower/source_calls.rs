@@ -2194,6 +2194,10 @@ impl BodyLowering<'_> {
             let function = function.expect("a compiled-body route names the callee's template");
             self.ir.record_compiled_inline_call(call, function);
             self.record_compiled_type_arguments(call, function, substitutions);
+        } else if let Some(function) = physical_function {
+            // A call of a generic function of this module keeps the type arguments the checker
+            // bound, which a serialized body states on the call.
+            self.record_compiled_type_arguments(call, function, substitutions);
         }
         argument_boundaries::record(
             self.ir,

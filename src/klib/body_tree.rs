@@ -1681,14 +1681,21 @@ impl Translation<'_> {
                         ir.functions.get(*function as usize)?.params.clone(),
                     );
                 }
-                // A call of a generic function passes its type arguments, which common IR does not
-                // record on a local call yet.
-                if ir
-                    .signatures
-                    .get(function)
-                    .is_some_and(|generic| !generic.type_params.is_empty())
-                {
-                    return None;
+                // A call of a generic function passes the type arguments the checker bound, in the
+                // order of the function's own type parameters.
+                if let Some(generic) = ir.signatures.get(function) {
+                    let bound = ir.inline_call_type_arguments.get(&expression);
+                    for formal in generic
+                        .type_params
+                        .iter()
+                        .filter(|formal| !formal.captured_from_enclosing)
+                    {
+                        let (_, argument) = bound?.iter().find(|(name, _)| *name == formal.name)?;
+                        if !self.supported(*argument) {
+                            return None;
+                        }
+                        type_arguments.push(*argument);
+                    }
                 }
                 let (signature, receiver) = self.scope.declarations.get(*function)?;
                 // A member takes its dispatch receiver, and a top-level function takes none.
