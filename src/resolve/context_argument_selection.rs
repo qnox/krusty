@@ -105,72 +105,54 @@ impl super::Checker<'_> {
         }
     }
 
-    /// Finish a lexical callable's call inference: select its leading context arguments and
-    /// specialize its signature once. `open_inference` carries the generic formals bound so far by
-    /// the value arguments; the types of the selected context arguments are further inputs of that
-    /// same inference (`context(c: C) fun <C : Slot<X>> read(): X`), so a formal the value
-    /// arguments left open is fixed by one substitution rather than a later pass.
-    pub(super) fn finish_lexical_call_inference(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        origin: super::LexicalCallableOrigin,
-        open_inference: Option<(
-            crate::libraries::GenericSig,
-            crate::symbol_resolver::GSigBinds,
-        )>,
-        sig: &mut super::Signature,
-    ) -> Option<Vec<ResolvedContextArgument>> {
-        let substitute = |ty: Ty, bindings: &crate::symbol_resolver::GSigBinds| {
-            crate::symbol_resolver::ty_subst_keep_unbound(ty, bindings)
-        };
-        let context_count = match origin {
+    /// The number of leading context parameters a lexical callable declares.
+    pub(super) fn lexical_context_count(&self, origin: super::LexicalCallableOrigin) -> usize {
+        match origin {
             super::LexicalCallableOrigin::Local(declaration) => {
                 self.local_function_context_count(declaration)
             }
             super::LexicalCallableOrigin::Member { .. } => 0,
-        };
-        let selected = if context_count > 0 && context_count <= sig.params.len() {
-            let declared = open_inference
-                .as_ref()
-                .map_or(sig.params.as_slice(), |(generic, _)| {
-                    generic.params.as_slice()
-                });
-            let wanted: Vec<Ty> = declared[..context_count]
-                .iter()
-                .map(|&parameter| match &open_inference {
-                    Some((_, bindings)) => substitute(parameter, bindings),
-                    None => parameter,
-                })
-                .collect();
-            self.select_context_arguments_with_types(scope, &wanted)
-                .ok()
-        } else {
-            None
-        };
-        if let Some((generic, mut bindings)) = open_inference {
-            if let Some(matched) = &selected {
-                if generic
-                    .formals
-                    .iter()
-                    .any(|formal| !bindings.contains_key(formal.as_str()))
-                {
-                    let call_sig = sig.call_sig();
-                    super::callable_candidate_selection::bind_context_argument_types(
-                        &mut bindings,
-                        &generic.params,
-                        matched.iter().map(|(_, actual)| *actual).enumerate(),
-                        |parameter| call_sig.parameter_contributes_to_inference(parameter),
-                    );
-                }
-            }
-            sig.params = generic
-                .params
-                .iter()
-                .map(|parameter| substitute(*parameter, &bindings))
-                .collect();
-            sig.ret = substitute(generic.ret, &bindings);
         }
-        selected.map(|matched| matched.into_iter().map(|(source, _)| source).collect())
+    }
+
+    /// Pick the scope values that fill a lexical callable's leading context parameters, whose
+    /// declared types (as far as the value arguments fixed them) are `wanted`. For a generic
+    /// callable the selected values' types are further inputs of the call's one inference
+    /// (`context(c: C) fun <C : Slot<X>> read(): X`): they bind into `inference`'s bindings, the
+    /// same map the value arguments filled, so a formal the value arguments left open is fixed by
+    /// the caller's single substitution rather than a later pass.
+    pub(super) fn context_arguments_for_lexical_call(
+        &self,
+        scope: &CheckerScope<'_>,
+        wanted: &[Ty],
+        mut inference: Option<(
+            &crate::libraries::GenericSig,
+            &mut crate::symbol_resolver::GSigBinds,
+        )>,
+        sig: &super::Signature,
+    ) -> Option<Vec<ResolvedContextArgument>> {
+        if wanted.is_empty() || wanted.len() > sig.params.len() {
+            return None;
+        }
+        let matched = self
+            .select_context_arguments_with_types(scope, wanted)
+            .ok()?;
+        if let Some((generic, bindings)) = inference.as_mut() {
+            if generic
+                .formals
+                .iter()
+                .any(|formal| !bindings.contains_key(formal.as_str()))
+            {
+                let call_sig = sig.call_sig();
+                super::callable_candidate_selection::bind_context_argument_types(
+                    bindings,
+                    &generic.params,
+                    matched.iter().map(|(_, actual)| *actual).enumerate(),
+                    |parameter| call_sig.parameter_contributes_to_inference(parameter),
+                );
+            }
+        }
+        Some(matched.into_iter().map(|(source, _)| source).collect())
     }
 
     pub(super) fn select_context_arguments_with_types(

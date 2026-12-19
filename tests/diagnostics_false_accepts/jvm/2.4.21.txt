@@ -470,15 +470,12 @@ compiler/testData/diagnostics/tests/inline/nonPublicMember/delegatedConstructorO
 compiler/testData/diagnostics/tests/inline/nonPublicMember/kt55179.kt
 compiler/testData/diagnostics/tests/inline/nonPublicMember/localClass2.kt
 compiler/testData/diagnostics/tests/inline/nonPublicMember/localFun.kt
-compiler/testData/diagnostics/tests/inline/nonVirtualMembersWithInline.kt
-compiler/testData/diagnostics/tests/inline/override.kt
 compiler/testData/diagnostics/tests/inline/privateClass.kt
 compiler/testData/diagnostics/tests/inline/privateOperatorsInInline.kt
 compiler/testData/diagnostics/tests/inline/privateOperatorsInInlineAfterOld.kt
 compiler/testData/diagnostics/tests/inline/privateOperatorsInInlineBeforeOld.kt
 compiler/testData/diagnostics/tests/inline/property/invoke.kt
 compiler/testData/diagnostics/tests/inline/property/propertyWithBackingField.kt
-compiler/testData/diagnostics/tests/inline/property/virtualProperty.kt
 compiler/testData/diagnostics/tests/inline/protectedCallError.kt
 compiler/testData/diagnostics/tests/inline/protectedJavaFieldInInline.kt
 compiler/testData/diagnostics/tests/inline/protectedMembers.kt
