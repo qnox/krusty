@@ -1,8 +1,9 @@
 //! The result of a copied inline body the caller adapts after the body's frame closes.
 
-use super::block_scope::{spliced_lambda_result_owner, PendingPreCloseCopiedResult};
-use super::declaration_types::jvm_is_erased_top;
-use super::{ir_ty_to_jvm, CodeBuilder, Emitter, Ty};
+use super::inline_coercion::PendingPreCloseCopiedResult;
+use super::spliced_lambda_result_owner;
+use crate::ir_emit::declaration_types::jvm_is_erased_top;
+use crate::ir_emit::{ir_ty_to_jvm, CodeBuilder, Emitter, Ty};
 use krusty::ir::IrExpr;
 
 #[derive(Clone, Copy)]
@@ -84,7 +85,7 @@ impl Emitter<'_> {
             && self.erased_suspension_point(value).is_some()
         {
             let caller_line = self
-                .declared_initializer_is(block)
+                .is_declared_initializer_frame(block)
                 .then(|| {
                     self.ir
                         .inline_copy_provenance(value)
@@ -95,7 +96,7 @@ impl Emitter<'_> {
                 value,
                 ty: self.value_ty(value),
                 caller_line,
-                object_consumer: self.object_consumed_frames.contains(&block),
+                object_consumer: self.erased_results.contains(&block),
             });
         }
         let tail = self.copied_frame_tail(block, value)?;
@@ -228,39 +229,7 @@ impl Emitter<'_> {
         })
     }
 
-    /// Whether `block` is the value of the source declaration's initializer under its coercions.
-    pub(super) fn declared_initializer_is(&self, block: u32) -> bool {
-        let mut current = self.declared_initializer;
-        while let Some(expression) = current {
-            if expression == block {
-                return true;
-            }
-            current = match self.ir.expr(expression) {
-                IrExpr::TypeOp {
-                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
-                    arg,
-                    ..
-                } => Some(*arg),
-                _ => None,
-            };
-        }
-        false
-    }
-
-    /// Whether `block` is a copied body returning a suspension point's erased result.
-    pub(super) fn returns_erased_suspension(&self, block: u32) -> bool {
-        let IrExpr::Block {
-            value: Some(value), ..
-        } = self.ir.expr(block)
-        else {
-            return false;
-        };
-        self.ir.is_inline_result_boundary(block)
-            && self.erases_copied_frame_result(block)
-            && self.erased_suspension_point(*value).is_some()
-    }
-
-    pub(super) fn erases_copied_frame_result(&self, block: u32) -> bool {
+    pub(in super::super) fn erases_copied_frame_result(&self, block: u32) -> bool {
         self.ir
             .inline_declared_type(block)
             .is_some_and(|declared| jvm_is_erased_top(ir_ty_to_jvm(&declared)))

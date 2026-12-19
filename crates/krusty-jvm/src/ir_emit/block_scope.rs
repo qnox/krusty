@@ -2,15 +2,15 @@
 
 use krusty::fx_hash::{HashMap, HashSet};
 
+mod copied_frame_results;
 mod inline_coercion;
 
-pub(super) use inline_coercion::PendingPreCloseCopiedResult;
 pub(super) use inline_coercion::{InlineCoercionState, InlineResultCoercionOwner};
 
-use super::copied_frame_results::{CopiedFrameResult, CopiedFrameTail};
 use super::frame_map::{FrameKey, Mark, TempRole, TempSlot};
 use super::local_variable_representation::is_defaulted_parameter;
 use super::{CodeBuilder, Emitter, Label, Ty};
+use copied_frame_results::{CopiedFrameResult, CopiedFrameTail};
 use krusty::ir::{IrDebugLocalProvenance, IrExpr, IrInlineLocalRole};
 
 impl Emitter<'_> {

@@ -91,65 +91,6 @@ impl Emitter<'_> {
         type_operand: Ty,
         code: &mut CodeBuilder,
     ) {
-        let jvm_ty = ir_ty_to_jvm(&type_operand);
-        // The frames an `Object` coercion consumes through coercions: a suspension point's erased
-        // result they return needs no narrowing, and no boxing again when a scalar coercion sits
-        // between.
-        let mut object_consumed = Vec::new();
-        let mut through_scalar = false;
-        let mut consumed_body = None;
-        if op == IrTypeOp::ImplicitCoercion && jvm_ty == Ty::obj("java/lang/Object") {
-            let mut consumed = arg;
-            loop {
-                if self.object_consumed_frames.insert(consumed) {
-                    object_consumed.push(consumed);
-                }
-                match self.ir.expr(consumed) {
-                    IrExpr::TypeOp {
-                        op: IrTypeOp::ImplicitCoercion,
-                        arg,
-                        type_operand,
-                        ..
-                    } => {
-                        through_scalar |= ir_ty_to_jvm(type_operand).is_jvm_scalar();
-                        consumed = *arg;
-                    }
-                    _ => {
-                        consumed_body = Some(consumed);
-                        break;
-                    }
-                }
-            }
-        }
-        if let Some(body) = consumed_body.filter(|_| through_scalar) {
-            if self.returns_erased_suspension(body) {
-                self.emit_value(body, code);
-                for frame in object_consumed {
-                    self.object_consumed_frames.remove(&frame);
-                }
-                return;
-            }
-        }
-        if through_scalar {
-            // Only a body that returns the point's erased result keeps its box.
-            for frame in std::mem::take(&mut object_consumed) {
-                self.object_consumed_frames.remove(&frame);
-            }
-        }
-        self.emit_type_operation_consuming(expression, op, arg, type_operand, code);
-        for frame in object_consumed {
-            self.object_consumed_frames.remove(&frame);
-        }
-    }
-
-    fn emit_type_operation_consuming(
-        &mut self,
-        expression: ExprId,
-        op: IrTypeOp,
-        arg: ExprId,
-        type_operand: Ty,
-        code: &mut CodeBuilder,
-    ) {
         // A primitive target of `instanceof`/`checkcast` (`x is Int`) tests the boxed wrapper.
         // A primitive-array value class records whether this operation names the box or the
         // carrier; those two classes share one descriptor, so the record decides.

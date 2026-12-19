@@ -46,7 +46,6 @@ mod call_operands;
 pub(crate) mod capture_order;
 mod captured_storage;
 mod checked_facts;
-mod copied_frame_results;
 pub(crate) use checked_facts::emit_all_with_checked_classifiers;
 mod class_lambda_reflection;
 mod class_literals;
@@ -4179,14 +4178,9 @@ struct Emitter<'a> {
     /// The declarations that read a suspend lambda's parameters from their fields, in the
     /// `invokeSuspend` being emitted. Each is marked for the transformer.
     suspend_lambda_parameter_reads: HashSet<krusty::ir::ExprId>,
-    /// Invocations and block-value coercions whose consumer takes the erased `Object` as it is.
+    /// Invocations, block-value coercions and copied inline bodies whose consumer takes the erased
+    /// `Object` as it is.
     erased_results: HashSet<krusty::ir::ExprId>,
-    /// Copied inline bodies whose value an `Object` coercion consumes: the erased result of a
-    /// suspension point they return needs no narrowing cast.
-    object_consumed_frames: HashSet<krusty::ir::ExprId>,
-    /// The initializer of the source declaration being emitted, whose line kotlinc's
-    /// `visitVariable` writes again before it narrows the value.
-    declared_initializer: Option<krusty::ir::ExprId>,
     polymorphic_results: discarding::PolymorphicResults,
     /// Values held boxed in an erased slot whose semantic type is this built-in primitive: an
     /// inlined type-parameter value (`b.also { }`). A read unboxes the value.
@@ -4374,8 +4368,6 @@ impl<'a> Emitter<'a> {
             transformed_suspensions: Default::default(),
             suspend_lambda_parameter_reads: HashSet::default(),
             erased_results: HashSet::default(),
-            object_consumed_frames: HashSet::default(),
-            declared_initializer: None,
             polymorphic_results: Default::default(),
             boxed_scalar_values: inline_body_emission::collect_boxed_scalar_values(
                 ir,

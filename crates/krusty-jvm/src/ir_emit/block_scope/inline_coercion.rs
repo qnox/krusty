@@ -6,9 +6,9 @@ use super::super::frame_map::TempSlot;
 use super::super::Ty;
 
 #[derive(Clone, Copy)]
-pub(in super::super) struct PendingPreCloseCopiedResult {
-    pub(in super::super) invocation: u32,
-    pub(in super::super) ret: Ty,
+pub(super) struct PendingPreCloseCopiedResult {
+    pub(super) invocation: u32,
+    pub(super) ret: Ty,
 }
 
 /// Deferred representation adaptations owned by copied inline block emission.
@@ -19,7 +19,7 @@ pub(in super::super) struct PendingPreCloseCopiedResult {
 pub(in super::super) struct InlineCoercionState {
     /// An erased copied result whose safe-call selector owns adaptation, but whose trailing
     /// spliced lambda must perform it before closing its locals and inline frame.
-    pub(in super::super) pre_close: Option<PendingPreCloseCopiedResult>,
+    pub(super) pre_close: Option<PendingPreCloseCopiedResult>,
     deferred: HashMap<krusty::ir::ExprId, Option<Ty>>,
     pending: Option<PendingInlineStackCoercion>,
 }
