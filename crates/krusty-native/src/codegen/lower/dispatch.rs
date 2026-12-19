@@ -235,10 +235,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             let runtime = self.runtime_member_entry(owner, Ty::obj_name(owner), signature);
             let produced = match runtime {
                 Some((symbol, carried, answer)) if carried.len() == arguments.len() + 1 => {
-                    // `kt_is_instance` answers false for null, which would send it to the runtime
-                    // entry unchecked: a null receiver takes the null-receiver failure the table
-                    // dispatch takes.
-                    self.null_check(object)?;
                     let descriptor = self.file.import_data(&record.descriptor)?;
                     let operands: Vec<(Value, Option<Ty>)> = arguments
                         .iter()
