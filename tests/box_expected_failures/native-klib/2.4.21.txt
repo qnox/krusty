@@ -103,7 +103,6 @@ inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
 inlineClasses/boxReturnValueOnOverride/kt35234.kt
 inlineClasses/boxReturnValueOnOverride/kt35234Generic.kt
-inlineClasses/boxReturnValueOnOverride/kt35234a.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/dnnInValue.kt
 inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
