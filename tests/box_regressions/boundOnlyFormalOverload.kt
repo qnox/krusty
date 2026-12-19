@@ -5,6 +5,7 @@ class Id<T : Any>
 class Holder {
     fun <T : Any> reference(column: Col<T>, onDelete: Int? = null): String = "plain" + column.tag
 
+    @JvmName("referenceId")
     fun <T : Any, E : Id<T>> reference(column: Col<E>, onDelete: Int? = null): String =
         "id" + column.tag
 
