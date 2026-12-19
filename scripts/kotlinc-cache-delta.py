@@ -24,7 +24,7 @@ HEADER = (
 )
 # One per published entry: a compile, or a failure that is the case's own (see
 # tests/box_reference_classes/reference_verdict.rs).
-MARKERS = ("OK", "REJECTED", "REFUSED", "NO_VERDICT")
+MARKERS = ("OK", "REJECTED", "REFUSED", "JAVAC_REFUSED")
 HEX32_RE = re.compile(r"^[0-9a-f]{32}$")
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?$")
 

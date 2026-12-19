@@ -211,11 +211,42 @@ impl Emitter<'_> {
         target: Ty,
         code: &mut CodeBuilder,
     ) -> bool {
-        if target != Ty::obj("java/lang/Object") || self.erased_suspension_point(e).is_none() {
+        if target != Ty::obj("java/lang/Object") {
             return false;
         }
-        self.emit_erased_suspension(e, code);
-        true
+        if self.erased_suspension_point(e).is_some() {
+            self.emit_erased_suspension(e, code);
+            return true;
+        }
+        if let Some(tail) = self.erased_block_suspension_tail(e) {
+            self.erased_results.insert(tail);
+            self.emit_value(e, code);
+            self.erased_results.remove(&tail);
+            return true;
+        }
+        false
+    }
+
+    /// Trailing suspension point of a value block whose preceding statements still run for effect
+    /// before that suspension leaves its erased `Object` result directly on the stack.
+    fn erased_block_suspension_tail(&self, mut e: ExprId) -> Option<ExprId> {
+        while let IrExpr::Block {
+            value: Some(inner), ..
+        } = *self.ir.expr(e)
+        {
+            if self.transformed_result(e).is_some()
+                || self.ir.postfix_updates.contains(&e)
+                || self.ir.external_frame_closes.contains_key(&e)
+                || self.ir.is_inline_copy(e)
+            {
+                break;
+            }
+            if self.erased_suspension_point(inner).is_some() {
+                return Some(inner);
+            }
+            e = inner;
+        }
+        None
     }
 
     /// The suspension point `e` reads, when its value is that point's erased `Object` result up to
