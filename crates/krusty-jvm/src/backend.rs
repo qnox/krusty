@@ -2460,15 +2460,7 @@ mod tests {
             ),
             (
                 "complete_enabled(",
-                &[
-                    "src/plugins/mod.rs",
-                    // A KLIB target has no JVM pass pipeline: its common preparation realizes the
-                    // plugins at the handoff.
-                    "src/compiler/backend_handoff.rs",
-                    // The KLIB writer serializes the IR the plugins realized, as kotlinc does.
-                    "src/klib/backend.rs",
-                    "crates/krusty-jvm/src/backend.rs",
-                ],
+                &["src/plugins/mod.rs", "crates/krusty-jvm/src/backend.rs"],
             ),
             (
                 "derive_bridges(",

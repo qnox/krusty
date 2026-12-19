@@ -23,6 +23,7 @@ pub(super) struct RetainedSourceFile {
     callables: CheckedBackendCallables,
     klib_first_stage_inlining: bool,
     dependency_exports: DependencyExportSignatures,
+    plugins_realized: bool,
 }
 
 /// The module state a checked file's backend view borrows.
@@ -161,10 +162,12 @@ impl CheckedModule {
                     program_module_name: &self.state.module_name,
                     stems: &self.state.stems,
                     origins: self.state.file_origins(retained.raw_source),
+                    plugins_realized: retained.plugins_realized,
                 };
                 let exports = metadata.record_ir_file(&mut file, state, diags);
                 ir = file.ir;
                 callables = file.callables;
+                retained.plugins_realized = file.plugins_realized;
                 exports
             };
             retained.ir = ir;
@@ -193,6 +196,7 @@ impl RetainedSourceFile {
             callables: file.callables,
             klib_first_stage_inlining: file.klib_first_stage_inlining,
             dependency_exports: file.dependency_exports,
+            plugins_realized: file.plugins_realized,
         }
     }
 }
@@ -334,6 +338,7 @@ pub(super) fn emit_program<B: Backend>(
                 program_module_name: &state.module_name,
                 stems: &state.stems,
                 origins: state.file_origins(retained.raw_source),
+                plugins_realized: retained.plugins_realized,
             };
             // A target emitting library bodies builds a range class it does not lay out through
             // the library's own declaration, which support emission below then selects.

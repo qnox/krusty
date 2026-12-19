@@ -1830,9 +1830,6 @@ pub struct IrFile {
     /// Package functions a compiler plugin gave physical parameters their declaration does not
     /// have (Compose's `$composer` and `$changed`). Metadata records their realized signature.
     pub plugin_extended_signatures: crate::fx_hash::HashSet<FunId>,
-    /// The compiler plugins have realized what they declared at the handoff and rewritten this
-    /// file's bodies. A file is realized once, by whichever consumer needs the realized IR first.
-    pub plugins_realized: bool,
     /// `(class, property source order)` → the synthetic `get<Name>$annotations()` marker method that carries
     /// that property's annotations. The property's `JvmPropertySignature` names the marker, so
     /// emission reads its FINAL name from here (the value-class pass may have mangled it).

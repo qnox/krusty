@@ -17,7 +17,9 @@ fun Leaf(name: String) {}
 ";
 
 /// The plugin selection and runtime KLIBs the `// WITH_COMPOSE` directive enables for Native.
-fn compose_plugins() -> (
+fn compose_plugins(
+    target: krusty::compilation_target::CompilationTarget,
+) -> (
     krusty::plugins::registry::NativePlugins,
     Vec<std::path::PathBuf>,
 ) {
@@ -60,7 +62,7 @@ fn compose_plugins() -> (
         reproduced_releases: &reproduced_releases,
     });
     let runtime = corpus
-        .klib_runtime_libraries(krusty::compilation_target::CompilationTarget::Native)
+        .klib_runtime_libraries(target)
         .expect("provision the Compose runtime KLIBs");
     (resolved.native, runtime)
 }
@@ -68,7 +70,7 @@ fn compose_plugins() -> (
 /// krusty's unpacked Native KLIB of the library `source`, compiled with the Compose plugin
 /// against its runtime, under `work`.
 fn krusty_library(work: &std::path::Path, source: &str) -> Option<std::path::PathBuf> {
-    let (plugins, runtime) = compose_plugins();
+    let (plugins, runtime) = compose_plugins(krusty::compilation_target::CompilationTarget::Native);
     let inputs = common::native_backend::native_library_inputs(&runtime)?;
     let libraries = krusty::klib_libraries::KlibLibraries::open(&inputs)
         .expect("open the Native analysis KLIBs");
@@ -115,7 +117,7 @@ fn krusty_library(work: &std::path::Path, source: &str) -> Option<std::path::Pat
 
 /// kotlinc-native's unpacked KLIB of the same library, built with the same plugin and runtime.
 fn kotlinc_library(work: &std::path::Path, source: &str) -> std::path::PathBuf {
-    let (_, runtime) = compose_plugins();
+    let (_, runtime) = compose_plugins(krusty::compilation_target::CompilationTarget::Native);
     let corpus = krusty::conformance::plugin_corpus::enabled_by("// WITH_COMPOSE")
         .find(|corpus| corpus.plugin == "compose")
         .expect("the Compose corpus is selected by its directive");
@@ -334,7 +336,7 @@ fn kotlinc_native_composes_a_call_of_a_krusty_written_composable() {
     let Some(library) = krusty_library(&work, LIBRARY) else {
         return;
     };
-    let (_, runtime) = compose_plugins();
+    let (_, runtime) = compose_plugins(krusty::compilation_target::CompilationTarget::Native);
     let corpus = krusty::conformance::plugin_corpus::enabled_by("// WITH_COMPOSE")
         .find(|corpus| corpus.plugin == "compose")
         .expect("the Compose corpus is selected by its directive");
@@ -353,5 +355,149 @@ fn kotlinc_native_composes_a_call_of_a_krusty_written_composable() {
     let stdout =
         common::kotlinc_native_program_with_options(&[library.as_path()], &[], &options, CONSUMER);
     assert_eq!(stdout, "OK");
+    std::fs::remove_dir_all(work).expect("remove the consumer directory");
+}
+
+/// krusty's unpacked Kotlin/Wasm-for-JS KLIB of the library `source`, compiled with the Compose
+/// plugin against the target's stdlib and Compose runtime, under `work`. `None` when the target's
+/// libraries are not provisioned.
+fn krusty_wasm_library(
+    work: &std::path::Path,
+    source: &str,
+    runtime: &[std::path::PathBuf],
+    plugins: krusty::plugins::registry::NativePlugins,
+) -> Option<std::path::PathBuf> {
+    use krusty::compilation_target::CompilationTarget;
+    use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib(CompilationTarget::WasmJs)?;
+    let inputs = std::iter::once(KlibLibraryInput::platform_stdlib(
+        stdlib,
+        KlibStdlibSemantics::Wasm,
+    ))
+    .chain(runtime.iter().cloned().map(KlibLibraryInput::dependency))
+    .collect::<Vec<_>>();
+    let libraries = KlibLibraries::open(&inputs).expect("open the Wasm analysis KLIBs");
+    let features = krusty::features::LangFeatures::from_source_in_environment(source);
+    let mut diags = DiagSink::new();
+    let stems = vec!["Lib".to_owned()];
+    let analysis = krusty::frontend::analyze_source_set_streaming(
+        &[krusty::source::SourceInput::kotlin(source).with_file_stem("Lib")],
+        krusty::frontend::PlatformProvider::new(
+            CompilationTarget::WasmJs,
+            Box::new(libraries.for_compilation()),
+        )
+        .with_native_plugins(plugins),
+        &krusty::features::Session::new(features.clone(), "lib"),
+        &mut diags,
+    );
+    let backend = KlibBackend::new(
+        KlibPlatform::WasmJs,
+        common::lane_klib_stamp(features.language_version()),
+    );
+    let entries = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+    assert_eq!(
+        diags
+            .diags
+            .iter()
+            .map(|diagnostic| diagnostic.msg.as_str())
+            .collect::<Vec<_>>(),
+        Vec::<&str>::new()
+    );
+    let library = work.join("krusty-lib");
+    for (entry, bytes) in entries {
+        let path = library.join(entry);
+        std::fs::create_dir_all(path.parent().expect("a KLIB entry has a parent"))
+            .expect("create a KLIB entry directory");
+        std::fs::write(path, bytes).expect("write a KLIB entry");
+    }
+    Some(library)
+}
+
+/// kotlinc-wasm compiles composable code that calls the library's composable against the
+/// Kotlin/Wasm KLIB krusty wrote, links it and runs the composition under Node.js: the writer is
+/// shared with Wasm, so the library declares what that consumer's call passes there too.
+#[test]
+fn kotlinc_wasm_js_composes_a_call_of_a_krusty_written_composable() {
+    use krusty::compilation_target::CompilationTarget;
+    use std::process::Command;
+
+    let target = CompilationTarget::WasmJs;
+    let work = common::scratch_dir()
+        .expect("allocate the consumer directory")
+        .join("compose-klib-wasm-consumer");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).expect("create the consumer directory");
+    let Some(stdlib) = krusty::toolchain::kotlin_stdlib_klib(target) else {
+        return;
+    };
+    let (plugins, runtime) = compose_plugins(target);
+    let Some(library) = krusty_wasm_library(&work, LIBRARY, &runtime, plugins) else {
+        return;
+    };
+    let corpus = krusty::conformance::plugin_corpus::enabled_by("// WITH_COMPOSE")
+        .find(|corpus| corpus.plugin == "compose")
+        .expect("the Compose corpus is selected by its directive");
+    let plugin_arguments = corpus
+        .compiler_arguments(krusty::kotlin_version::environment_release(), target)
+        .expect("the Compose plugin loads on Kotlin/Wasm");
+    let libraries = std::env::join_paths(
+        std::iter::once(stdlib)
+            .chain(runtime.iter().cloned())
+            .chain(std::iter::once(library)),
+    )
+    .expect("join the KLIB paths");
+    let bin = krusty::toolchain::kotlinc_lib_dir()
+        .expect("the kotlinc distribution is provisioned for every test run")
+        .with_file_name("bin")
+        .join("kotlinc-wasm");
+    let main = work.join("Main.kt");
+    std::fs::write(&main, CONSUMER).expect("write the consumer");
+    let klib = work.join("consumer-klib");
+    let compiled = Command::new(&bin)
+        .args([
+            "-Xwasm-target=wasm-js",
+            "-Xir-produce-klib-dir",
+            "-libraries",
+        ])
+        .arg(&libraries)
+        .arg("-ir-output-dir")
+        .arg(&klib)
+        .args(["-ir-output-name", "consumer"])
+        .args(&plugin_arguments)
+        .arg(&main)
+        .output()
+        .expect("run kotlinc-wasm");
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let program = work.join("program");
+    let linked = Command::new(&bin)
+        .args(["-Xwasm-target=wasm-js", "-Xir-produce-js", "-libraries"])
+        .arg(&libraries)
+        .arg(format!("-Xinclude={}", klib.display()))
+        .arg("-ir-output-dir")
+        .arg(&program)
+        .args(["-ir-output-name", "consumer"])
+        .output()
+        .expect("run kotlinc-wasm");
+    assert!(
+        linked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&linked.stderr)
+    );
+    let run = Command::new("node")
+        .arg("--no-warnings")
+        .arg(program.join("consumer.mjs"))
+        .output()
+        .expect("run Node.js");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim_end(), "OK");
     std::fs::remove_dir_all(work).expect("remove the consumer directory");
 }

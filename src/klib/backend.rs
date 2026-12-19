@@ -371,13 +371,7 @@ impl KlibBackend {
             .map(|class| class.fq_name)
             .collect::<Vec<_>>();
         let stem = stem.clone();
-        crate::plugins::complete_enabled(
-            &mut file.ir,
-            file.native_plugins,
-            file.module_name,
-            |_| None,
-            &file.classifiers,
-        );
+        file.realize_plugins();
         let ir = &file.ir;
         let Some(classes) = class_names
             .iter()
