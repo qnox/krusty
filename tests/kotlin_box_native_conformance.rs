@@ -705,6 +705,16 @@ fn native_official_dependency_interface_default_calls_a_private_member_in_a_lamb
 }
 
 #[test]
+fn native_library_body_calls_overrides_of_private_interface_members() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyOverridesPrivateInterfaceMembers.kt"
+        ),
+        "DependencyBodyOverridesPrivateInterfaceMembers",
+    );
+}
+
+#[test]
 fn native_reified_suspend_inline_extension_from_a_library_runs() {
     let source = include_str!("box_regressions/multimodule/reifiedSuspendInlineExtension.kt");
     super::box_reference_classes::checked_box(source, "reifiedSuspendInlineExtension")

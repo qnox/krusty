@@ -373,6 +373,13 @@ impl<'s> Linker<'_, 's> {
                     "an overridden non-public interface member was not installed".to_owned(),
                 ));
             };
+            // The itable plan compares parameter and result representations, not the suspend
+            // modifier, so an override that differs in it stays declined here.
+            if ir.suspend_funs.contains(&member.function) != ir.suspend_funs.contains(&function) {
+                return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
+                    "an override of a non-public interface member with another suspend modifier",
+                ));
+            }
             let edge = crate::ir::IrInstalledOverride {
                 implementation: function,
                 overridden: member.function,
