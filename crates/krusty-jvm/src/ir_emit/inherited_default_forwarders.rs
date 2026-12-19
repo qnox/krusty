@@ -212,14 +212,21 @@ fn forwarders(ir: &IrFile, c: &krusty::ir::IrClass, env: &EmitEnv) -> Vec<Inheri
         .into_iter()
         .flatten()
         .filter_map(|default| {
+            let realization =
+                crate::inherited_default_realization::dispatched_forwarder_realization(
+                    default,
+                    env.dependency_callables,
+                    env.bodies,
+                    crate::declared_jvm_default::of_class(c, env.jvm_default),
+                )?;
             let mut forwarder = forwarder(
                 ir,
                 &formatter,
                 &class_type_params,
                 default,
                 env.dependency_callables,
+                realization,
                 env.override_results,
-                crate::declared_jvm_default::of_class(c, env.jvm_default),
             )?;
             forwarder.annotations = declaration_annotations::selected(default, env)?;
             Some(forwarder)
@@ -233,15 +240,10 @@ fn forwarder(
     class_type_params: &[String],
     default: &krusty::fir::ResolvedInheritedDefault,
     callables: &krusty::backend::CheckedBackendCallables,
+    realization: crate::inherited_default_realization::ForwarderRealization<'_>,
     override_results: &crate::override_results::OverrideResults,
-    jvm_default: JvmDefaultMode,
 ) -> Option<InheritedForwarder> {
     use crate::inherited_default_realization::ForwarderRealization as Realization;
-    let realization = crate::inherited_default_realization::forwarder_realization(
-        default,
-        callables,
-        jvm_default,
-    )?;
     let declared = crate::value_classes::forwarded_member_types(ir, callables, default);
     // A suspend member keeps its declared CPS shape.
     let types = if default.suspend {

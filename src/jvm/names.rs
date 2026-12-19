@@ -196,6 +196,14 @@ fn object_descriptor_internal(descriptor: &str) -> Option<&str> {
     (!raw.is_empty()).then_some(raw)
 }
 
+/// The descriptor of a receiver-first static with its leading class parameter removed, which is the
+/// descriptor of the instance method it implements.
+pub(crate) fn descriptor_without_receiver(holder: &str) -> Option<String> {
+    let after_receiver = holder.strip_prefix("(L")?;
+    let (_, rest) = after_receiver.split_once(';')?;
+    Some(format!("({rest}"))
+}
+
 /// Whether `candidate` is `original` with `owner` inserted as the first parameter
 /// (`(I)V` and `pkg/Foo` match `(Lpkg/Foo;I)V`). A miss does not intern the candidate's class.
 pub(crate) fn descriptor_prepends_classifier(

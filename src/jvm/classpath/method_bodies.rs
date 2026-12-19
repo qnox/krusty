@@ -104,6 +104,30 @@ impl crate::jvm::inline::MethodBodies for Classpath {
             })
             .unwrap_or(false)
     }
+    fn republishes_inherited_holder(
+        &self,
+        republisher: TypeName,
+        name: &str,
+        inherited_holder_descriptor: &str,
+    ) -> bool {
+        let Some(original) =
+            crate::jvm::names::descriptor_without_receiver(inherited_holder_descriptor)
+        else {
+            return false;
+        };
+        let holder = crate::types::type_name_nested_child(republisher, "DefaultImpls");
+        self.find_name(holder).is_some_and(|class| {
+            class.methods.iter().any(|method| {
+                method.is_static()
+                    && method.name == name
+                    && crate::jvm::names::descriptor_prepends_classifier(
+                        &original,
+                        republisher,
+                        &method.descriptor,
+                    )
+            })
+        })
+    }
     fn companion_static_proxy(
         &self,
         owner: TypeName,
