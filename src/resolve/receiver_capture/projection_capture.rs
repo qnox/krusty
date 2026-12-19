@@ -27,9 +27,18 @@ impl<'a> CallCaptures<'a> {
         }
     }
 
-    /// Number later captures after those a type already carries.
-    pub(in crate::resolve) fn skip_identities(&self, taken: u32) {
-        self.next.set(self.next.get().max(taken));
+    /// The type of an argument compared with `expected`: captured when `expected` already carries
+    /// captures and the argument's own type has projections, with identities numbered after those
+    /// `expected` mentions so the two differ by identity as kotlinc reports them.
+    pub(in crate::resolve) fn operand_beside(&self, expected: Ty, actual: Ty) -> Ty {
+        if !expected.mentions_capture() || actual.mentions_capture() {
+            return actual;
+        }
+        let mut known = Vec::new();
+        expected.captures_in_order(&mut known);
+        let highest = known.iter().map(|(id, _)| id.0).max().unwrap_or(0);
+        self.next.set(self.next.get().max(highest));
+        self.operand(actual)
     }
 
     pub(in crate::resolve) fn published_result(&self, ty: Ty) -> Ty {

@@ -617,6 +617,8 @@ pub(super) fn score_with_declaration(
         }
         let expected = if is_vararg_slot && !spread {
             parameter.array_read_elem().unwrap_or(Ty::Error)
+        } else if is_vararg_slot {
+            parameter.vararg_whole_array_expectation()
         } else {
             *parameter
         };

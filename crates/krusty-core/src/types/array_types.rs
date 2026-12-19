@@ -50,6 +50,22 @@ impl Ty {
         })
     }
 
+    /// `Array<out element>`: the type of an array whose elements may be any subtype of `element`,
+    /// as a reference `vararg` accepts it when a whole array is passed for it.
+    pub fn spread_array(element: Ty) -> Ty {
+        Ty::obj_args_name(wk::array(), &[Ty::out_projection(element)])
+    }
+
+    /// The type a whole array must have to fill a `vararg` parameter whose declared array type is
+    /// `self`: a reference array is read through its element, so `Array<out E>` fits; a primitive
+    /// array keeps its declared type.
+    pub fn vararg_whole_array_expectation(self) -> Ty {
+        match self.array_read_elem() {
+            Some(element) if self.is_reference_array() => Ty::spread_array(element),
+            _ => self,
+        }
+    }
+
     /// Whether this type is any array — a primitive specialized array (`kotlin/IntArray`, …) or a boxed
     /// `Array<T>` (`Obj("kotlin/Array", [T])`). The single array-ness predicate; consumers must use this
     /// instead of pattern-matching a specific spelling so the representation can migrate under them.

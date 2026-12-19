@@ -2555,6 +2555,19 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_array_for_a_vararg_is_read_through_its_element() {
+        let string = Ty::String;
+        let expected = Ty::spread_array(string);
+        assert_eq!(Ty::array(string).vararg_whole_array_expectation(), expected);
+        assert_eq!(expected.vararg_whole_array_expectation(), expected);
+        // A primitive array keeps its declared type: it has no projected form.
+        assert_eq!(
+            Ty::obj("kotlin/IntArray").vararg_whole_array_expectation(),
+            Ty::obj("kotlin/IntArray")
+        );
+    }
+
+    #[test]
     fn boxed_array_operations_preserve_the_well_known_identity() {
         let list = Ty::obj_args("kotlin/collections/List", &[Ty::String]);
         let array = Ty::obj_args_name(wk::array(), &[list]);
