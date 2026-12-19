@@ -196,6 +196,12 @@ impl BodyLowering<'_> {
             defaults: Box::new([]),
             default_prefix_count: 0,
         });
+        // An object literal has exactly one constructor; naming it keeps backends from matching
+        // the construction's parameter types against the class once inlining substitutes them.
+        self.ir.construction_targets.insert(
+            construction,
+            crate::ir::IrConstructorTarget::UNRESTRICTED_PRIMARY,
+        );
         Ok(if prelude.is_empty() {
             construction
         } else {

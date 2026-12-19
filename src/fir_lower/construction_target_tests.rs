@@ -213,3 +213,22 @@ fn a_data_class_copy_names_its_primary_constructor() {
         .expect("a generated copy has a body");
     assert_eq!(constructions_under(&ir, body), [(target(0), vec![])]);
 }
+
+/// An object literal's single constructor is named like any other selection, so a construction
+/// the inliner later retypes still reaches the class's primary constructor.
+#[test]
+fn an_object_literal_construction_names_its_primary_constructor() {
+    let ir = lower_single_source(
+        "interface Source\nfun make(): Source = object : Source {}\n",
+        "ObjectLiteralTarget",
+    );
+    let mut pending = vec![body(&ir, "make")];
+    let mut targets = Vec::new();
+    while let Some(expression) = pending.pop() {
+        if matches!(ir.expr(expression), IrExpr::New { .. }) {
+            targets.push(ir.construction_targets.get(&expression).copied());
+        }
+        for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    assert_eq!(targets, [Some(target(0))]);
+}
