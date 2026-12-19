@@ -570,7 +570,7 @@ impl Ty {
                 formal_bound,
                 Ty::Nothing,
             ),
-            TyKind::OutProjection(upper) => (projection, upper, Ty::Nothing),
+            TyKind::OutProjection(up) => (projection, Ty::out_upper(up, formal_bound), Ty::Nothing),
             TyKind::InProjection(lower) => (projection, formal_bound, lower),
             _ => return projection,
         };

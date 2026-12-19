@@ -70,6 +70,9 @@ fn specialized_declaration_path(ir: &IrFile, function: FunId, facade: &str) -> O
     }
     let mut path = match specialization.caller {
         Some(krusty::ir::IrEnclosure::Function(caller))
+        | Some(krusty::ir::IrEnclosure::VersionWrapper {
+            function: caller, ..
+        })
         | Some(krusty::ir::IrEnclosure::Lambda(caller)) => {
             if matches!(
                 specialization.caller,

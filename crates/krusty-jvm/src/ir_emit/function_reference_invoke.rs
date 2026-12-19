@@ -43,6 +43,13 @@ pub(super) fn reference_invoke_bridge(fr: &krusty::ir::FuncRef) -> krusty::ir::I
     }
 }
 
+pub(super) struct InvokeBridgeTarget<'a> {
+    pub(super) bridge: &'a krusty::ir::IrInvokeBridge,
+    pub(super) suspend: bool,
+    pub(super) invoke: u32,
+    pub(super) arity: u8,
+}
+
 /// The erased `FunctionN.invoke(Object…)Object` bridge to a class's own specialized `invoke`, a
 /// callable-reference carrier's or a lambda class's: each argument is cast or unboxed to the
 /// specialized parameter (a value class through its `unbox-impl`), and the result is returned as
@@ -51,13 +58,17 @@ pub(super) fn reference_invoke_bridge(fr: &krusty::ir::FuncRef) -> krusty::ir::I
 /// lined and tabled as kotlinc's bridge.
 pub(super) fn emit_reference_invoke_bridge(
     ir: &IrFile,
+    run: &EmitRun,
     cw: &mut ClassWriter,
     class: &str,
-    bridge: &krusty::ir::IrInvokeBridge,
-    suspend: bool,
-    invoke: u32,
-    arity: u8,
+    target: InvokeBridgeTarget<'_>,
 ) {
+    let InvokeBridgeTarget {
+        bridge,
+        suspend,
+        invoke,
+        arity,
+    } = target;
     let function = &ir.functions[invoke as usize];
     let parameters = jvm_function_params(ir, invoke);
     let result = jvm_declared_ty(&function.ret);
@@ -128,7 +139,7 @@ pub(super) fn emit_reference_invoke_bridge(
     if high_arity {
         locals.push(("args".to_string(), "[Ljava/lang/Object;".to_string(), 1));
         cw.reserve_method_lvt(&locals);
-        finish_code::<0x1051>(cw, "invoke", &erased, &mut code, 2);
+        run.finish_code::<0x1051>(cw, "invoke", &erased, &mut code, 2);
         // The array check has no source line, so kotlinc maps none of the bridge.
         cw.set_method_debug("invoke", &erased, None, &locals);
         return;
@@ -146,7 +157,7 @@ pub(super) fn emit_reference_invoke_bridge(
     // The table's names intern after the code and ahead of its stack-map frames, as a writer
     // visits them.
     cw.reserve_method_lvt(&locals);
-    finish_code::<0x1041>(cw, "invoke", &erased, &mut code, 1 + u16::from(arity));
+    run.finish_code::<0x1041>(cw, "invoke", &erased, &mut code, 1 + u16::from(arity));
     let line = ir
         .function_position(invoke)
         .decl_line

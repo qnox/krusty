@@ -6,14 +6,18 @@
 //! declaration it realizes through the ordinary dependency-export registry, so target call
 //! emission performs no lookup or spelling dispatch.
 
+use crate::backend::instance_links::InstanceEntry;
 use crate::backend::{
     Artifact, Backend, BackendModuleFacts, CheckedBackendCallables, CheckedBackendClassifiers,
     CheckedIrFile, CheckedIrUnitKind, DependencyExportSignatures,
 };
 use crate::diag::{DiagSink, Span};
 use crate::fx_hash::{HashMap, HashSet};
-use crate::ir::{Callee, IrExpr};
-use crate::klib_lowering::{DependencyBodyUnit, EmittedDependencyCallable, KlibCalleeFacts};
+use crate::ir::{Callee, DependencySupportEntry, IrExpr};
+use crate::klib_lowering::{
+    DependencyBodyUnit, EmittedDependencyCallable, ExternalStaticField, KlibCalleeFacts,
+    MaterializedStaticEntry,
+};
 use crate::libraries::{KlibDeclarationSignature, KlibDependencyCallable};
 use crate::resolve::PassTwoSymbols;
 use crate::types::{Ty, TyKind, TypeName};
@@ -41,9 +45,12 @@ pub(super) struct DependencySupportState {
     next_support_unit: usize,
     /// One physical realization per exact logical class; equal names cannot alias producers.
     materialized_classes: HashMap<TypeName, KlibDependencyCallable>,
-    /// One static per top-level property backing field, by its library and field symbol. A
-    /// unit reserves its statics with its exports, before its dependencies close.
-    materialized_statics: HashSet<(String, crate::metadata::klib_ir::KlibIrSymbol)>,
+    /// One static per top-level property backing field, by its library and field symbol, mapped to
+    /// its owner file, slot, and storage contract so later units can link to its reader/writer.
+    materialized_statics:
+        HashMap<(String, crate::metadata::klib_ir::KlibIrSymbol), ExternalStaticField>,
+    /// Files whose top-level initialization entry was already emitted by a support unit.
+    initialized_files: HashSet<(String, u32)>,
     /// Exact class owner reservations for units whose layout is being prepared but is not emitted
     /// yet. These prevent a recursive dependency from materializing the same class twice.
     materializing_classes: HashMap<TypeName, KlibDependencyCallable>,
@@ -569,7 +576,9 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         )
         .linking_program_redeclarations(program)
         .presetting_constant_statics(backend.presets_constant_top_level_initializers())
-        .adding_members_to_realized_classes(backend.adds_members_to_realized_classes());
+        .adding_members_to_realized_classes(backend.adds_members_to_realized_classes())
+        .reading_external_statics(support_state.materialized_statics.clone())
+        .with_initialized_files(support_state.initialized_files.clone());
         let capabilities = DependencyLeafCapabilities {
             unit: &unit,
             callees: &callees,
@@ -615,6 +624,15 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             private_member_classes,
             object_defaults,
         } = closure;
+        // A constructor root delegates through the superclass constructors above it; lowering
+        // admits its initialization with each of their declarations.
+        let delegation_chains = roots
+            .iter()
+            .filter(|root| root.kind() == crate::libraries::ExternalCallableKind::Constructor)
+            .flat_map(|root| {
+                emitted_roots::superclass_realizations(platform, bodies, root.identity())
+            })
+            .collect::<Vec<_>>();
         let callees = KlibCalleeFacts::with_reference_declarations(
             selected.iter().copied(),
             declarations.iter().filter_map(|(target, declaration)| {
@@ -633,6 +651,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         .with_enum_entries_factory(entries_factory.clone())
         .with_target_classifiers(&target_represents_classifier)
         .with_expansion_copies(facts.inline_bodies());
+        let callees = emitted_roots::with_realized_declarations(callees, &delegation_chains);
         let capabilities = DependencyLeafCapabilities {
             unit: &unit,
             callees: &callees,
@@ -765,21 +784,60 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 return Vec::new();
             }
         }
-        let statics = unit
-            .materialized_statics()
-            .map(|(module, field)| (module.to_owned(), field.clone()))
-            .collect::<Vec<_>>();
-        if statics
-            .iter()
-            .any(|field| support_state.materialized_statics.contains(field))
-        {
+        let statics = unit.materialized_static_entries();
+        if statics.iter().any(|entry| {
+            support_state
+                .materialized_statics
+                .contains_key(&entry.identity)
+        }) {
             diags.error(
                 Span::new(0, 0),
                 "cannot store a dependency property twice in separate dependency support units",
             );
             return Vec::new();
         }
+        let initialized_files = unit.file_initialization_entries();
+        if initialized_files
+            .iter()
+            .any(|(file, _)| support_state.initialized_files.contains(file))
+        {
+            diags.error(
+                Span::new(0, 0),
+                "cannot initialize a dependency file twice in separate dependency support units",
+            );
+            return Vec::new();
+        }
         let mut exports = DependencyExportSignatures::default();
+        for ((module, file), function) in &initialized_files {
+            exports.record_instance_entry(
+                InstanceEntry::DependencySupport(DependencySupportEntry::FileInitializer {
+                    module: module.clone().into_boxed_str(),
+                    file: *file,
+                }),
+                *function,
+            );
+        }
+        for entry in &statics {
+            let module: Box<str> = entry.identity.0.clone().into_boxed_str();
+            exports.record_instance_entry(
+                InstanceEntry::DependencySupport(DependencySupportEntry::StaticRead {
+                    module: module.clone(),
+                    file: entry.field.file,
+                    slot: entry.field.slot,
+                }),
+                entry.reader,
+            );
+            if let Some(writer) = entry.writer {
+                exports.record_instance_entry(
+                    InstanceEntry::DependencySupport(DependencySupportEntry::StaticWrite {
+                        module,
+                        file: entry.field.file,
+                        slot: entry.field.slot,
+                    }),
+                    writer,
+                );
+            }
+        }
         if let Err(error) = class_declarations::record(&unit, platform, &callees, &mut exports) {
             diags.error(
                 Span::new(0, 0),
@@ -1090,9 +1148,14 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         support_state
             .materializing_classes
             .extend(materialized.iter().cloned());
+        support_state.materialized_statics.extend(
+            statics
+                .iter()
+                .map(|entry| (entry.identity.clone(), entry.field.clone())),
+        );
         support_state
-            .materialized_statics
-            .extend(statics.iter().cloned());
+            .initialized_files
+            .extend(initialized_files.iter().map(|(file, _)| file.clone()));
 
         support.ir.range_runtime = symbols.range_runtime().clone();
         if let Some(preparation) = backend.common_ir_preparation() {
@@ -1104,7 +1167,13 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 symbols.enum_entries_factory(),
                 &dispatched_classes,
             ) {
-                release_unit_reservations(support_state, &published, &materialized, &statics);
+                release_unit_reservations(
+                    support_state,
+                    &published,
+                    &materialized,
+                    &statics,
+                    &initialized_files,
+                );
                 backend.report_common_ir_preparation_error(&error, diags);
                 return Vec::new();
             }
@@ -1127,20 +1196,38 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             diags,
         );
         if diags.has_errors() {
-            release_unit_reservations(support_state, &published, &materialized, &statics);
+            release_unit_reservations(
+                support_state,
+                &published,
+                &materialized,
+                &statics,
+                &initialized_files,
+            );
             return Vec::new();
         }
         let initializer_requests = match crate::backend::initializer_declarations(&support) {
             Ok(requests) => requests,
             Err(reason) => {
-                release_unit_reservations(support_state, &published, &materialized, &statics);
+                release_unit_reservations(
+                    support_state,
+                    &published,
+                    &materialized,
+                    &statics,
+                    &initialized_files,
+                );
                 diags.error(Span::new(0, 0), format!("internal error: {reason}"));
                 return Vec::new();
             }
         };
         let outputs = super::target_emission::lower_checked_file(backend, support, state, diags);
         if diags.has_errors() {
-            release_unit_reservations(support_state, &published, &materialized, &statics);
+            release_unit_reservations(
+                support_state,
+                &published,
+                &materialized,
+                &statics,
+                &initialized_files,
+            );
             return Vec::new();
         }
         for (identity, realization) in published {
@@ -1177,7 +1264,8 @@ fn release_unit_reservations(
     support_state: &mut DependencySupportState,
     published: &[(KlibDependencyCallable, PublishedDependency)],
     materialized: &[(TypeName, KlibDependencyCallable)],
-    statics: &[(String, crate::metadata::klib_ir::KlibIrSymbol)],
+    statics: &[MaterializedStaticEntry],
+    initialized_files: &[((String, u32), crate::ir::FunId)],
 ) {
     for (identity, _) in published {
         support_state.in_progress.remove(identity);
@@ -1185,8 +1273,11 @@ fn release_unit_reservations(
     for (classifier, _) in materialized {
         support_state.materializing_classes.remove(classifier);
     }
-    for field in statics {
-        support_state.materialized_statics.remove(field);
+    for entry in statics {
+        support_state.materialized_statics.remove(&entry.identity);
+    }
+    for (file, _) in initialized_files {
+        support_state.initialized_files.remove(file);
     }
 }
 
@@ -1727,6 +1818,12 @@ impl BodylessExternalPreparation<'_, '_> {
             self.capabilities.callees,
             &callee,
         ) {
+            // A released interface default supplies a body for a class or a qualified
+            // super call, even though its interface has no materialized storage.
+            Ok(true) if self.capabilities.callees.is_object_default(&callee) => {
+                self.pending.push_back(callee);
+                return true;
+            }
             // A target realizing bodyless declarations realizes an abstract member of a class
             // no unit materializes from its provider handle, as it does any bodyless leaf. On
             // every target, an abstract member that dispatches on its receiver is called
