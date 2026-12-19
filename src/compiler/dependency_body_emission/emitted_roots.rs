@@ -1014,6 +1014,18 @@ fn is_unpublished_declaration(
         })
 }
 
+/// Whether `identity` is a bodyless member its library's metadata does not publish, bound to a
+/// runtime entry by `@GCUnsafeCall`. A unit that emits a member of its class emits it as that entry.
+pub(super) fn is_unpublished_runtime_entry(
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> bool {
+    is_unpublished_declaration(bodies, identity)
+        && bodies.function(identity).is_some_and(|(arena, function)| {
+            crate::klib_libraries::is_runtime_entry_ir(arena, function)
+        })
+}
+
 /// Whether the serialized member `identity` is declared private, so only its class calls it.
 fn is_private_member(bodies: &KlibDeclarationBodies, identity: &KlibDependencyCallable) -> bool {
     bodies.function(identity).is_some_and(|(_, function)| {
