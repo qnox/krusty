@@ -49,9 +49,44 @@ pub(super) struct InlineExpansions {
     /// Discarded copied `Unit` values whose source closing line must remain physically anchored.
     /// Other copied `Unit` nodes carry source-map provenance without inventing an instruction.
     retained_unit_lines: HashSet<ExprId>,
+    /// The body each lambda implementation an expansion consumed had, by implementation. An
+    /// expansion clears a consumed implementation's body, so no backend emits an orphan, while the
+    /// shared inline template that creates the lambda is expanded again by later calls.
+    consumed_lambda_bodies: HashMap<super::FunId, ExprId>,
 }
 
 impl IrFile {
+    /// Clear `function`'s body because an inline expansion now runs it only as copies, keeping the
+    /// body for the later expansions of the shared template that creates it.
+    pub(crate) fn consume_lambda_body(&mut self, function: super::FunId) {
+        if let Some(body) = self.functions[function as usize].body.take() {
+            self.inline_expansions
+                .consumed_lambda_bodies
+                .insert(function, body);
+        }
+    }
+
+    /// Give a consumed lambda implementation back the body it had, when an earlier expansion
+    /// cleared it.
+    pub(crate) fn restore_consumed_lambda_body(&mut self, function: super::FunId) {
+        let function_body = &mut self.functions[function as usize].body;
+        if function_body.is_none() {
+            *function_body = self
+                .inline_expansions
+                .consumed_lambda_bodies
+                .get(&function)
+                .copied();
+        }
+    }
+
+    /// Forget the consumed bodies of the functions from `first` on, as a rolled-back lowering
+    /// removes them.
+    pub(crate) fn forget_consumed_lambda_bodies_from(&mut self, first: super::FunId) {
+        self.inline_expansions
+            .consumed_lambda_bodies
+            .retain(|function, _| *function < first);
+    }
+
     /// Record `copy` as copied from an inline function's own body.
     pub fn mark_inline_copy(&mut self, copy: ExprId) {
         self.inline_expansions.copies.insert(copy);
@@ -311,6 +346,8 @@ impl InheritedFacts for InlineExpansions {
             declared_inline_types,
             result_boundaries,
             retained_unit_lines,
+            // Keyed by function, not expression: `forget_consumed_lambda_bodies_from` prunes it.
+            consumed_lambda_bodies: _,
         } = self;
         copies.inherit(source, target);
         unread_operands.inherit(source, target);
@@ -332,6 +369,8 @@ impl InheritedFacts for InlineExpansions {
             declared_inline_types,
             result_boundaries,
             retained_unit_lines,
+            // Keyed by function, not expression: `forget_consumed_lambda_bodies_from` prunes it.
+            consumed_lambda_bodies: _,
         } = self;
         for facts in [
             copies as &mut dyn InheritedFacts,

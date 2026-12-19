@@ -370,9 +370,7 @@ pub(in super::super) fn expand_calls_from(
         .map(|lambda| lambda.function)
         .chain(expansion.blocks)
     {
-        if let Some(body) = ir.functions[function as usize].body.take() {
-            ir.consumed_lambda_bodies.insert(function, body);
-        }
+        ir.consume_lambda_body(function);
     }
     Ok(())
 }
@@ -891,9 +889,7 @@ impl Expansion {
         // from. An earlier expansion of the template consumed it, which cleared the function's
         // body; the copy of the lambda here holds a body that expansion rewrote, so the body the
         // implementation had is the one that runs.
-        if ir.functions[impl_fn as usize].body.is_none() {
-            ir.functions[impl_fn as usize].body = ir.consumed_lambda_bodies.get(&impl_fn).copied();
-        }
+        ir.restore_consumed_lambda_body(impl_fn);
         let operands = captures
             .into_iter()
             .map(|capture| match ir.expr(capture) {
