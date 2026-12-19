@@ -1502,9 +1502,21 @@ jobs:
           shopt -s nullglob
           echo "## krusty hotspots" >> "$GITHUB_STEP_SUMMARY"
           echo "Sampled krusty call stacks of each e2e and conformance lane (49 Hz); the flame graphs are in the \`flamegraphs\` artifact." >> "$GITHUB_STEP_SUMMARY"
+          # Every perf artifact names its lane, so a lane without a profile is reported with the
+          # reason its sampler logged rather than dropped from the summary.
+          for dir in perf/*/; do
+            lane=$(basename "$dir" | sed 's/^perf-//')
+            if ! compgen -G "$dir*.folded" > /dev/null; then
+              reason=$(tail -n 1 "$dir/perf.log" 2>/dev/null || true)
+              echo "- \`$lane\`: not sampled (${reason:-no sampler log})" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
           for folded in perf/*/*.folded; do
             lane=$(basename "$folded" .folded)
-            [ -s "$folded" ] || continue
+            if [ ! -s "$folded" ]; then
+              echo "- \`$lane\`: no profile" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
             inferno/bin/inferno-flamegraph --title "$lane: krusty" --width 1600 "$folded" > "flamegraphs/$lane.svg"
             cp "$folded" "flamegraphs/$lane.folded"
             python3 scripts/ci-hotspots.py "$lane" "$folded" >> "$GITHUB_STEP_SUMMARY"
