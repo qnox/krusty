@@ -362,6 +362,11 @@ fn check_enhanced_result_before_unbox(ir: &mut IrFile) {
         })
         .collect::<Vec<_>>();
     for (assertion, coercion, produced) in moves {
+        // The checked value keeps the reference slot the call left, so a consumer of the unboxing
+        // coercion that wants the wrapper back (a boxed override result) reads it unchanged.
+        if let Some(slot) = ir.physical_type(produced) {
+            ir.set_physical_type(coercion, slot);
+        }
         // The assertion's slot becomes the unboxing coercion, which now reads the checked value.
         ir.exprs.swap(assertion as usize, coercion as usize);
         if let IrExpr::TypeOp { arg, .. } = &mut ir.exprs[assertion as usize] {
