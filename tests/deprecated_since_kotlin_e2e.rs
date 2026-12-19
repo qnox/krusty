@@ -6,21 +6,12 @@ use std::path::PathBuf;
 
 use super::common;
 
-const MAX: &str = "fun largest(values: List<Long>): Long = values.max()\n\
-    fun box(): String {\n\
-    \x20 val largest = largest(listOf(3L, 7L, 5L))\n\
-    \x20 return if (largest == 7L) \"OK\" else \"$largest\"\n\
-    }\n";
+const MAX: &str = include_str!("box_regressions/theCurrentMaxOverloadRuns.kt");
 
 #[test]
 fn the_current_max_overload_is_selected_as_kotlinc_selects_it() {
     let classes = common::classes_against_kotlinc_module(&[("Largest.kt", MAX)]);
     assert_eq!(classes.differences(), Vec::<String>::new());
-}
-
-#[test]
-fn the_current_max_overload_runs() {
-    common::expect_box_ok_with_stdlib(MAX, "max() past its hidden predecessor");
 }
 
 const GATED: &str = "package kotlin.gates\n\

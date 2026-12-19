@@ -145,7 +145,7 @@ impl Checker<'_> {
                     "Condition type mismatch: inferred type is '{actual}' but '{expected}' was expected."
                 ),
             ),
-            "interface delegation" => (
+            "interface delegation" | "loop variable" => (
                 names::TYPE_MISMATCH,
                 format!("Type mismatch: inferred type is '{actual}', but '{expected}' was expected."),
             ),

@@ -7,19 +7,7 @@
 
 use super::common;
 
-const SRC: &str = "interface Echo<T> { fun echo(x: T): T }\n\
-    fun box(): String {\n\
-    \x20   open class Next : Echo<Int> { override fun echo(x: Int): Int = x + 1 }\n\
-    \x20   class Last : Next() { override fun echo(x: Int): Int = super.echo(x) + 10 }\n\
-    \x20   val yes = object : () -> Boolean { override fun invoke(): Boolean = true }\n\
-    \x20   val next = Next()\n\
-    \x20   if (next.echo(1) * 2 != 4) return \"direct\"\n\
-    \x20   val last: Echo<Int> = Last()\n\
-    \x20   if (last.echo(1) != 12) return \"bridge\"\n\
-    \x20   val function: () -> Boolean = yes\n\
-    \x20   if (!function()) return \"object\"\n\
-    \x20   return \"OK\"\n\
-    }\n";
+const SRC: &str = include_str!("box_regressions/boxedOverrideResultsRun.kt");
 
 fn assert_same_instructions(class: &str, member: &str) {
     let built = common::compare_with_kotlinc_plugin(
@@ -68,9 +56,4 @@ fn a_call_through_the_class_unboxes_like_kotlinc() {
         "LocalOverrideBoxedResultKt",
         "public static final java.lang.String box();",
     );
-}
-
-#[test]
-fn boxed_override_results_run() {
-    common::expect_box_ok_with_stdlib(SRC, "LocalOverrideBoxedResult");
 }

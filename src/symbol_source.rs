@@ -316,6 +316,11 @@ pub trait SymbolSource {
         None
     }
 
+    /// Bind the references of the serialized tree declaring `identity`, and of its prepared-inline
+    /// copy, when the checked body graph reaches that body, so that lowering only looks the
+    /// bindings up. A source that serializes no dependency bodies binds nothing.
+    fn bind_klib_body_references(&self, _identity: &crate::libraries::KlibDependencyCallable) {}
+
     /// `+PreciseSimplificationToFlexibleLowerConstraint` for the file this source is checking.
     /// A library or module source has no file, so the constraint keeps its ordinary shape.
     fn precise_flexible_lower_constraint(&self) -> bool {
@@ -456,6 +461,17 @@ pub trait SymbolSource {
         &self,
         _identity: crate::fir::ExternalCallableId,
     ) -> Option<crate::libraries::ExternalCallableRealization> {
+        None
+    }
+
+    /// The receiver-first holder static `dispatch_interface` republishes the already-selected
+    /// default `identity` as, when that interface is not the one declaring it. The default
+    /// answers nothing, for a source whose interfaces republish nothing.
+    fn republished_default_holder(
+        &self,
+        _dispatch_interface: TypeName,
+        _identity: crate::fir::ExternalCallableId,
+    ) -> Option<crate::libraries::NonvirtualCallRealization> {
         None
     }
 
@@ -727,6 +743,16 @@ impl SymbolSource for CompositeSource<'_> {
         self.children
             .iter()
             .find_map(|child| child.external_callable(identity))
+    }
+
+    fn republished_default_holder(
+        &self,
+        dispatch_interface: TypeName,
+        identity: crate::fir::ExternalCallableId,
+    ) -> Option<crate::libraries::NonvirtualCallRealization> {
+        self.children
+            .iter()
+            .find_map(|child| child.republished_default_holder(dispatch_interface, identity))
     }
 
     fn klib_body_class_contract(
@@ -1031,6 +1057,15 @@ impl SymbolSource for CachedCompositeSource<'_> {
         identity: crate::fir::ExternalCallableId,
     ) -> Option<crate::libraries::ExternalCallableRealization> {
         self.source.external_callable(identity)
+    }
+
+    fn republished_default_holder(
+        &self,
+        dispatch_interface: TypeName,
+        identity: crate::fir::ExternalCallableId,
+    ) -> Option<crate::libraries::NonvirtualCallRealization> {
+        self.source
+            .republished_default_holder(dispatch_interface, identity)
     }
 
     fn klib_body_class_contract(

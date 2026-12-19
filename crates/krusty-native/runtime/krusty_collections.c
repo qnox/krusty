@@ -742,11 +742,6 @@ kt_boolean kt_mutable_list_add(KRef self, KRef value) {
     return true;
 }
 
-/* `list += element`. Kotlin's `plusAssign` on a mutable collection IS `add`, and it answers
-   `Unit` rather than the `Boolean` `add` answers — so it is its own entry point rather than a
-   result the caller has to remember to drop. */
-void kt_mutable_list_plus_assign(KRef self, KRef value) { kt_mutable_list_add(self, value); }
-
 /* `list += elements` and `addAll(elements)`, where the right-hand side is something to walk. Kotlin
    has one `plusAssign` per shape of that — an `Iterable`, an `Array`, a `Sequence` — and each
    appends every element in order.
@@ -819,10 +814,6 @@ static void kt_list_append_all(KRef self, KRef elements, kt_boolean read_first) 
 
 void kt_mutable_list_add_all(KRef self, KRef elements) {
     kt_list_append_all(self, elements, false);
-}
-
-void kt_mutable_list_add_all_reading_first(KRef self, KRef elements) {
-    kt_list_append_all(self, elements, true);
 }
 
 /* Make room for `count` elements at `index` of a list that is no range: the storage grows to hold
