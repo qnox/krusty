@@ -374,8 +374,18 @@ impl BodyGraph {
                     &identity.declaration,
                     crate::libraries::KlibDeclarationSignature::Accessor(_)
                 ) {
-                    let edge =
-                        klib_dependency_member_call_edge(source, owner, selected.name(), external)?;
+                    // A member private to its class is published to no hierarchy, so no lookup
+                    // through the owner finds it; its realization is the declaration.
+                    let edge = if realization.callable.visibility
+                        == crate::types::Visibility::Private
+                    {
+                        CheckedMemberCallEdge {
+                            semantic_role: realization.callable.semantic_role,
+                            overridden: realization.callable.overridden_declarations.clone(),
+                        }
+                    } else {
+                        klib_dependency_member_call_edge(source, owner, selected.name(), external)?
+                    };
                     member_edges.insert(identity, edge);
                 }
             }
