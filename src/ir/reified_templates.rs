@@ -131,40 +131,15 @@ impl IrFile {
         if nodes.iter().any(|node| self.is_inline_copy(*node)) {
             return DeclaringScope::Unproven;
         }
-        let mut enclosures = nodes.iter().map(|node| {
-            self.callable_reference_enclosures
-                .get(node)
-                .copied()
-                .or_else(|| self.default_value_owner(*node).map(IrEnclosure::Function))
-        });
+        let mut enclosures = nodes
+            .iter()
+            .map(|node| self.callable_reference_enclosures.get(node).copied());
         match enclosures.next().flatten() {
             Some(first) if enclosures.all(|other| other == Some(first)) => {
                 DeclaringScope::LambdaNode(first)
             }
             _ => DeclaringScope::Unproven,
         }
-    }
-
-    /// The function whose parameter default is, or contains, `node`: a lambda written in a default
-    /// value is declared by that function, though no enclosure is recorded for it.
-    fn default_value_owner(&self, node: ExprId) -> Option<FunId> {
-        (0..self.functions.len() as FunId).find(|&function| {
-            self.param_defaults(function).is_some_and(|defaults| {
-                let mut pending = defaults.iter().flatten().copied().collect::<Vec<_>>();
-                let mut seen = HashSet::default();
-                while let Some(expression) = pending.pop() {
-                    if expression == node {
-                        return true;
-                    }
-                    if seen.insert(expression) {
-                        crate::ir::for_each_child(&self.exprs, expression, &mut |child| {
-                            pending.push(child)
-                        });
-                    }
-                }
-                false
-            })
-        })
     }
 
     /// The nodes the inline bodies of lambda nodes hold. A lambda declares its inline body for
