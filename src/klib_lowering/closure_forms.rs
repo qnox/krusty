@@ -58,7 +58,8 @@ pub(super) fn adapted_rich_reference(arena: &KlibIrArena, expression: &KlibIrExp
         return false;
     };
     // Kotlin 2.3 marks the reference itself as adapted; 2.4 leaves that to its `invoke` function.
-    bound_values.is_empty()
+    // At most one value is bound, as a receiver, and `invoke` takes it first.
+    bound_values.len() <= 1
         && origin
             .as_deref()
             .is_none_or(|origin| origin == ADAPTED_REFERENCE_ORIGIN)

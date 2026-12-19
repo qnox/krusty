@@ -11,7 +11,7 @@ use crate::ir::{
     IrValueCapture,
 };
 use crate::metadata::klib_ir::tree::{
-    KlibIrBody, KlibIrFunction, KlibIrFunctionId, KlibIrStatement,
+    KlibIrBody, KlibIrExprId, KlibIrFunction, KlibIrFunctionId, KlibIrStatement,
 };
 use crate::metadata::klib_ir::KlibIrSymbol;
 use crate::types::TyKind;
@@ -33,6 +33,7 @@ impl<'a> BodyLowering<'a> {
         function: KlibIrFunctionId,
         ty: Ty,
         source_form: Option<&str>,
+        bound_values: &[KlibIrExprId],
     ) -> Lowered<ExprId> {
         let TyKind::Fun(signature) = ty.kind() else {
             return unsupported("a closure of a non-function type");
@@ -49,9 +50,59 @@ impl<'a> BodyLowering<'a> {
             Some(KlibIrBody::Synthetic(_)) => return Err(KlibBodyDeclineReason::SyntheticBody),
             None => return Err(KlibBodyDeclineReason::NoBody),
         };
-        let inputs = self.closure_inputs(function, capturer)?;
-        let mut operands = Vec::with_capacity(inputs.captures.len());
-        for (capture, cell) in inputs.captures.iter().zip(&inputs.cells) {
+        let mut inputs = self.closure_inputs(function, capturer)?;
+        // A bound reference's leading parameters take the values it binds, each evaluated once
+        // where the reference is built and held by the closure like a captured value.
+        let mut operands = Vec::with_capacity(bound_values.len() + inputs.captures.len());
+        let mut bound_function = None;
+        if !bound_values.is_empty() {
+            if !inputs.captures.is_empty() {
+                return unsupported("a bound adapted reference that captures enclosing values");
+            }
+            if function.regular_parameters.len() < bound_values.len() {
+                return Err(mismatch(
+                    "a bound reference has more bound values than parameters",
+                ));
+            }
+            for (ordinal, (parameter, value)) in function
+                .regular_parameters
+                .iter()
+                .zip(bound_values)
+                .enumerate()
+            {
+                let expected = self.semantic(parameter.ty)?;
+                let actual = self.ty(self.arena.expr(*value), "bound reference value")?;
+                let lowered = self.expression(*value)?;
+                let lowered = self
+                    .upcast(lowered, actual, expected)
+                    .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
+                operands.push(self.typed(lowered, expected));
+                inputs.captures.push(CaptureParameter {
+                    symbol: parameter.base.symbol.clone(),
+                    ty: expected,
+                    identity: IrParameterIdentity::captured_value(
+                        None,
+                        u32::try_from(ordinal).expect("a capture list fits u32"),
+                        IrValueCapture {
+                            declaration: IrCapturedDeclaration::Variable,
+                            capturer,
+                            crossinline_parameter: None,
+                        },
+                    ),
+                    receiver: None,
+                });
+                inputs.cells.push(None);
+            }
+            let mut remaining = function.clone();
+            remaining.regular_parameters.drain(..bound_values.len());
+            bound_function = Some(remaining);
+        }
+        for (capture, cell) in inputs
+            .captures
+            .iter()
+            .zip(&inputs.cells)
+            .skip(operands.len())
+        {
             let symbol = capture.symbol.clone();
             operands.push(self.capture_operand(&symbol, cell.is_some(), capture.ty)?);
         }
@@ -64,7 +115,12 @@ impl<'a> BodyLowering<'a> {
             function,
             &|signature| self.linker.local_class(signature),
         )?;
-        let header = closure_header(self.arena, function, types, &inputs.captures)?;
+        let header = closure_header(
+            self.arena,
+            bound_function.as_ref().unwrap_or(function),
+            types,
+            &inputs.captures,
+        )?;
         let own = &header.params()[inputs.captures.len()..];
         if own.len() != signature.params.len()
             || !own

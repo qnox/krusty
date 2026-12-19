@@ -89,7 +89,7 @@ pub(super) fn upgrade(
 /// The rich form of the adapted reference a producer older than Kotlin 2.3 serialized as a block:
 /// the local adapter function that converts the invocation, then a plain reference to that adapter
 /// which reflects the declaration it adapts. The adapter becomes the rich reference's `invoke`.
-/// Only a reference that binds nothing, of a non-suspend function type with every type argument
+/// Only a reference that binds at most one receiver, of a non-suspend function type with every type argument
 /// given, is upgraded.
 pub(super) fn upgrade_adapted_block(
     arena: &KlibIrArena,
@@ -119,12 +119,11 @@ pub(super) fn upgrade_adapted_block(
     if origin != ADAPTED_ORIGIN
         || access.origin.as_deref() != Some(ADAPTED_ORIGIN)
         || access.symbol != arena.function(*adapter).base.symbol
-        || !bound_values(&access.arguments)?.is_empty()
     {
         return None;
     }
     Some(KlibIrExprKind::RichFunctionReference {
-        bound_values: Vec::new(),
+        bound_values: bound_values(&access.arguments)?,
         reflection_target: Some(reflection_target.clone()),
         overridden: function_invocation(arena, ty?)?,
         invoke: *adapter,

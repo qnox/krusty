@@ -273,10 +273,11 @@ fn assert_refusals_and_reuse(
 ) {
     let externals = reference_externals(libraries, declarations);
     let step = selected(libraries, "referenceStep");
-    for (name, reason) in [(
-        "specializedReference",
-        "a bound or reflective rich function reference",
-    )] {
+    {
+        let (name, reason) = (
+            "specializedReference",
+            "a bound or reflective rich function reference",
+        );
         let (_, declaration) = selected(libraries, name);
         let callable = declaration.klib_body_callable().unwrap();
         let facts = KlibCalleeFacts::with_reference_declarations(

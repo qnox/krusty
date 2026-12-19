@@ -482,6 +482,45 @@ fn an_adapted_block_becomes_a_rich_reference_invoking_its_adapter() {
 }
 
 #[test]
+fn an_adapted_block_with_a_bound_receiver_keeps_it_as_the_bound_value() {
+    let Fixture {
+        mut arena,
+        target,
+        int,
+        ..
+    } = fixture("KFunction", 1);
+    let function_type = simple(
+        &mut arena,
+        "kotlin/Function1",
+        vec![argument(int), argument(int)],
+    );
+    let receiver = arena.push_expr(
+        Some(int),
+        KlibIrExprKind::Error {
+            description: "receiver".to_owned(),
+        },
+    );
+    let (block, adapter) = adapted_block(
+        &mut arena,
+        &target,
+        function_type,
+        Some(receiver),
+        "ADAPTED_FUNCTION_REFERENCE",
+    );
+    assert_eq!(
+        upgrade_adapted_block(&arena, Some(function_type), &block),
+        Some(KlibIrExprKind::RichFunctionReference {
+            bound_values: vec![receiver],
+            reflection_target: Some(target.clone()),
+            overridden: invoke_member(1, "kotlin/Function1"),
+            invoke: adapter,
+            flags: 0,
+            origin: Some("ADAPTED_FUNCTION_REFERENCE".to_owned()),
+        })
+    );
+}
+
+#[test]
 fn a_block_that_is_not_a_plain_adapted_reference_keeps_its_serialized_form() {
     let Fixture {
         mut arena,
@@ -499,20 +538,7 @@ fn a_block_that_is_not_a_plain_adapted_reference_keeps_its_serialized_form() {
         "kotlin/coroutines/SuspendFunction1",
         vec![argument(int), argument(int)],
     );
-    let bound = arena.push_expr(
-        Some(int),
-        KlibIrExprKind::Error {
-            description: "receiver".to_owned(),
-        },
-    );
     let (other_origin, _) = adapted_block(&mut arena, &target, function_type, None, "WHEN");
-    let (bound_receiver, _) = adapted_block(
-        &mut arena,
-        &target,
-        function_type,
-        Some(bound),
-        "ADAPTED_FUNCTION_REFERENCE",
-    );
     let (adapted, _) = adapted_block(
         &mut arena,
         &target,
@@ -522,7 +548,6 @@ fn a_block_that_is_not_a_plain_adapted_reference_keeps_its_serialized_form() {
     );
     for (case, block, ty) in [
         ("another block origin", &other_origin, function_type),
-        ("a bound receiver", &bound_receiver, function_type),
         ("a reflective type", &adapted, reference),
         ("a suspend type", &adapted, suspend_type),
     ] {
