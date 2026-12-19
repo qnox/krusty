@@ -769,6 +769,14 @@ static uint64_t fp_parse_decimal_bits(
     return ((uint64_t)biased_exp << (mant_bits - 1)) | (q & ((1ull << (mant_bits - 1)) - 1));
 }
 
+kt_float Kotlin_native_int_bits_to_float(kt_int bits) {
+    return fp_float_of_bits((uint32_t)bits);
+}
+
+kt_double Kotlin_native_long_bits_to_double(kt_long bits) {
+    return fp_double_of_bits((uint64_t)bits);
+}
+
 kt_double kt_parse_double_impl(KRef digits, kt_int exponent) {
     if (digits == NULL) return 0.0;
     return fp_double_of_bits(fp_parse_decimal_bits(
