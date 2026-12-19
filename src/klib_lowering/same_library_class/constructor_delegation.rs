@@ -1,5 +1,6 @@
 //! The exact constructor graph of a same-library class.
 
+use super::super::class_initialization::ConstructorDelegation;
 use super::super::constructor_calls::constructor_arguments;
 use super::super::klib_types::{semantic_type_in, KlibTypeParameters};
 use super::{
@@ -229,9 +230,12 @@ fn prepare_secondary<'a>(
             .chain(parameters.defaults)
             .collect(),
     );
-    let (prefix, access, statements) =
-        super::super::constructor_calls::secondary_body(arena, function)?
-            .ok_or_else(|| unsupported("a secondary constructor without a block body"))?;
+    let ConstructorDelegation {
+        prefix,
+        access,
+        statements,
+    } = super::super::constructor_calls::secondary_body(arena, function)?
+        .ok_or_else(|| unsupported("a secondary constructor without a block body"))?;
     let constructor = LocalConstructor {
         declaration,
         target: slots[&function.base.symbol].0,

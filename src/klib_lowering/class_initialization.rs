@@ -639,19 +639,26 @@ pub(super) struct OwnDelegation<'a, 'b> {
 pub(super) fn constructor_delegation<'s>(
     arena: &'s KlibIrArena,
     statements: &'s [KlibIrStatement],
-) -> Result<
-    (
-        &'s [KlibIrStatement],
-        &'s KlibIrMemberAccess,
-        &'s [KlibIrStatement],
-    ),
-    KlibBodyDeclineReason,
-> {
+) -> Result<ConstructorDelegation<'s>, KlibBodyDeclineReason> {
     let Some((KlibIrStatement::Expression(first), rest)) = statements.split_first() else {
         return Err(mismatch("a secondary constructor does not delegate"));
     };
-    let (temporaries, access) = delegation_call(arena, *first)?;
-    Ok((temporaries, access, rest))
+    let (prefix, access) = delegation_call(arena, *first)?;
+    Ok(ConstructorDelegation {
+        prefix,
+        access,
+        statements: rest,
+    })
+}
+
+/// The parts of a secondary constructor's body around its delegation.
+pub(super) struct ConstructorDelegation<'s> {
+    /// The temporaries that evaluate a reordered delegation's arguments, before the call.
+    pub(super) prefix: &'s [KlibIrStatement],
+    /// The delegating call.
+    pub(super) access: &'s KlibIrMemberAccess,
+    /// The constructor's own statements, after the delegation.
+    pub(super) statements: &'s [KlibIrStatement],
 }
 
 /// The delegating call `expression` is, with the temporaries evaluating its reordered arguments
@@ -706,8 +713,11 @@ fn own_delegation_from<'a, 'b>(
     {
         return Ok(None);
     }
-    let Some((prefix, access, statements)) =
-        super::constructor_calls::secondary_body(header.arena, header.function)?
+    let Some(ConstructorDelegation {
+        prefix,
+        access,
+        statements,
+    }) = super::constructor_calls::secondary_body(header.arena, header.function)?
     else {
         return Ok(None);
     };
