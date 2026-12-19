@@ -1867,8 +1867,15 @@ impl Translation<'_> {
         let (defaults, parameters) = omitted;
         let mut arguments = Vec::with_capacity(args.len() + defaults.len() + 1);
         if let Some(receiver) = dispatch_receiver {
-            arguments.push(self.expr(receiver)?);
+            let receiver = self.expr(receiver)?;
+            // A member is called on a value, never on `null`.
+            let expected = self.ty(receiver).non_null();
+            arguments.push(self.non_null_use(receiver, expected)?);
         }
+        let external_parameters = match callee {
+            Callee::External { params, .. } => Some(params),
+            _ => None,
+        };
         let mut supplied = args.iter();
         for index in 0..args.len() + defaults.len() {
             if defaults.contains(&u32::try_from(index).ok()?) {
@@ -1884,6 +1891,10 @@ impl Translation<'_> {
                     ..
                 } if vararg == Some(index) => self.vararg(*array_type, spreads, elements)?,
                 _ => self.expr(*argument)?,
+            };
+            let argument = match external_parameters.and_then(|params| params.get(index)) {
+                Some(expected) => self.non_null_use(argument, *expected)?,
+                None => argument,
             };
             arguments.push(argument);
         }
@@ -1921,6 +1932,25 @@ impl Translation<'_> {
                 type_arguments,
                 arguments,
                 origin: None,
+            },
+        )
+    }
+
+    /// `value` where a non-null `expected` is used: a nullable value of that type is cast to it,
+    /// as kotlinc writes the narrowing of a value its own checks proved non-null where it keeps
+    /// no flow proof of it. A compiler plugin's generated code reads such a value (Compose's
+    /// `$composer`, declared `Composer?` and used as the non-null composer it always is).
+    pub(super) fn non_null_use(&mut self, value: BodyExprId, expected: Ty) -> Option<BodyExprId> {
+        let actual = self.ty(value);
+        if !(actual.is_nullable() && !expected.is_nullable() && actual.non_null() == expected) {
+            return Some(value);
+        }
+        self.push(
+            expected,
+            BodyKind::TypeOperator {
+                operator: TypeOperator::ImplicitCast,
+                operand: expected,
+                argument: value,
             },
         )
     }
