@@ -30,8 +30,12 @@ fn interface_default_wins_over_inaccessible_package_private_java_method() {
     let (cp, _) = common::javac_compile(&sources, &[]).expect("javac failed on the Java fixture");
     let kr = common::scratch_dir().expect("scratch filesystem unavailable");
     let classpath = [cp.clone(), stdlib.clone()];
-    common::compile_to_dir(USE, "Use", &classpath, Some(jdk.as_path()), &kr)
-        .unwrap_or_else(|| panic!("krusty failed: {:?}", common::front_end_diagnostics(USE, &classpath, Some(jdk.as_path()))));
+    common::compile_to_dir(USE, "Use", &classpath, Some(jdk.as_path()), &kr).unwrap_or_else(|| {
+        panic!(
+            "krusty failed: {:?}",
+            common::front_end_diagnostics(USE, &classpath, Some(jdk.as_path()))
+        )
+    });
     let main = "public class M { public static void main(String[] a) { System.out.println(b.UseKt.box()); } }";
     let m_path = kr.join("M.java");
     std::fs::write(&m_path, main).unwrap();
@@ -44,7 +48,13 @@ fn interface_default_wins_over_inaccessible_package_private_java_method() {
     let class_file = kr.join("b").join("C.class");
     let text = common::javap(&["-p", "-c", "-v", &class_file.to_string_lossy()])
         .expect("javap unavailable");
-    assert!(text.contains("public java.lang.String describe();"), "{text}");
+    assert!(
+        text.contains("public java.lang.String describe();"),
+        "{text}"
+    );
     assert!(text.contains("ACC_PUBLIC, ACC_BRIDGE"), "{text}");
-    assert!(text.contains("invokespecial #") && text.contains("b/I.describe"), "{text}");
+    assert!(
+        text.contains("invokespecial #") && text.contains("b/I.describe"),
+        "{text}"
+    );
 }
