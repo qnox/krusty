@@ -1186,6 +1186,7 @@ fn emit_inherited_collection_bridge(
             name,
             descriptor: super_descriptor,
             delegate_result,
+            boxed_parameters,
             signature: _,
         } => {
             // A Kotlin superclass's generic member takes a reference where the class's fake
@@ -1194,9 +1195,16 @@ fn emit_inherited_collection_bridge(
                 .expect("an inherited superclass member has a valid descriptor");
             code.aload(0);
             let mut slot = 1u16;
-            for (ty, super_param) in params.iter().zip(&super_params) {
+            for (index, (ty, super_param)) in params.iter().zip(&super_params).enumerate() {
                 load(*ty, slot, &mut code);
-                if ty.is_jvm_scalar() && super_param.is_reference() {
+                if let Some(Some(value_class)) = boxed_parameters.get(index) {
+                    // The carrier slot becomes the value class's box the superclass's erased slot holds.
+                    let owner = krusty::jvm::names::owned_classfile_internal_name(*value_class);
+                    let box_descriptor =
+                        method_descriptor(&[*ty], krusty::types::Ty::obj_name(*value_class));
+                    let method = cw.methodref(&owner, "box-impl", &box_descriptor);
+                    code.invokestatic(method, i32::from(slot_words(*ty)), 1);
+                } else if ty.is_jvm_scalar() && super_param.is_reference() {
                     box_prim_free(cw, &mut code, *ty);
                 }
                 slot += slot_words(*ty);
@@ -1269,6 +1277,11 @@ fn emit_inherited_collection_bridge(
                     .find(|cast| usize::from(cast.parameter) == index)
                 {
                     code.checkcast(cw.class_ref(&cast.class_name));
+                    if cast.unbox {
+                        let descriptor = method_descriptor(&[], *delegate_param);
+                        let method = cw.methodref(&cast.class_name, "unbox-impl", &descriptor);
+                        code.invokevirtual(method, 0, i32::from(slot_words(*delegate_param)));
+                    }
                 } else if ty.is_reference() && delegate_param.is_jvm_scalar() {
                     unbox_prim_from(cw, &mut code, *ty, *delegate_param);
                 }

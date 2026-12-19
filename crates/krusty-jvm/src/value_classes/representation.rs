@@ -135,6 +135,22 @@ pub(super) fn primitive_array_value_class(
     carrier.is_array().then_some((classifier, carrier))
 }
 
+/// The value class a non-null parameter of type `ty` is, and the carrier its member parameter
+/// slot holds in place of the box (`Key` over `Int` is an `int` slot). `None` for any other type,
+/// and for a value class that keeps its own name in the slot ([`primitive_array_value_class`]).
+pub(crate) fn unboxed_value_class_parameter(ir: &IrFile, ty: Ty) -> Option<(TypeName, Ty)> {
+    if ty.is_nullable() {
+        return None;
+    }
+    let classifier = ty.obj_internal()?;
+    let under = known_underlyings(ir);
+    if !under.contains_key(&classifier) {
+        return None;
+    }
+    let carrier = erase(&ty, &under);
+    (carrier != ty).then_some((classifier, carrier))
+}
+
 /// The JVM slot published for `ty` when erasure keeps the semantic name so element reads stay
 /// unsigned. Publishing that name is the box (`is_boxed_vc` treats a physical stamp of the value
 /// class as the box). `None` leaves the caller's existing publication in place.
