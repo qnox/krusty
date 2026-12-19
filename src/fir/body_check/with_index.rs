@@ -362,6 +362,7 @@ impl BodyFirChecker<'_> {
             Some(span),
             None,
             Some(super::properties::ExternalPropertyTarget {
+                declaring_receiver: None,
                 property: indexing.size.property,
                 receiver: Some(array_ty),
                 parameters: Vec::new(),
