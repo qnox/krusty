@@ -13,7 +13,10 @@ use crate::plugins::runtime_declarations::{
     BoundRuntimeFunction, RuntimeDeclaration, RuntimeFunction, RuntimeRequirement,
 };
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
-use crate::types::{Ty, TypeName};
+use crate::types::{
+    ty_canonicalize_params, ty_map_symbols, ty_without_type_use_annotations, Ty, TyKind, TypeName,
+};
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// The runtime function each requirement selected among the provider's declarations, or why none
@@ -134,61 +137,27 @@ fn declared_result(candidate: &FunctionInfo) -> Ty {
         .map_or(candidate.callable.ret, |signature| signature.ret)
 }
 
-/// Whether two declarations name the same type; type-use annotations do not distinguish types.
-/// A type variable the provider declares is spelled by an identity of its own, so a required
-/// variable names the declared one by its bound alone.
-fn same_declared_type(declared: Ty, required: Ty) -> bool {
-    declared == required
-        || crate::types::ty_without_type_use_annotations(declared)
-            == crate::types::ty_without_type_use_annotations(required)
-        || match (declared.ty_param_bound(), required.ty_param_bound()) {
-            (Some(declared_bound), Some(required_bound)) => {
-                declared.is_nullable() == required.is_nullable()
-                    && same_declared_type(declared_bound, required_bound)
+/// A declaration signature up to consistent renaming of its type variables. Comparing the complete
+/// parameter and result sequence preserves links between occurrences of the same formal, even when
+/// several different formals have equal bounds. Type-use annotations do not distinguish types.
+fn alpha_signature(params: &[Ty], result: Ty) -> Vec<Ty> {
+    let components = params.iter().copied().chain([result]);
+    let formals = RefCell::new(Vec::new());
+    for ty in components.clone() {
+        ty_map_symbols(ty, &|symbol, bound| {
+            if let TyKind::TyParam(name, _) = symbol.kind() {
+                let mut formals = formals.borrow_mut();
+                if !formals.contains(&name) {
+                    formals.push(name);
+                }
             }
-            _ => false,
-        }
-        || (declared.is_nullable()
-            && required.is_nullable()
-            && same_declared_type(declared.non_null(), required.non_null()))
-        || same_declared_arguments(declared, required)
-        || same_declared_function(declared, required)
-}
-
-/// Two function types over the same declared parameter and result types.
-fn same_declared_function(declared: Ty, required: Ty) -> bool {
-    match (
-        declared.fun_params().zip(declared.fun_ret()),
-        required.fun_params().zip(required.fun_ret()),
-    ) {
-        (Some((declared_params, declared_ret)), Some((required_params, required_ret))) => {
-            declared.is_nullable() == required.is_nullable()
-                && declared_params.len() == required_params.len()
-                && declared_params
-                    .iter()
-                    .zip(required_params)
-                    .all(|(declared, required)| same_declared_type(*declared, *required))
-                && same_declared_type(declared_ret, required_ret)
-        }
-        _ => false,
+            symbol.with_symbol_bound(bound)
+        });
     }
-}
-
-/// Two parameterized class types of one classifier whose arguments each name the same declared type.
-fn same_declared_arguments(declared: Ty, required: Ty) -> bool {
-    match (declared.obj_parts(), required.obj_parts()) {
-        (Some((declared_class, declared_args)), Some((required_class, required_args))) => {
-            declared_class == required_class
-                && declared.is_nullable() == required.is_nullable()
-                && !declared_args.is_empty()
-                && declared_args.len() == required_args.len()
-                && declared_args
-                    .iter()
-                    .zip(required_args)
-                    .all(|(declared, required)| same_declared_type(*declared, *required))
-        }
-        _ => false,
-    }
+    let formals = formals.into_inner();
+    components
+        .map(|ty| ty_without_type_use_annotations(ty_canonicalize_params(ty, &formals)))
+        .collect()
 }
 
 /// The getters of the member properties `owner` declares under `name`.
@@ -245,15 +214,11 @@ fn select(
         }
         .described()
     };
+    let required = alpha_signature(&requirement.params, requirement.ret);
     let mut candidates = overloads.iter().filter(|overload| {
         !overload.deprecated_hidden
             && overload.params.len() == requirement.params.len()
-            && overload
-                .params
-                .iter()
-                .zip(&requirement.params)
-                .all(|(declared, required)| same_declared_type(*declared, *required))
-            && same_declared_type(overload.ret, requirement.ret)
+            && alpha_signature(&overload.params, overload.ret) == required
     });
     let (Some(candidate), None) = (candidates.next(), candidates.next()) else {
         return Err(format!(
@@ -354,30 +319,33 @@ mod tests {
 
     #[test]
     fn a_type_variable_inside_a_declared_argument_is_named_by_its_bound() {
+        let same_declared = |declared: Ty, required: Ty| {
+            alpha_signature(&[], declared) == alpha_signature(&[], required)
+        };
         let required = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
         let declared = Ty::ty_param("Other", Ty::nullable(Ty::obj("kotlin/Any")));
-        assert!(same_declared_type(
+        assert!(same_declared(
             Ty::obj_args("example/Strategy", &[declared]),
             Ty::obj_args("example/Strategy", &[required]),
         ));
-        assert!(!same_declared_type(
+        assert!(!same_declared(
             Ty::obj_args("example/Strategy", &[Ty::String]),
             Ty::obj_args("example/Strategy", &[required]),
         ));
-        assert!(same_declared_type(
+        assert!(same_declared(
             Ty::nullable(declared),
             Ty::nullable(required),
         ));
-        assert!(!same_declared_type(declared, Ty::nullable(required)));
-        assert!(same_declared_type(
+        assert!(!same_declared(declared, Ty::nullable(required)));
+        assert!(same_declared(
             Ty::fun(Vec::new(), declared),
             Ty::fun(Vec::new(), required),
         ));
-        assert!(!same_declared_type(
+        assert!(!same_declared(
             Ty::fun(Vec::new(), Ty::String),
             Ty::fun(Vec::new(), required),
         ));
-        assert!(!same_declared_type(
+        assert!(!same_declared(
             Ty::obj_args("example/Other", &[declared]),
             Ty::obj_args("example/Strategy", &[required]),
         ));
@@ -407,6 +375,57 @@ mod tests {
             ret: variable,
             return_policy: Default::default(),
         });
+        let inventory = PluginRuntimeInventory::freeze(&declared, &[runtime.requirement()]);
+        assert_eq!(
+            inventory.select(&runtime).unwrap().target,
+            ExternalCallableId::from_raw(7)
+        );
+    }
+
+    #[test]
+    fn a_type_variable_inside_a_function_type_is_selected_by_its_bound() {
+        let owner = type_name("example/Runtime");
+        let required = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        // A KLIB spells the variable it declares by an identity of its own.
+        let declared_variable =
+            Ty::ty_param("\0metadata-tp:4", Ty::nullable(Ty::obj("kotlin/Any")));
+        let function = |variable| Ty::fun_with_shape(Vec::new(), variable, 0, false, false);
+        let (mut declared, mut runtime) = runtime(owner);
+        runtime.params = vec![function(required)];
+        runtime.ret = required;
+        let Callables::Functions(functions) = &mut declared.symbols.callables else {
+            unreachable!()
+        };
+        functions.overloads[0].callable.params = vec![function(declared_variable)];
+        functions.overloads[0].callable.ret = declared_variable;
+        let inventory = PluginRuntimeInventory::freeze(&declared, &[runtime.requirement()]);
+        assert_eq!(
+            inventory.select(&runtime).unwrap().target,
+            ExternalCallableId::from_raw(7)
+        );
+    }
+
+    #[test]
+    fn one_runtime_formal_cannot_match_two_declaration_formals_with_the_same_bound() {
+        let owner = type_name("example/Runtime");
+        let (mut declared, mut runtime) = runtime(owner);
+        let bound = Ty::nullable(Ty::obj("kotlin/Any"));
+        let required = Ty::ty_param("T", bound);
+        let first = Ty::ty_param("library/first", bound);
+        let second = Ty::ty_param("library/second", bound);
+        let Callables::Functions(functions) = &mut declared.symbols.callables else {
+            unreachable!()
+        };
+        let matching = &mut functions.overloads[0].callable;
+        matching.params = vec![Ty::fun(vec![first], first)];
+        matching.ret = first;
+        let mut split = functions.overloads[0].clone();
+        split.callable.ret = second;
+        split.callable.external_identity = Some(ExternalCallableId::from_raw(8));
+        functions.overloads.push(split);
+
+        runtime.params = vec![Ty::fun(vec![required], required)];
+        runtime.ret = required;
         let inventory = PluginRuntimeInventory::freeze(&declared, &[runtime.requirement()]);
         assert_eq!(
             inventory.select(&runtime).unwrap().target,

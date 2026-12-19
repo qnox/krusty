@@ -126,6 +126,7 @@ impl ObjectMember {
             type_parameter_bounds: Some(Vec::new()),
             class_type_parameters: Vec::new(),
             parameter_defaults: Vec::new(),
+            vararg: None,
             edge: super::super::CallEdge::default(),
         }
     }
@@ -960,7 +961,7 @@ impl<'a> BodyLowering<'a> {
         if let Some((ty, receiver)) = self.outer_instance_capture(symbol)? {
             return Ok(Some(Capture {
                 symbol: symbol.clone(),
-                name: crate::klib_lowering::body_unit::OUTER_INSTANCE_FIELD.to_owned(),
+                name: super::super::body_unit::OUTER_INSTANCE_FIELD.to_owned(),
                 ty,
                 crossinline: None,
                 receiver: Some(receiver),
