@@ -135,7 +135,7 @@ pub struct BackendCallableFact {
     /// (`MethodHandle.invoke`), as the provider recorded from the declaration.
     pub signature_polymorphic: bool,
     /// The declaration's contract, as its provider decoded it.
-    pub contract: Option<std::sync::Arc<crate::contracts::Contract>>,
+    pub contract: Option<std::sync::Arc<crate::libraries::Contract>>,
 }
 
 impl BackendCallableFact {

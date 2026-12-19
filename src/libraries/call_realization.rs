@@ -351,11 +351,29 @@ impl<'a> KlibBodyCallable<'a> {
         })
     }
 
-    /// The parameters the declaration's contract promises non-null once a call returns normally.
-    pub(crate) fn non_null_after_return(self) -> Vec<crate::contracts::ParamRef> {
+    /// The positions, among a call's receivers and arguments, of the operands the declaration's
+    /// contract promises non-null once a call returns normally. A top-level declaration's operands
+    /// are its extension receiver, if any, then its value parameters; a member's or a
+    /// context-taking declaration's layout is not read from here, so it names none.
+    pub(crate) fn non_null_after_return(self) -> Vec<usize> {
+        use crate::contracts::ParamRef;
+        let extension = match self.kind {
+            ExternalCallableKind::TopLevel => 0,
+            ExternalCallableKind::Extension => 1,
+            _ => return Vec::new(),
+        };
+        if self.context_count != 0 {
+            return Vec::new();
+        }
         self.contract
             .map(crate::contracts::Contract::non_null_after_return)
             .unwrap_or_default()
+            .into_iter()
+            .filter_map(|param| match param {
+                ParamRef::Receiver => (extension == 1).then_some(0),
+                ParamRef::Param(index) => Some(extension + index),
+            })
+            .collect()
     }
 
     pub(crate) fn params(self) -> &'a [Ty] {
