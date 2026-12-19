@@ -1262,6 +1262,15 @@ fn an_eager_initialization_property_initializes_its_file_at_start() {
     assert_eq!(outcome, Outcome::Pass, "{stem}");
 }
 
+/// A library body holds function references that kotlinc adapts to their expected function type.
+#[test]
+fn native_official_dependency_adapted_function_references_run() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyAdaptedFunctionReferences.kt"),
+        "DependencyAdaptedFunctionReferences",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //
