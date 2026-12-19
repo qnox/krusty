@@ -55,6 +55,21 @@ pub enum ReentryDecline {
     UnsupportedCallShape,
 }
 
+impl ReentryDecline {
+    /// The refusal for a call shape no machine realizes, tracing the site that refused.
+    #[track_caller]
+    pub fn unsupported_call_shape() -> Self {
+        let site = std::panic::Location::caller();
+        crate::trace_compiler!(
+            "suspend",
+            "machine refused at {}:{}",
+            site.file(),
+            site.line()
+        );
+        Self::UnsupportedCallShape
+    }
+}
+
 /// Rewrite the statements of `body` (a `Block` without a value) into the machine. `next_value` is
 /// the first value index the body does not use; the machine's own locals take indices from it.
 /// Returns the number of suspensions, the labels `1..=n`.
@@ -66,6 +81,11 @@ pub fn split_at_suspensions(
     next_value: u32,
 ) -> Result<u32, ReentryDecline> {
     let IrExpr::Block { stmts, value: None } = ir.exprs[body as usize].clone() else {
+        crate::trace_compiler!(
+            "suspend",
+            "a body that is not a statement block: {:?}",
+            ir.exprs[body as usize]
+        );
         return Err(ReentryDecline::UnsupportedSuspension);
     };
     let mut split = Split {

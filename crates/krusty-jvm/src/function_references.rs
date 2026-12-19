@@ -10,6 +10,7 @@ use krusty::ir::{ExprId, FrDispatch, FuncRef, IrClass, IrExpr, IrFile};
 use krusty::jvm::classpath::ExternalCallableKind;
 use krusty::types::{type_name, Ty, TyKind};
 
+mod fun_interface_constructor;
 mod projected_sam;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -218,6 +219,8 @@ struct OwnInvokeParameters {
     spill_outer_receiver: bool,
     /// The adapter is an array classifier's constructor, which builds the array itself.
     builds_array: bool,
+    /// An adapted parameter is omitted in favor of its default value (`$default` follows).
+    has_omitted_defaults: bool,
     checks: Vec<Option<krusty::ir::IrParameterCheck>>,
 }
 
@@ -301,6 +304,11 @@ impl OwnInvokeParameters {
                     ..
                 }
             ),
+            has_omitted_defaults: reference.adaptation.as_deref().is_some_and(|adaptation| {
+                adaptation.arguments.iter().any(|argument| {
+                    matches!(argument, krusty::fir::FirAdaptedReferenceArgument::Default)
+                })
+            }),
             checks,
         })
     }
@@ -963,6 +971,7 @@ fn realize_own_invoke(
         bound,
         spill_outer_receiver,
         builds_array,
+        has_omitted_defaults,
         checks,
     } = parameters;
     let internal = ir.classes[class as usize].fq_name;
@@ -980,6 +989,9 @@ fn realize_own_invoke(
         .unwrap_or_default();
     // The values bound for context parameters come first, read from the base class's array.
     let carrier = ir.classes[class as usize].func_ref.as_ref();
+    let adapted_reference = carrier.is_some_and(|reference| reference.adapted);
+    let fun_interface_constructor =
+        carrier.is_some_and(|reference| reference.fun_interface_constructor);
     let bound_contexts = carrier.map_or(0, |reference| reference.bound_contexts as usize);
     // A dispatch receiver precedes the context arguments in the JVM call descriptor. Keep the
     // context array reads ahead of that receiver, as the reference adapter's declaration order
@@ -1190,9 +1202,10 @@ fn realize_own_invoke(
     if let Some(line) = ir.source_line(expression as u32) {
         // The bridge maps its whole body to the same line.
         ir.function_position_mut(adapter).decl_line = Some(line);
-        let positions_return = ir
-            .reference
-            .has(krusty::kotlin_version::Quirk::JvmCallableReferenceAdapterReturnHasSourceLine);
+        let positions_return = adapted_reference
+            && ir
+                .reference
+                .has(krusty::kotlin_version::Quirk::JvmCallableReferenceAdapterReturnHasSourceLine);
         for &current in &expressions {
             // An inlined callee's own code keeps the callee's lines; only the adapter's own nodes
             // take the reference's line.
@@ -1222,16 +1235,22 @@ fn realize_own_invoke(
                     true
                 }
                 // An array factory's adapter builds the array itself: its first instruction.
-                IrExpr::Vararg { .. } => true,
+                // An empty vararg passed alongside omitted defaults enters the line on the
+                // `$default` arguments that follow instead; an empty vararg without omitted
+                // defaults enters the line on the empty array creation itself.
+                IrExpr::Vararg { elements, .. } => {
+                    !elements.is_empty() || builds_array || !has_omitted_defaults
+                }
                 // The array constructor's loop starts at its zero index, the first instruction.
                 IrExpr::Const(_) => builds_array,
-                // Kotlin's rich-reference adapter gives its generated return no source offsets.
-                // Keep the line of the inlined callee through the return on that path.
+                // Kotlin 2.4 restores the reference's line on an adapted reference's return;
+                // `FunctionReferenceImpl` and Kotlin 2.5 rich-reference adapters keep undefined
+                // source offsets there so the inlined callee's return line stands.
                 IrExpr::Return(_) if !positions_return => {
                     ir.take_source_line(current);
                     continue;
                 }
-                // The older adapter restores the reference's line after computing its result.
+                // The older adapted reference restores its line after computing the result.
                 IrExpr::Return(_) => true,
                 _ => false,
             };
@@ -1241,6 +1260,16 @@ fn realize_own_invoke(
                 ir.take_source_line(current);
                 ir.mark_dispatch_line(current, line);
             }
+        }
+    }
+    if fun_interface_constructor {
+        if let Some(&param_ty) = function_type.params.first() {
+            fun_interface_constructor::spill_function_argument(
+                ir,
+                body,
+                param_ty,
+                ir.source_line(expression as u32),
+            );
         }
     }
     let parameters = function_type.params.clone();
@@ -1280,11 +1309,13 @@ fn realize_own_invoke(
     // kotlinc's reference lowering declares the `invoke` parameters itself.
     let identities = (0..parameters.len())
         .map(|ordinal| {
+            let source_name = (fun_interface_constructor && ordinal == 0)
+                .then(|| fun_interface_constructor::PARAMETER_NAME.to_string());
             krusty::ir::IrParameterIdentity::generated(
                 krusty::ir::IrGeneratedParameterRole::ReferenceInvokeValue {
                     ordinal: u32::try_from(ordinal).expect("too many reference parameters"),
                 },
-                None,
+                source_name,
             )
         })
         .collect();
@@ -1406,9 +1437,9 @@ pub(super) fn realize(
         let (inline_parameters, args) = match &ir.exprs[raw] {
             IrExpr::Call {
                 callee: call_callee,
+                dispatch_receiver,
                 args,
-                ..
-            } if let krusty::ir::Callee::External { target, params, .. } = &**call_callee
+            } if let krusty::ir::Callee::External { target, .. } = &**call_callee
                 && ir.inline_call_sites.contains(&call) =>
             {
                 let callable = callables
@@ -1417,20 +1448,20 @@ pub(super) fn realize(
                 if !callable.inline.can_inline() {
                     continue;
                 }
-                let inline_parameters = (0..args.len())
+                let mut arguments = args.clone();
+                let mut inline_parameters = (0..arguments.len())
                     .map(|parameter| {
-                        matches!(
-                            params.get(parameter).map(|ty| ty.kind()),
-                            Some(TyKind::Fun(_))
-                        ) && callable
-                            .inline_modifiers
-                            .get(parameter)
-                            .is_some_and(|modifier| {
-                                *modifier != krusty::types::InlineParameterModifier::Noinline
-                            })
+                        crate::inline_parameters::is_inline_parameter(ir, call, parameter)
+                            == Some(true)
                     })
                     .collect::<Vec<_>>();
-                (inline_parameters, args.clone())
+                if let Some(receiver) = *dispatch_receiver {
+                    inline_parameters.push(crate::inline_parameters::is_inline_extension_receiver(
+                        ir, call,
+                    ));
+                    arguments.push(receiver);
+                }
+                (inline_parameters, arguments)
             }
             // A same-module call the backend inlines from its callee's compiled body carries its
             // declaration's parameter types and modifiers on the call, whether it is a static or a
@@ -1577,6 +1608,7 @@ pub(super) fn realize(
         }
         if let Some(&conversion) = fused.get(&raw).filter(|_| sole) {
             let binds_receiver = reference.bound_receiver.is_some();
+            let contexts = reference.bound_contexts as usize;
             let template = ir.reference_as_lambda_implementation(raw as ExprId);
             let (internal, func_ref) = realize_adapter_reference(
                 ir,
@@ -1592,7 +1624,11 @@ pub(super) fn realize(
                 *reference,
             )?
             .expect("a fused reference returns its identity");
-            if let Some((implementation, captures, arity)) = template {
+            if let Some((implementation, mut captures, arity)) = template {
+                // kotlinc's fused class stores the receiver ahead of the context values.
+                if contexts > 0 && binds_receiver {
+                    ir.bind_receiver_before_contexts(implementation, contexts, &mut captures);
+                }
                 let constructed = fuse_conversion(
                     ir,
                     conversion,
@@ -1662,6 +1698,10 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
             candidate.target,
             krusty::ir::IrCallableReferenceTarget::Module(_)
                 | krusty::ir::IrCallableReferenceTarget::External { .. }
+                | krusty::ir::IrCallableReferenceTarget::Classifier {
+                    operation: krusty::ir::IrClassifierCallable::EnumValueOf,
+                    ..
+                }
         );
         if target.function_adapter
             && !target
@@ -1672,9 +1712,8 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
             && !target.source_suspend
             && !target.nullable
             && function_target
-            // The bound values a fused class stores are the contexts, or the receiver, alone.
+            // The bound values a fused class stores are the contexts and the receiver.
             && candidate.captures.len() == candidate.bound_contexts as usize
-            && (candidate.bound_contexts == 0 || candidate.bound_receiver.is_none())
             && !candidate.declaration_suspend
             && ir.callable_reference_inline_template(*reference).is_some()
         {

@@ -19,6 +19,10 @@ pub enum AdaptedRefArgument {
         /// ([`CallSig::vararg_element_mapped_whole`]), so the reference reports no vararg
         /// conversion although it collects the input.
         mapped_whole: bool,
+        /// Whether any target parameter up to and including this vararg parameter declares a default
+        /// argument: kotlinc 2.4 (`!ConstructorReferenceReportsVarargConversion`) stops inspecting
+        /// parameters once it meets a default value, so it reports no vararg conversion here.
+        default_at_or_before: bool,
         /// The declaration's vararg parameter type after the reference's specialization, which
         /// a collected vararg is built as (`Array<out String>` for `vararg xs: E` with `E :=
         /// String`).
@@ -983,6 +987,7 @@ pub(super) fn parameter_plan(
             let Some(element) = array.array_elem() else {
                 return false;
             };
+            let default_at_or_before = (0..=target).any(|index| call_sig.param_has_default(index));
             if value < expected_params.len()
                 && whole_vararg_array_fits(expected_params[value], array, is_assignable)
             {
@@ -990,6 +995,7 @@ pub(super) fn parameter_plan(
                     values: vec![value],
                     whole_array: true,
                     mapped_whole: false,
+                    default_at_or_before,
                     array,
                 });
                 if map_from(
@@ -1019,6 +1025,7 @@ pub(super) fn parameter_plan(
                     mapped_whole: call_sig.vararg_element_mapped_whole
                         && count == 1
                         && value + 1 == expected_params.len(),
+                    default_at_or_before,
                     array,
                 });
                 if map_from(
@@ -1041,6 +1048,7 @@ pub(super) fn parameter_plan(
                     values: Vec::new(),
                     whole_array: false,
                     mapped_whole: false,
+                    default_at_or_before,
                     array,
                 });
             }
@@ -1632,6 +1640,7 @@ mod tests {
             values,
             whole_array: true,
             mapped_whole: false,
+            default_at_or_before: false,
             array: Ty::array(Ty::Int),
         };
         assert!(plan_is_identity_from(&[whole(vec![0])], 0));

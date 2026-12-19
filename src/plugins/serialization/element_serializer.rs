@@ -25,7 +25,8 @@ pub(super) enum ElementSerializerPlan {
         serializer: TypeName,
         arguments: Vec<ElementSerializerPlan>,
     },
-    Nullable(Box<ElementSerializerPlan>),
+    /// The plan of a non-null type's serializer, and that type.
+    Nullable(Box<ElementSerializerPlan>, Ty),
     /// A reference `Array<E>`: `ReferenceArraySerializer(E::class, <E's serializer>)`. The class
     /// operand is the element's checked type, which the backend realizes as its boxed class token.
     ReferenceArray {
@@ -63,7 +64,6 @@ pub(super) enum ElementSerializerPlan {
     /// `serializer(…)` returns, called with one argument serializer per type parameter.
     ExternalCompanion {
         classifier: TypeName,
-        field: Box<str>,
         companion: TypeName,
         arguments: Vec<ElementSerializerPlan>,
     },
@@ -422,7 +422,7 @@ fn contextual_property_plan_in(
         serializer_plan(ir, ctx, &nn, scope, annotated, FileContextual::Ignored).map(|own| {
             // A nullable property's fallback is its type's serializer made nullable.
             Box::new(if ty.is_nullable() {
-                ElementSerializerPlan::Nullable(Box::new(own))
+                ElementSerializerPlan::Nullable(Box::new(own), nn)
             } else {
                 own
             })
@@ -706,10 +706,10 @@ fn serializer_plan(
             });
         }
         Some(ExternalSerializer::Companion {
-            field,
             companion,
             type_parameters,
             base,
+            ..
         }) => {
             if type_args.len() != *type_parameters {
                 return None;
@@ -737,7 +737,6 @@ fn serializer_plan(
                 .collect::<Option<Vec<_>>>()?;
             return Some(ElementSerializerPlan::ExternalCompanion {
                 classifier: fq_name,
-                field: field.clone(),
                 companion: *companion,
                 arguments,
             });
@@ -813,7 +812,7 @@ fn type_argument_serializer_plan(
     let readable = readable_type_argument(argument)?;
     let plan = element_serializer_plan_in(ir, ctx, &readable, scope, annotated)?;
     Some(if is_nullable(&readable) {
-        ElementSerializerPlan::Nullable(Box::new(plan))
+        ElementSerializerPlan::Nullable(Box::new(plan), readable.non_null())
     } else {
         plan
     })
@@ -957,10 +956,10 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
                 vec![class, serializer],
             )
         }
-        ElementSerializerPlan::Nullable(inner) => {
+        ElementSerializerPlan::Nullable(inner, serialized) => {
             let inner = emit_element_serializer(ir, *inner);
             let inner = narrow_to_kserializer(ir, inner);
-            wrap_nullable_serializer(ir, inner)
+            wrap_nullable_serializer(ir, inner, serialized)
         }
         ElementSerializerPlan::ContextualProperty {
             classifier,
@@ -1002,24 +1001,15 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
             super::cached_serializer::object_serializer(ir, object, name, serial_info_unsupported)
         }
         ElementSerializerPlan::TypeParameter(serializer) => serializer.read(ir),
-        ElementSerializerPlan::LocalSingleton(class) => ir.add_expr(IrExpr::StaticInstance {
-            owner: class,
-            ty: class,
-            field: "INSTANCE",
-        }),
+        ElementSerializerPlan::LocalSingleton(class) => super::singleton_of_class(ir, class),
         ElementSerializerPlan::PlainEnum(plain) => {
             super::enum_serializer::emit_plain_enum_serializer(ir, plain)
         }
         ElementSerializerPlan::ExternalSingleton(serializer) => {
-            ir.add_expr(IrExpr::ExternalStaticInstance {
-                owner: serializer,
-                ty: serializer,
-                field: "INSTANCE".to_string(),
-            })
+            super::external_singleton_of(ir, serializer)
         }
         ElementSerializerPlan::ExternalCompanion {
             classifier,
-            field,
             companion,
             arguments,
         } => {
@@ -1027,7 +1017,7 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
                 .into_iter()
                 .map(|argument| emit_narrowed_argument(ir, argument))
                 .collect();
-            super::call_external_companion_serializer(ir, classifier, &field, companion, arguments)
+            super::call_external_companion_serializer(ir, classifier, companion, arguments)
                 .expect("a companion is a classifier of its own")
         }
         ElementSerializerPlan::Constructed {
@@ -1040,11 +1030,7 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
                 .collect();
             super::declared_serializer::emit_selected_construction(ir, construction, args)
         }
-        ElementSerializerPlan::Builtin(serializer) => ir.add_expr(IrExpr::ExternalStaticInstance {
-            owner: serializer,
-            ty: serializer,
-            field: "INSTANCE".to_string(),
-        }),
+        ElementSerializerPlan::Builtin(serializer) => super::singleton_of(ir, serializer),
     }
 }
 

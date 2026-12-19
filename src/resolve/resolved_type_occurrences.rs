@@ -277,8 +277,12 @@ impl Checker<'_> {
             .zip(self.resolved_index)
             .is_some_and(|(declaration, index)| {
                 index.declaration_header(declaration).is_some_and(|header| {
-                    header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
-                }) && !index.declaration_semantic_header_complete(declaration)
+                    index.declaration_has_deferred_local_header(
+                        declaration,
+                        header.kind,
+                        header.flags,
+                    )
+                })
             })
     }
 

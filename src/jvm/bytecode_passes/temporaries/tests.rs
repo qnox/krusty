@@ -427,12 +427,12 @@ fn a_line_mark_between_store_and_load_does_not_intervene() {
 }
 
 #[test]
-fn another_locals_range_end_between_store_and_load_intervenes() {
-    // A catch variable ending between a `try` result's store and load leaves a label in kotlinc's
-    // instruction list. That label keeps the result in its temporary even though the catch local
-    // occupies another slot and no branch targets the boundary.
+fn another_locals_range_end_between_store_and_load_does_not_intervene() {
+    // kotlinc's `isIntervening` counts a label only when control flow reaches it. A catch variable
+    // ending between a `try` result's store and load leaves a label that nothing jumps to.
     let code = Code::new(&[op(ICONST_0), var(0x36, 1), var(0x15, 1), op(IRETURN)]).local(0, 2, 2);
-    assert_eq!(code.run(), None);
+    let expected = code.insns(&[op(ICONST_0), op(IRETURN)]);
+    assert_eq!(code.run(), Some(expected));
 }
 
 #[test]
@@ -524,6 +524,30 @@ fn an_expression_null_check_keeps_its_value_on_the_stack() {
         op(ARETURN),
     ]);
     let expected = code.insns(&[aload(0), op(DUP), string(), expression_check(), op(ARETURN)]);
+    assert_eq!(code.run(), Some(expected));
+}
+
+#[test]
+fn a_non_null_cast_check_keeps_its_value_on_the_stack_before_the_checkcast() {
+    let message_check = || intrinsic("checkNotNull", "(Ljava/lang/Object;Ljava/lang/String;)V");
+    let code = Code::new(&[
+        aload(0),
+        astore(1),
+        aload(1),
+        string(),
+        message_check(),
+        aload(1),
+        cast(),
+        op(ARETURN),
+    ]);
+    let expected = code.insns(&[
+        aload(0),
+        op(DUP),
+        string(),
+        message_check(),
+        cast(),
+        op(ARETURN),
+    ]);
     assert_eq!(code.run(), Some(expected));
 }
 
@@ -1392,4 +1416,19 @@ fn an_instruction_is_stepped_again_only_when_its_incoming_state_changed() {
     let (found, steps) = analyze(&widening);
     assert_eq!(found, BTreeMap::from([(1, vec![2])]));
     assert_eq!(steps, 7);
+}
+
+#[test]
+fn single_load_across_local_end_folds_only_without_dead_arrival() {
+    let base = || Code::new(&[call("g"), astore(2), aload(2), op(ARETURN)]).local(0, 2, 1);
+
+    let folded = base()
+        .run()
+        .expect("no arrival blocks the single-load fold");
+    assert_eq!(folded, base().insns(&[call("g"), op(ARETURN)]));
+
+    let mut with_dead_arrival = base();
+    let end_label = with_dead_arrival.labels[2];
+    with_dead_arrival.method.dead_arrival_labels.push(end_label);
+    assert_eq!(with_dead_arrival.run(), None);
 }

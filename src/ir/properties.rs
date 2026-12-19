@@ -298,18 +298,21 @@ impl IrPropertyModifiers {
     /// Modality and accessor shape Kotlin metadata records for a source property.
     ///
     /// An `override` that is not marked `final` carries [`crate::fir::DeclarationFlags::OPEN`].
-    /// An interface member is open when it has a getter and abstract when it does not.
+    /// An interface member is open when it has a getter and abstract when it does not, except a
+    /// `private` interface property, which is always `Final`.
     pub(crate) fn from_declaration_flags(
         flags: crate::fir::DeclarationFlags,
+        visibility: crate::types::Visibility,
         in_interface: bool,
     ) -> Self {
         let delegated = flags.has(crate::fir::DeclarationFlags::DELEGATED);
         let declared_getter = flags.has(crate::fir::DeclarationFlags::CUSTOM_GETTER) || delegated;
+        let private = visibility.is_private();
         let modality = if flags.has(crate::fir::DeclarationFlags::ABSTRACT)
-            || (in_interface && !declared_getter)
+            || (in_interface && !declared_getter && !private)
         {
             IrPropertyModality::Abstract
-        } else if flags.has(crate::fir::DeclarationFlags::OPEN) || in_interface {
+        } else if flags.has(crate::fir::DeclarationFlags::OPEN) || (in_interface && !private) {
             IrPropertyModality::Open
         } else {
             IrPropertyModality::Final

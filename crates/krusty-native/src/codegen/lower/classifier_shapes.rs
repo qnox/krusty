@@ -137,11 +137,17 @@ pub(super) fn is_string_builder(internal: TypeName) -> bool {
 /// The classes the runtime makes whose members runtime functions realize, each with the descriptor
 /// its instances carry. An instance stands behind every interface its class implements, where no
 /// class of the program recorded an implementation for a call through that interface to reach.
-pub(super) fn runtime_member_classes() -> [(TypeName, &'static str); 1] {
-    [(
-        krusty::types::type_name("kotlin/text/StringBuilder"),
-        "kt_type_string_builder",
-    )]
+pub(super) fn runtime_member_classes() -> [(TypeName, &'static str); 2] {
+    [
+        (
+            krusty::types::type_name("kotlin/text/StringBuilder"),
+            "kt_type_string_builder",
+        ),
+        (
+            krusty::types::type_name("kotlin/collections/HashMap$EntryRef"),
+            "kt_type_map_entry_ref",
+        ),
+    ]
 }
 
 /// The descriptor and element representation of each integral range the runtime builds.
@@ -358,10 +364,10 @@ pub(super) fn collection_check_descriptor(
 ) -> Option<&'static str> {
     match classifiers.classifier(internal)?.role? {
         ClassifierRole::MappedCollection(collection) if read_only_is_no_mutable => {
-            exact_collection_descriptor(collection)
+            mapped_collection_descriptor(collection)
         }
         ClassifierRole::MappedCollection(collection) => {
-            exact_collection_descriptor(MappedCollection {
+            mapped_collection_descriptor(MappedCollection {
                 mutable: false,
                 ..collection
             })
@@ -563,6 +569,9 @@ pub(super) fn function_type_descriptor(
 /// has none of its own.
 pub(super) fn mapped_collection_descriptor(collection: MappedCollection) -> Option<&'static str> {
     match collection.kind {
+        CollectionKind::Iterator if collection.mutable => {
+            Some("kt_type_mutable_iterator_interface")
+        }
         CollectionKind::Iterator => Some("kt_type_iterator_interface"),
         CollectionKind::Iterable if collection.mutable => {
             Some("kt_type_mutable_iterable_interface")
@@ -580,18 +589,10 @@ pub(super) fn mapped_collection_descriptor(collection: MappedCollection) -> Opti
         CollectionKind::Map => Some("kt_type_map_interface"),
         CollectionKind::MapEntry if collection.mutable => Some("kt_type_mutable_map_entry"),
         CollectionKind::MapEntry => Some("kt_type_map_entry"),
+        CollectionKind::ListIterator if collection.mutable => {
+            Some("kt_type_mutable_list_iterator_interface")
+        }
         CollectionKind::ListIterator => Some("kt_type_list_iterator_interface"),
-    }
-}
-
-/// The runtime marker that is exactly one of Kotlin's mapped collection interfaces, or `None` where
-/// the marker an `is` check tests stands for another interface too.
-pub(super) fn exact_collection_descriptor(collection: MappedCollection) -> Option<&'static str> {
-    match collection.kind {
-        // `kt_type_iterator_interface` and `kt_type_list_iterator_interface` are what
-        // `MutableIterator` and `MutableListIterator` are tested by as well.
-        CollectionKind::Iterator | CollectionKind::ListIterator if collection.mutable => None,
-        _ => mapped_collection_descriptor(collection),
     }
 }
 
@@ -853,20 +854,6 @@ impl<'a> FileLowering<'a> {
     pub(super) fn implements_unwalkable_collection_of(&self, ty: Ty) -> bool {
         self.collection_shape_of(ty)
             .is_some_and(|shape| self.unwalkable_collections.contains(&shape))
-    }
-
-    pub(super) fn implements_collection_of(&self, ty: Ty) -> bool {
-        // `ArrayList`, `HashMap` and `HashSet` are the runtime's own objects. A file that also
-        // implements `Collection` cannot put one of its classes behind those final types, so a
-        // receiver statically typed as one of them still has the runtime representation. The
-        // interface (`List`, `MutableCollection`) keeps the shape check: an object of the file
-        // can stand behind it.
-        let internal = ty.non_null().obj_internal();
-        if internal.is_some_and(|name| standard_collection_implementation(name).is_some()) {
-            return false;
-        }
-        self.collection_shape_of(ty)
-            .is_some_and(|shape| self.implemented_collections.contains(&shape))
     }
 }
 

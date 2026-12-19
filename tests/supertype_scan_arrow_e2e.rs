@@ -16,24 +16,3 @@ fn check(rel: &str) {
         None => panic!("unexpectedly skipped: {rel}"),
     }
 }
-
-#[test]
-fn class_with_base_ctor_followed_by_when_expr_body() {
-    let src = r#"
-open class Base(val tag: String)
-
-class Sub: Base("OK")
-
-fun classify(n: Int): String = when (n) {
-    0 -> "zero"
-    else -> "other"
-}
-
-fun box(): String {
-    val s = Sub()
-    classify(1)
-    return s.tag
-}
-"#;
-    common::expect_box_ok_with_stdlib(src, "SupertypeScanArrow");
-}

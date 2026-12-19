@@ -418,6 +418,9 @@ pub enum Stmt {
     /// `for (name in start <op> end (step s)?) body` over an integer range.
     For {
         name: String,
+        /// Span of the variable's name, where a mismatch with its declared type is reported.
+        name_span: Span,
+        ty: Option<TypeRef>,
         range: ForRange,
         body: ExprId,
         label: Option<String>,
@@ -425,6 +428,9 @@ pub enum Stmt {
     /// `for (name in iterable) body` over an array (element iteration).
     ForEach {
         name: String,
+        /// Span of the variable's name, where a mismatch with its declared type is reported.
+        name_span: Span,
+        ty: Option<TypeRef>,
         iterable: ExprId,
         body: ExprId,
         label: Option<String>,
@@ -472,6 +478,14 @@ pub struct DestructureEntry {
     pub name: String,
     /// Span of the written name, including a bare `_`.
     pub name_span: Span,
+    /// Span where this entry starts (`val`/`var` keyword when present, else `name_span`).
+    pub entry_span: Span,
+    /// Span of the explicit `= property` source name when present, else `name_span`.
+    pub property_span: Span,
+    /// 1-based source line of `entry_span`, attached after parsing.
+    pub entry_line: u32,
+    /// 1-based source line of `property_span`, attached after parsing.
+    pub property_line: u32,
     pub mutable: bool,
     pub ignored: bool,
 }
@@ -996,6 +1010,15 @@ impl std::ops::Deref for ClassDecl {
     }
 }
 
+/// A `context(…)` clause written on a class while `ContextParameters` is enabled.
+#[derive(Clone, Debug)]
+pub struct RejectedContextClause {
+    /// The `context` keyword the clause starts at.
+    pub span: Span,
+    /// The legacy-receiver entries written without a name, in source order.
+    pub unnamed: Vec<Span>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ClassDecl {
     pub name: String,
@@ -1014,6 +1037,9 @@ pub struct ClassDecl {
     /// constructor inputs and implicit receivers of every instance body; they are not ordinary
     /// primary-constructor parameters or properties.
     pub context_params: Vec<Param>,
+    /// A context clause the language does not allow on a class, kept for the checker to report.
+    /// The classifier carries none of its parameters, so its body checks as if it were absent.
+    pub rejected_context: Option<RejectedContextClause>,
     /// Source names of enclosing declaration type parameters visible to a parser-hoisted local or
     /// anonymous classifier. These are uses of the enclosing declarations' semantic parameters,
     /// never declarations owned by this classifier. Pass 1 consumes this compact lexical inventory
@@ -1370,6 +1396,8 @@ pub struct PropDecl {
     pub is_lateinit: bool,
     /// The written `lateinit` modifier, when this property came from source.
     pub lateinit_span: Option<Span>,
+    /// The written `const` modifier, when this property came from source.
+    pub const_span: Option<Span>,
     /// `true` if the source declaration carried the `external` modifier.
     pub is_external: bool,
     /// `true` if the source declaration carried the `expect` modifier.
@@ -2318,17 +2346,24 @@ impl File {
                 access,
                 element,
                 indices,
+            } => {
+                fe(*receiver)
+                    || fe(*access)
+                    || fe(*element)
+                    || indices.iter().any(|&index| fe(index))
             }
-            | Expr::SafeIndexIncDec {
+            Expr::SafeIndexIncDec {
                 receiver,
                 access,
                 element,
                 indices,
+                updated,
                 ..
             } => {
                 fe(*receiver)
                     || fe(*access)
                     || fe(*element)
+                    || fe(*updated)
                     || indices.iter().any(|&index| fe(index))
             }
             Expr::Call { callee, args } => fe(*callee) || args.iter().any(|&a| fe(a)),

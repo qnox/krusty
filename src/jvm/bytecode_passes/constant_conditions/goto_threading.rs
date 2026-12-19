@@ -152,12 +152,18 @@ fn inline_scope(locals: &[LocalVariable], body: &Body<'_>, at: usize) -> Option<
     if markers.is_empty() {
         return None;
     }
+    let mut placed: std::collections::HashMap<LabelId, usize> = std::collections::HashMap::new();
+    for position in 0..body.len() {
+        if let Node::Label(label) = body.get(position) {
+            placed.entry(*label).or_insert(position);
+        }
+    }
     let span = |index: usize| {
-        let start = body.position(locals[index].start).unwrap_or(0);
-        let end = body.position(locals[index].end).unwrap_or(0);
+        let start = placed.get(&locals[index].start).copied().unwrap_or(0);
+        let end = placed.get(&locals[index].end).copied().unwrap_or(0);
         end.saturating_sub(start)
     };
-    markers.sort_by_key(|&index| std::cmp::Reverse(span(index)));
+    markers.sort_by_cached_key(|&index| std::cmp::Reverse(span(index)));
     let mut active: Vec<usize> = Vec::new();
     for position in 0..=at {
         if let Node::Label(label) = body.get(position) {

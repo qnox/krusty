@@ -57,6 +57,14 @@ impl RepresentationPolicy for KlibRepresentation {
     }
 }
 
+/// A class the target carries as a value although its declaration is not a `value class`.
+pub struct CarriedClass {
+    /// The type the class is carried as.
+    pub underlying: Ty,
+    /// The classes it directly extends.
+    pub ancestors: Vec<TypeName>,
+}
+
 impl ValueClassInventory {
     /// The inventory of `ir`, read from the checked declarations in `facts`.
     ///
@@ -73,7 +81,7 @@ impl ValueClassInventory {
     pub fn inventory_carrying(
         ir: &IrFile,
         facts: &dyn ClassifierFactSource,
-        carried: &dyn Fn(TypeName) -> Option<Ty>,
+        carried: &dyn Fn(TypeName) -> Option<CarriedClass>,
     ) -> Result<Self, String> {
         let mut pending = crate::ir::referenced_classifiers::referenced_classifier_names(ir);
         // A dependency member is named by its checked signature, and the IR walk above covers
@@ -142,7 +150,7 @@ impl ValueClassInventory {
         classes: impl IntoIterator<Item = TypeName>,
         carried: impl IntoIterator<Item = Ty>,
         facts: &dyn ClassifierFactSource,
-        address_carried: &dyn Fn(TypeName) -> Option<Ty>,
+        address_carried: &dyn Fn(TypeName) -> Option<CarriedClass>,
     ) -> Result<Self, String> {
         let mut pending: Vec<TypeName> = classes.into_iter().collect();
         for ty in carried {
@@ -159,7 +167,7 @@ impl ValueClassInventory {
         external: impl Fn(TypeName) -> Option<Ty>,
         declared_here: impl Fn(TypeName) -> bool,
         facts: &dyn ClassifierFactSource,
-        carried: &dyn Fn(TypeName) -> Option<Ty>,
+        carried: &dyn Fn(TypeName) -> Option<CarriedClass>,
     ) -> Result<Self, String> {
         let mut inventory = Self::default();
         let mut probed = HashSet::default();
@@ -167,11 +175,12 @@ impl ValueClassInventory {
             if !probed.insert(classifier) || is_builtin(classifier) {
                 continue;
             }
+            let carried_class = carried(classifier);
             let mut declared: Option<Ty> = None;
             for candidate in [
                 external(classifier),
                 facts.classifier_value_underlying(classifier),
-                carried(classifier),
+                carried_class.as_ref().map(|class| class.underlying),
             ]
             .into_iter()
             .flatten()
@@ -197,6 +206,9 @@ impl ValueClassInventory {
                 continue;
             };
             inventory.declarations.insert(classifier, underlying);
+            // The classes a carried class extends are carried too: a type parameter bounded by
+            // one is the same address in every file, whichever of them names the bound.
+            pending.extend(carried_class.into_iter().flat_map(|class| class.ancestors));
             crate::ir::referenced_classifiers::collect_classifier_names(underlying, &mut pending);
         }
         if !declarations_are_acyclic(&inventory.declarations) {

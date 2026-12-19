@@ -21,6 +21,16 @@ pub(super) struct ExportedDeclaration<'a> {
     pub(super) export: &'a super::super::DependencyExport,
 }
 
+/// Whether a dependency declaration dispatches virtually through an interface table/stub rather
+/// than entering its exported default body directly.
+pub(super) fn is_virtual_interface_member(
+    realization: &krusty::backend::BackendCallableFact,
+) -> bool {
+    realization.owner_is_interface
+        && realization.is_member_function()
+        && realization.member_realization == krusty::libraries::MemberRealization::Dispatch
+}
+
 /// Whether an authenticated source-module dependency export can realize this call directly.
 ///
 /// An absent symbol is not an error here: platform KLIB declarations have no preceding source
@@ -309,6 +319,11 @@ impl BodyLowering<'_, '_, '_> {
                 *ret,
                 args,
             ),
+            Callee::DependencySupportEntry { entry, params, ret }
+                if dispatch_receiver.is_none() =>
+            {
+                self.dependency_support_entry_call(entry, params, *ret, args)
+            }
             // A static method owned by a class is, to this generator, a function with a symbol —
             // the owner is a JVM placement fact, and there is no flat facade here for it to be
             // placed differently from. A local function declared inside a member is the shape that
@@ -431,9 +446,7 @@ impl BodyLowering<'_, '_, '_> {
             Callee::Intrinsic { operation, .. }
                 if operation
                     .enum_reflection_classifier()
-                    .is_some_and(|classifier| {
-                        self.is_unresolved_reified_operation(site, classifier)
-                    }) =>
+                    .is_some_and(|classifier| self.is_unresolved_reified_operation(classifier)) =>
             {
                 for argument in args {
                     let _ = self.expression(*argument)?;
@@ -568,10 +581,7 @@ impl BodyLowering<'_, '_, '_> {
                 // which evaluates the defaults and then dispatches.
                 let virtual_interface_member = dispatch_receiver.is_some()
                     && defaults.is_empty()
-                    && realization.owner_is_interface
-                    && realization.is_member_function()
-                    && realization.member_realization
-                        == krusty::libraries::MemberRealization::Dispatch;
+                    && is_virtual_interface_member(realization);
                 if let Some(receiver) = dispatch_receiver.filter(|_| {
                     virtual_interface_member
                         && realization

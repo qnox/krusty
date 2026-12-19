@@ -2,6 +2,11 @@
 
 use krusty::fx_hash::{HashMap, HashSet};
 
+mod inline_coercion;
+
+use inline_coercion::PendingPreCloseCopiedResult;
+pub(super) use inline_coercion::{InlineCoercionState, InlineResultCoercionOwner};
+
 use super::declaration_types::jvm_is_erased_top;
 use super::frame_map::{FrameKey, Mark, TempRole, TempSlot};
 use super::local_variable_representation::is_defaulted_parameter;
@@ -146,6 +151,15 @@ impl Emitter<'_> {
                 .and_then(|value| self.discarded_copied_frame_tail(block, stmts, value)),
         };
         let brace_join_depth = self.unit_lambda_brace_depth();
+        let lambda_body_frame = self
+            .spliced_lambda_body_block(block, stmts, value)
+            .map(|body| {
+                let frame_depth = self.block_depth + 1;
+                self.copied_frames
+                    .body_locals
+                    .push_lambda_frame(frame_depth, body);
+                frame_depth
+            });
         let EmittedBlock {
             discard_after_close,
             retains_postfix_temporary,
@@ -156,7 +170,7 @@ impl Emitter<'_> {
             load_after_brace,
             close_discarded_provider_frame,
             discard_after_scope,
-        } = self.emit_open_block(input, terminal_target, entry, true, code);
+        } = self.emit_open_block_with_frame_body(input, terminal_target, entry, code);
         let mut discard_after_frame = discard_after_frame;
         if discard_after_frame.is_some() && self.active_safe_call_selector_contains(block) {
             // The guard restores the caller's line after the copied selector discards its result.
@@ -170,7 +184,7 @@ impl Emitter<'_> {
             if close_lambda_before_locals {
                 self.close_spliced_lambda_frame(block, true, code);
                 self.bind_unit_lambda_braces(brace_join_depth, code);
-            } else if discard_after_close.is_some() {
+            } else if discard_after_close.is_some() && !self.ir.postfix_updates.contains(&block) {
                 // A discarded `return this` (`also`/`apply`). A multi-line `}` is a `nop`
                 // while the lambda locals are still open; a one-line brace shares the body's
                 // line and the sweep drops the `nop`. The call-line `nop` still follows the
@@ -244,6 +258,9 @@ impl Emitter<'_> {
         if let Some(physical) = discard_after_scope {
             super::discard(physical, code);
         }
+        if let Some(frame_depth) = lambda_body_frame {
+            self.copied_frames.body_locals.pop_lambda_frame(frame_depth);
+        }
         self.block_depth -= 1;
         self.restore_slot_scope(saved, code);
         self.release_reserved_inline_stack(reserved_inline_stack);
@@ -291,6 +308,17 @@ impl Emitter<'_> {
         let saved = self.open_slot_scope(code);
         self.block_depth += 1;
         self.note_lambda_body_block(block);
+        self.copied_frames
+            .body_locals
+            .note_lambda_body_block(block, self.block_depth);
+        let lambda_body_frame = self
+            .spliced_lambda_body_block(block, stmts, value)
+            .map(|body| {
+                self.copied_frames
+                    .body_locals
+                    .push_lambda_frame(self.block_depth, body);
+                self.block_depth
+            });
         let brace_join_depth = self.unit_lambda_brace_depth();
         let owned_unit_frames = self.unit_frames_this_lambda_closes(stmts, value);
         if !owned_unit_frames.is_empty() {
@@ -371,6 +399,7 @@ impl Emitter<'_> {
                 self.emit(statement, code);
                 self.operand_lines.binds_external_operand = false;
                 if self.discarding_diverges(statement) {
+                    self.record_dead_lambda_locals(&stmts[index + 1..], value, code);
                     dead = true;
                     break;
                 }
@@ -401,6 +430,9 @@ impl Emitter<'_> {
                                     &mut reserved_inline_stack,
                                     code,
                                 );
+                            }
+                            if let Some(frame_depth) = lambda_body_frame {
+                                self.copied_frames.body_locals.pop_lambda_frame(frame_depth);
                             }
                             self.block_depth -= 1;
                             self.restore_slot_scope(saved, code);
@@ -452,6 +484,10 @@ impl Emitter<'_> {
                         copied_frame_result = Some(
                             self.emit_copied_frame_result_before_adaptation(result, value, code),
                         );
+                    } else if self.erased_suspension_point(value).is_some()
+                        && self.erased_results.remove(&value)
+                    {
+                        self.emit_erased_suspension(value, code);
                     } else {
                         self.emit_value(value, code);
                     }
@@ -532,6 +568,9 @@ impl Emitter<'_> {
         }
         if let Some((invocation, ret)) = deferred_invocation_result {
             self.finish_function_invocation_result(invocation, ret, code);
+        }
+        if let Some(frame_depth) = lambda_body_frame {
+            self.copied_frames.body_locals.pop_lambda_frame(frame_depth);
         }
         self.block_depth -= 1;
         self.restore_slot_scope(saved, code);
@@ -1038,19 +1077,28 @@ impl Emitter<'_> {
         let IrExpr::GetValue(slot) = self.ir.expr(value) else {
             return false;
         };
-        self.opens_spliced_lambda_frame(stmts)
-            && stmts.iter().any(|&statement| {
-                matches!(
-                    self.ir.expr(statement),
-                    IrExpr::Variable { index, .. } if *index == *slot
-                ) && !matches!(
-                    self.ir.debug_local_provenance(statement),
-                    Some(
-                        krusty::ir::IrDebugLocalProvenance::InlineLambdaParameter { .. }
-                            | krusty::ir::IrDebugLocalProvenance::InlineLambdaContinuation { .. }
-                    )
+        let Some(marker_pos) = stmts.iter().position(|&statement| {
+            matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(krusty::ir::IrDebugLocalProvenance::LambdaFrameMarker { .. })
+            )
+        }) else {
+            return false;
+        };
+        // Only temporaries declared ahead of the frame marker (such as `also`/`apply`'s saved
+        // receiver) are outer returned receivers; body locals declared after it stay inside.
+        stmts[..marker_pos].iter().any(|&statement| {
+            matches!(
+                self.ir.expr(statement),
+                IrExpr::Variable { index, .. } if *index == *slot
+            ) && !matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(
+                    krusty::ir::IrDebugLocalProvenance::InlineLambdaParameter { .. }
+                        | krusty::ir::IrDebugLocalProvenance::InlineLambdaContinuation { .. }
                 )
-            })
+            )
+        })
     }
 
     /// Mark a spliced lambda's `}`. A same-file copy keeps the raw line unless a containing frame
@@ -1302,6 +1350,28 @@ impl Emitter<'_> {
             if lambda_branch {
                 self.mark_default_lambda_branch_line(statement, code);
             }
+            // The stub's call of the function itself returns to the signature line, where the
+            // function's own frame marker stands.
+            if matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(IrDebugLocalProvenance::FunctionFrameMarker)
+            ) {
+                if let Some(default) = self
+                    .copied_frames
+                    .open
+                    .last()
+                    .and_then(|frame| frame.default)
+                {
+                    // A default on the signature's own line leaves no line to return from.
+                    let apart = self
+                        .ir
+                        .source_line(default)
+                        .is_some_and(|line| self.callee_signature_line(default) != Some(line));
+                    if apart {
+                        self.mark_callee_signature_line(default, code);
+                    }
+                }
+            }
             return;
         }
         *frame_open = true;
@@ -1316,6 +1386,10 @@ impl Emitter<'_> {
         let default_call_line = code.current_line();
         let default = (dead_branch || lambda_branch || is_defaulted_parameter(self.ir, statement))
             .then_some(statement);
+        // The stub starts on the signature line, ahead of the default it stores.
+        if is_defaulted_parameter(self.ir, statement) {
+            self.mark_callee_signature_line(statement, code);
+        }
         if default.is_some() {
             self.reserve_defaulted_parameter_slots(following);
         }
@@ -1336,6 +1410,28 @@ impl Emitter<'_> {
             default_body_scope,
             default_call_line,
         });
+    }
+
+    /// Mark the signature line of the inline function `statement` was copied from, mapped like
+    /// the rest of the copy. kotlinc's `$default` stub stands on it wherever its own code does.
+    fn mark_callee_signature_line(&mut self, statement: u32, code: &mut CodeBuilder) {
+        if code.is_dead() {
+            return;
+        }
+        if let Some(line) = self.callee_signature_line(statement) {
+            self.mark_expression_line(statement, line, code);
+        }
+    }
+
+    /// The source line of the signature of the innermost inline function `statement` was copied
+    /// from.
+    fn callee_signature_line(&self, statement: u32) -> Option<u32> {
+        let function = self
+            .ir
+            .inline_copy_provenance(statement)
+            .and_then(|frames| frames.first())
+            .map(|frame| frame.function)?;
+        self.ir.function_position(function).header_line()
     }
 
     /// The callee's line where the stub stored a default lambda that the expansion splices: the
@@ -1871,6 +1967,9 @@ impl Emitter<'_> {
         let enclosing_statement_line = self.statement_line;
         self.block_depth += 1;
         self.note_lambda_body_block(block);
+        self.copied_frames
+            .body_locals
+            .note_lambda_body_block(block, self.block_depth);
         let mut dead = false;
         let last_statement = stmts.len().checked_sub(1);
         let mut lambda_unit_after_effects = close_statement_lambda
@@ -1994,6 +2093,7 @@ impl Emitter<'_> {
             self.emit(statement, code);
             self.operand_lines.binds_external_operand = false;
             if self.discarding_diverges(statement) {
+                self.record_dead_lambda_locals(&stmts[index + 1..], value, code);
                 dead = true;
                 break;
             }
@@ -2032,7 +2132,9 @@ impl Emitter<'_> {
                 } else if self.ir.postfix_updates.contains(&block) {
                     self.emit_value(value, code);
                     discard_after_frame_close = Some(value);
-                    retains_postfix_temporary = true;
+                    // kotlinc's preprocessNodeBeforeInline already drops a lambda's postfix nop anchor.
+                    retains_postfix_temporary =
+                        !(self.within_inline_lambda_frame() || self.in_placed_inline_lambda());
                 } else if opens_lambda_frame && self.contains_unit_inline_return(&stmts) {
                     // `also`/`apply` load `return this` after the brace, so `return@also` lands
                     // on that load instead of skipping it.
@@ -2252,10 +2354,6 @@ impl Emitter<'_> {
             self.release_reserved_inline_stack(pending.reserved);
         }
         if pending.closes_spliced_frame {
-            // kotlinc closes the frame inside the inlined call and only then resets the line in
-            // effect (`markLineNumberAfterInlineIfNeeded`). Deferring the close past that reset
-            // must not spend it: the next mark of the frame's line is still written.
-            let reset = code.line_forgotten();
             self.close_spliced_lambda_frame_with(
                 pending.block,
                 false,
@@ -2263,8 +2361,8 @@ impl Emitter<'_> {
                 pending.lambda_returned,
                 code,
             );
-            if reset {
-                code.forget_line();
+            if pending.marks_after_inlined_call {
+                code.line_after_inline(self.inside_condition);
             }
         }
         true
@@ -2296,10 +2394,26 @@ impl Emitter<'_> {
         }
         let end = code.bytes.len().min(u16::MAX as usize) as u16;
         let depth = self.block_depth;
+        let demote_to = self
+            .copied_frames
+            .body_locals
+            .lambda_frame_depth_for_body(depth);
         let mut closed = Vec::new();
         let mut i = 0;
         while i < self.open_locals.len() {
             if self.open_locals[i].depth >= depth {
+                if let Some(frame_depth) = demote_to {
+                    let local = &mut self.open_locals[i];
+                    if local.depth == depth
+                        && !local.opens_inline_frame
+                        && !local.inline_operand
+                        && local.explicit_end.is_none()
+                    {
+                        local.depth = frame_depth;
+                        i += 1;
+                        continue;
+                    }
+                }
                 let local = self.open_locals.remove(i);
                 // A lambda body's block local is held for the lambda's own scope end.
                 if let Some(local) = self.hold_lambda_body_local(depth, local, end) {
@@ -2309,6 +2423,7 @@ impl Emitter<'_> {
                 i += 1;
             }
         }
+        let closed = self.copied_frames.body_locals.hold(depth, closed);
         self.record_open_locals(
             closed,
             |local| {
@@ -2472,7 +2587,7 @@ fn spliced_lambda_result_owner(ir: &krusty::ir::IrFile, mut expression: u32) -> 
     }
 }
 
-fn opens_spliced_lambda_frame(ir: &krusty::ir::IrFile, stmts: &[u32]) -> bool {
+pub(super) fn opens_spliced_lambda_frame(ir: &krusty::ir::IrFile, stmts: &[u32]) -> bool {
     stmts.iter().any(|&statement| {
         matches!(
             ir.debug_local_provenance(statement),
@@ -2631,7 +2746,7 @@ pub(super) struct InlineBodyEntry {
     pub(super) within_inline_lambda: bool,
     opening: Option<InlineBodyOpening>,
     /// The same-module copied function whose caller state is suspended at its frame marker.
-    copied_function: Option<u32>,
+    pub(super) copied_function: Option<u32>,
     /// A discarded same-module inline result emitted inside its copied frame and popped only after
     /// that frame's locals end.
     discarded_frame_result: Option<CopiedFrameTail>,
@@ -2715,130 +2830,6 @@ impl CopiedFrameResult {
     fn is_provider(self) -> bool {
         matches!(self, Self::ProviderInvocation { .. })
     }
-}
-
-#[derive(Clone, Copy)]
-struct PendingPreCloseCopiedResult {
-    invocation: u32,
-    ret: Ty,
-}
-
-/// Deferred representation adaptations owned by copied inline block emission.
-///
-/// The erased producer runs while the copied frame is open, while narrowing and the closing
-/// FixStack marker wait until that frame's debug locals have closed.
-#[derive(Default)]
-pub(super) struct InlineCoercionState {
-    /// An erased copied result whose safe-call selector owns adaptation, but whose trailing
-    /// spliced lambda must perform it before closing its locals and inline frame.
-    pre_close: Option<PendingPreCloseCopiedResult>,
-    deferred: HashMap<krusty::ir::ExprId, Option<Ty>>,
-    pending: Option<PendingInlineStackCoercion>,
-}
-
-impl InlineCoercionState {
-    pub(super) fn begin_deferred(&mut self, expression: krusty::ir::ExprId) -> bool {
-        if self.deferred.contains_key(&expression) {
-            return false;
-        }
-        self.deferred.insert(expression, None);
-        true
-    }
-
-    pub(super) fn is_deferred(&self, expression: krusty::ir::ExprId) -> bool {
-        self.deferred.contains_key(&expression)
-    }
-
-    pub(super) fn record_deferred_result(&mut self, expression: krusty::ir::ExprId, physical: Ty) {
-        *self
-            .deferred
-            .get_mut(&expression)
-            .expect("a deferred inline coercion remains registered while it emits") =
-            Some(physical);
-    }
-
-    pub(super) fn finish_deferred(&mut self, expression: krusty::ir::ExprId) -> Option<Ty> {
-        self.deferred.remove(&expression).flatten()
-    }
-
-    pub(super) fn replace_pending(
-        &mut self,
-        block: Option<InlineResultCoercionOwner>,
-    ) -> Option<PendingInlineStackCoercion> {
-        std::mem::replace(
-            &mut self.pending,
-            block.map(PendingInlineStackCoercion::new),
-        )
-    }
-
-    pub(super) fn note_call_line_restored(&mut self) {
-        if let Some(pending) = self.pending.as_mut() {
-            pending.restored_call_line = true;
-        }
-    }
-
-    pub(super) fn restore_pending(&mut self, pending: Option<PendingInlineStackCoercion>) {
-        self.pending = pending;
-    }
-
-    fn pending_for(&mut self, block: u32) -> Option<&mut PendingInlineStackCoercion> {
-        self.pending
-            .as_mut()
-            .filter(|pending| pending.block == block)
-    }
-
-    fn take_pending(&mut self) -> Option<PendingInlineStackCoercion> {
-        self.pending.take()
-    }
-}
-
-pub(super) struct PendingInlineStackCoercion {
-    pub(super) block: u32,
-    /// Whether the coercion also stays inside the block's inline-stack bracket. Otherwise it
-    /// defers only the spliced lambda frame's closing line.
-    brackets_stack: bool,
-    saved: Option<i32>,
-    reserved: Option<Vec<TempSlot>>,
-    closes_spliced_frame: bool,
-    /// The block already wrote its lambda's return (`return_from_spliced_lambda`).
-    lambda_returned: bool,
-    /// The coercion wrote the call's line back ahead of its cast, which is the entry the frame's
-    /// closing mark would otherwise add.
-    restored_call_line: bool,
-}
-
-impl PendingInlineStackCoercion {
-    fn new(block: InlineResultCoercionOwner) -> Self {
-        let (block, brackets_stack) = match block {
-            InlineResultCoercionOwner::StackBracket(block) => (block, true),
-            InlineResultCoercionOwner::LambdaFrame(block) => (block, false),
-        };
-        Self {
-            block,
-            brackets_stack,
-            saved: None,
-            reserved: None,
-            closes_spliced_frame: false,
-            lambda_returned: false,
-            restored_call_line: false,
-        }
-    }
-
-    /// Whether the owning block leaves its spliced lambda frame for the coercion to close.
-    fn defers_frame_close(&self) -> bool {
-        self.saved.is_some() || !self.brackets_stack
-    }
-}
-
-/// The block whose result an implicit coercion adapts before that block's spliced lambda frame
-/// closes. kotlinc inlines a lambda body as a method of its own, so the conversion of its result
-/// follows the lambda's locals but precedes the frame's closing line.
-#[derive(Clone, Copy)]
-pub(super) enum InlineResultCoercionOwner {
-    /// A copied block whose caller operands stay normalized until the coercion is done.
-    StackBracket(u32),
-    /// A block opening a spliced lambda frame with no caller operands to normalize.
-    LambdaFrame(u32),
 }
 
 #[derive(Clone, Copy)]
@@ -2984,6 +2975,8 @@ pub(super) struct CopiedFrames {
     pub(super) default_slots: Vec<(u32, u32)>,
     /// An explicit caller-line restoration awaiting this value expression's after-inline hook.
     pub(super) caller_line: Option<super::debug_lines::CopiedCallerLine>,
+    /// The body locals of a plain inline function's frame, held until the frame ends.
+    pub(super) body_locals: super::copied_frame_body_locals::CopiedFrameBodyLocals,
 }
 
 /// The jump kotlinc's inliner leaves where it replaces a return that falls through: to the
