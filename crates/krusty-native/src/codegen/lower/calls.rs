@@ -21,6 +21,16 @@ pub(super) struct ExportedDeclaration<'a> {
     pub(super) export: &'a super::super::DependencyExport,
 }
 
+/// Whether a dependency declaration dispatches virtually through an interface table/stub rather
+/// than entering its exported default body directly.
+pub(super) fn is_virtual_interface_member(
+    realization: &krusty::backend::BackendCallableFact,
+) -> bool {
+    realization.owner_is_interface
+        && realization.is_member_function()
+        && realization.member_realization == krusty::libraries::MemberRealization::Dispatch
+}
+
 /// Whether an authenticated source-module dependency export can realize this call directly.
 ///
 /// An absent symbol is not an error here: platform KLIB declarations have no preceding source
@@ -573,10 +583,7 @@ impl BodyLowering<'_, '_, '_> {
                 // which evaluates the defaults and then dispatches.
                 let virtual_interface_member = dispatch_receiver.is_some()
                     && defaults.is_empty()
-                    && realization.owner_is_interface
-                    && realization.is_member_function()
-                    && realization.member_realization
-                        == krusty::libraries::MemberRealization::Dispatch;
+                    && is_virtual_interface_member(realization);
                 if let Some(receiver) = dispatch_receiver.filter(|_| {
                     virtual_interface_member
                         && realization
