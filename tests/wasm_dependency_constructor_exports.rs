@@ -886,59 +886,52 @@ fn wasm_legacy_dependency_negates_a_positive_membership_call() {
 }
 
 /// Kotlin/Wasm 2.3.20 retains safe-call wrappers around receivers already smart-cast to non-null.
+/// The shared program's consumer runs against the archive that release wrote from its producer.
 #[test]
 fn wasm_legacy_dependency_safe_call_reads_smart_cast_snapshots() {
-    let source = include_str!("fixtures/klib_non_null_safe_snapshot/Consumer.kt");
-    let producer = include_str!("fixtures/klib_non_null_safe_snapshot/Producer.kt");
+    let source = include_str!("box_regressions/multimodule/dependencySafeCallOnNonNullSnapshot.kt");
     let archive = include_bytes!("fixtures/klib_non_null_safe_snapshot/smartCastSafe.klib");
+    let modules =
+        krusty::conformance::split_modules(source).expect("the entire shared two-module program");
+    let [producer, consumer] = modules.as_slice() else {
+        panic!("producer and consumer modules")
+    };
+    assert_eq!(consumer.deps, std::slice::from_ref(&producer.name));
     let lane = WasmLane {
         target: WasmTarget::Js,
     };
-    if !focused_wasm_lane_available(&lane, "smartCastSafe") {
+    if !focused_wasm_lane_available(&lane, "legacySafeCallSnapshot") {
         return;
     }
     let backend = lane
         .backend(source)
-        .expect("the Wasm compiler options")
-        .with_entry(Entry::Main);
+        .expect("the module graph's Wasm configuration");
     let work = crate::common::scratch_dir().expect("allocate the safe snapshot fixture directory");
-    let producer_path = work.join("Producer.kt");
-    let consumer_path = work.join("Consumer.kt");
     let library_path = work.join("smartCastSafe.klib");
-    std::fs::write(&producer_path, producer).expect("write the reference producer");
-    std::fs::write(&consumer_path, source).expect("write the reference consumer");
     std::fs::write(&library_path, archive).expect("write the Kotlin/Wasm 2.3.20 archive");
-    let reference = crate::reference_wasm_program::run_wasm_reference_program(
-        backend.compilation_target(),
-        &work,
-        &[producer_path, consumer_path],
-    )
-    .expect("the exact Wasm reference compiler is provisioned")
-    .expect("the safe snapshot reference program runs");
-    assert_eq!(reference, "OK\n");
-
-    let stems = ["Consumer".to_owned()];
-    let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem(&stems[0])];
+    let stems = consumer
+        .files
+        .iter()
+        .map(|(stem, _)| stem.clone())
+        .collect::<Vec<_>>();
+    let inputs = consumer
+        .files
+        .iter()
+        .zip(&stems)
+        .map(|((_, text), stem)| krusty::source::SourceInput::kotlin(text).with_file_stem(stem))
+        .collect::<Vec<_>>();
     let (artifacts, diags) = emit_dependency_consumer(library_path, &inputs, &stems, &backend);
-    assert_eq!(
-        diags.render_all(
-            &[("Consumer.kt", source)],
-            krusty::diag::DiagnosticNames::Hidden
-        ),
-        ""
+    assert!(diags.diags.is_empty(), "{:#?}", diags.diags);
+    let outcome = lane.run_artifacts(
+        &work,
+        "legacySafeCallSnapshot",
+        "import",
+        source,
+        box_lane::CompiledProgram {
+            artifacts,
+            native_imports: Vec::new(),
+        },
     );
-    for (name, bytes) in artifacts {
-        std::fs::write(work.join(name), bytes).expect("write the Wasm program artifact");
-    }
-    let mut node = Command::new("node");
-    node.arg("--no-warnings").arg(work.join("box.mjs"));
-    let run = crate::reference_recording_support::run_program_bounded(node);
-    assert!(
-        run.status.success(),
-        "{}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-    assert_eq!(run.stderr.as_slice(), b"");
-    assert_eq!(run.stdout.as_slice(), reference.as_bytes());
+    assert_eq!(outcome, Outcome::Pass);
     std::fs::remove_dir_all(work).expect("remove the safe snapshot fixture directory");
 }

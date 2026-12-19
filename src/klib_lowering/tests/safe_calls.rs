@@ -22,6 +22,8 @@ enum Defect {
     BareSelectorRead,
     /// The selector reads the nullable parameter itself, not the temporary the null test proved.
     SelectorReadsParameter,
+    /// The block's own type excludes null, though a safe call's result admits it.
+    NonNullResultType,
 }
 
 /// kotlinc's `fun f(a: Boolean?): Boolean? = a?.not()`.
@@ -100,8 +102,13 @@ fn fixture_with_snapshot(defect: Defect, snapshot: T) -> Demo {
                 let extra = body.param(0);
                 statements.insert(1, KlibIrStatement::Expression(extra));
             }
+            let block_type = if defect == Defect::NonNullResultType {
+                T::Boolean
+            } else {
+                T::NullableBoolean
+            };
             let block = body.expr(
-                T::NullableBoolean,
+                block_type,
                 KlibIrExprKind::Block {
                     statements,
                     origin: Some("SAFE_CALL".to_owned()),
@@ -152,6 +159,17 @@ fn a_non_null_safe_call_snapshot_executes_only_the_selector() {
             fixture_with_snapshot(defect, T::Boolean).declined("f", &[]),
             "the KLIB body of `demo.f` (its serialized declaration disagrees with the selected one: a safe-call null proof does not name its exact temporary)",
             "{defect:?}",
+        );
+    }
+}
+
+#[test]
+fn a_safe_call_block_with_a_non_null_type_is_declined() {
+    for snapshot in [T::NullableBoolean, T::Boolean] {
+        assert_eq!(
+            fixture_with_snapshot(Defect::NonNullResultType, snapshot).declined("f", &[]),
+            "the KLIB body of `demo.f` (its serialized declaration disagrees with the selected one: a safe call has a non-null result type)",
+            "{snapshot:?}",
         );
     }
 }
