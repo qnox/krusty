@@ -8,6 +8,8 @@ import fixture.host.longs
 import fixture.host.mapped
 import fixture.host.narrowCallback
 import fixture.host.narrow
+import fixture.host.nullableCallback
+import fixture.host.nullableScalars
 import fixture.host.privateSum
 import fixture.host.privateTick
 import fixture.host.ran
@@ -23,7 +25,8 @@ fun main() {
             ran() == 11 && mapped() == 109 && described() == "KOTLIN:true" && absent() &&
             chars() == 'b' && longs() == 5_000_000_001L && unsigned() == 4_000_000_001u &&
             wide() == 18_446_744_073_709_551_615uL &&
-            privateSum() == 42 && privateTick() == 3 && narrowCallback() == -1001
+            privateSum() == 42 && privateTick() == 3 && narrowCallback() == -1001 &&
+            nullableScalars() && nullableCallback() == 1
         ) "OK" else "FAIL"
     )
 }
