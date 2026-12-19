@@ -365,6 +365,15 @@ void Kotlin_ByteArray_fillImpl(KRef array, kt_int from, kt_int to, kt_byte value
 void Kotlin_CharArray_fillImpl(KRef array, kt_int from, kt_int to, kt_char value);
 void Kotlin_ShortArray_fillImpl(KRef array, kt_int from, kt_int to, kt_short value);
 void Kotlin_IntArray_fillImpl(KRef array, kt_int from, kt_int to, kt_int value);
+
+/* The regex engine's canonical-decomposition seams (`kotlin.text.regex`), defined in
+   `krusty_regex_decomposition.c`. The decomposition is the full canonical one of the code point;
+   Hangul syllables have none here, the engine decomposes them itself. */
+kt_int kt_regex_canonical_class(kt_int code_point);
+kt_boolean kt_regex_has_single_codepoint_decomposition(kt_int code_point);
+KRef kt_regex_decomposition(kt_int code_point);
+kt_int kt_regex_decompose_string(KRef input, kt_int input_length, KRef output);
+kt_int kt_regex_decompose_code_point(kt_int code_point, KRef output, kt_int from_index);
 void Kotlin_LongArray_fillImpl(KRef array, kt_int from, kt_int to, kt_long value);
 void Kotlin_FloatArray_fillImpl(KRef array, kt_int from, kt_int to, kt_float value);
 void Kotlin_DoubleArray_fillImpl(KRef array, kt_int from, kt_int to, kt_double value);
@@ -1319,6 +1328,18 @@ kt_boolean kt_ktype_is_marked_nullable(KRef self);
    `krusty_fp.c`, which is where the whole of that question lives. */
 kt_int kt_render_double(kt_double value, char *out);
 kt_int kt_render_float(kt_float value, char *out);
+
+/* Kotlin/Native `FloatingPointParser` seams: parse an unsigned decimal digit string `digits`
+   multiplied by `10^exponent` to the exact IEEE-754 round-to-nearest-ties-to-even `Double` or
+   `Float`. Defined in `krusty_fp.c`. */
+kt_double kt_parse_double_impl(KRef digits, kt_int exponent);
+kt_float  kt_parse_float_impl(KRef digits, kt_int exponent);
+
+/* `@GCUnsafeCall("Kotlin_native_int_bits_to_float")` and `("Kotlin_native_long_bits_to_double")`:
+   the Kotlin/Native 2.4 hex-string parser reads a bit pattern as the `Float` or `Double` it is.
+   Defined in `krusty_fp.c`. */
+kt_float  Kotlin_native_int_bits_to_float(kt_int bits);
+kt_double Kotlin_native_long_bits_to_double(kt_long bits);
 
 KRef kt_box_byte(kt_byte value);
 KRef kt_box_short(kt_short value);

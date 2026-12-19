@@ -65,7 +65,24 @@ struct KObject {
 typedef struct KString {
     KObject object;
     uint64_t cursor;
+    /* A table of checkpoints (see `kt_string_checkpoints`) that bounds the walk of any lookup on
+       non-ASCII text, or NULL until a lookup far from every other known place builds it. It is a
+       reference the collector traces, written once with release ordering when complete. */
+    KRef checkpoints;
 } KString;
+
+/* A `StringBuilder`: a growable UTF-8 buffer. `units_plus_one` and `cursor` serve it the way the
+   same-named facts serve a string (`KObject.as.string.units_plus_one`, `KString.cursor`), but its
+   text changes, so they are kept honest by the operations that change it: an append extends the
+   unit count and leaves the cursor, which lies in the old prefix, and every other change resets
+   both to unknown. */
+typedef struct KStringBuilder {
+    KObjectHeader header;
+    KRef storage;
+    kt_int byte_length;
+    kt_int units_plus_one;
+    uint64_t cursor;
+} KStringBuilder;
 
 #if defined(__linux__)
 typedef long KThreadId;
@@ -184,6 +201,9 @@ typedef struct KUnits {
 KUnits kt_units_of(KRef self);
 /* The next unit, or zero when the text is exhausted. */
 kt_boolean kt_units_next(KUnits *units, kt_char *out);
+kt_int kt_string_offset(KRef self, kt_int index, kt_boolean *split);
+KUnits kt_units_from(KRef self, kt_int index);
+uint32_t kt_code_point_at(const char *bytes, kt_int at, kt_int *width);
 
 /* Whether a value is one of the runtime's ranges or progressions, and whether one is empty in the
    direction it walks. Defined with the ranges in `krusty_rt.c`. */
@@ -241,5 +261,23 @@ kt_int kt_render_ulong(uint64_t value, char *buffer);
    the message of a bounds failure. Defined in `krusty_rt.c`. */
 KRef kt_bounds_text(const char *a, kt_int first, const char *b, kt_int second, const char *c,
                     kt_int third);
+
+/* Unicode tables behind the regex engine's canonical decomposition (`krusty_regex_decomposition.c`),
+   generated into `krusty_regex_decomposition_data.c`. Both arrays are sorted by code point. */
+typedef struct KtCombiningClassRange {
+    kt_int first;
+    kt_int last;
+    kt_int combining_class;
+} KtCombiningClassRange;
+typedef struct KtDecompositionEntry {
+    kt_int code_point;
+    kt_int pool_offset;
+    kt_int length;
+} KtDecompositionEntry;
+extern const KtCombiningClassRange kt_combining_class_ranges[];
+extern const kt_int kt_combining_class_range_count;
+extern const KtDecompositionEntry kt_decomposition_entries[];
+extern const kt_int kt_decomposition_entry_count;
+extern const kt_int kt_decomposition_pool[];
 
 #endif /* KRUSTY_INTERNAL_H */

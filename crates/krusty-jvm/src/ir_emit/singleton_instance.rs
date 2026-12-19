@@ -9,7 +9,7 @@ pub(super) fn add_singleton_instance_field(cw: &mut ClassWriter, class: &str) {
 }
 
 /// `<clinit>`: construct the one instance and store it in `INSTANCE`.
-pub(super) fn emit_singleton_instance_clinit(cw: &mut ClassWriter, class: &str) {
+pub(super) fn emit_singleton_instance_clinit(run: &EmitRun, cw: &mut ClassWriter, class: &str) {
     // The method header interns before its code, as a writer visiting the method first does.
     cw.seed_utf8("<clinit>");
     cw.seed_utf8("()V");
@@ -23,5 +23,5 @@ pub(super) fn emit_singleton_instance_clinit(cw: &mut ClassWriter, class: &str) 
     code.invokespecial(constructor, 0, 0);
     code.putstatic(field, 1);
     code.ret_void();
-    finish_code::<0x0008>(cw, "<clinit>", "()V", &mut code, 0);
+    run.finish_code::<0x0008>(cw, "<clinit>", "()V", &mut code, 0);
 }
