@@ -2656,3 +2656,38 @@ fn native_links_a_library_s_value_classes_from_its_klib() {
         "nativeLibraryValueClasses",
     );
 }
+
+/// `Nothing::class` has no instance to read a descriptor from, but Kotlin/Native still answers a
+/// class literal of it: equal to itself and distinct from other classes. The program is the
+/// portable regression every backend runs, which the JVM oracle checks first.
+#[test]
+fn native_a_class_literal_of_nothing_is_its_own_class() {
+    expect_native_klib_box(
+        include_str!("box_regressions/NothingClassLiteral.kt"),
+        "nativeNothingClassLiteral",
+    );
+}
+
+/// PLATFORM-SPECIFIC: the JVM answers `Nothing::class` with `java.lang.Void`, so its `simpleName`
+/// has no JVM oracle; the expected name is the official Kotlin/Native compiler's: `Nothing`.
+#[test]
+fn native_a_class_literal_of_nothing_names_the_nothing_class() {
+    let source = r#"
+fun box(): String {
+    val name = Nothing::class.simpleName
+    if (name != "Nothing") return "simpleName: $name"
+    return "OK"
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeNothingSimpleName",
+        &[("nativeNothingSimpleName.kt".to_string(), source.to_string())],
+        source,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeNothingSimpleName");
+}
