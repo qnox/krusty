@@ -1297,7 +1297,13 @@ impl Checker<'_> {
         recv: Ty,
         name: &str,
     ) -> Option<ResolvedOperatorCall> {
-        let callables = self.stable_receiver_callables(recv, name);
+        // kotlinc's `specializeIteratorIfPossible` takes the member with no value parameters at
+        // all: a context parameter is one, so a contextual overload is not a candidate.
+        let (mut functions, rest) = self.stable_receiver_callables(recv, name).into_parts();
+        functions
+            .overloads
+            .retain(|candidate| candidate.context_count == 0);
+        let callables = crate::libraries::Callables::from_parts(functions, rest);
         self.selected_zero_arg_operator_from_callables(
             scope,
             site,

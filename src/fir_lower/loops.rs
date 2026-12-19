@@ -38,6 +38,8 @@ pub(super) struct IteratorLoopContract<'a> {
     pub(super) iterator: &'a FirIteratorCall,
     pub(super) has_next: &'a FirIteratorCall,
     pub(super) next: &'a FirIteratorCall,
+    /// The iterable's own `next()`, selected when the iterable is itself the iterator.
+    pub(super) receiver_next: Option<&'a FirIteratorCall>,
     pub(super) body: FirExprId,
 }
 
@@ -137,7 +139,7 @@ impl BodyLowering<'_> {
                 iterator,
                 has_next,
                 next,
-                ..
+                receiver_next,
             } => self.iterator_loop(IteratorLoopContract {
                 target,
                 binding: LoopBinding::Variable(*variable),
@@ -147,6 +149,7 @@ impl BodyLowering<'_> {
                 iterator,
                 has_next,
                 next,
+                receiver_next: receiver_next.as_deref(),
                 body,
             }),
             FirLoopHeader::WithIndex(with_index) => self.with_index_loop(target, with_index, body),
@@ -536,6 +539,7 @@ impl BodyLowering<'_> {
             iterator,
             has_next,
             next,
+            receiver_next,
             body,
         } = contract;
         // The checked iterable is the receiver of exactly one selected `iterator()` call. Keep that
@@ -552,25 +556,47 @@ impl BodyLowering<'_> {
             (iterable_value, iterable_ty) =
                 self.with_index_receiver(iterable_value, iterable_ty, iterator);
         }
-        let iterator_value = self.iterator_call(iterator, iterable_value, iterable_ty)?;
+        // kotlinc's `specializeIteratorIfPossible`: when the iterable is itself the iterator, it
+        // is stored as it is, typed as the iterable, and each element is read through the
+        // iterable's own `next()`; `hasNext()` stays the protocol's.
+        let (iterator_value, iterator_local_ty) = match receiver_next {
+            Some(_) => (iterable_value, iterable_ty),
+            None => (
+                self.iterator_call(iterator, iterable_value, iterable_ty)?,
+                iterator_ty.get(),
+            ),
+        };
         let iterator_slot = self.allocate_temporary();
         let iterator_declaration = self.ir.add_expr(IrExpr::Variable {
             index: iterator_slot,
-            ty: iterator_ty.get(),
+            ty: iterator_local_ty,
             init: Some(iterator_value),
             named: false,
         });
 
-        let iterator_read = self.ir.add_expr(IrExpr::GetValue(iterator_slot));
-        let condition = self.iterator_call(has_next, iterator_read, iterator_ty.get())?;
-        let iterator_read = self.ir.add_expr(IrExpr::GetValue(iterator_slot));
-        let element = match binding {
-            LoopBinding::WithIndex(with_index) if !with_index.reads_value() => self.iterator_call(
-                &Self::undeclared_next(next),
+        let mut iterator_read = self.ir.add_expr(IrExpr::GetValue(iterator_slot));
+        if iterator_local_ty != iterator_ty.get() {
+            // `hasNext()` stays the protocol's, selected on `Iterator<T>`: kotlinc casts the
+            // stored iterable to that class when it is another one (`irCastIfNeeded`).
+            iterator_read = self.ir.add_expr(IrExpr::type_op(
+                crate::ir::IrTypeOp::Cast,
                 iterator_read,
                 iterator_ty.get(),
-            )?,
-            _ => self.iterator_call(next, iterator_read, iterator_ty.get())?,
+            ));
+        }
+        let condition = self.iterator_call(has_next, iterator_read, iterator_ty.get())?;
+        let iterator_read = self.ir.add_expr(IrExpr::GetValue(iterator_slot));
+        let element = match (binding, receiver_next) {
+            (_, Some(receiver_next)) => {
+                self.iterator_call(receiver_next, iterator_read, iterator_local_ty)?
+            }
+            (LoopBinding::WithIndex(with_index), None) if !with_index.reads_value() => self
+                .iterator_call(
+                    &Self::undeclared_next(next),
+                    iterator_read,
+                    iterator_local_ty,
+                )?,
+            _ => self.iterator_call(next, iterator_read, iterator_local_ty)?,
         };
         // A `withIndex()` loop declares its own index after the iterator.
         let index_declaration = match binding {

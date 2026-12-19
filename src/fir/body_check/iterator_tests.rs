@@ -1,8 +1,9 @@
 use super::test_support::{
-    checked_function_body, checked_function_body_with_platform, jvm_stdlib_semantics,
-    root_expression,
+    checked_function_body, checked_function_body_with_platform,
+    checked_function_body_with_platform_and_features, jvm_stdlib_semantics, root_expression,
 };
 use super::*;
+use crate::features::LangFeatures;
 use crate::fir::FirRangeCounterKind;
 
 #[test]
@@ -251,12 +252,21 @@ fn unsigned_down_to_forms_a_checked_uint_range_loop() {
 /// header's receiver `next` is a different target than the protocol's `next`, which stays the
 /// `Iterator` member. `None` when the checked loop keeps the protocol as selected.
 fn receiver_next_of(declarations: &str, iterable: &str) -> Option<()> {
-    let (body, _) = checked_function_body_with_platform(
+    receiver_next_with_features(declarations, iterable, &LangFeatures::new())
+}
+
+fn receiver_next_with_features(
+    declarations: &str,
+    iterable: &str,
+    features: &LangFeatures,
+) -> Option<()> {
+    let (body, _) = checked_function_body_with_platform_and_features(
         &format!(
             "{declarations}\nfun run(iterable: {iterable}) {{ for (value in iterable) {{ value }} }}\n"
         ),
         "run",
         jvm_stdlib_semantics(),
+        features,
     );
     let FirExprKind::Block { statements, .. } = &body.expr(root_expression(&body)).unwrap().kind
     else {
@@ -306,6 +316,20 @@ fn iterator_class_loop_ignores_next_overloads_with_arguments() {
                     fun next(count: Int) = count\n\
                 }";
     assert_eq!(receiver_next_of(over, "Over"), Some(()));
+}
+
+#[test]
+fn iterator_class_loop_ignores_a_contextual_next_overload() {
+    let over = "class Over : Iterator<Int> {\n\
+                    override fun hasNext() = false\n\
+                    override fun next() = 1\n\
+                    context(count: Int) fun next(): String = \"\"\n\
+                }";
+    let features = LangFeatures::from_source("// LANGUAGE: +ContextParameters\n");
+    assert_eq!(
+        receiver_next_with_features(over, "Over", &features),
+        Some(())
+    );
 }
 
 #[test]
