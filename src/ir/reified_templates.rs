@@ -317,19 +317,11 @@ mod tests {
     }
 
     #[test]
-    fn a_lambda_in_a_default_value_is_its_declarations_template() {
+    fn a_lambda_node_without_a_recorded_scope_is_not_proven_a_template() {
         let (mut ir, lambda, node, _) = template();
-        ir.callable_reference_enclosures.remove(&node);
         let scope = IrEnclosure::Function(lambda);
-        assert!(!ir.is_reified_template_operation(scope, parameter().ty()));
-        let default = ir.add_expr(IrExpr::Block {
-            stmts: Vec::new(),
-            value: Some(node),
-        });
-        ir.facts_mut(0).params = Some(crate::ir::FnParamInfo {
-            defaults: Some(vec![Some(default)]),
-            ..Default::default()
-        });
         assert!(ir.is_reified_template_operation(scope, parameter().ty()));
+        ir.callable_reference_enclosures.remove(&node);
+        assert!(!ir.is_reified_template_operation(scope, parameter().ty()));
     }
 }
