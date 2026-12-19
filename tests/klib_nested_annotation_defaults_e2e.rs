@@ -27,16 +27,29 @@ fn constructor_defaults(libraries: &KlibLibraries, class: &str) -> Vec<Option<De
     classifier.constructors[0].default_values.clone()
 }
 
-fn annotation(value: &Option<DefaultValue>) -> (TypeName, &[(String, Ty)], &[DefaultValue]) {
+/// The annotation default, with each member's value: the one the construction writes, else its
+/// declaration's default.
+fn annotation(value: &Option<DefaultValue>) -> (TypeName, &[(String, Ty)], Vec<DefaultValue>) {
     let Some(DefaultValue::Annotation {
         classifier,
         members,
         values,
+        defaults,
         ..
     }) = value
     else {
         panic!("expected a closed annotation default, got {value:?}");
     };
+    let values = values
+        .iter()
+        .zip(defaults)
+        .map(|(value, default)| {
+            value
+                .clone()
+                .or_else(|| default.clone())
+                .expect("an omitted member has its declaration's default")
+        })
+        .collect();
     (*classifier, members, values)
 }
 
