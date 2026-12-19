@@ -39,6 +39,9 @@ pub(super) struct OperandLines {
     /// Expression whose `evaluated_result_end_line` `nop` is omitted because a scratch inline
     /// lambda node marks that closing line on its own return instruction instead.
     pub(super) omitted_evaluated_result_end: Option<ExprId>,
+    /// The call line a value class local receiver marks at its store, the block it belongs to
+    /// and the line (see [`Emitter::loads_value_class_local_receiver`]).
+    pub(super) value_class_receiver_line: Option<(ExprId, u32)>,
 }
 
 /// Whether `expression` or a node under it is a call of an inline conversion member a backend
