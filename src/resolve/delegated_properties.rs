@@ -1675,9 +1675,12 @@ impl Checker<'_> {
                 // stored type.
                 if let Some(stored) = set_value_stored {
                     let preserved_ret = provide.preserved_unbound_ret(&source);
-                    for (name, ty) in
-                        provide.infer_unbound_against_expected(&source, &unbound, preserved_ret, stored)
-                    {
+                    for (name, ty) in provide.infer_unbound_against_expected(
+                        &source,
+                        &unbound,
+                        preserved_ret,
+                        stored,
+                    ) {
                         inferred.entry(name).or_insert(ty);
                     }
                 }
