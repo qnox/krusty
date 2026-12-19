@@ -887,6 +887,94 @@ fn native_a_worker_termination_without_processing_scheduled_jobs_drops_the_queue
     );
 }
 
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle. `Worker.start` is `external`, bound to the runtime by
+/// `@GCUnsafeCall("Kotlin_Worker_startInternal")`: the worker it makes runs the jobs sent to it on a
+/// thread of its own, in order, and wakes a thread parked on its own worker when it answers.
+#[test]
+fn native_a_started_worker_runs_jobs_on_its_own_thread() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.concurrent.Worker
+
+fun box(): String {
+    val main = Worker.current
+    val worker = Worker.start()
+    if (worker.id == main.id) return "same worker"
+    var log = ""
+    var onWorker = -1
+    worker.executeAfter(0) { log += "a"; onWorker = Worker.current.id }
+    worker.executeAfter(0) { log += "b"; main.executeAfter(0) {} }
+    if (!main.park(5_000_000, true)) return "no answer, log=" + log
+    if (log != "ab") return "log=" + log
+    if (onWorker != worker.id) return "ran on " + onWorker
+    worker.requestTermination(true)
+    return "OK"
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeStartedWorker",
+        &[("nativeStartedWorker.kt".to_string(), SOURCE.to_string())],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeStartedWorker");
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle; the expected log is kotlinc-native's (2.4.21). A started worker keeps its name and ends
+/// when its termination job has run, even though it sat idle until then; the termination future
+/// is consumed once the worker is over, and a worker whose `errorReporting` is off discards the
+/// exception of a job.
+#[test]
+fn native_a_started_worker_keeps_its_name_ends_when_idle_and_honours_error_reporting() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.Worker
+
+fun box(): String {
+    val log = StringBuilder()
+    val counter = AtomicInt(0)
+    val worker = Worker.start(name = "runner")
+    log.append(worker.name)
+    worker.executeAfter(0L) { counter.incrementAndGet() }
+    val future = worker.requestTermination(true)
+    future.result
+    log.append(";" + counter.value + ";" + future.state)
+    try {
+        worker.executeAfter(0L) { }
+        log.append(";accepted")
+    } catch (e: Throwable) {
+        log.append(";" + e.message)
+    }
+    val quiet = Worker.start(errorReporting = false)
+    quiet.executeAfter(0L) { throw RuntimeException("dropped") }
+    log.append(";" + (quiet.name == "worker " + quiet.id))
+    quiet.requestTermination(true).result
+    return if (log.toString() == "runner;1;INVALID;Worker is already terminated;true") "OK" else log.toString()
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let stem = "native_a_started_worker_keeps_its_name_ends_when_idle_and_honours_error_reporting";
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        stem,
+        &[(format!("{stem}.kt"), SOURCE.to_string())],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "{stem}");
+}
+
 /// `StringBuilder.deleteAt` removes one UTF-16 unit and answers the builder; the program is the
 /// portable regression every backend runs, which the JVM oracle checks first.
 #[test]
