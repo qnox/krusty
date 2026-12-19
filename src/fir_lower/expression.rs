@@ -45,7 +45,7 @@ impl BodyLowering<'_> {
     fn expression_inner(&mut self, expression_id: FirExprId) -> Result<ExprId, FirLoweringFailure> {
         match self.expression_state(expression_id) {
             Some(LoweringState::Lowered(expression)) => return Ok(expression),
-            Some(LoweringState::Computing) => {
+            Some(LoweringState::Folded | LoweringState::Computing) => {
                 return Err(FirLoweringFailure::RecursiveExpression(expression_id));
             }
             Some(LoweringState::Uncomputed) => {}
@@ -194,6 +194,11 @@ impl BodyLowering<'_> {
                 }
             },
             FirExprKind::ValueRead(value) => {
+                if let Some(&folded) = self.folded_temporaries.get(value) {
+                    let copy = crate::ir::clone::clone_expression_dag(self.ir, folded.lowered).0;
+                    self.set_expression_state(expression_id, LoweringState::Lowered(copy));
+                    return Ok(copy);
+                }
                 if let Some(element) = self.shared_local_type(*value) {
                     self.shared_cell_read(self.value_slot(*value), element)
                 } else {
@@ -1218,8 +1223,12 @@ impl BodyLowering<'_> {
             })?,
             FirExprKind::Block { statements, result } => {
                 let mut lowered_statements = Vec::new();
+                let mut folded_temporary = false;
                 for statement in statements.iter().copied() {
-                    let lowered = self.statement(statement)?;
+                    let Some(lowered) = self.block_statement(statement)? else {
+                        folded_temporary = true;
+                        continue;
+                    };
                     if matches!(
                         self.body
                             .statement(statement)
@@ -1254,17 +1263,29 @@ impl BodyLowering<'_> {
                         Ok(lowered)
                     })
                     .transpose()?;
-                let block = self.ir.add_expr(IrExpr::Block {
-                    stmts: lowered_statements,
-                    value,
-                });
-                if self.body.is_postfix_update(expression_id) {
-                    self.ir.postfix_updates.insert(block);
+                match value {
+                    Some(lowered_value)
+                        if folded_temporary
+                            && lowered_statements.is_empty()
+                            && self.root_block != Some(expression_id)
+                            && !self.body.is_postfix_update(expression_id) =>
+                    {
+                        lowered_value
+                    }
+                    _ => {
+                        let block = self.ir.add_expr(IrExpr::Block {
+                            stmts: lowered_statements,
+                            value,
+                        });
+                        if self.body.is_postfix_update(expression_id) {
+                            self.ir.postfix_updates.insert(block);
+                        }
+                        if self.root_block == Some(expression_id) {
+                            self.lowered_root_block = Some(block);
+                        }
+                        block
+                    }
                 }
-                if self.root_block == Some(expression_id) {
-                    self.lowered_root_block = Some(block);
-                }
-                block
             }
             FirExprKind::CapturedValueRead {
                 enclosing_depth,
@@ -1727,14 +1748,22 @@ impl BodyLowering<'_> {
                 self.unit_method_lambda = Some(value);
             }
         }
-        if let Some(folded) = conversion
-            .and_then(|conversion| self.constants.fold_conversion(self.body, value, conversion))
-        {
+        let folded_source = match checked.kind {
+            FirExprKind::ValueRead(local) => self
+                .folded_temporaries
+                .get(&local)
+                .map_or(value, |folded| folded.source),
+            _ => value,
+        };
+        if let Some(folded) = conversion.and_then(|conversion| {
+            self.constants
+                .fold_conversion(self.body, folded_source, conversion)
+        }) {
             let first_generated = self.ir.exprs.len();
             let constant = lower_constant(&folded.value, folded.ty, origin)?;
             let lowered = self.ir.add_expr(IrExpr::Const(constant));
             self.ir.set_logical_type(lowered, folded.ty);
-            let debug = self.body.expression_debug_lines(value);
+            let debug = self.body.expression_debug_lines(folded_source);
             if debug.positionless {
                 self.ir.mark_positionless(lowered);
             }

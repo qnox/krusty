@@ -34,8 +34,10 @@ impl BodyFirChecker<'_> {
     ///
     /// The resolver has already removed package/classifier/`super` qualifiers from the operand
     /// list, leaving only runtime operands in source order. Each one that is not trivial is bound
-    /// once before the access and every shared AST occurrence reads that binding. A foldable
-    /// operand ([`Self::is_foldable_operand`]) is read again at each use instead.
+    /// once before the access and every shared AST occurrence reads that binding. An immutable
+    /// binding read ([`Self::is_immutable_binding_read`]) is read again at each use instead; a
+    /// compiler-synthesized temporary whose initializer folds to a constant in lowering is marked
+    /// foldable via [`Self::bind_foldable_temporary`].
     ///
     /// A postfix update keeps the old value in a temporary, writes `temporary.inc()` and yields
     /// the temporary; a prefix update writes `read.inc()` and yields a second read of the access.
@@ -65,11 +67,11 @@ impl BodyFirChecker<'_> {
                 continue;
             }
             let initializer = self.expression(operand)?;
-            if self.is_foldable_operand(initializer) {
+            if self.is_immutable_binding_read(initializer) {
                 continue;
             }
             let ty = self.expression_type(operand)?;
-            let (binding, replacement, _) = self.bind_temporary(origin, ty, initializer);
+            let (binding, replacement, _) = self.bind_foldable_temporary(origin, ty, initializer);
             bindings.push(binding);
             self.expression_substitutions.insert(operand, replacement);
             inserted.push(operand);
@@ -108,6 +110,17 @@ impl BodyFirChecker<'_> {
             statements: Box::new([discarded]),
             result: None,
         })
+    }
+
+    pub(super) fn bind_foldable_temporary(
+        &mut self,
+        origin: OriginId,
+        ty: ResolvedTy,
+        initializer: FirExprId,
+    ) -> (FirStatementId, FirExprId, LocalValueId) {
+        let (binding, read, target) = self.bind_temporary(origin, ty, initializer);
+        self.body.record_foldable_temporary(target);
+        (binding, read, target)
     }
 
     pub(super) fn bind_temporary(
