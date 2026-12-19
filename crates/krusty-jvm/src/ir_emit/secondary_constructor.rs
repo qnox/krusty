@@ -618,13 +618,16 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
             .inlined_line_marks()
             .map(|(pc, _)| pc)
             .collect::<Vec<_>>();
-        cw.add_method_sig(
+        if !env.run.add_method_sig(
+            cw,
             sc_access,
             "<init>",
             &sc_desc,
             &sctor,
             sc_signature.as_deref(),
-        );
+        ) {
+            return;
+        }
         if !generated {
             cw.keep_method_debug("<init>", &sc_desc, &sctor);
         }

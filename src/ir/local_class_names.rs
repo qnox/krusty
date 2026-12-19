@@ -675,7 +675,7 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
             tys(params, names);
             *ret = ty(*ret, names);
         }
-        Callee::Module { params, ret, .. } => {
+        Callee::Module { params, ret, .. } | Callee::DependencySupportEntry { params, ret, .. } => {
             tys(params, names);
             *ret = ty(*ret, names);
         }

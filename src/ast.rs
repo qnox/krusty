@@ -2328,17 +2328,24 @@ impl File {
                 access,
                 element,
                 indices,
+            } => {
+                fe(*receiver)
+                    || fe(*access)
+                    || fe(*element)
+                    || indices.iter().any(|&index| fe(index))
             }
-            | Expr::SafeIndexIncDec {
+            Expr::SafeIndexIncDec {
                 receiver,
                 access,
                 element,
                 indices,
+                updated,
                 ..
             } => {
                 fe(*receiver)
                     || fe(*access)
                     || fe(*element)
+                    || fe(*updated)
                     || indices.iter().any(|&index| fe(index))
             }
             Expr::Call { callee, args } => fe(*callee) || args.iter().any(|&a| fe(a)),

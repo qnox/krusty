@@ -183,6 +183,10 @@ fn a_suspension_before_a_bracketed_inlined_lambda_runs_like_kotlinc() {
         SUSPENSION_BEFORE_A_BRACKETED_LAMBDA,
         "SuspensionBeforeBracketedLambda",
     );
+    common::expect_native_box_as_kotlinc(
+        SUSPENSION_BEFORE_A_BRACKETED_LAMBDA,
+        "SuspensionBeforeBracketedLambda",
+    );
 }
 
 /// The same shape over repository-owned inline functions compiled by kotlinc: `collect` keeps its

@@ -487,6 +487,19 @@ fn normalize_inline_stacks(method: &mut EditableMethod, owner: &str) -> Result<(
                 },
                 _ => actions.push(Box::new(move |method| method.insns.remove(id))),
             }
+            // A bracket around a `try` keeps its saved stack's locals for the rest of the method:
+            // kotlinc's restore at the handlers' exits does not free them for a later call.
+            let opening_index = method.insns.index_of(*before);
+            let holds_try = snapshot.try_catch_blocks.iter().any(|block| {
+                label_positions
+                    .get(block.start.index())
+                    .copied()
+                    .flatten()
+                    .is_some_and(|start| opening_index < start && start < index)
+            });
+            if holds_try && !live[position].1.values.is_empty() {
+                try_high_water = try_high_water.max(live[position].1.first_unused_local());
+            }
             live.remove(position);
         } else if is_save_stack_before_try_marker(&node) {
             let values = frames_hook.spilled[index].clone().unwrap_or_default();
