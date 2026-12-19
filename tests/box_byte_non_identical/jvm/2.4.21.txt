@@ -215,7 +215,6 @@ coroutines/bridges/interfaceGenericDefault.kt
 coroutines/captureMutableLocalVariableInsideCoroutineBlock.kt
 coroutines/controlFlow/breakFinally.kt
 coroutines/controlFlow/doWhileWithInline.kt
-coroutines/controlFlow/forWithStep.kt
 coroutines/controlFlow/labeledWhile.kt
 coroutines/controlFlow/throwFromCatch.kt
 coroutines/controlFlow/throwFromFinally.kt
@@ -287,7 +286,6 @@ coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/inlineSuspendFunction.kt
 coroutines/inlineSuspendTypealias.kt
 coroutines/inlinedTryCatchFinally.kt
-coroutines/intLikeVarSpilling/listThrowablePairInOneSlot.kt
 coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
 coroutines/iterateOverArray.kt
 coroutines/kt15017.kt
