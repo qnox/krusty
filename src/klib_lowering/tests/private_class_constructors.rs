@@ -139,27 +139,32 @@ fn a_member_of_a_file_private_class_names_the_constructors_and_bodies_of_its_cla
         1,
         "one constructor of the private class: {constructors:?}"
     );
-    // The class is lowered whole, so each member with a body is walked too: a file-local member
-    // yields the callees its serialized body makes.
-    let reached: Vec<_> = bodies
+    // The class is lowered whole, so each member with a body is walked too: the one member of the
+    // private class that has a body, `Mid.describe`, is serialized file-local, and its one callee
+    // is the public `decorate`.
+    let edges: Vec<_> = bodies
         .declaring_class_members(member)
-        .into_iter()
-        .filter(|identity| {
-            matches!(
-                identity.declaration,
-                crate::libraries::KlibDeclarationSignature::FileLocal { .. }
-            )
-        })
+        .iter()
         .map(|identity| {
-            crate::klib_lowering::emitted_body(bodies, &identity)
+            let callees = crate::klib_lowering::emitted_body(bodies, identity)
                 .callables
-                .len()
+                .iter()
+                .map(|callee| callee.declaration.clone())
+                .collect::<Vec<_>>();
+            (identity.declaration.clone(), callees)
         })
         .collect();
-    assert!(
-        reached.iter().any(|&callees| callees > 0),
-        "a file-local member of the private class reaches its callees: {reached:?}"
-    );
+    let [(crate::libraries::KlibDeclarationSignature::FileLocal { .. }, callees)] = &edges[..]
+    else {
+        panic!("one file-local member of the private class: {edges:?}")
+    };
+    let [crate::libraries::KlibDeclarationSignature::Public(callee)] = &callees[..] else {
+        panic!("one public callee: {callees:?}")
+    };
+    assert_eq!(callee.declaration().segments(), ["decorate".to_owned()]);
+    // The member is a declaration of its file's tree.
+    let members = bodies.declaring_class_members(member);
+    assert!(bodies.function(&members[0]).is_some());
     std::fs::remove_dir_all(work).unwrap();
 }
 
