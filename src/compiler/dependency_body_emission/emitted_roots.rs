@@ -571,22 +571,20 @@ pub(super) fn declarations(
                 .declaration_evidence()
                 .map_err(|reason| format!("an invalid class declaration: {reason:?}"))?
             {
-                // A member its library's metadata does not publish (private, internal, or of an
-                // internal class) has no provider record; it is emitted with its class when a
-                // body of the library reaches it, so it is no declaration evidence to freeze.
-                if is_unpublished_declaration(bodies, &declaration) {
+                if !state.declared.insert(declaration.clone()) {
                     continue;
                 }
-                if state.declared.insert(declaration.clone()) {
-                    state.declarations.push(
-                        platform
-                            .external_callable_by_dependency(&declaration)
-                            .ok_or_else(|| {
-                                format!(
-                                    "a KLIB declaration a class names has no provider: {declaration:?}"
-                                )
-                            })?,
-                    );
+                match platform.external_callable_by_dependency(&declaration) {
+                    Some(provided) => state.declarations.push(provided),
+                    // A member its library's metadata does not publish (private, internal, or of
+                    // an internal class) has no provider record: it is emitted with its class
+                    // when a body of the library reaches it, so it is no evidence to freeze.
+                    None if is_unpublished_declaration(bodies, &declaration) => {}
+                    None => {
+                        return Err(format!(
+                            "a KLIB declaration a class names has no provider: {declaration:?}"
+                        ))
+                    }
                 }
             }
         }
