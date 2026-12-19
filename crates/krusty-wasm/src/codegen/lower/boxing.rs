@@ -81,7 +81,7 @@ impl Body<'_> {
 impl Body<'_> {
     /// The erased reference beneath `f<T>()!!` when the declared result is a type parameter that
     /// the selected nullable substitution makes a numeric primitive, and this module reads it as
-    /// the JVM does (`-Xjvm-platform-behavior`). kotlinc-wasm checks the reference as the exact
+    /// the JVM does (`-Xfix-kotlinc-defects`). kotlinc-wasm checks the reference as the exact
     /// wrapper instead, which is the behavior
     /// [`krusty::kotlin_version::Quirk::GenericNumberAssertionChecksExactWrapper`] reproduces.
     pub(super) fn asserted_declaration_number(&self, expression: u32) -> Option<(u32, Ty)> {

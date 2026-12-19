@@ -909,10 +909,6 @@ fn safe_call_also_preserves_boxed_identity_under_jvm_platform_behavior() {
             include_str!("kotlinc_defects/wasmSafeCallAlsoReboxesPrimitive.kt"),
         ),
         (
-            "wasmGenericNumberAssertionJvmBehavior",
-            include_str!("kotlinc_defects/genericNumberAssertion.kt"),
-        ),
-        (
             "wasmSafeCallLetReboxesJvmBehavior",
             include_str!("kotlinc_defects/nativeSmartCastReusesGuardedPrimitiveBox.kt"),
         ),
@@ -960,4 +956,42 @@ fn safe_call_also_preserves_boxed_identity_under_jvm_platform_behavior() {
         }
         std::fs::remove_dir_all(work).unwrap();
     }
+}
+
+#[test]
+fn an_asserted_generic_number_reads_through_number_with_the_defect_fixed() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::QuirkFixes;
+
+    let fixes = QuirkFixes::from_argument("-Xfix-kotlinc-defects")
+        .unwrap()
+        .unwrap();
+    let features = LangFeatures::from_environment().with_fixes(fixes);
+    let stem = "wasmGenericNumberAssertionFixed";
+    let source = include_str!("kotlinc_defects/genericNumberAssertion.kt");
+    let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    let inputs = [(stem.to_owned(), source.to_owned())];
+    for &target in BOTH {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        let backend = lane.backend("").unwrap();
+        let compiled = super::box_lane::compile_with_features(
+            &inputs,
+            source,
+            lane.test_target(),
+            &backend,
+            "box",
+            super::DECLINE_PREFIX,
+            &features,
+        )
+        .unwrap();
+        assert_eq!(
+            lane.run_artifacts(&work, stem, "jvm", source, compiled),
+            Outcome::Pass,
+            "{} reads the asserted generic number through Number ({stem})",
+            target.name()
+        );
+    }
+    std::fs::remove_dir_all(work).unwrap();
 }

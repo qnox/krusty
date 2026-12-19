@@ -981,11 +981,11 @@ quirks! {
     /// `val x: Int = f()!!` over `fun <T> f() = 1L as T` reads the erased result as the exact
     /// wrapper on kotlinc-native (debug mode) and kotlinc-wasm, so the `Long` throws
     /// `ClassCastException`. kotlinc on the JVM null-checks the object and reads it through
-    /// `Number.intValue`, which answers `1`. `-Xjvm-platform-behavior` gives the JVM's answer.
+    /// `Number.intValue`, which answers `1`. `-Xfix-kotlinc-defects` gives the JVM's answer.
     GenericNumberAssertionChecksExactWrapper {
         since: None,
         fixed_in: None,
-        kind: PlatformBehavior,
+        kind: Defect,
         platforms: [Native, WasmJs, WasmWasi],
     }
     /// When a nullable primitive safe call passes its smart-cast value through an inline scope
