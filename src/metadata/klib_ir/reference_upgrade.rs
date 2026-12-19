@@ -175,7 +175,10 @@ fn function_invocation(arena: &KlibIrArena, ty: KlibIrTypeId) -> Option<KlibIrSy
 }
 
 /// The `invoke` member the reference type implements, its invocation parameter types and its
-/// result type, for a non-null, non-suspend `FunctionN` or `KFunctionN` with every type argument given.
+/// result type, for a non-null, non-suspend `FunctionN` or `KFunctionN` with every type argument
+/// given. A producer that retypes a reference as the plain function type, as the Compose compiler
+/// does for a composable function value, leaves the member of that very class as the one the
+/// reference implements.
 fn reference_type(
     arena: &KlibIrArena,
     ty: KlibIrTypeId,

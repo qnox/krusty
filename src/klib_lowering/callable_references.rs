@@ -97,7 +97,11 @@ pub(super) fn declaration_reference<'a>(
     };
     if overridden.kind != KlibIrSymbolKind::Function
         || super::klib_types::member_owner(invocation).ok()? != classifier_name
-        || invoked != Some(family.arity())
+        || (if family.is_reflective() {
+            super::klib_types::reference_invocation_arity(invocation)
+        } else {
+            super::klib_types::function_invocation_arity(invocation)
+        }) != Some(family.arity())
     {
         return None;
     }
