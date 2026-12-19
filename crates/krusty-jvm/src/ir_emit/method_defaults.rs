@@ -247,8 +247,12 @@ pub(super) fn emit_default_stub(
     } else {
         default_stub_access(ir, fid)
     };
-    emitter.cw.add_method(access, &stub_name, &stub_desc, &code);
-    mark_stub_deprecated(ir, fid, emitter.cw, &stub_name, &stub_desc);
+    if env
+        .run
+        .add_method(emitter.cw, access, &stub_name, &stub_desc, &code)
+    {
+        mark_stub_deprecated(ir, fid, emitter.cw, &stub_name, &stub_desc);
+    }
 }
 
 /// kotlinc repeats the classic `Deprecated` attribute of a `@Deprecated` function on its
@@ -776,10 +780,15 @@ pub(super) fn emit_facade_default_stub(
     ));
     stub_params.push(marker);
     let descriptor = method_descriptor(&stub_params, ret);
-    emitter
-        .cw
-        .add_method(default_stub_access(ir, fid), &stub_name, &descriptor, &code);
-    mark_stub_deprecated(ir, fid, emitter.cw, &stub_name, &descriptor);
+    if env.run.add_method(
+        emitter.cw,
+        default_stub_access(ir, fid),
+        &stub_name,
+        &descriptor,
+        &code,
+    ) {
+        mark_stub_deprecated(ir, fid, emitter.cw, &stub_name, &descriptor);
+    }
 }
 
 /// The JVM name of a call to `bridge_name` (`foo$default`). A non-private inline body publishes

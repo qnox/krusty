@@ -592,7 +592,7 @@ pub(super) enum HeaderPurpose {
     /// private member is called only from its class, so the calling member's authenticated class
     /// is its class ([`super::class_headers::authenticate_private_member`] proves the raw header
     /// against it first), and it is emitted as that class's other members are.
-    PrivateClassMember(TypeName),
+    PrivateClassMember(TypeName, crate::types::Visibility),
 }
 
 pub(super) fn raw_function_header(
@@ -739,16 +739,18 @@ fn header(
     vararg_parameters::reject_dispatch_marker(function.dispatch_receiver.as_ref())?;
     let emitted_singleton_dispatch = match purpose {
         HeaderPurpose::Body(singleton) => singleton,
-        HeaderPurpose::External | HeaderPurpose::PrivateClassMember(_) => None,
+        HeaderPurpose::External | HeaderPurpose::PrivateClassMember(..) => None,
     };
     let private_member_class = match purpose {
-        HeaderPurpose::PrivateClassMember(class) => {
-            if selected.is_some()
-                || crate::metadata::semantic::declaration_visibility(function.base.flags)
-                    != crate::types::Visibility::Private
-            {
+        HeaderPurpose::PrivateClassMember(class, class_visibility) => {
+            let unpublished = super::class_headers::is_unpublished(
+                crate::metadata::semantic::declaration_visibility(function.base.flags),
+                class_visibility,
+            );
+            if selected.is_some() || !unpublished {
                 return Err(mismatch(
-                    "a class member without a provider record is not private".to_owned(),
+                    "a class member without a provider record is neither private nor internal"
+                        .to_owned(),
                 ));
             }
             Some(class)
@@ -1306,11 +1308,22 @@ fn mismatch(detail: String) -> KlibBodyDeclineReason {
 /// The frame of a function the compiler adds to run part of a file's initialization: no receiver
 /// or parameters, and a `Unit` result.
 pub(super) fn initialization_header(name: &str) -> FunctionHeader {
+    support_entry_header(name, Vec::new(), Vec::new(), Ty::Unit)
+}
+
+/// The frame of a compiler-generated support entry exported for cross-unit static access or file
+/// initialization.
+pub(super) fn support_entry_header(
+    name: &str,
+    params: Vec<Ty>,
+    identities: Vec<IrParameterIdentity>,
+    ret: Ty,
+) -> FunctionHeader {
     FunctionHeader {
         name: name.to_owned(),
-        params: Vec::new(),
-        ret: Ty::Unit,
-        identities: Vec::new(),
+        params,
+        ret,
+        identities,
         context_count: 0,
         extension_receiver: false,
         suspend: false,

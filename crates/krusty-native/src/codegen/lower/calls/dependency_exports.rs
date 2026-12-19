@@ -123,18 +123,13 @@ impl BodyLowering<'_, '_, '_> {
                 return Some(result);
             }
         }
-        // A read through a library interface some class of this file implements may reach that
-        // class's getter, so it is not the interface's own default getter called directly: the
-        // member arms that follow answer it, as they do a call of a member function.
+        // A call through a dependency interface's property accessor is virtual: the receiver's
+        // class may override it, even when the receiver is typed by a subinterface or lives in
+        // another unit. The exported default body is what a class that inherits the default
+        // reaches from its dispatch record, so a virtual access never enters it directly.
         if access.dispatches()
-            && !access.writes()
-            && realization.owner_is_interface
-            && access
-                .receiver
-                .and_then(|receiver| self.checked_type(receiver))
-                .map(Ty::non_null)
-                .and_then(|ty| ty.obj_internal())
-                .is_some_and(|internal| self.file.implements_dependency(internal))
+            && access.receiver.is_some()
+            && super::is_virtual_interface_member(realization)
         {
             return None;
         }

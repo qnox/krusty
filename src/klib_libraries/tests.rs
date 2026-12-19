@@ -313,6 +313,7 @@ fn property_reference_get_value() -> KotlinFunction {
         name: "V".to_owned(),
         id: parameter,
         nullable: false,
+        type_annotations: Box::default(),
     };
     let mut get_value = function(
         "getValue",
@@ -1344,6 +1345,7 @@ fn same_spelled_function_and_property_type_parameters_keep_distinct_identities()
         name: "T".to_owned(),
         id: KotlinTypeParameterId(id),
         nullable: false,
+        type_annotations: Box::default(),
     };
     let mut identity = function("identity", None, vec![parameter_ty(11)]);
     identity.ret = parameter_ty(11);
@@ -1571,6 +1573,7 @@ fn a_declaration_without_a_role_per_context_parameter_is_rejected() {
 mod analysis;
 mod builtin_operations;
 mod classes;
+mod composable_parameters;
 mod file_private_intrinsics;
 mod implementation_coverage;
 mod implementation_inventory;
@@ -1580,6 +1583,7 @@ mod serialized_references;
 mod shared_inline_trees;
 mod shared_libraries;
 mod top_level_storage;
+mod unrecorded_members;
 
 /// Kotlin/Wasm imports `kotlin.js.*` into every file on both targets, so `JsAny` resolves
 /// without an import.
