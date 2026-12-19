@@ -95,6 +95,7 @@ mod call_site_publication;
 mod constructor_delegation_cycles;
 mod constructor_references;
 mod implicit_source_member_lambda;
+use implicit_source_member_lambda::{selected_postponed_plan, separate_postponed_lambda_shape};
 mod null_check_narrowing;
 use constructor_references::ReferenceReceiver;
 mod access_control;
@@ -2974,6 +2975,9 @@ pub enum ExprLowering {
         ty: Ty,
         context_params: Vec<Ty>,
         context_args: Vec<ResolvedContextArgument>,
+        /// The substitutions the selection bound for the property's own type parameters; `None`
+        /// when the property declares none.
+        type_arguments: Option<Box<SelectedGenericCall>>,
     },
     /// A bare-name read of a TOP-LEVEL property (`import pkg.plugin; plugin.tag`), resolved to its
     /// declaring facade's receiver-less static getter. The checker is the sole resolver; lowering emits
@@ -3180,6 +3184,9 @@ pub enum StmtLowering {
         ty: Ty,
         context_params: Vec<Ty>,
         context_args: Vec<ResolvedContextArgument>,
+        /// The substitutions the selection bound for the property's own type parameters; `None`
+        /// when the property declares none.
+        type_arguments: Option<Box<SelectedGenericCall>>,
     },
     /// `recv.name = value` resolved to a top-level extension property. The same selected property
     /// crosses the checker/lowerer boundary for module and dependency declarations.
@@ -4545,27 +4552,7 @@ impl<'a> Checker<'a> {
                 }
             }
             PropertyReadSelection::MemberExtension(property) => {
-                self.record_flexible_member_extension_property(expression, &property);
-                self.mark_extension_receiver_used(expression, property.dispatch_receiver);
-                self.mark_context_extension_receiver_used(
-                    scope,
-                    expression,
-                    &property.context_args,
-                );
-                self.expr_lowers.insert(
-                    expression,
-                    ExprLowering::MemberExtensionPropertyRead {
-                        stable_declaration: property.stable_declaration,
-                        getter: property.getter.map(Box::new),
-                        dispatch_receiver: self
-                            .implicit_receiver_selection(property.dispatch_receiver),
-                        owner: property.owner,
-                        receiver: property.declared_receiver,
-                        ty: property.ty,
-                        context_params: property.context_params,
-                        context_args: property.context_args,
-                    },
-                );
+                self.record_member_extension_property_read(scope, expression, *property);
             }
             PropertyReadSelection::Extension(access, postponed_receiver) => {
                 if let Some((actual, declared)) = postponed_receiver.zip(access.property.receiver) {
@@ -10559,9 +10546,11 @@ impl<'a> Checker<'a> {
                             arg_names.is_some(),
                         )
                     });
-                let ordinary_this_member_lambda_shape = ordinary_this_member_lambda_shape
-                    .filter(|_| this_member_shaping.is_none())
-                    .map(|(_, shape)| shape);
+                let (ordinary_this_member_lambda_shape, ordinary_this_member_postponed) =
+                    separate_postponed_lambda_shape(
+                        ordinary_this_member_lambda_shape,
+                        this_member_shaping.is_none(),
+                    );
                 // The receiver whose invoke-operator property answered the sweep plans that invoke,
                 // so its parameter types shape the lambdas; an ambiguity there left none.
                 let implicit_property_invoke_plan = implicit_property_invoke_receiver
@@ -10574,17 +10563,11 @@ impl<'a> Checker<'a> {
                         let result = CallResultConstraint::direct(expected);
                         self.plan_property_invoke(scope, call, receiver, &fname, arguments, result)
                     });
-                let this_member_ext_lambda_plan = this_member_shaping
-                    .as_ref()
-                    .and_then(|shaping| {
-                        shaping
-                            .extension
-                            .as_ref()
-                            .filter(|shape| shape.param_types.is_some())
-                    })
-                    .or(implicit_property_invoke_plan
-                        .as_ref()
-                        .map(|plan| &plan.invoke.lambda_shape));
+                let this_member_ext_lambda_plan = selected_postponed_plan(
+                    this_member_shaping.as_ref(),
+                    implicit_property_invoke_plan.as_ref(),
+                    ordinary_this_member_postponed.as_ref(),
+                );
                 // A receiver whose extension shapes the call supplies the call's selected lambda
                 // shape; its provider expectations stand only where no extension answers.
                 let implicit_provider_member_lambda_pts = this_member_shaping
@@ -13057,22 +13040,11 @@ impl<'a> Checker<'a> {
             Stmt::Return(e, label) => self.stmt_return(scope, s, e, label),
             Stmt::While { cond, body, label } => self.stmt_while(scope, cond, body, label),
             Stmt::DoWhile { body, cond, label } => self.stmt_do_while(scope, body, cond, label),
-            Stmt::For {
-                name,
-                range,
-                body,
-                label,
-            } => self.check_loop_with_writes(scope, &[body], |checker| {
-                checker.stmt_for(scope, s, name, range, body, label)
-            }),
-            Stmt::ForEach {
-                name,
-                iterable,
-                body,
-                label,
-            } => self.check_loop_with_writes(scope, &[body], |checker| {
-                checker.stmt_for_each(scope, s, name, iterable, body, label)
-            }),
+            Stmt::For { body, .. } => {
+                self.check_loop_with_writes(scope, &[body], |checker| checker.stmt_for(scope, s))
+            }
+            Stmt::ForEach { body, .. } => self
+                .check_loop_with_writes(scope, &[body], |checker| checker.stmt_for_each(scope, s)),
             Stmt::Expr(e) => {
                 // A `kotlin.contracts.contract { … }` statement is erased metadata: it is never
                 // executed and produces no bytecode (kotlinc drops it). It is checked like any

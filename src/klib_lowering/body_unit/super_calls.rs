@@ -27,7 +27,7 @@ impl Linker<'_, '_> {
     ) -> Result<LinkedAccessorCall, KlibBodyDeclineReason> {
         let identity = self.accessor_identity(callee)?;
         match self.link_super_default(ir, &identity)? {
-            Some(linked) => Ok(LinkedAccessorCall::Function(linked)),
+            Some(linked) => Ok(LinkedAccessorCall::Function(Box::new(linked))),
             None => self.link_accessor(ir, callee),
         }
     }
