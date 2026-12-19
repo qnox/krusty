@@ -75,7 +75,6 @@ properties/lateinit/companionObject.kt
 properties/lateinit/companionObjectFromLambda.kt
 properties/openDataClass.kt
 statements/ifSingleBranch.kt
-storeStackBeforeInline/arrayConstructor.kt
 storeStackBeforeInline/withLambda.kt
 stringOperations/concatDynamic.kt
 stringOperations/concatDynamicSpecialSymbols.kt
