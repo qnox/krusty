@@ -115,7 +115,7 @@ struct FunctionKey {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct PropertyKey {
+pub(super) struct PropertyKey {
     name: String,
     formal_count: usize,
     formal_bounds: Vec<SemanticBoundSet>,
@@ -205,7 +205,7 @@ fn delegated_function_key(
     }
 }
 
-fn property_key(property: &PropertyInfo) -> PropertyKey {
+pub(super) fn property_key(property: &PropertyInfo) -> PropertyKey {
     let normalize = |ty| normalized_property_slot_type(property, ty);
     PropertyKey {
         name: property.name.clone(),
