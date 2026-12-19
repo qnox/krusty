@@ -76,6 +76,8 @@ pub(super) fn emit_constructor_default_stub(
     } = stub;
     debug_assert!(logical_prefix_count <= prefix.len());
     let n = real_params.len();
+    let mask_shift = constructor_default_mask_shift(ir, owner_identity);
+    let mask_count = default_mask_count(mask_shift + n);
     let marker = Ty::obj("kotlin/jvm/internal/DefaultConstructorMarker");
     // `prefix_identities[position]` is the prefix entry the stub takes at that physical position.
     let prefix_identities =
@@ -86,7 +88,7 @@ pub(super) fn emit_constructor_default_stub(
         .chain(real_params.iter().copied())
         .collect::<Vec<_>>();
     let mut stub_params = physical_params.clone();
-    stub_params.extend(std::iter::repeat_n(Ty::Int, default_mask_count(n)));
+    stub_params.extend(std::iter::repeat_n(Ty::Int, mask_count));
     stub_params.push(marker);
     let desc = method_descriptor(&stub_params, Ty::Unit);
     // ASM's `visitMethod` interns the stub's name and descriptor before its body's constants.
@@ -139,7 +141,6 @@ pub(super) fn emit_constructor_default_stub(
         param_slots.push((slot, *t));
     }
     let trailing = prefix.len() + real_params.len();
-    let mask_count = default_mask_count(real_params.len());
     let mask_slots: Vec<u16> = (0..mask_count)
         .map(|mask| {
             let s = e
@@ -175,22 +176,16 @@ pub(super) fn emit_constructor_default_stub(
     };
     // kotlinc visits the stub's name and descriptor before its body, so the descriptor's constant
     // precedes the default values and the delegation the body interns.
-    let mut stub_params = physical_params.clone();
-    stub_params.extend(std::iter::repeat_n(
-        Ty::Int,
-        default_mask_count(real_params.len()),
-    ));
-    stub_params.push(marker);
-    let desc = method_descriptor(&stub_params, Ty::Unit);
     e.cw.reserve_method_name("<init>");
     e.cw.reserve_descriptor(&desc);
     let mut code = CodeBuilder::new(e.frame.size());
     for (i, def) in defaults.iter().enumerate().take(n) {
         if let Some(def_expr) = def {
             let (pslot, pty) = param_slots[i];
+            let bit = mask_shift + i;
             mark_entry(&mut code);
-            code.iload(mask_slots[i / 32]);
-            code.push_int(default_mask_bit(i), e.cw);
+            code.iload(mask_slots[bit / 32]);
+            code.push_int(default_mask_bit(bit), e.cw);
             code.iand();
             let skip = code.new_label();
             code.ifeq(skip);
@@ -349,33 +344,107 @@ pub(super) struct MarkerAccessorAttributes<'a> {
     pub(super) parameters: &'a [krusty::ir::DeclarationAnnotations],
 }
 
+/// Leading `Capture` parameters on `owner`'s constructors that kotlinc's
+/// `LocalDeclarationsLowering` prepends before `DefaultParameterStubGenerator` numbers
+/// default-argument mask bits. `EnclosingInstance` (`inner class` dispatch receiver) and enum
+/// `(name, ordinal)` prefixes are not counted.
+pub(super) fn constructor_default_mask_shift(ir: &IrFile, owner: TypeName) -> usize {
+    ir.class_id_by_name(owner)
+        .and_then(|id| ir.classes.get(id as usize))
+        .map(class_constructor_default_mask_shift)
+        .unwrap_or(0)
+}
+
+/// Leading `Capture` parameters on `class`'s constructors that shift default-argument mask bits.
+pub(super) fn class_constructor_default_mask_shift(class: &krusty::ir::IrClass) -> usize {
+    let prefix = class.constructor_prefix_count as usize;
+    class
+        .ctor_args
+        .iter()
+        .take(prefix)
+        .filter(|arg| arg.provenance == krusty::ir::IrCtorParameterProvenance::Capture)
+        .count()
+}
+
 /// Push the `int` masks of the omitted parameters and the `DefaultConstructorMarker` that select a
 /// constructor's default-argument overload; nothing when no argument is omitted.
 pub(super) fn emit_constructor_default_arguments(
     omitted: &[u32],
     parameter_count: usize,
+    mask_shift: usize,
     code: &mut CodeBuilder,
     cw: &mut ClassWriter,
 ) {
     if omitted.is_empty() {
         return;
     }
-    let masks = constructor_default_masks(omitted, parameter_count);
+    let masks = constructor_default_masks(omitted, parameter_count, mask_shift);
     for mask in masks {
         code.push_int(mask, cw);
     }
     code.aconst_null();
 }
 
-/// The `int` masks with a bit set for each omitted parameter.
-pub(super) fn constructor_default_masks(omitted: &[u32], parameter_count: usize) -> Vec<i32> {
+/// The `int` masks with a bit set for each omitted parameter, shifted by `mask_shift` leading
+/// captured parameters.
+pub(super) fn constructor_default_masks(
+    omitted: &[u32],
+    parameter_count: usize,
+    mask_shift: usize,
+) -> Vec<i32> {
     if omitted.is_empty() {
         return Vec::new();
     }
-    let mut masks = vec![0; default_mask_count(parameter_count)];
+    let mut masks = vec![0; default_mask_count(mask_shift + parameter_count)];
     for &parameter in omitted {
-        let parameter = parameter as usize;
-        masks[parameter / 32] |= default_mask_bit(parameter);
+        let bit = mask_shift + parameter as usize;
+        masks[bit / 32] |= default_mask_bit(bit);
     }
     masks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use krusty::ir::{IrClass, IrCtorArg, IrCtorParameterProvenance};
+    use krusty::types::type_name;
+
+    fn ctor_arg(provenance: IrCtorParameterProvenance) -> IrCtorArg {
+        IrCtorArg {
+            name: None,
+            context_kind: krusty::types::ContextParameterKind::None,
+            ty: Ty::String,
+            declared_ty: None,
+            is_field: false,
+            field_index: None,
+            has_default: false,
+            is_vararg: false,
+            type_param: None,
+            check: None,
+            anonymous_super_forward: None,
+            capture: None,
+            provenance,
+            capture_identity: None,
+        }
+    }
+
+    #[test]
+    fn shifted_constructor_default_masks_roll_over_32_bit_word_boundary() {
+        assert_eq!(constructor_default_masks(&[0], 1, 0), vec![1]);
+        assert_eq!(constructor_default_masks(&[0], 1, 1), vec![2]);
+        assert_eq!(constructor_default_masks(&[0, 31], 32, 1), vec![2, 1]);
+    }
+
+    #[test]
+    fn constructor_default_mask_shift_counts_only_leading_captures() {
+        let mut class = IrClass::synthetic(type_name("Host$Inner$Local"));
+        class.constructor_prefix_count = 3;
+        class.ctor_args = vec![
+            ctor_arg(IrCtorParameterProvenance::Capture),
+            ctor_arg(IrCtorParameterProvenance::EnclosingInstance),
+            ctor_arg(IrCtorParameterProvenance::Capture),
+            ctor_arg(IrCtorParameterProvenance::Value),
+        ];
+        assert_eq!(class_constructor_default_mask_shift(&class), 2);
+    }
 }

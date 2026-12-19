@@ -102,6 +102,7 @@ impl Emitter<'_> {
                 emit_constructor_default_arguments(
                     &entry.default_parameters,
                     entry_parameter_types.len(),
+                    0,
                     clinit,
                     self.cw,
                 );
