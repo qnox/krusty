@@ -630,6 +630,17 @@ jobs:
             rm -rf "$PWD/target/cache/kotlin-native/$version"
             echo "::endgroup::"
           done
+      # The platform libraries krusty carries must be what scripts/platform-libraries.sh makes.
+      - name: check the carried platform libraries for every release
+        env:
+          KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
+        run: |
+          set -euo pipefail
+          for version in $(just supported-kotlin | tr , ' '); do
+            echo "::group::platform libraries $version"
+            KRUSTY_LANGUAGE_VERSION="$version" just platform-libraries-check "$version"
+            echo "::endgroup::"
+          done
       - name: check for new Maven artifacts
         id: maven-deps-grown
         if: github.ref == 'refs/heads/master' && success()

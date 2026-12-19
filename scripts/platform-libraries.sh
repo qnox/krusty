@@ -30,7 +30,20 @@ dir="$5"
 # The libraries krusty carries, as `<target> <def name>` pairs.
 libraries=(
   "linux_x64 posix"
+  "linux_x64 iconv"
 )
+
+# The signatures a library declares, one per line. Kotlin 2.4 names the tool
+# `dump-metadata-signatures`; 2.5 renamed it `dump-signatures`, whose `// Declared` section is the
+# same list (its `// Imported` section is not comparable, krusty builds in direct mode).
+declared_signatures() {
+  local root="$1" library="$2"
+  if "$root/bin/klib" dump-metadata-signatures "$library" 2> /dev/null; then
+    return
+  fi
+  "$root/bin/klib" dump-signatures "$library" |
+    awk '/^\/\/ Imported signatures/ { exit } /^\/\// { next } NF { print }'
+}
 
 make() {
   local out="$1" work
@@ -43,8 +56,8 @@ make() {
     local stock="$root/klib/platform/$target/$module"
     local first="$work/$target-$name"
     "$krusty" cinterop -def "$def" -target "$target" -Xmodule-name "$module" -nopack -o "$first"
-    "$root/bin/klib" dump-metadata-signatures "$stock" | LC_ALL=C sort -u > "$first.stock"
-    "$root/bin/klib" dump-metadata-signatures "$first" | LC_ALL=C sort -u > "$first.krusty"
+    declared_signatures "$root" "$stock" | LC_ALL=C sort -u > "$first.stock"
+    declared_signatures "$root" "$first" | LC_ALL=C sort -u > "$first.krusty"
     LC_ALL=C comm -23 "$first.stock" "$first.krusty" > "$first.stock-only"
     mkdir -p "$out/$version/$target"
     "$krusty" cinterop -def "$def" -target "$target" -Xmodule-name "$module" \
