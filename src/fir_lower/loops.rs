@@ -704,9 +704,17 @@ impl BodyLowering<'_> {
                 Some(receiver),
             ),
         };
+        // A member the loop selects on its iterator is called through the class the iterator
+        // statically has, whichever class declares the member.
+        let dispatch_class = matches!(call.receiver, FirIteratorReceiver::Dispatch)
+            .then(|| receiver_ty.non_null().obj_internal())
+            .flatten();
         let result = self.loop_call(
             &call.target,
-            dispatch_receiver,
+            super::source_calls::DispatchOperand {
+                receiver: dispatch_receiver,
+                class: dispatch_class,
+            },
             extension_receiver,
             &arguments,
             &context_parameter_types,
@@ -731,7 +739,7 @@ impl BodyLowering<'_> {
     pub(super) fn loop_call(
         &mut self,
         target: &crate::fir::FirCallTarget,
-        dispatch_receiver: Option<ExprId>,
+        dispatch: super::source_calls::DispatchOperand,
         extension_receiver: Option<ExprId>,
         arguments: &[crate::ir::IrCheckedArgument],
         context_parameter_types: &[Ty],
@@ -748,7 +756,7 @@ impl BodyLowering<'_> {
             crate::fir::FirCallTarget::Module(target) => self
                 .same_file_call(super::source_calls::SameFileCall {
                     target: super::expect_realization::realized_callable(self.index, *target),
-                    dispatch: super::source_calls::DispatchOperand::plain(dispatch_receiver),
+                    dispatch,
                     extension_receiver,
                     arguments,
                     specialized_parameters: context_parameter_types,
@@ -794,7 +802,7 @@ impl BodyLowering<'_> {
                     inline_plan: inline_plan.as_deref(),
                     substitutions,
                     extension_receiver_parameter: *extension_receiver_parameter,
-                    dispatch_receiver,
+                    dispatch_receiver: dispatch.receiver,
                     dispatch_class: Self::static_class(*receiver),
                     extension_receiver,
                     arguments,
@@ -812,7 +820,7 @@ impl BodyLowering<'_> {
                     receiver_ty: *receiver,
                     parameters,
                     result: *result,
-                    dispatch_receiver,
+                    dispatch_receiver: dispatch.receiver,
                     extension_receiver,
                     arguments,
                 })
