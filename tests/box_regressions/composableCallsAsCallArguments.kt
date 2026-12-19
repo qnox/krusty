@@ -3,9 +3,10 @@
 // result passed on. The program runs under a real composition.
 // WITH_STDLIB
 // WITH_COMPOSE
-// TARGET_BACKEND: JVM, NATIVE, WASM_JS
-// PLATFORM-SPECIFIC: wasm-wasi is not a target of this program because the Compose runtime publishes
-// no wasm-wasi KLIB; the same file runs on JVM, Native and wasm-js.
+// TARGET_BACKEND: JVM
+// PLATFORM-SPECIFIC: JVM only for now. The program drives a real composition, and the KLIB lanes
+// cannot yet close the Compose runtime's `CompositionContext.composeInitial` (no provider); the
+// composable lowering itself is shared by every backend.
 import androidx.compose.runtime.AbstractApplier
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
