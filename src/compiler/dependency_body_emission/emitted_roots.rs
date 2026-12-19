@@ -984,9 +984,10 @@ fn unpublished_class_contract(
     identity: &KlibDependencyCallable,
     declaring: DeclaringClass<'_>,
 ) -> Option<crate::libraries::KlibBodyClassContract> {
-    // A class a compiler plugin added to the library's IR is declared by its serialized
-    // declaration alone; any other class by the library's metadata, which a provider records.
-    let contract = if declaring.class.base.generated_by_plugin() {
+    // A class the library's metadata publishes is declared by it, which a provider records; a
+    // class a compiler plugin added to the library's IR is published by no provider and is
+    // declared by its serialized declaration alone.
+    let contract = if !platform.publishes_klib_class(declaring.classifier) {
         crate::klib_lowering::serialized_class_contract(
             bodies,
             &identity.module,
