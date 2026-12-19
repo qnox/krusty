@@ -51,7 +51,10 @@ pub(super) fn checked_call_result(
 ///   as the inlined `Array(n) { ... }` constructor does once its elements are stored;
 /// - an argument the declaration spells as a type parameter may be serialized projected out
 ///   (`getContextual<T>(KClass<T>)` answers `KSerializer<T>?`, which a star-captured `KClass<*>`
-///   argument leaves as the `KSerializer<out Any>?` of the producer).
+///   argument leaves as the `KSerializer<out Any>?` of the producer);
+/// - an argument the declaration itself spells as a star (the serialization plugin's
+///   `serializer(vararg)` is declared `KSerializer<*>`) may be serialized as that star, whatever
+///   argument the call applies.
 ///
 /// Each argument is compared on its own with `same_type`; a nested argument is never tolerated.
 fn writes_formal_arguments_as_one_representation(
@@ -94,6 +97,7 @@ fn writes_formal_arguments_as_one_representation(
                         (TyKind::TyParam(..), TyKind::OutProjection(inner)) => {
                             same_type(applied, inner)
                         }
+                        (TyKind::StarProjection(_), TyKind::StarProjection(_)) => true,
                         _ => false,
                     }
             })
@@ -313,6 +317,83 @@ mod tests {
             result(declared, applied, serializer(Ty::star_projection(any))),
             disagreement,
             "a star is not the applied argument"
+        );
+    }
+
+    #[test]
+    fn a_call_declared_starred_may_be_serialized_starred_argument_by_argument() {
+        let exact_type = |left, right| left == right;
+        let result = |declared: Ty, applied: Ty, serialized: Ty| {
+            checked_call_result(declared, &[], applied, serialized, exact_type)
+        };
+        let disagreement = Err(KlibBodyDeclineReason::SignatureMismatch(
+            "a call is typed apart from its callee's result".to_owned(),
+        ));
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let star = Ty::star_projection(any);
+        let serializer = |argument| Ty::obj_args("fixture/Serializer", &[argument]);
+        // `serializer(vararg)` is declared `Serializer<*>`; the object's own serializer is applied.
+        let declared = serializer(star);
+        assert_eq!(
+            result(declared, serializer(Ty::String), declared),
+            Ok(declared)
+        );
+        assert_eq!(
+            result(declared, serializer(Ty::String), serializer(Ty::String)),
+            Ok(serializer(Ty::String)),
+            "an exactly written result is as before"
+        );
+        assert_eq!(
+            result(declared, serializer(Ty::String), serializer(Ty::Int)),
+            disagreement,
+            "another argument is not the star"
+        );
+        // A nullable result stays nullable, in either direction.
+        assert_eq!(
+            result(
+                Ty::nullable(declared),
+                Ty::nullable(serializer(Ty::String)),
+                Ty::nullable(declared)
+            ),
+            Ok(Ty::nullable(declared))
+        );
+        assert_eq!(
+            result(
+                Ty::nullable(declared),
+                Ty::nullable(serializer(Ty::String)),
+                declared
+            ),
+            disagreement
+        );
+        assert_eq!(
+            result(declared, serializer(Ty::String), Ty::nullable(declared)),
+            disagreement
+        );
+        // A callee that declares the argument concretely never answers a star.
+        assert_eq!(
+            result(serializer(Ty::String), serializer(Ty::String), declared),
+            disagreement
+        );
+        // Each argument is its own: `Pair<String, Int>` is `Pair<*, Int>` where the callee declares
+        // the first argument starred, and not `Pair<*, Long>`.
+        let pair = |first, second| Ty::obj_args("fixture/Pair", &[first, second]);
+        let declared = pair(star, Ty::Int);
+        assert_eq!(
+            result(declared, pair(Ty::String, Ty::Int), declared),
+            Ok(declared)
+        );
+        assert_eq!(
+            result(declared, pair(Ty::String, Ty::Int), pair(star, Ty::Long)),
+            disagreement
+        );
+        assert_eq!(
+            result(
+                pair(star, Ty::Long),
+                pair(Ty::String, Ty::Int),
+                pair(star, Ty::Long)
+            ),
+            disagreement,
+            "the second argument is applied as an Int"
         );
     }
 }
