@@ -37,6 +37,7 @@ pub(crate) mod dependency_inline_bodies;
 mod enum_special_members;
 mod inline_ir;
 mod ir_tables;
+mod physical_signatures;
 mod prepared_inline;
 mod property_ir;
 pub mod write;
