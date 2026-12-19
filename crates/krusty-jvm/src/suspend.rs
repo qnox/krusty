@@ -3460,14 +3460,14 @@ fn typed_suspension_operands(
                     out.push((dispatch_receiver.as_ref().copied()?, Ty::obj_name(*owner)));
                     crate::ir_emit::parse_physical_method_desc(descriptor)?.0
                 }
-                Callee::Intrinsic { .. }
-                | Callee::LocalWithDefaults { .. }
-                | Callee::LocalDefault(_)
+                Callee::Intrinsic { .. } | Callee::LocalDefault(_) => return None,
+                Callee::LocalWithDefaults { .. }
                 | Callee::ClassStaticWithDefaults { .. }
-                | Callee::ClassStaticDefault { .. } => return None,
-                Callee::ModuleWithDefaults { .. }
+                | Callee::ClassStaticDefault { .. }
+                | Callee::ModuleWithDefaults { .. }
                 | Callee::ModuleDefaultEntry { .. }
-                | Callee::ModuleConstructorDefaultEntry { .. } => return None,
+                | Callee::ModuleConstructorDefaultEntry { .. }
+                | Callee::DependencySupportEntry { .. } => return None,
             };
             zip(args, &params, &mut out)?;
         }

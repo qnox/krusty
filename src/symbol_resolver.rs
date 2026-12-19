@@ -391,20 +391,8 @@ fn best_callable_member_overload<'a>(
     type_args: &[Ty],
 ) -> Option<&'a LibraryMember> {
     let adapts = |p: &Ty, arg: &CallArgKind, _i: usize| arg.adapts_integer_literal_to(*p);
-    let fits = |_position: usize, param: &Ty, arg: &CallArgKind| {
-        if arg.is_omitted_default() || arg.constructible_as(*param) {
-            return true;
-        }
-        if arg.is_lambda_literal() {
-            if param.non_null().fun_arity().is_some() {
-                arg_fits_source(lib, src, param, &arg.ty())
-            } else {
-                sam_arg_matches(src, *param, arg)
-            }
-        } else {
-            arg_fits_source(lib, src, param, &arg.ty())
-        }
-    };
+    let fits =
+        |_position: usize, param: &Ty, arg: &CallArgKind| arg.fits_parameter(lib, src, *param);
     let logical = |member: &LibraryMember| {
         let params = specialized_member_params(member, args, type_args);
         apply_platform_call_parameter_nullability(
@@ -595,6 +583,10 @@ struct ExtensionCallShape {
 }
 
 impl<'a> SymbolResolver<'a> {
+    pub(crate) fn source(&self) -> &dyn SymbolSource {
+        &self.src
+    }
+
     /// Value receiver denoted by a classifier in call position: the object itself, or its declared
     /// companion. Synthetic language/plugin calls use this same semantic projection as source calls.
     pub(crate) fn classifier_value_receiver(&self, classifier: TypeName) -> Option<Ty> {
