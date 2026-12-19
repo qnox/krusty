@@ -145,17 +145,14 @@ pub(super) fn join_types(
     let semantic_join = common_value_supertype(checker, left, right);
     if left != Ty::Nothing && right != Ty::Nothing {
         if let Some(expected) = usable_expected(scope, expected) {
-            // kotlinc completes the conditional's synthetic call against the expectation, so the
-            // value is typed by it and each branch converts to it where it is produced.
+            if semantic_join.is_some_and(|joined| checker.receiver_is_assignable(joined, expected))
+            {
+                return semantic_join.expect("checked semantic join");
+            }
             if checker.receiver_is_assignable(left, expected)
                 && checker.receiver_is_assignable(right, expected)
             {
                 return expected;
-            }
-            if let Some(joined) =
-                semantic_join.filter(|joined| checker.receiver_is_assignable(*joined, expected))
-            {
-                return joined;
             }
         }
     }
