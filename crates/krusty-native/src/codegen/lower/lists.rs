@@ -54,15 +54,6 @@ fn list_add_all_at_symbol(profile: krusty::kotlin_version::ReferenceProfile) -> 
     }
 }
 
-/// The runtime's `list += elements`, read as [`add_all_grows_first`] says.
-fn list_add_all_symbol(profile: krusty::kotlin_version::ReferenceProfile) -> &'static str {
-    if add_all_grows_first(profile) {
-        "kt_mutable_list_add_all"
-    } else {
-        "kt_mutable_list_add_all_reading_first"
-    }
-}
-
 /// Whether a type is one of the list shapes the runtime builds.
 ///
 /// `Iterable` is deliberately NOT one of them — a range is one, and answering a range's `size` out
@@ -325,6 +316,9 @@ pub(super) fn collection_runtime_member(
         return list_iterator_symbol(declaration, signature);
     }
     if let Some(member) = super::maps::set_runtime_member(file, ty, signature) {
+        return Some(member);
+    }
+    if let Some(member) = super::maps::map_runtime_member(file, ty, signature) {
         return Some(member);
     }
     let list = is_list(file, ty);
@@ -941,77 +935,21 @@ impl BodyLowering<'_, '_, '_> {
             CollectionAlgorithm::ToTypedArray if args.is_empty() => {
                 ("kt_iterable_to_typed_array", vec![any()], any(), args)
             }
-            CollectionAlgorithm::PlusAssignElement
-                if args.len() == 1
-                    && is_list(self.file, receiver_ty)
-                    && !self.file.implements_collection_of(receiver_ty) =>
-            {
-                (
-                    "kt_mutable_list_plus_assign",
-                    vec![any(), any()],
-                    Ty::Unit,
-                    args,
-                )
-            }
-            CollectionAlgorithm::PlusAssignAll
-                if args.len() == 1
-                    && is_list(self.file, receiver_ty)
-                    && !self.file.implements_collection_of(receiver_ty) =>
-            {
-                (
-                    list_add_all_symbol(self.file.ir.reference),
-                    vec![any(), any()],
-                    Ty::Unit,
-                    args,
-                )
-            }
             _ => return None,
         };
         Some(self.list_call(symbol, &carried, answer, receiver, operands, ret))
     }
 
-    /// A ZERO-ARGUMENT collection member asked of a type this file implements ITSELF.
-    ///
-    /// The runtime answers such a member for the objects IT makes, and a class of this file's is
-    /// not one of them — which is why the caller declines. But the file knows every class of its
-    /// own that could stand behind that static type, so the choice can be made here: test the
-    /// receiver against each, dispatch on that implementor's own slot when it matches, and fall
-    /// through to the runtime entry point otherwise.
-    ///
-    /// Zero arguments on purpose. An argument would have to cross at the DECLARATION's carriers in
-    /// one arm and at the runtime entry point's in the other, and reconciling those is more than
-    /// the receiver test this is. `iterator`, `hasNext` and `next` take none, which is every member
-    /// in this group.
-    ///
-    /// `None` when the member takes arguments, when the runtime has no entry point for it, or when
-    /// any implementor does not supply it — a partial chain would fall through to the runtime for
-    /// an object the runtime cannot answer for.
-    pub(super) fn implemented_member(
-        &mut self,
+    /// The runtime entry point that answers one exact declaration on a receiver of type `ty`, which
+    /// is `internal`: the iteration table keyed on the receiver representation and the complete
+    /// declaration signature, then the scalar, map and `Comparable` tables.
+    pub(super) fn runtime_member_entry(
+        &self,
         internal: krusty::types::TypeName,
-        target: krusty::fir::ExternalCallableId,
+        ty: Ty,
         signature: super::super::super::intrinsics::FunctionSignature<'_>,
-        receiver: u32,
-        args: &[u32],
-        ret: Ty,
-    ) -> Option<Result<Option<Value>, Unsupported>> {
-        let name = signature.name;
-        let params = signature.params;
-        // A member Kotlin gives a SPECIAL BRIDGE is not this dispatch's to make, except the `Map` reads
-        // the runtime's own thunks guard (`KType.map_members`): a call through the
-        // wide type answers the member's default rather than reaching the override when the
-        // argument cannot be what the declaration accepts, and there is no bridge here to put in
-        // front of an implementor's arm. Every one of them takes an argument, so the nullary
-        // members are untouched.
-        if classifier_shapes::mapped_collection(self.file.classifiers, internal).is_some_and(
-            |collection| {
-                collection.has_special_bridge(name)
-                    && !super::super::super::intrinsics::map_thunk_guards_bridge(collection, name)
-            },
-        ) {
-            return None;
-        }
-        let ty = self.checked_type(receiver)?;
+    ) -> Option<(&'static str, Vec<Ty>, Ty)> {
+        let (name, params) = (signature.name, signature.params);
         // Which runtime entry point would have answered this. Three tables reach a member of a
         // runtime-known type: the ITERATION one, keyed on the receiver representation and complete
         // declaration signature; the SCALAR one, keyed on the owner AND the parameter types, because that is
@@ -1047,9 +985,51 @@ impl BodyLowering<'_, '_, '_> {
                 super::super::super::intrinsics::is_comparable_compare_to(signature)
                     .then(|| ("kt_compare_any", vec![any(), any()], Ty::Int))
             })?;
-        // An operand list the two sides state differently in LENGTH is not something a conversion
-        // reconciles; the runtime entry point leads with the receiver, so one more than the
-        // arguments is what it takes.
+        Some((symbol, carried, answer))
+    }
+
+    /// A ZERO-ARGUMENT collection member asked of a type this file implements ITSELF.
+    ///
+    /// The runtime answers such a member for the objects IT makes, and a class of this file's is
+    /// not one of them — which is why the caller declines. But the file knows every class of its
+    /// own that could stand behind that static type, so the choice can be made here: test the
+    /// receiver against each, dispatch on that implementor's own slot when it matches, and fall
+    /// through to the runtime entry point otherwise.
+    ///
+    /// Zero arguments on purpose. An argument would have to cross at the DECLARATION's carriers in
+    /// one arm and at the runtime entry point's in the other, and reconciling those is more than
+    /// the receiver test this is. `iterator`, `hasNext` and `next` take none, which is every member
+    /// in this group.
+    ///
+    /// `None` when the member takes arguments, when the runtime has no entry point for it, or when
+    /// any implementor does not supply it — a partial chain would fall through to the runtime for
+    /// an object the runtime cannot answer for.
+    pub(super) fn implemented_member(
+        &mut self,
+        internal: krusty::types::TypeName,
+        target: krusty::fir::ExternalCallableId,
+        signature: super::super::super::intrinsics::FunctionSignature<'_>,
+        receiver: u32,
+        args: &[u32],
+        ret: Ty,
+    ) -> Option<Result<Option<Value>, Unsupported>> {
+        let name = signature.name;
+        // A member Kotlin gives a SPECIAL BRIDGE is not this dispatch's to make, except the `Map` reads
+        // the runtime's own thunks guard (`KType.map_members`): a call through the
+        // wide type answers the member's default rather than reaching the override when the
+        // argument cannot be what the declaration accepts, and there is no bridge here to put in
+        // front of an implementor's arm. Every one of them takes an argument, so the nullary
+        // members are untouched.
+        if classifier_shapes::mapped_collection(self.file.classifiers, internal).is_some_and(
+            |collection| {
+                collection.has_special_bridge(name)
+                    && !super::super::super::intrinsics::map_thunk_guards_bridge(collection, name)
+            },
+        ) {
+            return None;
+        }
+        let ty = self.checked_type(receiver)?;
+        let (symbol, carried, answer) = self.runtime_member_entry(internal, ty, signature)?;
         if carried.len() != args.len() + 1 {
             return None;
         }

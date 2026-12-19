@@ -214,8 +214,9 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
         .map(|&index| &declarations.variables[index])
         .collect();
     globals.sort_by(|left, right| left.name.cmp(&right.name));
-    // A property takes a trailing `_` while its name is a top-level class's: a global variable
-    // beside a struct or enum of that name, and a macro beside either.
+    // A property takes a trailing `_` while its name is a top-level class's or another property's:
+    // a global variable beside a struct or enum of that name, and a macro beside either. A global
+    // that was renamed keeps its new name, so a later global spelled like it takes one more `_`.
     let class_names: HashSet<&'static str> = contents
         .classes
         .iter()
@@ -228,7 +229,9 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
             continue;
         }
         if let Ok(mut property) = global_property(&mapper, variable) {
-            while class_names.contains(property.name.as_str()) {
+            while class_names.contains(property.name.as_str())
+                || property_names.contains(property.name.as_str())
+            {
                 property.name.push('_');
             }
             property_names.insert(property.name.clone());

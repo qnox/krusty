@@ -755,6 +755,7 @@ fn metadata_parameter(name: &str, id: u64) -> KotlinType {
         name: name.to_owned(),
         id: KotlinTypeParameterId(id),
         nullable: false,
+        type_annotations: Box::default(),
     }
 }
 
@@ -1553,6 +1554,7 @@ fn stdlib_records(
             let mut ir = crate::ir::IrFile::default();
             ir.add_expr(crate::ir::IrExpr::Call {
                 callee: Box::new(crate::ir::Callee::External {
+                    delegated_forwarder: None,
                     target,
                     default_provider: None,
                     params: function.callable.params.clone(),

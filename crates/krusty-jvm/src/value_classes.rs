@@ -13,7 +13,7 @@ mod bridge_names;
 mod bridge_parameters;
 mod bridge_realization;
 mod bridge_returns;
-mod call_arguments;
+pub(crate) mod call_arguments;
 mod call_result_boundaries;
 mod call_results;
 mod class_annotations;
@@ -324,7 +324,7 @@ pub(crate) fn lower_value_classes(
         .collect();
     // Each source function's parameters as declared, before synthesis gives a member its carrier. A
     // function synthesis adds has no entry: it is a static that already lists its carrier first.
-    let source_function_params: Vec<Vec<Ty>> =
+    let mut source_function_params: Vec<Vec<Ty>> =
         ir.functions.iter().map(|f| f.params.clone()).collect();
 
     // Exact identities of members whose JVM realization synthesis already finalized.
@@ -503,42 +503,7 @@ pub(crate) fn lower_value_classes(
             }
         })
         .collect();
-    // Function identities for the stored-property getters above. A source operator/member may also be
-    // named `get...`; using the owning value class plus the actual sole-field getter name prevents that
-    // lexical coincidence from changing whether its body participates in value-class rewriting.
-    let mut vc_sole_getter_fids = HashSet::default();
-    for (class_index, class) in ir.classes.iter().enumerate() {
-        if !class.is_value {
-            continue;
-        }
-        for &fid in &class.methods {
-            let function = &ir.functions[fid as usize];
-            let reads_underlying_field = function.body.is_some_and(|body| {
-                let mut reachable = HashSet::default();
-                collect_reachable_scoped(&ir.exprs, body, &mut reachable);
-                reachable
-                    .into_iter()
-                    .any(|expression| match &ir.exprs[expression as usize] {
-                        IrExpr::GetField { class, index, .. } => {
-                            *class as usize == class_index && *index == 0
-                        }
-                        IrExpr::PropertyRead { owner, name, .. } => {
-                            *owner == ir.classes[class_index].fq_name
-                                && ir.classes[class_index]
-                                    .fields
-                                    .first()
-                                    .is_some_and(|field| field.name == *name)
-                        }
-                        _ => false,
-                    })
-            });
-            if getter[class_index].as_ref().is_some_and(|name| {
-                function.name == *name && function.params.is_empty() && reads_underlying_field
-            }) {
-                vc_sole_getter_fids.insert(fid);
-            }
-        }
-    }
+    let vc_sole_getter_fids = underlying_getter::sole_getter_fids(ir, &getter);
 
     // The getters that read a value class's underlying property, to recognize the call-shaped form.
     // Semantic property nodes use the source property-name map below and never derive meaning from
@@ -568,14 +533,6 @@ pub(crate) fn lower_value_classes(
 
     // Members of a value class: their bodies operate on the BOXED object (only signatures erase).
     let vc_methods = value_members::value_class_members(ir, &under);
-    // Exprs reachable from a value-class member body reference the BOXED class (`other is X`, `this.field`
-    // in the synthesized `equals`) and must NOT be erased — those methods run on the boxed object.
-    let mut vc_body_exprs: HashSet<ExprId> = HashSet::default();
-    for &mid in &vc_methods {
-        if let Some(Some(root)) = ir.functions.get(mid as usize).map(|f| f.body) {
-            collect_reachable(&ir.exprs, root, &mut vc_body_exprs);
-        }
-    }
 
     // Per-function value-slot types (parameters + local `Variable`s) and return types, captured BEFORE
     // erasure so the box/unbox analysis sees `Class{X}` (non-null = unboxed, nullable = boxed).
@@ -651,7 +608,9 @@ pub(crate) fn lower_value_classes(
                 collect_reachable_scoped(&ir.exprs, root, &mut reach);
                 for id in reach {
                     if let IrExpr::Variable { index, ty, .. } = &ir.exprs[id as usize] {
-                        m.insert(*index, *ty);
+                        let slot_ty =
+                            inline_body_slots::erased_type_parameter_slot_ty(ir, id, *ty, &under);
+                        m.insert(*index, slot_ty);
                     }
                 }
             }
@@ -928,6 +887,16 @@ pub(crate) fn lower_value_classes(
     for function in lowered_value_members.iter().copied() {
         super::method_parameters::prepend_value_class_receiver(ir, function, "arg0");
     }
+    facts
+        .override_results
+        .collection_boxed_parameters
+        .realize_after_mangling(
+            ir,
+            &under,
+            &mut orig_params,
+            &mut source_function_params,
+            &mut slot_types,
+        );
     let mut static_members = realized_members.static_members(&lowered_value_members);
     static_members.extend(block_members.iter().copied());
     // `(class, method-index)` → the value class a member's RETURN keeps BOXED. A user value-class member
@@ -1086,6 +1055,17 @@ pub(crate) fn lower_value_classes(
                 {
                     let id = id as ExprId;
                     let is_suspend = ir.suspend_calls.contains_key(&id);
+                    if let Some(boxed) = target
+                        .and_then(|t| {
+                            facts
+                                .override_results
+                                .collection_boxed_parameters
+                                .virtual_target_semantic_parameter(t)
+                        })
+                        .filter(|_| !params.is_empty())
+                    {
+                        params[0] = Ty::nullable(boxed);
+                    }
                     // The underlying property's getter is no static implementation: it is the carrier.
                     if dispatch_receiver.is_some()
                         && module_value_classes.contains_key(owner)
@@ -1342,11 +1322,14 @@ pub(crate) fn lower_value_classes(
     let mut value_class_parameter_constructions = serialization_constructor_accessor_calls;
     let primary_constructor_selection =
         hidden_constructors::PrimaryConstructorSelection::record(ir);
+    let inline_boxed_vars = inline_body_slots::erased_type_parameter_boxes(ir, &under);
     for (i, e) in ir.exprs.iter_mut().enumerate() {
-        let keep_box = vc_body_exprs.contains(&(i as u32));
         match e {
             IrExpr::Variable { ty, init, .. } => {
-                let erased = erase(ty, &under);
+                let erased = inline_boxed_vars
+                    .get(&(i as ExprId))
+                    .copied()
+                    .unwrap_or_else(|| erase(ty, &under));
                 if is_ref(ty) && erased.is_jvm_scalar() {
                     if let Some(init) = init {
                         erased_variable_defaults.push((*init, erased));
@@ -1370,7 +1353,6 @@ pub(crate) fn lower_value_classes(
                 if !is_vc_ty && !unbox_receiver_casts.contains(&(i as u32)) {
                     *type_operand = erase(type_operand, &under);
                 }
-                let _ = keep_box;
             }
             // The serialization plugin's deserialization constructor declares its parameters as
             // the representation its arguments already have, so a call to it only erases them.
@@ -1593,7 +1575,10 @@ pub(crate) fn lower_value_classes(
     // records sole-property reads and later `BoxOp::Unbox` results for the tail rewrites.
     let mut carrier_unboxes = CarrierUnboxes::default();
     let mut value_member_constructor_ops: Vec<(ExprId, BoxOp)> = Vec::new();
-    let override_statics = override_calls::OverrideStatics::plan(ir);
+    let override_statics = override_calls::OverrideStatics::plan(
+        ir,
+        &facts.override_results.collection_boxed_parameters,
+    );
     for &id in &targets {
         let body = &s4_bodies[target_slots[&id]];
         let slots = &body.1;
@@ -2211,6 +2196,10 @@ pub(crate) fn lower_value_classes(
             Some(Rw::Ctor(e)) => Some(e),
             Some(Rw::BoxedValue { expr, owner }) => {
                 ir.set_physical_type(id, Ty::obj_name(owner));
+                // kotlinc's inline-class lowering builds this `box-impl` call without source
+                // offsets: a dispatch on line 0 marks no line, not even the one an inlined
+                // operand left forgotten.
+                ir.mark_dispatch_line(id, 0);
                 Some(expr)
             }
             Some(Rw::ValueConstruction {
@@ -3099,6 +3088,10 @@ pub(crate) fn lower_value_classes(
                                     .get(i)
                                     .and_then(|t| t.non_null().obj_internal())
                                     .is_some_and(|fq_name| under.contains_key(&fq_name))
+                                    && !facts
+                                        .override_results
+                                        .collection_boxed_parameters
+                                        .boxes(*fid)
                                 {
                                     return None;
                                 }

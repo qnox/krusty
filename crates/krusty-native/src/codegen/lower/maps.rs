@@ -28,11 +28,6 @@ pub(super) fn is_set(file: &FileLowering<'_>, ty: Ty) -> bool {
         .is_some_and(|collection| collection.kind == krusty::types::CollectionKind::Set)
 }
 
-fn is_map_entry(file: &FileLowering<'_>, ty: Ty) -> bool {
-    file.mapped_collection(ty)
-        .is_some_and(|collection| collection.kind == krusty::types::CollectionKind::MapEntry)
-}
-
 /// The runtime function answering one member of a map, with the types it is carried at.
 ///
 /// `size` is an `Int` the generator must not box to ask about, which is why each signature is
@@ -222,6 +217,28 @@ pub(super) fn set_runtime_member(
     )
 }
 
+/// The runtime function answering a member of a map receiver, with the types it is carried at,
+/// or `None` when the receiver is no map or the runtime does not realize the member.
+///
+/// As for [`set_runtime_member`], it says what the runtime does with a map IT made; the caller
+/// asks the object (`kt_is_runtime_collection`) and sends any other object through the stub.
+pub(super) fn map_runtime_member(
+    file: &FileLowering<'_>,
+    ty: Ty,
+    signature: super::super::super::intrinsics::FunctionSignature<'_>,
+) -> Option<(&'static str, Vec<Ty>, Ty)> {
+    if !is_map(file, ty) {
+        return None;
+    }
+    map_symbol(
+        classifier_shapes::collection_declaration(
+            file.classifiers,
+            signature.owner.semantic_classifier()?,
+        )?,
+        signature,
+    )
+}
+
 /// The exact declaration a set member was selected from; see
 /// [`classifier_shapes::collection_declaration`].
 fn set_declaration(
@@ -308,8 +325,6 @@ impl MapProperty {
             "kt_map_keys" => "keys",
             "kt_map_values" => "values",
             "kt_map_entries" => "entries",
-            "kt_map_entry_key" => "key",
-            "kt_map_entry_value" => "value",
             _ => return None,
         };
         Some(Self {
@@ -403,8 +418,9 @@ impl BodyLowering<'_, '_, '_> {
         Ok(Some(set))
     }
 
-    /// A member of a runtime map or map entry, or `None` when the receiver is neither. A set's
-    /// members are a collection's, answered with the list's (see [`set_runtime_member`]).
+    /// A member of a runtime map, or `None` when the receiver is not one. A map entry is read through
+    /// the runtime's own class table (`runtime_member_classes`), as the interface member it is.
+    /// A set's members are a collection's, answered with the list's (see [`set_runtime_member`]).
     pub(super) fn map_member(
         &mut self,
         signature: super::super::super::intrinsics::FunctionSignature<'_>,
@@ -413,14 +429,6 @@ impl BodyLowering<'_, '_, '_> {
         ret: Ty,
     ) -> Option<Result<Option<Value>, Unsupported>> {
         let ty = self.checked_type(receiver)?;
-        // A file that declares its own entry puts an object of ITS own behind that type, and the
-        // runtime would read a header that is not there. No static type tells the two apart
-        // within a shape, so a receiver of a shape the file implements declines. A map is the
-        // exception: the runtime asks a program class implementing `Map` for its own members
-        // (`KType.map_members`).
-        if self.file.implements_collection_of(ty) && is_map_entry(self.file, ty) {
-            return None;
-        }
         let declaration = signature.owner.semantic_classifier().and_then(|owner| {
             classifier_shapes::collection_declaration(self.file.classifiers, owner)
         });
@@ -430,8 +438,6 @@ impl BodyLowering<'_, '_, '_> {
             } else {
                 map_symbol(declaration?, signature)?
             }
-        } else if is_map_entry(self.file, ty) {
-            map_entry_symbol(declaration, signature)?
         } else {
             return None;
         };
@@ -465,9 +471,7 @@ impl BodyLowering<'_, '_, '_> {
         receiver: u32,
     ) -> Option<MapProperty> {
         let ty = self.checked_type(receiver)?;
-        // As for a member call: only a map's runtime reads answer for the program's maps too.
-        let entry = is_map_entry(self.file, ty);
-        if (self.file.implements_collection_of(ty) && entry) || !(is_map(self.file, ty) || entry) {
+        if !is_map(self.file, ty) {
             return None;
         }
         let property = self.file.callables.property(target)?;
@@ -498,14 +502,7 @@ impl BodyLowering<'_, '_, '_> {
             params,
             result,
         );
-        let kind = self.file.mapped_collection(ty)?.kind;
-        let (symbol, carried, answer) = match kind {
-            krusty::types::CollectionKind::Map => map_symbol(declaration, signature)?,
-            krusty::types::CollectionKind::MapEntry => {
-                map_entry_symbol(Some(declaration), signature)?
-            }
-            _ => return None,
-        };
+        let (symbol, carried, answer) = map_symbol(declaration, signature)?;
         if carried.len() != 1 || self.file.carrier(property.result) != self.file.carrier(answer) {
             return None;
         }

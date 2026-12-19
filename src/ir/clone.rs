@@ -1064,6 +1064,7 @@ mod tests {
         let mut ir = IrFile::default();
         let receiver = ir.add_expr(super::super::IrExpr::UnitInstance);
         let callee = super::super::Callee::External {
+            delegated_forwarder: None,
             target: crate::fir::ExternalCallableId::from_raw(7),
             default_provider: None,
             params: Vec::new(),

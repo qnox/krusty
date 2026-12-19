@@ -1238,8 +1238,9 @@ pub enum FirExprKind {
         /// receiver and lifted captures. Varargs retain their complete selected array type.
         parameter_types: Box<[ResolvedTy]>,
     },
-    /// Invocation of an already-typed function value. The callable expression and final parameter
-    /// types are semantic inputs; lowering only chooses their backend representation.
+    /// Invocation of an already-typed function value. The callable expression, optional reflection
+    /// interface owner (when invoked as e.g. `KProperty0`), and final parameter types are semantic
+    /// inputs; lowering only chooses their backend representation.
     FunctionInvoke {
         callee: FirExprId,
         context_arguments: Box<[FirReceiver]>,
@@ -1247,6 +1248,7 @@ pub enum FirExprKind {
         parameter_types: Box<[ResolvedTy]>,
         result: ResolvedTy,
         suspend: bool,
+        owner: Option<crate::types::TypeName>,
     },
     /// A receiver-function value with its extension receiver bound by `receiver.(callable)`.
     /// The target invocation shape and exact receiver parameter are checker-owned; common lowering
@@ -1496,6 +1498,7 @@ pub enum FirLoopHeader {
     /// `unsigned_compare` is the comparison resolution selected for an unsigned counter.
     Range {
         variable: LocalValueId,
+        variable_ty: ResolvedTy,
         counter: FirRangeCounterKind,
         operation: FirRangeOperation,
         start: FirExprId,
@@ -1505,12 +1508,14 @@ pub enum FirLoopHeader {
     /// A counted loop over a progression built by `kotlin.ranges` or held in a value.
     Progression {
         variable: LocalValueId,
+        variable_ty: ResolvedTy,
         counter: FirRangeCounterKind,
         source: FirProgressionSource,
         unsigned_compare: Option<FirRuntimeFunction>,
     },
     Iterable {
         variable: LocalValueId,
+        element_ty: ResolvedTy,
         variable_ty: ResolvedTy,
         kind: FirBuiltinIterableKind,
         iterable: FirExprId,

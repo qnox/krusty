@@ -26,6 +26,9 @@ pub enum FirConversionKind {
     SmartCast {
         to: ResolvedTy,
         same_erased_upper_bound: bool,
+        /// The operand's type is already a subtype of `to` through the bounds its declaration
+        /// lists, so the value is read as it is: kotlinc inserts no cast for an upcast.
+        upcast: bool,
     },
     /// A type-parameter receiver whose member was selected through the bound `to` declaring it.
     /// The value is not converted (kotlinc writes no cast); `to` is only the class the member is

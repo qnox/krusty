@@ -18,6 +18,16 @@ pub enum IrCallOperator {
     In,
 }
 
+/// The forwarder of a delegating class a member call is bound to, by its applied signature. The
+/// class delegates the interface that declares the member (`class Storage : MutableMap<..> by
+/// delegate`), so kotlinc calls the class's own forwarder, signed with the delegation's applied
+/// types, and not the interface's member.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IrDelegatedForwarder {
+    pub parameters: Box<[Ty]>,
+    pub result: Ty,
+}
+
 /// The target of an `IrExpr::Call`. `Local` references a function defined in this IR file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Callee {
@@ -129,6 +139,13 @@ pub enum Callee {
         params: Vec<Ty>,
         ret: Ty,
     },
+    /// A compiler-generated entry published by another dependency support unit, linked through
+    /// `crate::backend::instance_links::InstanceEntry::DependencySupport`.
+    DependencySupportEntry {
+        entry: DependencySupportEntry,
+        params: Vec<Ty>,
+        ret: Ty,
+    },
     /// A dependency callable selected by the frontend. The opaque declaration identity is realized
     /// by the target provider after common lowering; semantic parameters/results remain available to
     /// backend-neutral passes without exposing an owner or descriptor.
@@ -153,6 +170,9 @@ pub enum Callee {
         /// The source operator this convention call was written as, which kotlinc's IR gives the
         /// call as its statement origin; `None` for a call written as one.
         operator: Option<IrCallOperator>,
+        /// The delegating class's forwarder the checker bound this member call to, when the call
+        /// dispatches on a class that delegates the interface declaring the member.
+        delegated_forwarder: Option<Box<IrDelegatedForwarder>>,
     },
     /// A resolved classpath static method — `invokestatic owner.name:descriptor`. Used for stdlib
     /// extension/top-level functions resolved from the classpath (`StringsKt.repeat`, `RangesKt.until`),
@@ -263,6 +283,26 @@ pub enum ValueClassAdapter {
     Box,
     /// The value class's box to its carrier.
     Unbox,
+}
+
+/// A compiler-generated entry published by another dependency support unit (a file initializer
+/// or a read/write accessor for a dependency top-level property's backing field).
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum DependencySupportEntry {
+    FileInitializer {
+        module: Box<str>,
+        file: u32,
+    },
+    StaticRead {
+        module: Box<str>,
+        file: u32,
+        slot: u32,
+    },
+    StaticWrite {
+        module: Box<str>,
+        file: u32,
+        slot: u32,
+    },
 }
 
 /// Source-level member operation selected for a semantic `super` dispatch. This common-IR identity

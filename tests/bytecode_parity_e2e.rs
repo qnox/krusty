@@ -2200,68 +2200,6 @@ fn nullable_primitive_equality_negated_inequality_and_narrow_zero_match_kotlinc(
 }
 
 #[test]
-fn delegated_property_skips_private_property() {
-    let source = include_str!("box_regressions/delegatedPrivatePropertyIgnored.kt");
-    let classes =
-        common::classes_against_kotlinc_module(&[("DelegatedPrivatePropertyIgnored.kt", source)]);
-    let differences = classes.differences();
-    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
-    common::expect_box_ok_with_stdlib(source, "DelegatedPrivatePropertyIgnored");
-}
-
-#[test]
-fn delegated_property_skips_java_fields() {
-    let java = [(
-        "PublicFieldList.java".to_owned(),
-        r#"
-public class PublicFieldList extends java.util.ArrayList<String> {
-    public int size = 99;
-}
-"#
-        .to_owned(),
-    )];
-    let source = r#"
-class DelegatedCollection : Collection<String> by ArrayList<String>()
-class DelegatedList : List<String> by ArrayList<String>()
-class DelegatedMap : Map<String, String> by HashMap<String, String>()
-class PublicFieldCollection : Collection<String> by PublicFieldList()
-class PublicFieldDelegatedList : List<String> by PublicFieldList()
-
-fun box(): String {
-    val c = DelegatedCollection()
-    val l = DelegatedList()
-    val m = DelegatedMap()
-    val pc = PublicFieldCollection()
-    val pl = PublicFieldDelegatedList()
-    if (c.size != 0) return "fail c.size=${c.size}"
-    if (l.size != 0) return "fail l.size=${l.size}"
-    if (m.size != 0) return "fail m.size=${m.size}"
-    if (pc.size != 0) return "fail pc.size=${pc.size}"
-    if (pl.size != 0) return "fail pl.size=${pl.size}"
-    return "OK"
-}
-"#;
-    let (library, _) =
-        common::javac_compile(&java, &[]).expect("javac compiles the public-field list fixture");
-    let classes = common::classes_against_kotlinc_module_cp(
-        &[("DelegatedJavaFields.kt", source)],
-        std::slice::from_ref(&library),
-    );
-    let differences = classes.differences();
-    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
-    let jdk = common::jdk_modules();
-    assert_eq!(
-        common::expect_box_run(
-            source,
-            "DelegatedJavaFields",
-            &[library, common::stdlib_jar(), jdk.clone()],
-            Some(jdk.as_path()),
-        ),
-        "OK"
-    );
-}
-
-#[test]
 fn boxed_value_class_string_template_matches_kotlinc() {
     let source = include_str!("box_regressions/boxedValueClassStringTemplate.kt")
         .replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
@@ -2328,4 +2266,97 @@ fn default_parameter_value_class_interface_boxing_matches_kotlinc() {
     )]);
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+#[test]
+fn delegated_property_skips_private_property() {
+    let source = include_str!("box_regressions/delegatedPrivatePropertyIgnored.kt");
+    let classes =
+        common::classes_against_kotlinc_module(&[("DelegatedPrivatePropertyIgnored.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    common::expect_box_ok_with_stdlib(source, "DelegatedPrivatePropertyIgnored");
+}
+
+#[test]
+fn delegated_property_skips_java_fields() {
+    let java = [(
+        "PublicFieldList.java".to_owned(),
+        r#"
+public class PublicFieldList extends java.util.ArrayList<String> {
+    public int size = 99;
+}
+"#
+        .to_owned(),
+    )];
+    let source = r#"
+class DelegatedCollection : Collection<String> by ArrayList<String>()
+class DelegatedList : List<String> by ArrayList<String>()
+class DelegatedMap : Map<String, String> by HashMap<String, String>()
+class PublicFieldCollection : Collection<String> by PublicFieldList()
+class PublicFieldDelegatedList : List<String> by PublicFieldList()
+
+fun box(): String {
+    val c = DelegatedCollection()
+    val l = DelegatedList()
+    val m = DelegatedMap()
+    val pc = PublicFieldCollection()
+    val pl = PublicFieldDelegatedList()
+    if (c.size != 0) return "fail c.size=${c.size}"
+    if (l.size != 0) return "fail l.size=${l.size}"
+    if (m.size != 0) return "fail m.size=${m.size}"
+    if (pc.size != 0) return "fail pc.size=${pc.size}"
+    if (pl.size != 0) return "fail pl.size=${pl.size}"
+    return "OK"
+}
+"#;
+    let (library, _) =
+        common::javac_compile(&java, &[]).expect("javac compiles the public-field list fixture");
+    let classes = common::classes_against_kotlinc_module_cp(
+        &[("DelegatedJavaFields.kt", source)],
+        std::slice::from_ref(&library),
+    );
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    let jdk = common::jdk_modules();
+    assert_eq!(
+        common::expect_box_run(
+            source,
+            "DelegatedJavaFields",
+            &[library, common::stdlib_jar(), jdk.clone()],
+            Some(jdk.as_path()),
+        ),
+        "OK"
+    );
+}
+
+#[test]
+fn explicit_loop_variable_types_are_byte_identical_to_kotlinc() {
+    let source = include_str!("box_regressions/explicitLoopVariableTypes.kt");
+    let classes =
+        common::classes_against_kotlinc_module(&[("ExplicitLoopVariableTypes.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+#[test]
+fn explicit_loop_variable_type_rejections_match_kotlinc() {
+    let programs = [
+        (
+            "nullable_range",
+            "fun bad() {\n    for (i: Int? in 1..3) {\n        val a: Int = i\n    }\n}\n",
+        ),
+        (
+            "mismatched_range",
+            "fun badRange() {\n    for (i: String in 1..3) {}\n}\n",
+        ),
+        (
+            "mismatched_list",
+            "open class Base\nclass Derived : Base()\nfun badList(xs: List<Base>) {\n    for (d: Derived in xs) {}\n}\n",
+        ),
+    ];
+    for (tag, source) in programs {
+        let result = common::compiler_diagnostics(&[("Loop.kt", source)], &[common::stdlib_jar()]);
+        common::expect_identical_rejection(&result, tag);
+    }
 }

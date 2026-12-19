@@ -795,6 +795,7 @@ pub(super) fn delegated_call(
         }
         ResolvedDelegatedCallTarget::External(target) => (
             Callee::External {
+                delegated_forwarder: None,
                 target: *target,
                 default_provider: None,
                 params: semantic_parameters.clone(),
@@ -810,6 +811,9 @@ pub(super) fn delegated_call(
             call.result.get(),
         ),
     };
+    // The delegate value has its declared type, which a backend dispatching a member of a mapped
+    // collection interface reads to tell runtime collections from a program class's own.
+    ir.set_logical_type_if_absent(receiver, call.receiver.get());
     let expression = ir.add_expr(IrExpr::Call {
         callee: Box::new(callee),
         dispatch_receiver: Some(receiver),

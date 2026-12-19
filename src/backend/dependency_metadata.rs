@@ -796,6 +796,7 @@ mod tests {
         let read = ir.add_expr(IrExpr::GetValue(0));
         let call = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target,
                 default_provider: None,
                 params: Vec::new(),

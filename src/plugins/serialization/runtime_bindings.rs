@@ -48,6 +48,10 @@ pub(super) struct SerializationRuntime {
     pub(super) unknown_field: BoundRuntimeFunction,
     /// `SerializationException(message)`.
     pub(super) serialization_exception: BoundRuntimeFunction,
+    /// `kotlin.lazy(mode, initializer)`, which builds each cached child serializer.
+    pub(super) lazy: BoundRuntimeFunction,
+    /// `Lazy.value`'s getter.
+    pub(super) lazy_value: BoundRuntimeFunction,
     /// The encoder and decoder members the generated `serialize` and `deserialize` call, by the
     /// interface that declares each and its name.
     codec: Vec<CodecFunction>,
@@ -61,6 +65,8 @@ struct CodecFunction {
     function: BoundRuntimeFunction,
 }
 
+pub(super) const LAZY: &str = "kotlin/Lazy";
+pub(super) const LAZY_THREAD_SAFETY_MODE: &str = "kotlin/LazyThreadSafetyMode";
 pub(super) const UNKNOWN_FIELD_EXCEPTION: &str = "kotlinx/serialization/UnknownFieldException";
 pub(super) const SERIALIZATION_EXCEPTION: &str = "kotlinx/serialization/SerializationException";
 pub(super) const KSERIALIZER: &str = "kotlinx/serialization/KSerializer";
@@ -141,6 +147,55 @@ fn codec_signatures() -> Vec<(&'static str, &'static str, Vec<Ty>, Ty)> {
         ));
         signatures.push((COMPOSITE_DECODER, decode, vec![descriptor(), Ty::Int], ty));
     }
+    let element = strategy_type_variable();
+    let bounded = Ty::ty_param("T", Ty::obj("kotlin/Any"));
+    let strategy = |name: &str, argument: Ty| Ty::obj_args(name, &[argument]);
+    signatures.extend([
+        (
+            COMPOSITE_ENCODER,
+            "encodeSerializableElement",
+            vec![
+                descriptor(),
+                Ty::Int,
+                strategy(SERIALIZATION_STRATEGY, element),
+                element,
+            ],
+            Ty::Unit,
+        ),
+        (
+            COMPOSITE_ENCODER,
+            "encodeNullableSerializableElement",
+            vec![
+                descriptor(),
+                Ty::Int,
+                strategy(SERIALIZATION_STRATEGY, bounded),
+                Ty::nullable(bounded),
+            ],
+            Ty::Unit,
+        ),
+        (
+            COMPOSITE_DECODER,
+            "decodeSerializableElement",
+            vec![
+                descriptor(),
+                Ty::Int,
+                strategy(DESERIALIZATION_STRATEGY, element),
+                Ty::nullable(element),
+            ],
+            element,
+        ),
+        (
+            COMPOSITE_DECODER,
+            "decodeNullableSerializableElement",
+            vec![
+                descriptor(),
+                Ty::Int,
+                strategy(DESERIALIZATION_STRATEGY, Ty::nullable(bounded)),
+                Ty::nullable(bounded),
+            ],
+            Ty::nullable(bounded),
+        ),
+    ]);
     signatures
 }
 
@@ -243,6 +298,23 @@ impl SerializationRuntime {
                 ret: Ty::obj(SERIALIZATION_EXCEPTION),
                 appended: Vec::new(),
             })?,
+            lazy: runtime.function(&RuntimeFunction {
+                declaration: RuntimeDeclaration::Package(type_name("kotlin")),
+                name: "lazy",
+                params: vec![
+                    Ty::obj(LAZY_THREAD_SAFETY_MODE),
+                    Ty::fun(Vec::new(), strategy_type_variable()),
+                ],
+                ret: Ty::obj_args(LAZY, &[strategy_type_variable()]),
+                appended: Vec::new(),
+            })?,
+            lazy_value: runtime.function(&RuntimeFunction {
+                declaration: RuntimeDeclaration::MemberGetter(type_name(LAZY)),
+                name: "value",
+                params: Vec::new(),
+                ret: strategy_type_variable(),
+                appended: Vec::new(),
+            })?,
             codec: codec_signatures()
                 .into_iter()
                 .map(|(owner, name, params, ret)| {
@@ -279,6 +351,7 @@ impl SerializationRuntime {
     ) -> ExprId {
         let call = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target: function.target,
                 default_provider: None,
                 params: function.params.clone(),
@@ -448,6 +521,15 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
         ),
         unknown_field: bound(Ty::obj(UNKNOWN_FIELD_EXCEPTION), vec![Ty::Int], 6),
         serialization_exception: bound(Ty::obj(SERIALIZATION_EXCEPTION), vec![Ty::String], 7),
+        lazy: bound(
+            Ty::obj_args(LAZY, &[strategy_type_variable()]),
+            vec![
+                Ty::obj(LAZY_THREAD_SAFETY_MODE),
+                Ty::fun(Vec::new(), strategy_type_variable()),
+            ],
+            13,
+        ),
+        lazy_value: bound(strategy_type_variable(), Vec::new(), 14),
         codec: codec_signatures()
             .into_iter()
             .enumerate()

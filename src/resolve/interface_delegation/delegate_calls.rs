@@ -27,8 +27,11 @@ use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
 
 use super::{
-    applied_owner_type, applied_property_signature, can_override_delegated_property,
-    effective_function, effective_property, function_call, property_call, PropertyCallShape,
+    applied_owner_type, applied_property_signature, effective_function, effective_property,
+    function_call, property_call, PropertyCallShape,
+};
+use crate::resolve::override_plans::realizers::{
+    can_realize_interface_member, can_realize_interface_property,
 };
 
 /// Select, for every forwarder of `delegation`, the call it makes on a delegate of type
@@ -163,10 +166,7 @@ fn delegate_function_call(
         crate::symbol_resolver::member_declarations_in_hierarchy(source, delegate, &forwarded.name);
     let candidates = available.functions().iter().filter(|function| {
         function.kind == FnKind::Member
-            && !matches!(
-                function.visibility,
-                crate::types::Visibility::Private | crate::types::Visibility::PackagePrivate
-            )
+            && can_realize_interface_member(function.visibility)
             && crate::symbol_resolver::function_override_input_slots_match(
                 source,
                 &declaration,
@@ -199,7 +199,7 @@ fn delegate_property_calls(
         crate::symbol_resolver::member_declarations_in_hierarchy(source, delegate, &forwarded.name);
     let candidates = available.properties().iter().filter(|property| {
         property.kind == crate::libraries::PropKind::Member
-            && can_override_delegated_property(property)
+            && can_realize_interface_property(property)
     });
     let (getter, setter) = effective_property(source, index, delegate, candidates)?;
     let (_, property_type) = applied_property_signature(source, index, delegate, getter)?;

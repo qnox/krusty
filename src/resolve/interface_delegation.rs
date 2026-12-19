@@ -25,6 +25,9 @@ use crate::libraries::{FnKind, FunctionInfo, PropKind, PropertyInfo};
 use crate::symbol_source::{CompositeSource, SymbolSource};
 use crate::types::{Ty, TypeName};
 
+use super::override_plans::realizers::{
+    can_realize_interface_property, can_realize_interface_property_setter,
+};
 use super::SymbolTable;
 
 fn applied_function_parameters(function: &FunctionInfo) -> Vec<Ty> {
@@ -144,19 +147,6 @@ fn effective_function<'a>(
         .then_some(selected)
 }
 
-/// Whether `property` can realize a delegated interface property.
-///
-/// A physical field (Java field or Kotlin `@JvmField`) never overrides an interface accessor,
-/// and a `private` or Java package-private declaration cannot override a public or internal
-/// interface property.
-pub(super) fn can_override_delegated_property(property: &PropertyInfo) -> bool {
-    property.producer != crate::libraries::PropertyProducer::Field
-        && !matches!(
-            property.visibility,
-            crate::types::Visibility::Private | crate::types::Visibility::PackagePrivate
-        )
-}
-
 fn effective_property<'a>(
     source: &dyn SymbolSource,
     index: &ResolvedModuleIndex,
@@ -205,12 +195,7 @@ fn effective_property<'a>(
     let mut setters = nearest
         .into_iter()
         .filter(|(candidate, ty)| {
-            candidate.setter.is_some()
-                && !matches!(
-                    candidate.setter_visibility,
-                    crate::types::Visibility::Private | crate::types::Visibility::PackagePrivate
-                )
-                && equivalent(*ty, getter_ty)
+            can_realize_interface_property_setter(candidate) && equivalent(*ty, getter_ty)
         })
         .map(|(candidate, _)| candidate);
     let setter = setters
@@ -689,6 +674,45 @@ fn property_return_value_status(
     }
 }
 
+/// How a declaration relates to the slot it is retained for.
+struct PropertySlotRole {
+    setter_value: Option<crate::fir::ResolvedParameterIdentity>,
+    interface: bool,
+    depth: u32,
+}
+
+/// The one construction of a retained property declaration: the nearest declaration, every other
+/// compatible interface declaration and an inherited class declaration all go through it.
+fn delegated_property_declaration(
+    declared: &super::override_plans::DeclaredProperty,
+    property: &PropertyInfo,
+    applied_ty: Ty,
+    role: PropertySlotRole,
+) -> Option<ResolvedDelegatedPropertyDeclaration> {
+    Some(ResolvedDelegatedPropertyDeclaration {
+        target: declared.target,
+        owner: property.owner,
+        ty: ResolvedTy::new(declared.ty).ok()?,
+        applied_ty: ResolvedTy::new(applied_ty).ok()?,
+        receiver: declared.receiver.map(ResolvedTy::new).transpose().ok()?,
+        setter_value: role.setter_value,
+        interface: role.interface,
+        depth: role.depth,
+        return_value_status: property_return_value_status(declared.target, property),
+        getter_has_body: !property.getter.is_abstract,
+        setter_has_body: property
+            .setter
+            .as_ref()
+            .is_some_and(|setter| !setter.is_abstract),
+        declaration_owner: classifier_owner(property.getter.declaration_owner),
+        getter_platform: platform_member(&property.getter),
+        setter_platform: property
+            .setter
+            .as_ref()
+            .map(|setter| platform_member(setter)),
+    })
+}
+
 fn delegated_property(
     source: &dyn SymbolSource,
     index: &ResolvedModuleIndex,
@@ -698,7 +722,8 @@ fn delegated_property(
     candidates: Vec<&PropertyInfo>,
     inherited_class_candidates: Vec<&PropertyInfo>,
 ) -> Option<ResolvedDelegatedProperty> {
-    let (getter, setter) = effective_property(source, index, interface, candidates)?;
+    let (getter, setter) =
+        effective_property(source, index, interface, candidates.iter().copied())?;
     let (context_parameters, property_type) =
         applied_property_signature(source, index, interface, getter)?;
     if getter.context_param_names.len() != context_parameters.len()
@@ -712,31 +737,45 @@ fn delegated_property(
     };
     let declaration = setter.unwrap_or(getter);
     let declared = super::override_plans::property_declaration(index, declaration)?;
-    let mut overridden = vec![ResolvedDelegatedPropertyDeclaration {
-        target: declared.target,
-        owner: declaration.owner,
-        ty: ResolvedTy::new(declared.ty).ok()?,
-        applied_ty: ResolvedTy::new(property_type).ok()?,
-        receiver: match declared.receiver {
-            Some(receiver) => Some(ResolvedTy::new(receiver).ok()?),
-            None => None,
+    let mut overridden = vec![delegated_property_declaration(
+        &declared,
+        declaration,
+        property_type,
+        PropertySlotRole {
+            setter_value: setter.and_then(super::override_plans::setter_value),
+            interface: declaration.getter.owner_is_interface,
+            depth: 0,
         },
-        setter_value: setter.and_then(super::override_plans::setter_value),
-        interface: declaration.getter.owner_is_interface,
-        depth: 0,
-        return_value_status: property_return_value_status(declared.target, declaration),
-        getter_has_body: !declaration.getter.is_abstract,
-        setter_has_body: declaration
-            .setter
-            .as_ref()
-            .is_some_and(|setter| !setter.is_abstract),
-        declaration_owner: classifier_owner(declaration.getter.declaration_owner),
-        getter_platform: platform_member(&declaration.getter),
-        setter_platform: declaration
-            .setter
-            .as_ref()
-            .map(|setter| platform_member(setter)),
-    }];
+    )?];
+    // The nearest declaration is not the only one the slot replaces: every interface declaration
+    // of the same slot that the forwarder's type is compatible with is overridden too, as an
+    // override view coalesces them (`List.size` and `Collection.size`).
+    for candidate in candidates {
+        let Some((_, applied_ty)) = applied_property_signature(source, index, interface, candidate)
+        else {
+            continue;
+        };
+        let Some(declared) = super::override_plans::property_declaration(index, candidate) else {
+            continue;
+        };
+        if overridden
+            .iter()
+            .any(|known| known.target == declared.target)
+            || !crate::symbol_resolver::resolution_subtype(source, property_type, applied_ty)
+        {
+            continue;
+        }
+        overridden.push(delegated_property_declaration(
+            &declared,
+            candidate,
+            applied_ty,
+            PropertySlotRole {
+                setter_value: super::override_plans::setter_value(candidate),
+                interface: candidate.getter.owner_is_interface,
+                depth: candidate.receiver_rank,
+            },
+        )?);
+    }
     let inherited_class = inherited_class_candidates
         .into_iter()
         .filter_map(|candidate| {
@@ -756,28 +795,16 @@ fn delegated_property(
             .iter()
             .any(|known| known.target == declared.target)
         {
-            overridden.push(ResolvedDelegatedPropertyDeclaration {
-                target: declared.target,
-                owner: inherited.owner,
-                ty: ResolvedTy::new(declared.ty).ok()?,
-                applied_ty: ResolvedTy::new(applied_ty).ok()?,
-                receiver: declared.receiver.map(ResolvedTy::new).transpose().ok()?,
-                setter_value: super::override_plans::setter_value(inherited),
-                interface: false,
-                depth: inherited.receiver_rank,
-                return_value_status: property_return_value_status(declared.target, inherited),
-                getter_has_body: !inherited.getter.is_abstract,
-                setter_has_body: inherited
-                    .setter
-                    .as_ref()
-                    .is_some_and(|setter| !setter.is_abstract),
-                declaration_owner: classifier_owner(inherited.getter.declaration_owner),
-                getter_platform: platform_member(&inherited.getter),
-                setter_platform: inherited
-                    .setter
-                    .as_ref()
-                    .map(|setter| platform_member(setter)),
-            });
+            overridden.push(delegated_property_declaration(
+                &declared,
+                inherited,
+                applied_ty,
+                PropertySlotRole {
+                    setter_value: super::override_plans::setter_value(inherited),
+                    interface: false,
+                    depth: inherited.receiver_rank,
+                },
+            )?);
         }
     }
     let accessor_call = |property: &PropertyInfo, setter: bool| {
@@ -1201,7 +1228,7 @@ fn delegation_members(
                 .iter()
                 .filter(|property| property.receiver_rank != 0)
                 .filter(|property| property_slot(property) == Some(slot))
-                .filter(|property| can_override_delegated_property(property))
+                .filter(|property| can_realize_interface_property(property))
                 .filter(|property| {
                     source
                         .classifier(property.owner)

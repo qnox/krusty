@@ -10,6 +10,7 @@ mod inherited_defaults;
 mod inherited_status;
 mod member_slots;
 mod published_recheck;
+pub(super) mod realizers;
 
 pub(super) use published_recheck::published_function_override_matches;
 
