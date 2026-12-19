@@ -319,6 +319,12 @@ pub struct BackendModuleFacts {
     /// The superclass and instance functions of every named source classifier, whichever file
     /// declares it: exactly the classifiers of [`Self::classifiers`].
     source_class_members: HashMap<TypeName, super::source_class_members::SourceClassMembers>,
+    /// The position each source function holds among its declaring file's declarations, whichever
+    /// file of the module declares it. A subclass lists the bridges to an inherited implementation
+    /// in the order its declaring class declares them.
+    callable_source_orders: HashMap<crate::fir::CallableId, u32>,
+    /// The same for each source property.
+    property_source_orders: HashMap<crate::fir::PropertyId, u32>,
     source_member_annotations: super::source_class_members::SourceMemberAnnotations,
     /// Each dependency classifier the module's own classes stand behind, with every source class
     /// that can be an instance of it, body-local ones included.
@@ -700,6 +706,8 @@ impl BackendModuleFacts {
             eager_initialization_files: eager_initialization_files(index),
             classes: Default::default(),
             source_class_members,
+            callable_source_orders: callable_source_orders(index),
+            property_source_orders: property_source_orders(index),
             source_member_annotations,
             dependency_implementors: dependency_implementors(&source_supertypes),
             source_enum_constants,
@@ -754,6 +762,8 @@ impl BackendModuleFacts {
             eager_initialization_files: Box::default(),
             classes: Default::default(),
             source_class_members: HashMap::default(),
+            callable_source_orders: HashMap::default(),
+            property_source_orders: HashMap::default(),
             source_member_annotations: Default::default(),
             dependency_implementors: HashMap::default(),
             source_enum_constants: HashMap::default(),
@@ -850,6 +860,18 @@ impl BackendModuleFacts {
         classifier: TypeName,
     ) -> Option<&super::source_class_members::SourceClassMembers> {
         self.source_class_members.get(&classifier)
+    }
+
+    /// The position of the source function `callable` among its declarations, whichever file of
+    /// the module declares it.
+    pub fn callable_source_order(&self, callable: crate::fir::CallableId) -> Option<u32> {
+        self.callable_source_orders.get(&callable).copied()
+    }
+
+    /// The position of the source property `property` among its declarations, whichever file of
+    /// the module declares it.
+    pub fn property_source_order(&self, property: crate::fir::PropertyId) -> Option<u32> {
+        self.property_source_orders.get(&property).copied()
     }
 
     pub fn source_value_classes(&self) -> &HashMap<TypeName, Ty> {
@@ -1529,6 +1551,30 @@ fn constructible_from_another_file(
             .callable_for_declaration(constructor)
             .is_some_and(|callable| callable.shape.context_parameter_count == 0)
         && !index.is_body_local_declaration(owner)
+}
+
+fn callable_source_orders(
+    index: &crate::fir::ResolvedModuleIndex,
+) -> HashMap<crate::fir::CallableId, u32> {
+    (0..index.declaration_count())
+        .filter_map(|raw| {
+            let declaration = crate::fir::DeclarationId::from_raw(raw as u32);
+            let callable = index.callable_for_declaration(declaration)?;
+            Some((callable.id, index.source_order(declaration)?))
+        })
+        .collect()
+}
+
+fn property_source_orders(
+    index: &crate::fir::ResolvedModuleIndex,
+) -> HashMap<crate::fir::PropertyId, u32> {
+    (0..index.declaration_count())
+        .filter_map(|raw| {
+            let declaration = crate::fir::DeclarationId::from_raw(raw as u32);
+            let property = index.property_for_declaration(declaration)?;
+            Some((property, index.source_order(declaration)?))
+        })
+        .collect()
 }
 
 #[cfg(test)]

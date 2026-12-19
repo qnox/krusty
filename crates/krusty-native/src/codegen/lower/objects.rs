@@ -344,6 +344,7 @@ impl<'a> FileLowering<'a> {
                         | Slot::ValueBridge { .. }
                         | Slot::Bridge { .. }
                         | Slot::DeclaredBridge { .. }
+                        | Slot::LaidOutBridge { .. }
                         | Slot::FunctionBridge { .. }
                         | Slot::AccessorBridge { .. }
                 )
@@ -408,6 +409,26 @@ impl<'a> FileLowering<'a> {
                     &format!("kt_declared_bridge_{target}_{target_slot}"),
                     &params,
                     *result,
+                )?;
+                self.accessors.insert(slot, id);
+                continue;
+            }
+            if let Slot::LaidOutBridge {
+                declared,
+                declared_result,
+                ..
+            } = &slot
+            {
+                // The INTERFACE's signature, which is what a caller through its table passes and
+                // reads.
+                let mut params = vec![any()];
+                params.extend(declared.iter().copied());
+                let id = self.declare_slot_function(
+                    &slot,
+                    &owners,
+                    &format!("kt_laid_out_bridge_{}", self.accessors.len()),
+                    &params,
+                    *declared_result,
                 )?;
                 self.accessors.insert(slot, id);
                 continue;
@@ -816,6 +837,7 @@ impl<'a> FileLowering<'a> {
                 | Slot::ValueBridge { .. }
                 | Slot::Bridge { .. }
                 | Slot::DeclaredBridge { .. }
+                | Slot::LaidOutBridge { .. }
                 | Slot::FunctionBridge { .. }
                 | Slot::AccessorBridge { .. } => self.accessors[slot],
             });
@@ -1465,6 +1487,23 @@ impl<'a> FileLowering<'a> {
                 super::object_entries::BridgeTarget::Slot(*target_slot),
                 &[],
                 &format!("bridge to `{}`", self.ir.functions[*target as usize].name),
+                id,
+            );
+        }
+        if let Slot::LaidOutBridge {
+            declared,
+            declared_result,
+            implemented,
+            implemented_result,
+            target_slot,
+        } = slot
+        {
+            return self.define_converting_bridge(
+                (declared, *declared_result),
+                (implemented, *implemented_result),
+                super::object_entries::BridgeTarget::Slot(*target_slot),
+                &[],
+                "bridge to a member of a superclass of another file",
                 id,
             );
         }

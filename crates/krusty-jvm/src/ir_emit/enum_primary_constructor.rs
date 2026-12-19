@@ -188,6 +188,9 @@ impl<'a> EnumPrimaryConstructor<'a> {
         ctor.ret_void();
         ctor.ensure_locals(max_locals);
         ctor.link();
+        if env.run.emission_failed() {
+            return;
+        }
         // An enum's ctor is `private`: an entry subclass reaches it via its marker accessor or `$default`.
         let base_ctor_acc = 0x0002;
         // kotlinc's `Signature` on the enum ctor lists only the USER params, without the synthetic

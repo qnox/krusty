@@ -2268,6 +2268,9 @@ fn emit_class(
         }
         ctor.ensure_locals(max_slot);
         ctor.link();
+        if env.run.emission_failed() {
+            return Vec::new();
+        }
         if byte_parity {
             seed_plain_constructor_locals(pool_seed(), &ctor, &mut cw);
         }

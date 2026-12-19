@@ -172,6 +172,9 @@ pub(super) fn emit_enum_entry_subclass(
     ctor.ret_void();
     ctor.ensure_locals(ctor_max);
     ctor.link();
+    if env.run.emission_failed() {
+        return Vec::new();
+    }
     cw.add_method_sig(
         0x0000,
         "<init>",

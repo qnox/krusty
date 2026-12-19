@@ -1131,24 +1131,29 @@ impl super::Emitter<'_> {
                         // The selected declaration already owns fallback legality. `MustInline`
                         // includes both inaccessible `@InlineOnly` bodies and metadata-declared
                         // reified functions; a substitution map is only a specialization operand.
-                        // An operand elided because the body never reads it needs the splice too,
-                        // and forwarding an enclosing `Splice` inline parameter into a real call
-                        // leaves kotlinc's bytecode inliner with a dangling parameter slot.
-                        let elided = args
-                            .iter()
-                            .any(|&arg| self.ir.is_unread_inline_operand(arg));
+                        // A declined splice is final when the call must inline, when an operand is
+                        // elided because the body never reads it, when an operand is an inline
+                        // callable reference, or when it forwards an enclosing `Splice` inline
+                        // parameter: a real call there leaves kotlinc's bytecode inliner with a
+                        // dangling parameter slot.
                         let forwards_inline_param = self.function.is_some_and(|fid| {
                             self.ir.inline_fns.contains(&fid)
                                 && args
                                     .iter()
                                     .any(|&arg| self.reads_enclosing_splice_parameter(fid, arg))
                         });
-                        if inline.must_inline() || elided || forwards_inline_param {
+                        let elided = forwards_inline_param
+                            || args.iter().any(|&arg| {
+                                self.ir.is_unread_inline_operand(arg)
+                                    || self.ir.inline_callable_reference_arguments.contains(&arg)
+                            });
+                        if inline.must_inline() || elided {
                             krusty::trace_compiler!(
                                 "emit",
                                 "inline splice failed for {owner}.{name}{descriptor}"
                             );
                             self.run.inline_failure.record_at(e, "inline splice failed");
+                            return;
                         }
                     }
                     // A public inline member whose body is not inlined is the member call its
@@ -1847,6 +1852,11 @@ impl super::Emitter<'_> {
             } => {
                 self.emit_function_invocation(e, *func, args, params, code);
                 self.finish_function_invocation_result(e, *ret, code);
+            }
+            IrExpr::CallableReference(_) => {
+                self.run.set_emit_error(
+                    "an unlowered callable reference reached JVM value emission".to_string(),
+                );
             }
             _ => {}
         }
