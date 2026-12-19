@@ -1655,7 +1655,7 @@ fn outcome(
                     return failure;
                 }
             }
-            Err(reason) if names_fixes && reason.contains(" failed (status ") => {
+            Ok(super::box_klib_bytes::ReferenceAnswer::Crashed(reason)) if names_fixes => {
                 if let Some(failure) =
                     rejection_without_keys(lane, scratch, file, stem, &source, compiler, &reason)
                 {
@@ -1671,6 +1671,11 @@ fn outcome(
             Ok(super::box_klib_bytes::ReferenceAnswer::Rejected(reason)) => {
                 return Outcome::Harness(format!(
                     "the pinned {compiler} oracle rejected the program: {reason}"
+                ));
+            }
+            Ok(super::box_klib_bytes::ReferenceAnswer::Crashed(reason)) => {
+                return Outcome::Harness(format!(
+                    "the pinned {compiler} oracle crashed on the program: {reason}"
                 ));
             }
             Err(error) => {
