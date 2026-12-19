@@ -258,6 +258,14 @@ pub(super) trait CallLinker {
     /// may be folded into a common-IR operation.
     fn requires_declaration(&self, callee: &KlibPublicIdSignature) -> Lowered<bool>;
 
+    /// The positions, among a call's receivers and arguments, of the operands that `callee`'s
+    /// declared contract promises non-null once the call returns normally
+    /// (`returns() implies (value != null)`), which kotlinc's smart cast reads as the bare value
+    /// afterwards. A linker that knows no contract proves none.
+    fn non_null_after_return(&self, _callee: &KlibPublicIdSignature) -> Lowered<Vec<usize>> {
+        Ok(Vec::new())
+    }
+
     /// Whether the serialized declaration of `member`, a function or a property accessor, carries
     /// a body. A function this unit declares gets its body only when its queued entry is lowered,
     /// so the declaration, not the lowered function, proves a member concrete. A linker that
@@ -391,6 +399,13 @@ pub(super) trait CallLinker {
     /// Whether `callee`, a public or accessor signature, is a constructor or member of a class private to the
     /// library of the body being lowered. Such a call links as a file-local one does.
     fn links_privately(&self, _callee: &crate::metadata::klib_ir::KlibIrSignature) -> bool {
+        false
+    }
+
+    /// Whether `callee`, the getter of a member property, answers the same value each time the
+    /// library of the body being lowered reads it: the default getter of an immutable final
+    /// property that library declares. kotlinc smart casts a read of one after a `null` test.
+    fn reads_stable_property(&self, _callee: &crate::metadata::klib_ir::KlibIrSignature) -> bool {
         false
     }
 

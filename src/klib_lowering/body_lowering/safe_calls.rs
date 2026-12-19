@@ -22,16 +22,31 @@ pub(super) enum NullProvenRead {
         field: crate::metadata::klib_ir::KlibIrSymbol,
         receiver: crate::metadata::klib_ir::KlibIrSymbol,
     },
+    /// A read of a stable member property through its getter on a value, inside the code a
+    /// `null` test of that read guards ([`BodyLowering::condition_proofs`]). Kotlin 2.2 and older
+    /// serialize the smart cast of such a property as the bare getter call.
+    Property {
+        getter: crate::metadata::klib_ir::KlibIrSymbol,
+        receiver: crate::metadata::klib_ir::KlibIrSymbol,
+    },
 }
 
 impl NullProvenRead {
-    /// The proof a `read` names, when it is a field read on a value or a read of a value.
-    fn from_read(
+    /// The proof a `read` names, when it is a field read or a getter call on a value, or a read of a
+    /// value.
+    pub(super) fn from_read(
         arena: &crate::metadata::klib_ir::tree::KlibIrArena,
         read: KlibIrExprId,
     ) -> Option<Self> {
         if let KlibIrExprKind::GetValue { symbol, .. } = &arena.expr(read).kind {
             return Some(Self::Value(symbol.clone()));
+        }
+        if let KlibIrExprKind::Call {
+            access,
+            super_qualifier: None,
+        } = &arena.expr(read).kind
+        {
+            return Self::property_read(arena, access);
         }
         let KlibIrExprKind::GetField {
             symbol,
@@ -51,6 +66,29 @@ impl NullProvenRead {
         Some(Self::Field {
             field: symbol.clone(),
             receiver: receiver.clone(),
+        })
+    }
+}
+
+impl NullProvenRead {
+    /// The proof the getter call `access` names: the call of a function on a value, with no other
+    /// argument.
+    pub(super) fn property_read(
+        arena: &crate::metadata::klib_ir::tree::KlibIrArena,
+        access: &crate::metadata::klib_ir::tree::KlibIrMemberAccess,
+    ) -> Option<Self> {
+        let arguments = super::calls::arguments(access);
+        let [Some(receiver)] = arguments.as_slice() else {
+            return None;
+        };
+        let KlibIrExprKind::GetValue { symbol, .. } = &arena.expr(*receiver).kind else {
+            return None;
+        };
+        (access.symbol.kind == crate::metadata::klib_ir::KlibIrSymbolKind::Function
+            && access.type_arguments.is_empty())
+        .then(|| Self::Property {
+            getter: access.symbol.clone(),
+            receiver: symbol.clone(),
         })
     }
 }

@@ -1348,6 +1348,12 @@ impl<'s> CallLinker for Linker<'_, 's> {
             || self.unpublished_internal_function(callee).is_some())
     }
 
+    fn reads_stable_property(&self, callee: &KlibIrSignature) -> bool {
+        self.sources
+            .bodies
+            .module_stable_property_getter(&self.active_module, callee)
+    }
+
     fn link_local_object(
         &mut self,
         ir: &mut IrFile,
@@ -1770,6 +1776,36 @@ impl<'s> CallLinker for Linker<'_, 's> {
             _ => Ok(self.sources.callees.is_selected(&identity)
                 || self.sources.externals.contains_key(&identity)),
         }
+    }
+
+    fn non_null_after_return(
+        &self,
+        callee: &KlibPublicIdSignature,
+    ) -> Result<Vec<usize>, KlibBodyDeclineReason> {
+        use crate::contracts::ParamRef;
+        let identity = self.callee_identity(callee)?;
+        let Some(KlibCalleeFact::Selected([selected, ..])) = self.sources.callees.get(&identity)
+        else {
+            return Ok(Vec::new());
+        };
+        // A top-level declaration's operands are its extension receiver, if any, then its value
+        // parameters; a member's or a context-taking declaration's layout is not read from here.
+        let extension = match selected.kind() {
+            crate::libraries::ExternalCallableKind::TopLevel => 0,
+            crate::libraries::ExternalCallableKind::Extension => 1,
+            _ => return Ok(Vec::new()),
+        };
+        if selected.context_count() != 0 {
+            return Ok(Vec::new());
+        }
+        Ok(selected
+            .non_null_after_return()
+            .into_iter()
+            .filter_map(|param| match param {
+                ParamRef::Receiver => (extension == 1).then_some(0),
+                ParamRef::Param(index) => Some(extension + index),
+            })
+            .collect())
     }
 
     fn link_super(
