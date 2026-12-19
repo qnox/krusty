@@ -597,6 +597,8 @@ fn external_default_call_keeps_only_supplied_common_operands() {
                 declared_receiver: None,
                 declaring_receiver: None,
                 parameters: Box::new([resolved(Ty::Int), resolved(Ty::String)]),
+                declared_parameters: None,
+                inline_modifiers: Box::new([]),
                 result: resolved(Ty::String),
                 declared_result: None,
                 overridden_results: Box::new([]),

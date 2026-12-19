@@ -103,6 +103,7 @@ mod when_expressions;
 mod when_sam_tests;
 mod with_index;
 
+pub(crate) use calls::{ExternalParameterSignature, ExternalReceiverParameter};
 pub(crate) use driver::check_and_dispatch_active_body_in_session;
 pub(crate) use driver::check_and_dispatch_signature_defaults_in_session;
 pub use driver::{

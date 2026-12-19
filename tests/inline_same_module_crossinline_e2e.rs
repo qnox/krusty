@@ -225,3 +225,14 @@ fn a_crossinline_lambda_a_compiled_body_keeps_as_a_value_runs_like_kotlinc() {
     );
     common::expect_box_ok_files_with_stdlib(&sources, "KeptAsValueKt");
 }
+
+const FORWARDED_CROSSINLINE_DEFAULT_AND_STDLIB: &str =
+    include_str!("box_regressions/crossinlineForwardedToDefaultAndStdlib.kt");
+
+#[test]
+fn crossinline_forwarded_into_default_ir_and_stdlib_inline_runs_like_kotlinc() {
+    common::expect_box_same_as_kotlinc(
+        FORWARDED_CROSSINLINE_DEFAULT_AND_STDLIB,
+        "CrossinlineForwardedDefaultAndStdlib",
+    );
+}
