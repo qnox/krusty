@@ -19,6 +19,7 @@ fn literal_until_loop_stays_checked_until_backend_realization() {
                 if let IrCheckedOperation::RangeLoop {
                     variable,
                     variable_name,
+                    variable_ty: _,
                     destructuring_container: false,
                     counter,
                     source:
