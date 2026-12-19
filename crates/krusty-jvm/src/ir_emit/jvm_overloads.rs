@@ -382,7 +382,13 @@ impl FunctionOverloads<'_> {
         code.ensure_locals(next);
         code.link();
 
-        cw.add_method_sig(access, name, &descriptor, &code, signature.as_deref());
+        if !self
+            .env
+            .run
+            .add_method_sig(cw, access, name, &descriptor, &code, signature.as_deref())
+        {
+            return;
+        }
         if copied_inline {
             cw.set_method_lines(name, &descriptor, &[]);
             cw.omit_method_lines(name, &descriptor);

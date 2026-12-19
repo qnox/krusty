@@ -34,41 +34,8 @@ fn assert_classes_match_kotlinc(file: &str, source: &str, classes: &[&str]) {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n\n"));
 }
 
-const OVERRIDE_GETTERS: &str = "@JvmInline value class Z(val x: Int)\n\
-@JvmInline value class S(val x: String)\n\
-interface Generic<T> { val p: T }\n\
-interface NullableGeneric<T> { val p: T? }\n\
-interface Nullable { val p: Z? }\n\
-interface Top { val p: Any }\n\
-open class Base<T>(open val p: T)\n\
-class OverGeneric : Generic<Z> { override val p: Z get() = Z(1) }\n\
-class OverNullableGeneric : NullableGeneric<Z> { override val p: Z get() = Z(2) }\n\
-class OverNullable : Nullable { override val p: Z get() = Z(3) }\n\
-class StoredOverNullable : Nullable { override val p: Z = Z(0) }\n\
-class OverTop : Top { override val p: Z get() = Z(4) }\n\
-class NullableOverGeneric : Generic<Z?> { override val p: Z? get() = null }\n\
-class ReferenceOverGeneric : Generic<S> { override val p: S get() = S(\"5\") }\n\
-class OverClass : Base<Z>(Z(0)) { override val p: Z get() = Z(6) }\n\
-class Entry(val k: Int, val v: Int) : Map.Entry<Z, Z> {\n\
-\x20   override val key: Z get() = Z(k)\n\
-\x20   override val value: Z get() = Z(v)\n\
-}\n\
-abstract class KeyedEntry(val k: Int) : Map.Entry<Z, Z> { override val key: Z get() = Z(k) }\n\
-class ValuedEntry(k: Int) : KeyedEntry(k) { override val value: Z get() = Z(k + 1) }\n\
-fun box(): String {\n\
-\x20   val generic: Generic<Z> = OverGeneric()\n\
-\x20   val nullableGeneric: NullableGeneric<Z> = OverNullableGeneric()\n\
-\x20   val nullable: Nullable = OverNullable()\n\
-\x20   val top: Top = OverTop()\n\
-\x20   val entry: Map.Entry<Z, Z> = Entry(7, 8)\n\
-\x20   val result = \"\" + generic.p.x + nullableGeneric.p?.x + nullable.p?.x + (top.p as Z).x +\n\
-\x20       OverGeneric().p.x + NullableOverGeneric().p + ReferenceOverGeneric().p.x +\n\
-\x20       (OverClass() as Base<Z>).p.x + OverClass().p.x + entry.key.x + entry.value.x + Entry(9, 0).key.x +\n\
-\x20       (StoredOverNullable() as Nullable).p?.x\n\
-\x20   val valued: Map.Entry<Z, Z> = ValuedEntry(1)\n\
-\x20   val entries = \"\" + valued.key.x + valued.value.x + ValuedEntry(3).value.x\n\
-\x20   return if (result == \"12341null5667890\" && entries == \"124\") \"OK\" else result\n\
-}\n";
+const OVERRIDE_GETTERS: &str =
+    include_str!("box_regressions/anOverrideGetterAnswersThroughTheSupertypeBridge.kt");
 
 // `Entry` and `KeyedEntry` run below but are left out of the byte comparison: as the first classes
 // implementing the read-only `Map.Entry` they also take kotlinc's `setValue` collection stubs,
@@ -77,7 +44,7 @@ fun box(): String {\n\
 fn an_override_getter_is_named_by_its_own_value_class_result() {
     assert_classes_match_kotlinc(
         "OverrideGetters.kt",
-        OVERRIDE_GETTERS,
+        &common::portable_sources::for_jvm(OVERRIDE_GETTERS),
         &[
             "OverGeneric",
             "OverNullableGeneric",
@@ -90,11 +57,6 @@ fn an_override_getter_is_named_by_its_own_value_class_result() {
             "ValuedEntry",
         ],
     );
-}
-
-#[test]
-fn an_override_getter_answers_through_the_supertype_bridge() {
-    common::expect_box_ok_with_stdlib(OVERRIDE_GETTERS, "OverrideGetters");
 }
 
 const VALUE_CLASS_ENTRIES: &str = "@JvmInline value class Z(val x: Int)\n\

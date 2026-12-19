@@ -330,6 +330,28 @@ impl ActiveSourceDeclarations {
                 break;
             }
         }
+        // Any selected enum entry's lexical body check (for a retained inline member, default, or
+        // nested inner class) places its direct sibling properties and methods into scope from
+        // their finalized declarations. Bind those member headers here while keeping their bodies
+        // unselected.
+        for declaration in selected.iter().copied().collect::<Vec<_>>() {
+            if !index
+                .declaration_anchor(declaration)
+                .is_some_and(|anchor| anchor.kind == DeclarationKind::EnumEntry)
+            {
+                continue;
+            }
+            for &member in index.owned_declarations(declaration) {
+                if index.declaration_anchor(member).is_some_and(|anchor| {
+                    matches!(
+                        anchor.kind,
+                        DeclarationKind::Property | DeclarationKind::Function
+                    )
+                }) {
+                    selected.insert(member);
+                }
+            }
+        }
         Self::bind_selected(
             file,
             source,

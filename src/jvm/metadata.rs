@@ -49,6 +49,7 @@ use type_aliases::decode_type_aliases;
 use type_decoding::{decode_metadata_type, MetadataTypeSource};
 #[cfg(test)]
 use type_facts::ParsedTypeFacts;
+pub(in crate::jvm) use type_facts::COMPOSABLE_ANNOTATION;
 use type_facts::{parse_type_facts, parse_type_nullable};
 
 pub use enclosing_type_parameters::{RawMetadata, ScopedTypeParameter};
@@ -1107,7 +1108,7 @@ pub fn decode_metadata(
             k,
             package_name: package_name.map(str::to_owned),
         },
-        this_class,
+        type_name(this_class),
         &[],
     )
 }
@@ -1116,7 +1117,7 @@ pub fn decode_metadata(
 /// inner class's outer classes' parameters (see [`ScopedTypeParameter`]).
 pub fn decode_metadata_within(
     raw: &RawMetadata,
-    this_class: &str,
+    this_class: TypeName,
     enclosing: &[ScopedTypeParameter],
 ) -> MetadataResult<KotlinMeta> {
     let (d1, d2, k, package_name) = (

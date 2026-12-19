@@ -310,7 +310,7 @@ impl BodyFirChecker<'_> {
         })
     }
 
-    fn external_member_getter(
+    pub(super) fn external_member_getter(
         getter: &crate::symbol_resolver::ResolvedMember,
     ) -> Option<ExternalPropertyTarget> {
         Some(ExternalPropertyTarget {
@@ -1369,6 +1369,7 @@ impl BodyFirChecker<'_> {
                 getter,
                 dispatch_receiver,
                 context_args,
+                type_arguments,
                 ..
             }) => {
                 let cause = self.expression_origin(expression)?;
@@ -1409,13 +1410,18 @@ impl BodyFirChecker<'_> {
                             semantic_role: getter.semantic_role,
                         })
                 });
+                let substitutions = self.member_extension_substitutions(
+                    expression,
+                    stable_declaration,
+                    type_arguments.as_deref(),
+                )?;
                 (
                     stable_declaration,
                     external,
                     Some(dispatch_receiver),
                     Some(extension_receiver),
                     context_args,
-                    Box::new([]),
+                    substitutions,
                 )
             }
             Some(ExprLowering::AssociatedPropertyRead {
@@ -2488,6 +2494,7 @@ impl BodyFirChecker<'_> {
         // is what `selected_property_substitutions` unifies; arms that only have a declaration
         // identity leave this empty and publish no arguments.
         let mut selected_property = None;
+        let mut member_extension_type_arguments = None;
         let (declaration, external, dispatch_receiver, mut extension_receiver, context_args) =
             match selected {
                 Some(StmtLowering::TopLevelPropertySet(access)) => {
@@ -2735,6 +2742,7 @@ impl BodyFirChecker<'_> {
                     setter,
                     dispatch_receiver,
                     context_args,
+                    type_arguments,
                     ..
                 }) => {
                     let Some(receiver) = receiver else {
@@ -2762,6 +2770,7 @@ impl BodyFirChecker<'_> {
                                 semantic_role: None,
                             })
                     });
+                    member_extension_type_arguments = type_arguments;
                     (
                         stable_declaration,
                         external,
@@ -2859,7 +2868,11 @@ impl BodyFirChecker<'_> {
             Some(property) => {
                 self.selected_property_substitutions(value, declaration, property, true)?
             }
-            None => Box::new([]),
+            None => self.member_extension_substitutions(
+                value,
+                declaration,
+                member_extension_type_arguments.as_deref(),
+            )?,
         };
         let target = self.property_target(value, declaration, external, true, &substitutions)?;
         Ok(Some(FirExprKind::PropertyWrite {
