@@ -116,64 +116,57 @@ fn an_override_of_a_builtin_function_member_names_no_serialized_declaration() {
     );
 }
 
-/// A class the library's metadata declares keeps the provider as its one source of contract, even
-/// when the serialized IR also declares it; only a class a compiler plugin added to the library's
-/// IR, which metadata never declares, is read from its serialized declaration.
+/// Library metadata publishes `kotlin.Unit`; it publishes no class a compiler plugin added to the
+/// library's IR, so such a class has its serialized declaration as its one contract.
 #[test]
-fn only_a_class_a_compiler_plugin_added_is_read_from_its_serialized_declaration() {
+fn a_class_only_the_serialized_ir_declares_is_not_published() {
+    let Some(root) = distribution_root() else {
+        return;
+    };
+    let libraries = stdlib(&root);
+    assert!(libraries.publishes_klib_class(type_name("kotlin/Unit")));
+    assert!(!libraries.publishes_klib_class(type_name("kotlin/NoSuchClass")));
+}
+
+/// A singleton class the serialized IR declares is read from its serialized declaration whatever
+/// origin the serializer recorded: the Compose runtime's `ComposableSingletons` objects are
+/// `DEFINED`, not generated.
+#[test]
+fn a_serialized_singleton_has_a_contract_under_the_defined_origin() {
     use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrClass, KlibIrMember};
 
-    let class_tree = |name: &str, origin: &str| {
-        let mut arena = KlibIrArena::default();
-        let mut declaration = base(public_symbol(
-            KlibIrSymbolKind::Class,
-            KlibPublicIdSignature::classifier(type_name(&format!("demo/{name}"))),
-        ));
-        declaration.origin = origin.to_owned();
-        // `OBJECT`, the kind a plugin's singleton class has.
-        declaration.flags = 5 << 6;
-        let class = arena.push_class(KlibIrClass {
-            base: declaration,
-            name: name.to_owned(),
-            this_receiver: None,
-            type_parameters: Vec::new(),
-            supertypes: Vec::new(),
-            members: Vec::new(),
-            value_class_representation: None,
-            sealed_subclasses: Vec::new(),
-        });
-        KlibIrDeclarationTree {
-            arena,
-            declaration: KlibIrMember::Class(class),
-        }
-    };
+    let mut arena = KlibIrArena::default();
+    let mut declaration = base(public_symbol(
+        KlibIrSymbolKind::Class,
+        KlibPublicIdSignature::classifier(type_name("demo/Singletons")),
+    ));
+    // `OBJECT`, the kind of a plugin's singleton class.
+    declaration.flags = 5 << 6;
+    let class = arena.push_class(KlibIrClass {
+        base: declaration,
+        name: "Singletons".to_owned(),
+        this_receiver: None,
+        type_parameters: Vec::new(),
+        supertypes: Vec::new(),
+        members: Vec::new(),
+        value_class_representation: None,
+        sealed_subclasses: Vec::new(),
+    });
     let demo = demo_package::demo_with(
         &[],
-        vec![
-            class_tree("Declared", "DEFINED"),
-            class_tree("Added", "GENERATED[fixture.Plugin]"),
-        ],
+        vec![KlibIrDeclarationTree {
+            arena,
+            declaration: KlibIrMember::Class(class),
+        }],
         |_, _| None,
     );
-    let signature =
-        |name: &str| KlibPublicIdSignature::classifier(type_name(&format!("demo/{name}")));
-    let plugin_added = |name: &str| {
-        demo.bodies
-            .class_header("demo", &signature(name))
-            .ok()
-            .flatten()
-            .map(|(_, class)| class.base.generated_by_plugin())
-    };
-    assert_eq!(plugin_added("Declared"), Some(false));
-    assert_eq!(plugin_added("Added"), Some(true));
-    assert_eq!(plugin_added("Absent"), None);
     let contract = crate::klib_lowering::serialized_class_contract(
         &demo.bodies,
         "demo",
-        &signature("Added"),
-        type_name("demo/Added"),
+        &KlibPublicIdSignature::classifier(type_name("demo/Singletons")),
+        type_name("demo/Singletons"),
     )
-    .expect("the plugin-added class's serialized contract");
-    assert_eq!(contract.classifier, type_name("demo/Added"));
+    .expect("the serialized singleton's contract");
+    assert_eq!(contract.classifier, type_name("demo/Singletons"));
     assert_eq!(contract.module, "demo");
 }
