@@ -9617,77 +9617,17 @@ impl<'a> Checker<'a> {
                 };
                 if let Some(callable) = local_function {
                     let mut sig = callable.signature;
-                    let mut inferred_type_arguments = None;
-                    // Lexical member callables (notably methods on an enum-entry subclass) own the
-                    // same generic specialization step as local functions. The origin changes only
-                    // receiver realization; it must not leave `T` unsubstituted before argument
-                    // checking merely because the callable dispatches through an entry receiver.
-                    if let Some(generic) = sig.generic_sig.clone() {
-                        let actuals = candidate_arg_tys.clone().unwrap_or_else(|| {
-                            args.iter()
-                                .map(|&argument| {
-                                    if let Expr::Lambda { params, body } =
-                                        self.file.expr(argument).clone()
-                                    {
-                                        self.expr_inner_lambda(
-                                            scope,
-                                            argument,
-                                            None,
-                                            params,
-                                            body,
-                                            Some(&fname),
-                                        )
-                                    } else {
-                                        self.expr(scope, argument)
-                                    }
-                                })
-                                .collect()
-                        });
-                        let call_sig = sig.call_sig();
-                        let parameters = call_argument_parameter_indices(
-                            args.len(),
-                            generic.params.len(),
-                            arg_names.as_deref(),
-                            self.file.call_has_trailing_lambda.contains(&call.0),
-                            &call_sig,
-                        )
-                        .unwrap_or_else(|| (0..actuals.len()).collect());
-                        let explicit = self.resolved_explicit_type_args(scope, call);
-                        let mut bindings =
-                            crate::symbol_resolver::seeded_gsig_binds(&generic, &explicit);
-                        let inferred = crate::symbol_resolver::infer_generic_call_bindings(
-                            &generic,
-                            parameters
-                                .iter()
-                                .copied()
-                                .zip(actuals.iter().copied())
-                                // A constructed symbolic type is useful evidence (`Context<T>` can
-                                // bind a helper's `U`); only a bare foreign type variable is wholly
-                                // postponed. Declaration identity keeps same-spelled formals apart.
-                                .filter(|(_, actual)| !actual.is_ty_param())
-                                .map(|(parameter, actual)| (parameter, actual, false)),
-                            sig.vararg_index,
-                        );
-                        for (formal, actual) in inferred {
-                            bindings.entry(formal).or_insert(actual);
-                        }
-                        sig.params = generic
-                            .params
-                            .iter()
-                            .map(|parameter| {
-                                crate::symbol_resolver::ty_subst_keep_unbound(*parameter, &bindings)
-                            })
-                            .collect();
-                        sig.ret =
-                            crate::symbol_resolver::ty_subst_keep_unbound(generic.ret, &bindings);
-                        inferred_type_arguments = Some(
-                            generic
-                                .formals
-                                .iter()
-                                .map(|formal| bindings.get(formal.as_str()).copied())
-                                .collect::<Vec<_>>(),
-                        );
-                    }
+                    let inferred_type_arguments = self.specialize_lexical_generic_callable(
+                        scope,
+                        call,
+                        &mut sig,
+                        local_call_applicability::LexicalCallArguments {
+                            args,
+                            names: arg_names.as_deref(),
+                            candidate_tys: candidate_arg_tys.as_ref(),
+                            callee: &fname,
+                        },
+                    );
                     if let LexicalCallableOrigin::Member { receiver, owner } = callable.origin {
                         let arg_tys =
                             candidate_arg_tys.unwrap_or_else(|| self.arg_tys(scope, args));
@@ -9705,20 +9645,12 @@ impl<'a> Checker<'a> {
                         {
                             self.mark_implicit_receiver_selection(call, dispatch_receiver);
                         }
-                        // The lexical member is a selected generic call like any other module
-                        // member: its checked type arguments are committed once, here.
-                        let call_sig = sig.call_sig();
-                        let explicit_type_args = self.resolved_explicit_type_args(scope, call);
-                        let ret = self.commit_module_member_generic_call(
+                        let ret = self.commit_lexical_member_call(
+                            scope,
                             call,
-                            intersection_inference::ModuleMemberGenericCall {
-                                signature: sig.generic_sig.as_ref(),
-                                inferred_arguments: inferred_type_arguments,
-                                explicit_type_args: &explicit_type_args,
-                                logical_arg_tys: &arg_tys,
-                                call_sig: &call_sig,
-                            },
-                            sig.ret,
+                            &sig,
+                            inferred_type_arguments,
+                            &arg_tys,
                         );
                         self.resolved_calls.insert(
                             call,
