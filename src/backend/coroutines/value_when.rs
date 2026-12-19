@@ -10,7 +10,7 @@ use super::block_splicing::value_block;
 use super::control_flow::expr_contains_owned_loop_jump;
 use super::suspension_points::expr_calls_suspend;
 use super::value_namespace::{max_value_index, temporary_initializer};
-use super::value_try::{assign_branch_to_tmp, ValueBranchWrap};
+use super::value_try::{assign_branch_to_tmp, peel_value_wrappers};
 use super::CoroutineRepresentation;
 
 /// Desugar a VALUE-position `when`/`if` in `return` position whose BRANCH VALUES suspend (but whose
@@ -89,15 +89,9 @@ pub(super) fn bind_value_when_to_fresh_local(
     suspend_set: &HashSet<u32>,
 ) -> Option<(ExprId, ExprId, ExprId)> {
     // A result coercion belongs on each selected branch, after its suspension resumes.
-    let (when_expr, branch_wrap) = match ir.exprs[expression as usize].clone() {
-        IrExpr::When { .. } => (expression, None),
-        operation @ IrExpr::TypeOp { arg, .. }
-            if matches!(ir.exprs[arg as usize], IrExpr::When { .. }) =>
-        {
-            (arg, Some(ValueBranchWrap::TypeOp(operation)))
-        }
-        _ => return None,
-    };
+    let (when_expr, branch_wraps) = peel_value_wrappers(ir, expression, |expression| {
+        matches!(expression, IrExpr::When { .. })
+    })?;
     let suspends = expr_calls_suspend(ir, when_expr, suspend_set);
     let exits_loop = expr_contains_owned_loop_jump(ir, when_expr);
     if !suspends && !exits_loop {
@@ -126,7 +120,7 @@ pub(super) fn bind_value_when_to_fresh_local(
                     tmp,
                     ty,
                     suspend_set,
-                    branch_wrap.clone(),
+                    &branch_wraps,
                 ),
             )
         })

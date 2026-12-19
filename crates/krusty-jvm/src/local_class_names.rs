@@ -6,6 +6,7 @@ mod continuations;
 
 pub(crate) use continuations::{continuation_class_name, continuation_ordinal, name_continuation};
 
+use krusty::ir::local_class_names::push_declaration_tail;
 use krusty::ir::{
     ClassId, EnclosingDeclaration, IrEnclosure, IrFile, IrLocalClassNameProvenance,
     IrLocalClassOwner, IrModuleSource,
@@ -86,50 +87,6 @@ fn declaration_path(
     };
     push_declaration_tail(&mut path, provenance, &provenance.parents);
     path
-}
-
-fn push_declaration_tail(
-    path: &mut String,
-    provenance: &IrLocalClassNameProvenance,
-    parents: &[EnclosingDeclaration],
-) {
-    for parent in parents {
-        path.push('.');
-        push_declaration_name(path, parent);
-    }
-    path.push('.');
-    match provenance.ordinal {
-        Some(_) => path.push_str("<no name provided>"),
-        None => path.push_str(
-            provenance
-                .segments
-                .last()
-                .expect("a named local class carries its source name"),
-        ),
-    }
-}
-
-/// The name kotlinc's IR gives an enclosing declaration: the JVM method a role lowers into
-/// (`<init>`, `<clinit>`, `<get-x>`), `<anonymous>` for a source lambda, or the source name.
-fn push_declaration_name(path: &mut String, declaration: &EnclosingDeclaration) {
-    match declaration {
-        EnclosingDeclaration::Function(name) | EnclosingDeclaration::EnumEntry(name) => {
-            path.push_str(name)
-        }
-        EnclosingDeclaration::Getter(property) => {
-            path.push_str("<get-");
-            path.push_str(property);
-            path.push('>');
-        }
-        EnclosingDeclaration::Setter(property) => {
-            path.push_str("<set-");
-            path.push_str(property);
-            path.push('>');
-        }
-        EnclosingDeclaration::Lambda => path.push_str("<anonymous>"),
-        EnclosingDeclaration::InstanceInitializer => path.push_str("<init>"),
-        EnclosingDeclaration::StaticInitializer => path.push_str("<clinit>"),
-    }
 }
 
 fn interface_companion_keeps_initializer(ir: &IrFile, outer: TypeName, companion: ClassId) -> bool {
@@ -266,14 +223,18 @@ pub(crate) fn realize_copied_lambda_class_names(
     }
 }
 
-/// Classes declared in a lifted lambda sort under its lifted declaration name. Their classfile
-/// names still use the source lambda's nominal name.
+/// Classes declared in a lifted lambda sort under its lifted declaration name. Lambdas inlined
+/// at inline calls (both must-inline/module calls and external inline calls) keep their enclosing
+/// declaration even after receiving a lifted name. Their classfile names still use the source
+/// lambda's nominal name.
 pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
+    let inline_lambdas = crate::inline_parameters::inlined_lambda_implementations(ir);
     let mut lambda_classes = HashMap::<TypeName, Option<LiftedParent<'_>>>::default();
     for (&function, &class) in &ir.lambda_class_names {
         let parent = ir.lifted_names.get(&function).map(|name| LiftedParent {
             name,
-            retains_parent: ir.inline_only_fns.contains(&function),
+            retains_parent: ir.inline_only_fns.contains(&function)
+                || inline_lambdas.contains(&function),
         });
         lambda_classes
             .entry(class)
@@ -308,9 +269,9 @@ pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
             });
     let mut updated = HashMap::<TypeName, String>::default();
     for (class, provenance, enclosure) in local_classes.into_iter().chain(references) {
-        // The source naming table also carries lambda classes. A lambda's own name is resolved
-        // separately from the declarations in its body.
-        if lambda_classes.contains_key(&class) {
+        // A lambda lifted to a method has no JVM class of its own; a class-backed or suspend
+        // lambda does, and sorts under the lifted declarations enclosing it.
+        if lambda_classes.get(&class).is_some_and(Option::is_some) {
             continue;
         }
         let lexical_owner = match provenance.lexical_owner {
@@ -427,4 +388,112 @@ pub(crate) fn lambda_class_name(ir: &IrFile, impl_fn: u32) -> Option<TypeName> {
         .map(|(_, &name)| name);
     let name = names.next()?;
     names.all(|other| other == name).then_some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::realize_lifted_declaration_paths;
+    use krusty::fir::SourceFileId;
+    use krusty::ir::{
+        Callee, EnclosingDeclaration, IrClass, IrExpr, IrFile, IrFunction,
+        IrLocalClassNameProvenance, IrLocalClassNameRoot, IrModuleSource,
+    };
+    use krusty::types::{type_name, InlineParameterModifier, Ty};
+
+    #[test]
+    fn external_inline_lambdas_retain_enclosing_declaration_while_noinline_lambdas_drop_it() {
+        let mut ir = IrFile::default();
+        let facade = type_name("demo/MainKt");
+        let unit = ir.add_expr(IrExpr::UnitInstance);
+        let add_lambda_fn = |ir: &mut IrFile, name: &str| {
+            ir.add_fun(IrFunction {
+                name: name.to_string(),
+                params: Vec::new(),
+                ret: Ty::Unit,
+                body: Some(unit),
+                is_static: true,
+                dispatch_receiver: None,
+                param_checks: Vec::new(),
+            })
+        };
+        let cross_fn = add_lambda_fn(&mut ir, "cross_impl");
+        let noinline_fn = add_lambda_fn(&mut ir, "noinline_impl");
+        let cross_lambda = ir.add_expr(IrExpr::Lambda {
+            impl_fn: cross_fn,
+            arity: 0,
+            captures: Vec::new(),
+            sam: None,
+            inline_body: Some(unit),
+        });
+        let noinline_lambda = ir.add_expr(IrExpr::Lambda {
+            impl_fn: noinline_fn,
+            arity: 0,
+            captures: Vec::new(),
+            sam: None,
+            inline_body: Some(unit),
+        });
+        let callee = add_lambda_fn(&mut ir, "wrap");
+        let call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Local(callee)),
+            dispatch_receiver: None,
+            args: vec![cross_lambda, noinline_lambda],
+        });
+        ir.inline_call_sites.insert(call);
+        ir.call_inline_modifiers.insert(
+            call,
+            Box::new([
+                InlineParameterModifier::Crossinline,
+                InlineParameterModifier::Noinline,
+            ]),
+        );
+        let fn_ty = Ty::fun(Vec::new(), Ty::Unit);
+        ir.call_declared_params
+            .insert(call, Box::new([fn_ty, fn_ty]));
+
+        let cross_class = type_name("demo/MainKt$box$cross$1");
+        let noinline_class = type_name("demo/MainKt$box$noinline$1");
+        ir.lambda_class_names.insert(cross_fn, cross_class);
+        ir.lambda_class_names.insert(noinline_fn, noinline_class);
+        ir.lifted_names.insert(cross_fn, "box$lambda$0".to_string());
+        ir.lifted_names
+            .insert(noinline_fn, "box$lambda$1".to_string());
+
+        let nested_in_cross = type_name("demo/MainKt$box$cross$1$Local");
+        let nested_in_noinline = type_name("demo/MainKt$box$noinline$1$Local");
+        for (nested_name, initial_path) in [
+            (nested_in_cross, "demo.MainKt.box.<anonymous>.Local"),
+            (nested_in_noinline, "demo.MainKt.box.<anonymous>.Local"),
+        ] {
+            let class_id = ir.add_class(IrClass::synthetic(nested_name));
+            ir.local_class_name_provenance.insert(
+                class_id,
+                IrLocalClassNameProvenance {
+                    source: IrLocalClassNameRoot::Source(IrModuleSource {
+                        source: SourceFileId::from_raw(0),
+                        package: type_name("demo"),
+                    }),
+                    lexical_owner: Some(krusty::ir::IrLocalClassOwner::External(facade)),
+                    segments: Box::new(["Local".to_string()]),
+                    ordinal: None,
+                    parents: Box::new([
+                        EnclosingDeclaration::Function("box".to_string()),
+                        EnclosingDeclaration::Lambda,
+                    ]),
+                },
+            );
+            ir.declaration_paths
+                .insert(nested_name, initial_path.to_string());
+        }
+
+        realize_lifted_declaration_paths(&mut ir);
+
+        assert_eq!(
+            ir.declaration_paths[&nested_in_cross],
+            "demo.MainKt.box.box$lambda$0.Local"
+        );
+        assert_eq!(
+            ir.declaration_paths[&nested_in_noinline],
+            "demo.MainKt.box$lambda$1.Local"
+        );
+    }
 }

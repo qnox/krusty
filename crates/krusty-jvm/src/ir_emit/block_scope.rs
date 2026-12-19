@@ -175,7 +175,7 @@ impl Emitter<'_> {
             if close_lambda_before_locals {
                 self.close_spliced_lambda_frame(block, true, code);
                 self.bind_unit_lambda_braces(brace_join_depth, code);
-            } else if discard_after_close.is_some() {
+            } else if discard_after_close.is_some() && !self.ir.postfix_updates.contains(&block) {
                 // A discarded `return this` (`also`/`apply`). A multi-line `}` is a `nop`
                 // while the lambda locals are still open; a one-line brace shares the body's
                 // line and the sweep drops the `nop`. The call-line `nop` still follows the
@@ -376,6 +376,7 @@ impl Emitter<'_> {
                 self.emit(statement, code);
                 self.operand_lines.binds_external_operand = false;
                 if self.discarding_diverges(statement) {
+                    self.record_dead_lambda_locals(&stmts[index + 1..], value, code);
                     dead = true;
                     break;
                 }
@@ -457,6 +458,10 @@ impl Emitter<'_> {
                         copied_frame_result = Some(
                             self.emit_copied_frame_result_before_adaptation(result, value, code),
                         );
+                    } else if self.erased_suspension_point(value).is_some()
+                        && self.erased_results.remove(&value)
+                    {
+                        self.emit_erased_suspension(value, code);
                     } else {
                         self.emit_value(value, code);
                     }
@@ -1307,6 +1312,28 @@ impl Emitter<'_> {
             if lambda_branch {
                 self.mark_default_lambda_branch_line(statement, code);
             }
+            // The stub's call of the function itself returns to the signature line, where the
+            // function's own frame marker stands.
+            if matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(IrDebugLocalProvenance::FunctionFrameMarker)
+            ) {
+                if let Some(default) = self
+                    .copied_frames
+                    .open
+                    .last()
+                    .and_then(|frame| frame.default)
+                {
+                    // A default on the signature's own line leaves no line to return from.
+                    let apart = self
+                        .ir
+                        .source_line(default)
+                        .is_some_and(|line| self.callee_signature_line(default) != Some(line));
+                    if apart {
+                        self.mark_callee_signature_line(default, code);
+                    }
+                }
+            }
             return;
         }
         *frame_open = true;
@@ -1321,6 +1348,10 @@ impl Emitter<'_> {
         let default_call_line = code.current_line();
         let default = (dead_branch || lambda_branch || is_defaulted_parameter(self.ir, statement))
             .then_some(statement);
+        // The stub starts on the signature line, ahead of the default it stores.
+        if is_defaulted_parameter(self.ir, statement) {
+            self.mark_callee_signature_line(statement, code);
+        }
         if default.is_some() {
             self.reserve_defaulted_parameter_slots(following);
         }
@@ -1341,6 +1372,28 @@ impl Emitter<'_> {
             default_body_scope,
             default_call_line,
         });
+    }
+
+    /// Mark the signature line of the inline function `statement` was copied from, mapped like
+    /// the rest of the copy. kotlinc's `$default` stub stands on it wherever its own code does.
+    fn mark_callee_signature_line(&mut self, statement: u32, code: &mut CodeBuilder) {
+        if code.is_dead() {
+            return;
+        }
+        if let Some(line) = self.callee_signature_line(statement) {
+            self.mark_expression_line(statement, line, code);
+        }
+    }
+
+    /// The source line of the signature of the innermost inline function `statement` was copied
+    /// from.
+    fn callee_signature_line(&self, statement: u32) -> Option<u32> {
+        let function = self
+            .ir
+            .inline_copy_provenance(statement)
+            .and_then(|frames| frames.first())
+            .map(|frame| frame.function)?;
+        self.ir.function_position(function).header_line()
     }
 
     /// The callee's line where the stub stored a default lambda that the expansion splices: the
@@ -1999,6 +2052,7 @@ impl Emitter<'_> {
             self.emit(statement, code);
             self.operand_lines.binds_external_operand = false;
             if self.discarding_diverges(statement) {
+                self.record_dead_lambda_locals(&stmts[index + 1..], value, code);
                 dead = true;
                 break;
             }
@@ -2037,7 +2091,9 @@ impl Emitter<'_> {
                 } else if self.ir.postfix_updates.contains(&block) {
                     self.emit_value(value, code);
                     discard_after_frame_close = Some(value);
-                    retains_postfix_temporary = true;
+                    // kotlinc's preprocessNodeBeforeInline already drops a lambda's postfix nop anchor.
+                    retains_postfix_temporary =
+                        !(self.within_inline_lambda_frame() || self.in_placed_inline_lambda());
                 } else if opens_lambda_frame && self.contains_unit_inline_return(&stmts) {
                     // `also`/`apply` load `return this` after the brace, so `return@also` lands
                     // on that load instead of skipping it.

@@ -318,6 +318,40 @@ mod tests {
     }
 
     #[test]
+    fn a_type_variable_inside_a_declared_argument_is_named_by_its_bound() {
+        let same_declared = |declared: Ty, required: Ty| {
+            alpha_signature(&[], declared) == alpha_signature(&[], required)
+        };
+        let required = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let declared = Ty::ty_param("Other", Ty::nullable(Ty::obj("kotlin/Any")));
+        assert!(same_declared(
+            Ty::obj_args("example/Strategy", &[declared]),
+            Ty::obj_args("example/Strategy", &[required]),
+        ));
+        assert!(!same_declared(
+            Ty::obj_args("example/Strategy", &[Ty::String]),
+            Ty::obj_args("example/Strategy", &[required]),
+        ));
+        assert!(same_declared(
+            Ty::nullable(declared),
+            Ty::nullable(required),
+        ));
+        assert!(!same_declared(declared, Ty::nullable(required)));
+        assert!(same_declared(
+            Ty::fun(Vec::new(), declared),
+            Ty::fun(Vec::new(), required),
+        ));
+        assert!(!same_declared(
+            Ty::fun(Vec::new(), Ty::String),
+            Ty::fun(Vec::new(), required),
+        ));
+        assert!(!same_declared(
+            Ty::obj_args("example/Other", &[declared]),
+            Ty::obj_args("example/Strategy", &[required]),
+        ));
+    }
+
+    #[test]
     fn a_generic_result_is_selected_by_the_declared_signature_not_a_targets_erasure() {
         use crate::libraries::GenericSig;
         let owner = type_name("example/Runtime");

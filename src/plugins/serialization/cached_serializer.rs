@@ -8,7 +8,7 @@
 //! over its own class; a sealed class's is a `SealedClassSerializer` over its subclasses. None has
 //! a generated `$serializer` class.
 
-use super::{class_ty, declare_runtime_call};
+use super::class_ty;
 use crate::ir::{Callee, ClassId, ExprId, FunId, IrConst, IrExpr, IrFile, IrFunction, IrTypeOp};
 use crate::libraries::InlineKind;
 use crate::types::{type_name, Ty, TypeName};
@@ -151,30 +151,7 @@ pub(super) fn add_cached_serializer_delegate(
         None,
         Ty::obj_args(super::KSERIALIZER_FQ, &[class_ty("kotlin/Any")]),
     );
-    let mode = ir.add_expr(IrExpr::EnumEntry {
-        classifier: type_name("kotlin/LazyThreadSafetyMode"),
-        name: "PUBLICATION".into(),
-    });
-    let lazy = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Static {
-            owner: type_name("kotlin/LazyKt"),
-            name: "lazy".to_string(),
-            descriptor:
-                "(Lkotlin/LazyThreadSafetyMode;Lkotlin/jvm/functions/Function0;)Lkotlin/Lazy;"
-                    .to_string(),
-            inline: InlineKind::None,
-        }),
-        dispatch_receiver: None,
-        args: vec![mode, block],
-    });
-    declare_runtime_call(
-        ir,
-        lazy,
-        &[
-            class_ty("kotlin/LazyThreadSafetyMode"),
-            class_ty("kotlin/jvm/functions/Function0"),
-        ],
-    );
+    let lazy = lazy_publication(ir, block);
     ir.statics.push(crate::ir::IrStatic {
         name: CACHED_SERIALIZER_DELEGATE.to_string(),
         ty: lazy_ty,
@@ -346,24 +323,14 @@ pub(super) fn frontend_is_polymorphic_base(
     header.is_abstract && !header.is_sealed && header.kind == crate::libraries::TypeKind::Class
 }
 
-/// `Reflection.getOrCreateKotlinClass(<classifier>.class)`: the `KClass` literal kotlinc passes to
-/// a runtime serializer.
+/// The `KClass` literal (`<classifier>::class`) a runtime serializer is constructed with. The
+/// target chooses the class-token representation.
 pub(super) fn kclass_literal(ir: &mut IrFile, classifier: TypeName) -> ExprId {
-    let classlit = ir.add_expr(IrExpr::ClassConst {
-        internal: Some(classifier),
-    });
-    let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Static {
-            owner: type_name("kotlin/jvm/internal/Reflection"),
-            name: "getOrCreateKotlinClass".to_string(),
-            descriptor: "(Ljava/lang/Class;)Lkotlin/reflect/KClass;".to_string(),
-            inline: InlineKind::None,
-        }),
-        dispatch_receiver: None,
-        args: vec![classlit],
-    });
-    declare_runtime_call(ir, call, &[class_ty("java/lang/Class")]);
-    call
+    ir.add_expr(IrExpr::KClassLiteral {
+        classifier: Some(Ty::obj_name(classifier)),
+        value: None,
+        type_argument: false,
+    })
 }
 
 /// `new PolymorphicSerializer(<classifier>::class, <annotations>)`.
@@ -650,6 +617,21 @@ pub(super) fn add_object_serializer(
     ir.place_static_initializer_after_source(delegate);
 }
 
+/// `lazy(LazyThreadSafetyMode.PUBLICATION, supplier)`, the cell every cached serializer lives in.
+pub(super) fn lazy_publication(ir: &mut IrFile, supplier: ExprId) -> ExprId {
+    let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
+    let mode = ir.add_expr(IrExpr::EnumEntry {
+        classifier: type_name(super::runtime_bindings::LAZY_THREAD_SAFETY_MODE),
+        name: "PUBLICATION".into(),
+    });
+    super::runtime_bindings::SerializationRuntime::call(
+        ir,
+        &runtime.lazy,
+        None,
+        vec![mode, supplier],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -683,5 +665,23 @@ mod tests {
                 && spreads.is_empty()
                 && elements.is_empty()
         ));
+    }
+
+    #[test]
+    fn a_runtime_serializer_receives_the_neutral_class_literal() {
+        let classifier = type_name("sample/Shape");
+        let mut ir = IrFile::default();
+
+        let literal = kclass_literal(&mut ir, classifier);
+
+        assert!(matches!(
+            ir.expr(literal),
+            IrExpr::KClassLiteral {
+                classifier: Some(ty),
+                value: None,
+                type_argument: false,
+            } if *ty == Ty::obj_name(classifier)
+        ));
+        assert!(ir.call_declared_params.is_empty());
     }
 }

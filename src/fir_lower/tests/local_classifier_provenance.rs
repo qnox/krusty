@@ -211,3 +211,53 @@ fn selected_enum_properties_apply_their_registered_entry_receiver() {
         "the whole program must exercise entry-owned operations"
     );
 }
+
+#[test]
+fn interface_delegation_initializer_reads_enclosing_instance_after_super() {
+    let ir = lower_single_source(
+        "interface IFoo { fun foo(): String }\n\
+         abstract class Base(val x: IFoo)\n\
+         enum class Test : IFoo {\n\
+             FOO {\n\
+                 inner class Inner : Base(FOO), IFoo by FOO\n\
+                 override fun foo() = \"OK\"\n\
+             }\n\
+         }\n",
+        "InnerDelegateOuter",
+    );
+    let inner_class = ir
+        .classes
+        .iter()
+        .find(|class| class.fq_name_id() == crate::types::type_name("Test$FOO$Inner"))
+        .expect("Test$FOO$Inner class");
+    let [super_arg] = inner_class.super_args.as_slice() else {
+        panic!(
+            "expected one superclass argument: {:?}",
+            inner_class.super_args
+        );
+    };
+    assert!(
+        matches!(ir.expr(*super_arg), IrExpr::GetValue(1)),
+        "pre-super argument must read constructor outer parameter slot 1, got {:?}",
+        ir.expr(*super_arg)
+    );
+
+    let init_body = inner_class.init_body.expect("inner class init body");
+    let has_post_super_enclosing_setfield =
+        super::expression_subtree_contains(&ir, init_body, &|_, expr| {
+            let IrExpr::SetField { value, .. } = expr else {
+                return false;
+            };
+            matches!(
+                ir.expr(*value),
+                IrExpr::EnclosingInstance { receiver, inner, outer }
+                    if matches!(ir.expr(*receiver), IrExpr::GetValue(0))
+                        && *inner == crate::types::type_name("Test$FOO$Inner")
+                        && *outer == crate::types::type_name("Test$FOO")
+            )
+        });
+    assert!(
+        has_post_super_enclosing_setfield,
+        "post-super interface delegation field initializer must read this$0 from this"
+    );
+}
