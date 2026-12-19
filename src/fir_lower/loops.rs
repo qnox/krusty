@@ -3,7 +3,9 @@ use crate::fir::{
     FirLoopHeader, FirProgressionClass, FirProgressionSource, FirRangeCounterKind,
     FirWithIndexLoop, LocalValueId, OriginId, ResolvedTy,
 };
-use crate::ir::{Callee, ExprId, IrBinOp, IrConst, IrExpr, IrIntrinsic, IrProgressionSource};
+use crate::ir::{
+    Callee, ExprId, IrBinOp, IrConst, IrExpr, IrIntrinsic, IrProgressionSource, IrTypeOp,
+};
 use crate::types::Ty;
 
 use super::{BodyLowering, FirLoweringFailure};
@@ -46,6 +48,7 @@ pub(super) struct IteratorLoopContract<'a> {
 pub(super) struct RangeLoopContract<'a> {
     pub(super) target: ControlTargetId,
     pub(super) binding: LoopBinding<'a>,
+    pub(super) variable_ty: ResolvedTy,
     pub(super) counter: FirRangeCounterKind,
     pub(super) source: std::borrow::Cow<'a, FirProgressionSource>,
     pub(super) unsigned_compare: Option<&'a crate::fir::FirRuntimeFunction>,
@@ -86,6 +89,7 @@ impl BodyLowering<'_> {
             FirLoopHeader::DoWhile { condition } => self.while_loop(target, *condition, body, true),
             FirLoopHeader::Range {
                 variable,
+                variable_ty,
                 counter,
                 operation,
                 start,
@@ -94,6 +98,7 @@ impl BodyLowering<'_> {
             } => self.range_loop(RangeLoopContract {
                 target,
                 binding: LoopBinding::Variable(*variable),
+                variable_ty: *variable_ty,
                 counter: *counter,
                 source: std::borrow::Cow::Owned(FirProgressionSource::Literal {
                     operation: *operation,
@@ -105,12 +110,14 @@ impl BodyLowering<'_> {
             }),
             FirLoopHeader::Progression {
                 variable,
+                variable_ty,
                 counter,
                 source,
                 unsigned_compare,
             } => self.range_loop(RangeLoopContract {
                 target,
                 binding: LoopBinding::Variable(*variable),
+                variable_ty: *variable_ty,
                 counter: *counter,
                 source: std::borrow::Cow::Borrowed(source),
                 unsigned_compare: unsigned_compare.as_ref(),
@@ -188,6 +195,7 @@ impl BodyLowering<'_> {
             crate::ir::IrCheckedOperation::RangeLoop {
                 variable: self.value_slot(variable),
                 variable_name: self.body.debug_value_name(variable).map(Into::into),
+                variable_ty: lp.variable_ty.get(),
                 destructuring_container: self.body.is_destructuring_loop_container(variable),
                 counter: lp.counter.ty(),
                 source,
@@ -471,15 +479,21 @@ impl BodyLowering<'_> {
                     self.ir
                         .add_expr(IrExpr::primitive_bin_op(IrBinOp::Lt, index_read, size_read));
                 let receiver = self.ir.add_expr(self.ir.expr(receiver_leaf).clone());
+                self.ir.set_logical_type(receiver, iterable_ty);
                 let index_read = self.ir.add_expr(IrExpr::GetValue(index_slot));
+                let element_ty = match kind {
+                    FirBuiltinIterableKind::String => Ty::Char,
+                    _ => iterable_ty.array_read_elem().unwrap_or(variable_ty.get()),
+                };
                 let element = self.ir.add_expr(IrExpr::Call {
                     callee: Box::new(Callee::Intrinsic {
                         operation: get_operation,
-                        ret: variable_ty.get(),
+                        ret: element_ty,
                     }),
                     dispatch_receiver: Some(receiver),
                     args: vec![index_read],
                 });
+                self.ir.set_logical_type(element, element_ty);
                 (Some(size_declaration), condition, element)
             }
             FirBuiltinIterableKind::CharSequence(indexing) => {
@@ -616,8 +630,21 @@ impl BodyLowering<'_> {
     ) -> Result<Vec<ExprId>, FirLoweringFailure> {
         match binding {
             LoopBinding::Variable(variable) => {
+                let target = variable_ty.get();
+                let element = match self.ir.checked_type(element) {
+                    Some(source) if source != target => {
+                        let coerced = self.ir.add_expr(IrExpr::type_op(
+                            IrTypeOp::ImplicitCoercion,
+                            element,
+                            target,
+                        ));
+                        self.ir.set_logical_type(coerced, target);
+                        coerced
+                    }
+                    _ => element,
+                };
                 let (_, declaration) =
-                    self.loop_variable_declaration(variable.raw(), variable_ty.get(), element);
+                    self.loop_variable_declaration(variable.raw(), target, element);
                 Ok(vec![declaration])
             }
             LoopBinding::WithIndex(with_index) => {

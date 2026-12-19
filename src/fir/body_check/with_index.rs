@@ -277,9 +277,13 @@ impl BodyFirChecker<'_> {
             return Ok(None);
         };
         let element_ty = self.resolved_type(span, protocol.elem_ty)?;
-        if let Some(header) =
-            self.progression_loop_header(element, element_ty, receiver_source, receiver)?
-        {
+        if let Some(header) = self.progression_loop_header(
+            element,
+            element_ty,
+            element_ty,
+            receiver_source,
+            receiver,
+        )? {
             return Ok(Some(header));
         }
         self.iterator_loop_header_from_protocol(statement, element, element_ty, receiver, &protocol)

@@ -3,7 +3,7 @@
 //! members kotlinc's `ForLoopsLowering` reads instead of iterating, and for a `CharSequence` the
 //! `length` and `get` it indexes with.
 
-use crate::ast::{ExprId, ForRange, StmtId};
+use crate::ast::{ExprId, ForRange, StmtId, TypeRef};
 use crate::diag::Span;
 use crate::fir::{ExternalCallableId, ExternalPropertyId};
 use crate::fx_hash::HashMap;
@@ -53,6 +53,9 @@ pub struct IterationPlans {
     /// The size member each `indices` read is bounded with, keyed by the read, for a counted loop
     /// over it or membership in it.
     indices: HashMap<ExprId, IndicesSize>,
+    /// The declared variable type of a `for` loop that wrote an explicit type annotation, keyed by
+    /// the loop statement.
+    variable_types: HashMap<StmtId, Ty>,
 }
 
 /// The member kotlinc's `IndicesHandler` bounds a loop over `receiver.indices` with, selected on
@@ -152,6 +155,11 @@ impl super::TypeInfo {
     pub fn indices_size(&self, read: ExprId) -> Option<IndicesSize> {
         self.iteration_plans.indices.get(&read).copied()
     }
+
+    /// The explicit variable type declared on `for` statement `statement`, if any.
+    pub fn for_variable_type(&self, statement: StmtId) -> Option<Ty> {
+        self.iteration_plans.variable_types.get(&statement).copied()
+    }
 }
 
 /// Where a loop's `iterator()` and `next()` results carry kotlinc's `EnhancedNullability`, as their
@@ -224,16 +232,23 @@ impl SelectsExternalMembers for CharSequenceIndexing {
     }
 }
 
+/// The declared loop variable heading a `for` statement.
+pub(super) struct LoopVariableDeclaration {
+    pub(super) name: String,
+    pub(super) ty: Option<TypeRef>,
+}
+
 impl Checker<'_> {
     pub(super) fn stmt_for(
         &mut self,
         scope: &CheckerScope<'_>,
         statement: StmtId,
-        name: String,
+        variable: LoopVariableDeclaration,
         range: ForRange,
         body: ExprId,
         label: Option<String>,
     ) {
+        let LoopVariableDeclaration { name, ty: var_type } = variable;
         let st = self.expr(scope, range.start);
         let et = self.expr(scope, range.end);
         let semantic_st = self.builtin_operator_operand(scope, st);
@@ -337,9 +352,10 @@ impl Checker<'_> {
                 }
             }
         };
+        let var_ty = self.resolve_loop_variable_type(scope, statement, var_type.as_ref(), elem);
         let body_scope = scope.child(ScopeKind::Block);
         let scope = &body_scope;
-        self.declare_loop_variable(scope, &name, elem, true);
+        self.declare_loop_variable(scope, &name, var_ty, true);
         self.record_lexical_declaration(
             scope,
             &name,
@@ -355,11 +371,12 @@ impl Checker<'_> {
         &mut self,
         scope: &CheckerScope<'_>,
         statement: StmtId,
-        name: String,
+        variable: LoopVariableDeclaration,
         iterable: ExprId,
         body: ExprId,
         label: Option<String>,
     ) {
+        let LoopVariableDeclaration { name, ty: var_type } = variable;
         let it = self.expr(scope, iterable);
         self.record_iteration_plans(scope, statement, iterable);
         // Java collection accessors yield flexible platform types (`Set<E>!`). A `for` loop is a
@@ -385,9 +402,10 @@ impl Checker<'_> {
                 Err(()) => Ty::Error,
             }
         };
+        let var_ty = self.resolve_loop_variable_type(scope, statement, var_type.as_ref(), elem);
         let body_scope = scope.child(ScopeKind::Block);
         let scope = &body_scope;
-        let flow_identity = self.declare_loop_variable(scope, &name, elem, false);
+        let flow_identity = self.declare_loop_variable(scope, &name, var_ty, false);
         self.record_lexical_declaration(
             scope,
             &name,
@@ -396,8 +414,29 @@ impl Checker<'_> {
                 slot: 0,
             },
         );
-        self.record_enhanced_loop_variable(flow_identity, iterable, elem);
+        self.record_enhanced_loop_variable(flow_identity, iterable, var_ty);
         self.check_loop_body(scope, body, &label);
+    }
+
+    fn resolve_loop_variable_type(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        statement: StmtId,
+        var_type: Option<&TypeRef>,
+        elem: Ty,
+    ) -> Ty {
+        let Some(annotation) = var_type else {
+            self.iteration_plans.variable_types.remove(&statement);
+            return elem;
+        };
+        let declared = self.type_ref_ty(scope, annotation);
+        if elem != Ty::Error && declared != Ty::Error {
+            self.expect_assignable(declared, elem, annotation.span, "loop variable");
+        }
+        self.iteration_plans
+            .variable_types
+            .insert(statement, declared);
+        declared
     }
 
     /// A source `for` variable is an immutable local property. The counted-loop lowering mutates
@@ -872,5 +911,63 @@ impl Checker<'_> {
             parameters: callable.params.into_boxed_slice(),
             result: callable.ret,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::diag::DiagSink;
+    use crate::types::Ty;
+
+    fn errors_for(source: &str) -> Vec<String> {
+        let mut diagnostics = DiagSink::new();
+        let _ = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        diagnostics
+            .diags
+            .into_iter()
+            .filter(|d| d.severity == crate::diag::Severity::Error)
+            .map(|d| d.msg)
+            .collect()
+    }
+
+    #[test]
+    fn explicit_loop_variable_type_governs_body_binding_and_assignability() {
+        let mut diagnostics = DiagSink::new();
+        let source = "fun takeInt(x: Int) {}\n\
+                      fun f() {\n\
+                          for (i: Int? in 1..3) {\n\
+                              takeInt(i)\n\
+                          }\n\
+                      }";
+        let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let info = info.expect("type info");
+        let errors: Vec<_> = diagnostics
+            .diags
+            .into_iter()
+            .filter(|d| d.severity == crate::diag::Severity::Error)
+            .map(|d| d.msg)
+            .collect();
+        assert_eq!(
+            errors,
+            ["Argument type mismatch: actual type is 'Int?', but 'Int' was expected."]
+        );
+        let for_stmt = file
+            .stmt_arena
+            .iter()
+            .enumerate()
+            .find_map(|(idx, stmt)| match stmt {
+                crate::ast::Stmt::For { .. } => Some(crate::ast::StmtId(idx as u32)),
+                _ => None,
+            })
+            .expect("Stmt::For");
+        assert_eq!(
+            info.for_variable_type(for_stmt),
+            Some(Ty::nullable(Ty::Int))
+        );
+
+        assert_eq!(
+            errors_for("fun g() { for (i: String in 1..3) {} }"),
+            ["type mismatch: inferred type is Int but String was expected"]
+        );
     }
 }

@@ -13105,19 +13105,35 @@ impl<'a> Checker<'a> {
             Stmt::DoWhile { body, cond, label } => self.stmt_do_while(scope, body, cond, label),
             Stmt::For {
                 name,
+                var_type,
                 range,
                 body,
                 label,
             } => self.check_loop_with_writes(scope, &[body], |checker| {
-                checker.stmt_for(scope, s, name, range, body, label)
+                checker.stmt_for(
+                    scope,
+                    s,
+                    for_loop_iteration::LoopVariableDeclaration { name, ty: var_type },
+                    range,
+                    body,
+                    label,
+                )
             }),
             Stmt::ForEach {
                 name,
+                var_type,
                 iterable,
                 body,
                 label,
             } => self.check_loop_with_writes(scope, &[body], |checker| {
-                checker.stmt_for_each(scope, s, name, iterable, body, label)
+                checker.stmt_for_each(
+                    scope,
+                    s,
+                    for_loop_iteration::LoopVariableDeclaration { name, ty: var_type },
+                    iterable,
+                    body,
+                    label,
+                )
             }),
             Stmt::Expr(e) => {
                 // A `kotlin.contracts.contract { … }` statement is erased metadata: it is never

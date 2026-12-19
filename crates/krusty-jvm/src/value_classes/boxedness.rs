@@ -4,7 +4,7 @@
 //! not resolve declarations or recover value-class identity from source spelling.
 
 use super::{repr_of_ty, target, Repr, ReprCtx, Target};
-use krusty::ir::{Callee, ExprId, IrExpr, ValueClassAdapter};
+use krusty::ir::{Callee, ExprId, IrExpr, IrNodeTypeColumn, ValueClassAdapter};
 use krusty::types::{Ty, TypeName};
 
 /// Whether a JVM method descriptor's return type is the classfile form of `class`.
@@ -131,7 +131,7 @@ impl ReprCtx<'_> {
                 descriptor_returns_class(descriptor, x)
             }
             // A stdlib reference-array element read yields a boxed element.
-            expression if is_reference_array_element_read(expression) => true,
+            expression if is_reference_array_element_read(expression, id, physical) => true,
             // `e as X` / `e as X?` yields a boxed `X` (e.g. casting an `Any` returned by a value-class method
             // seen through a supertype) — the property access then `unbox-impl`s it. Except when the operand is
             // already an unboxed `X` (a generic value-class receiver erased to its underlying, with a no-op
@@ -182,16 +182,26 @@ impl ReprCtx<'_> {
 
 /// Whether `expression` reads a reference slot whose erased type holds a value class as its box,
 /// whatever its carrier: a generic property (`val boxed: T?`) or a reference-array element.
-pub(super) fn is_erased_reference_slot_read(expression: &IrExpr) -> bool {
+pub(super) fn is_erased_reference_slot_read(
+    expression: &IrExpr,
+    id: ExprId,
+    physical: &IrNodeTypeColumn,
+) -> bool {
     matches!(
         expression,
         IrExpr::PropertyRead { ty, .. } if ty.non_null().is_ty_param()
-    ) || is_reference_array_element_read(expression)
+    ) || is_reference_array_element_read(expression, id, physical)
 }
 
 /// Whether `expression` reads an element of a reference array. The slot holds a reference, so a
-/// value class stored in it is its box even when its carrier is a primitive.
-fn is_reference_array_element_read(expression: &IrExpr) -> bool {
+/// value class stored in it is its box even when its carrier is a primitive. A read stamped with a
+/// non-reference carrier (such as `Int` for `UIntArray.get`) comes from a primitive-array storage
+/// and stays unboxed.
+fn is_reference_array_element_read(
+    expression: &IrExpr,
+    id: ExprId,
+    physical: &IrNodeTypeColumn,
+) -> bool {
     matches!(
         expression,
         IrExpr::Call { callee, .. } if matches!(
@@ -201,12 +211,13 @@ fn is_reference_array_element_read(expression: &IrExpr) -> bool {
                 ..
             }
         )
-    )
+    ) && !physical.physical(id).is_some_and(|ty| !ty.is_reference())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use krusty::ir::IrFile;
     use krusty::types::type_name;
 
     #[test]
@@ -234,7 +245,24 @@ mod tests {
             dispatch_receiver: Some(0),
             args: vec![1],
         };
-        assert!(is_reference_array_element_read(&read));
-        assert!(!is_reference_array_element_read(&IrExpr::GetValue(0)));
+        let empty = IrFile::default();
+        assert!(is_reference_array_element_read(
+            &read,
+            0,
+            empty.node_types()
+        ));
+        assert!(!is_reference_array_element_read(
+            &IrExpr::GetValue(0),
+            0,
+            empty.node_types()
+        ));
+
+        let mut stamped = IrFile::default();
+        stamped.set_physical_type(0, Ty::Int);
+        assert!(!is_reference_array_element_read(
+            &read,
+            0,
+            stamped.node_types()
+        ));
     }
 }

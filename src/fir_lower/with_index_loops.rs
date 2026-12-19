@@ -71,6 +71,7 @@ impl BodyLowering<'_> {
                 body,
             }),
             FirLoopHeader::Progression {
+                variable_ty,
                 counter,
                 source,
                 unsigned_compare,
@@ -78,6 +79,7 @@ impl BodyLowering<'_> {
             } => self.range_loop(RangeLoopContract {
                 target,
                 binding,
+                variable_ty: *variable_ty,
                 counter: *counter,
                 source: std::borrow::Cow::Borrowed(source),
                 unsigned_compare: unsigned_compare.as_ref(),

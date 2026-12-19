@@ -1,6 +1,7 @@
 //! A `for`-loop variable may carry an explicit type — `for (i: Int in xs)`, including a widened
-//! nullable type `for (c: Char? in str)`. The variable's value is the iterable's (non-null) element;
-//! the annotation only widens, so it is accepted and discarded. Round-tripped on the JVM.
+//! nullable or supertype type `for (c: Char? in str)` / `for (x: Any in uintArrayOf(1u))`. The
+//! variable keeps its declared type in the loop body and converts from the element representation.
+//! Round-tripped on the JVM.
 
 use super::common;
 
@@ -116,4 +117,18 @@ fn classpath_interface_inheriting_list_preserves_element_type() {
         return;
     };
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
+fn explicit_value_class_loop_variable_widening_over_arrays() {
+    const SRC: &str = "fun box(): String {\n\
+    var primSum = 0u\n\
+    for (x: Any in uintArrayOf(1u, 2u, 3u)) { primSum += (x as UInt) }\n\
+    for (x: UInt? in uintArrayOf(1u, 2u, 3u)) { primSum += x!! }\n\
+    var refSum = 0u\n\
+    for (x: Any in arrayOf(1u, 2u, 3u)) { refSum += (x as UInt) }\n\
+    for (x: UInt? in arrayOf(1u, 2u, 3u)) { refSum += x!! }\n\
+    return if (primSum == 12u && refSum == 12u) \"OK\" else \"fail $primSum/$refSum\"\n\
+}\n";
+    assert_eq!(run(SRC).expect("value-class array upcast"), "OK");
 }

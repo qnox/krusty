@@ -2014,6 +2014,7 @@ impl Translation<'_> {
             IrCheckedOperation::RangeLoop {
                 variable,
                 variable_name,
+                variable_ty,
                 destructuring_container: false,
                 counter,
                 source,
@@ -2021,7 +2022,7 @@ impl Translation<'_> {
                 body,
                 label,
                 with_index: None,
-            } => self.range_loop(RangeLoop {
+            } if variable_ty == counter => self.range_loop(RangeLoop {
                 variable: *variable,
                 variable_name: variable_name.as_deref(),
                 counter: *counter,

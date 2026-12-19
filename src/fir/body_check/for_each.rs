@@ -39,6 +39,11 @@ impl BodyFirChecker<'_> {
             .copied()
             .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
         let element_ty = self.resolved_type(span, element_ty)?;
+        let declared_ty = self
+            .info
+            .for_variable_type(statement)
+            .unwrap_or_else(|| element_ty.get());
+        let variable_ty = self.resolved_type(span, declared_ty)?;
         let variable = self.loop_variable(statement, name);
         // The iterable runs before the body, and a counted loop's header is known from it alone.
         let iterable_expression = self.expression(iterable)?;
@@ -49,7 +54,13 @@ impl BodyFirChecker<'_> {
         {
             None
         } else {
-            self.progression_loop_header(variable, element_ty, iterable, iterable_expression)?
+            self.progression_loop_header(
+                variable,
+                element_ty,
+                variable_ty,
+                iterable,
+                iterable_expression,
+            )?
         };
         if progression.is_some() {
             self.counted_loop_variables.insert(variable);
@@ -61,8 +72,8 @@ impl BodyFirChecker<'_> {
                 name,
                 LocalBinding {
                     value: variable,
-                    ty: element_ty,
-                    declared_ty: element_ty,
+                    ty: variable_ty,
+                    declared_ty: variable_ty,
                     mutable: false,
                     lateinit: false,
                 },
@@ -77,7 +88,7 @@ impl BodyFirChecker<'_> {
         } else if iteration_ty.array_elem().is_some() || iteration_ty == Ty::String {
             FirLoopHeader::Iterable {
                 variable,
-                variable_ty: element_ty,
+                variable_ty,
                 kind: if iteration_ty == Ty::String {
                     FirBuiltinIterableKind::String
                 } else {
@@ -96,7 +107,7 @@ impl BodyFirChecker<'_> {
                 })?;
             FirLoopHeader::Iterable {
                 variable,
-                variable_ty: element_ty,
+                variable_ty,
                 kind: FirBuiltinIterableKind::CharSequence(Box::new(indexing)),
                 iterable: iterable_expression,
             }
@@ -107,7 +118,7 @@ impl BodyFirChecker<'_> {
                 statement,
                 iterable,
                 variable,
-                element_ty,
+                variable_ty,
                 iterable_expression,
             )?
         };
