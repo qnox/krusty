@@ -55,6 +55,7 @@ names! {
     comparable => "kotlin/Comparable",
     array => "kotlin/Array",
     string => "kotlin/String",
+    number => "kotlin/Number",
     char_sequence => "kotlin/CharSequence",
     string_builder => "kotlin/text/StringBuilder",
     iterable => "kotlin/collections/Iterable",

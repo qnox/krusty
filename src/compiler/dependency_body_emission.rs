@@ -1105,6 +1105,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             .extend(statics.iter().cloned());
 
         support.ir.range_runtime = symbols.range_runtime().clone();
+        support.ir.number_runtime = symbols.number_runtime().clone();
         if let Some(preparation) = backend.common_ir_preparation() {
             if let Err(error) = super::backend_handoff::prepare_common_ir(
                 &mut support,

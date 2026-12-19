@@ -117,6 +117,10 @@ fn handoff(
                         self.target,
                         CompilationTarget::WasmJs | CompilationTarget::WasmWasi
                     ),
+                    number_reads: matches!(
+                        self.target,
+                        CompilationTarget::WasmJs | CompilationTarget::WasmWasi
+                    ),
                 })
         }
 

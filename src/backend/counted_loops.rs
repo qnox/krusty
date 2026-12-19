@@ -657,26 +657,7 @@ impl Realizer<'_> {
     /// A call of a member function resolution selected, on `receiver`. The JVM marks it as one
     /// kotlinc inlines.
     fn runtime_member_call(&mut self, function: &IrRuntimeFunction, receiver: ExprId) -> ExprId {
-        let call = self.add_checked(
-            IrExpr::Call {
-                callee: Box::new(Callee::External {
-                    target: function.function,
-                    default_provider: None,
-                    params: function.parameters.clone(),
-                    ret: function.result,
-                    substitutions: Vec::new(),
-                    defaults: Vec::new(),
-                    extension_receiver_parameter: None,
-                    operator: None,
-                }),
-                dispatch_receiver: Some(receiver),
-                args: Vec::new(),
-            },
-            function.result,
-        );
-        // The declaration has no parameters of its own: a static realization prepends the receiver.
-        self.ir.call_declared_params.insert(call, Box::new([]));
-        self.ir.call_declared_ret.insert(call, function.result);
+        let call = member_call(self.ir, function, receiver);
         if self.inlining == HeaderInlining::Kotlinc {
             self.inlined_calls
                 .push((call, SyntheticOriginKind::InlinedConversion));
@@ -901,4 +882,31 @@ fn keep_written_offsets(ir: &mut IrFile, derived_constants: &[DerivedConstant]) 
             }
         }
     }
+}
+
+/// A call of the member function resolution selected, on `receiver`.
+pub(super) fn member_call(
+    ir: &mut IrFile,
+    function: &IrRuntimeFunction,
+    receiver: ExprId,
+) -> ExprId {
+    let call = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::External {
+            target: function.function,
+            default_provider: None,
+            params: function.parameters.clone(),
+            ret: function.result,
+            substitutions: Vec::new(),
+            defaults: Vec::new(),
+            extension_receiver_parameter: None,
+            operator: None,
+        }),
+        dispatch_receiver: Some(receiver),
+        args: Vec::new(),
+    });
+    ir.set_logical_type(call, function.result);
+    // The declaration has no parameters of its own: a static realization prepends the receiver.
+    ir.call_declared_params.insert(call, Box::new([]));
+    ir.call_declared_ret.insert(call, function.result);
+    call
 }

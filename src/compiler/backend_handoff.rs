@@ -72,6 +72,7 @@ pub(super) fn checked_ir_file<'a>(
     // Range realization orders unsigned values through two stdlib functions the source need not
     // name; select them now, as for the coroutine runtime.
     ir.range_runtime = symbols.range_runtime().clone();
+    ir.number_runtime = symbols.number_runtime().clone();
     let mut callables = match CheckedBackendCallables::freeze_with_class_declarations(
         &ir,
         symbols.semantic_platform(),
@@ -303,6 +304,9 @@ pub(super) fn prepare_common_ir(
         &file.classifiers,
         preparation.counted_loops,
     );
+    if preparation.number_reads {
+        crate::backend::number_reads::realize(&mut file.ir);
+    }
     crate::backend::enums::publish_constants(&mut file.ir, &mut file.dependency_exports);
     let entries_factory = enum_entries_factory.map(|factory| {
         let identity = provider
