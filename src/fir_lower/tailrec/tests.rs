@@ -922,3 +922,66 @@ fn slot_inventories_stay_in_this_frame() {
     );
     assert_eq!(first_free_slot(&ir, &roots, &frame), 2);
 }
+
+#[test]
+fn reference_coerced_primitive_constant_in_self_call_needs_no_temporary() {
+    let boxed_step_vars = |arg_kind| {
+        let mut ir = IrFile::default();
+        let any_ty = Ty::obj("kotlin/Any");
+        ir.add_fun(IrFunction {
+            name: "step".to_string(),
+            params: vec![Ty::Int, any_ty],
+            ret: any_ty,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        let next_n = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
+        let raw_arg = ir.add_expr(arg_kind);
+        let coerced = ir.add_expr(IrExpr::type_op(
+            crate::ir::IrTypeOp::ImplicitCoercion,
+            raw_arg,
+            any_ty,
+        ));
+        let call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Local(FUNCTION)),
+            dispatch_receiver: None,
+            args: vec![next_n, coerced],
+        });
+        let returned = ir.add_expr(IrExpr::Return(Some(call)));
+        let body = finish_tailrec_body(
+            &mut ir,
+            vec![returned],
+            Frame::of_body(
+                FUNCTION,
+                crate::fir_lower::BodySlots {
+                    dispatch_receiver: None,
+                    first_parameter: 0,
+                },
+                2,
+            ),
+            false,
+            OriginId::from_raw(0),
+        )
+        .expect("the body has a tail");
+        assert!(steps(&ir), "the self call was rewritten to a loop step");
+        let mut reachable = vec![body];
+        let mut seen = crate::fx_hash::HashSet::default();
+        let mut vars = 0;
+        while let Some(expression) = reachable.pop() {
+            if seen.insert(expression) {
+                if matches!(ir.expr(expression), IrExpr::Variable { .. }) {
+                    vars += 1;
+                }
+                crate::ir::for_each_child(&ir.exprs, expression, &mut |child| {
+                    reachable.push(child)
+                });
+            }
+        }
+        vars
+    };
+
+    assert_eq!(boxed_step_vars(IrExpr::Const(IrConst::Int(999))), 0);
+    assert_eq!(boxed_step_vars(IrExpr::GetValue(0)), 1);
+}

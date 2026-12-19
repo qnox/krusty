@@ -14,9 +14,8 @@ use super::super::value_class_adapters::{
     emit_value_class_box_adapter, emit_value_class_unbox_adapter,
 };
 use super::super::{
-    box_prim_free, discard, emit_return, finish_code_sig, load, local_variable_desc,
-    method_descriptor, slot_words, unbox_prim_from, ClassWriter, CodeBuilder, EmitEnv,
-    JvmSignatureFormatter,
+    box_prim_free, discard, emit_return, load, local_variable_desc, method_descriptor, slot_words,
+    unbox_prim_from, ClassWriter, CodeBuilder, EmitEnv, EmitRun, JvmSignatureFormatter,
 };
 use crate::bridge_adaptations::ValueClassAdapter;
 use crate::collection_barriers::BarrierOutcome;
@@ -60,9 +59,9 @@ pub(super) fn emit_stubs(ir: &IrFile, class: &IrClass, cw: &mut ClassWriter, env
             descriptor: &descriptor,
             signature: signature.as_deref(),
         };
-        emit_throwing::<0x0001>(class, cw, &method);
+        emit_throwing::<0x0001>(env.run, class, cw, &method);
         if stub.is_renamed() && stub.bridge.is_some() {
-            emit_stub_bridge(class, cw, &formatter, stub);
+            emit_stub_bridge(env.run, class, cw, &formatter, stub);
         }
     }
 }
@@ -73,6 +72,7 @@ pub(super) fn emit_stubs(ir: &IrFile, class: &IrClass, cw: &mut ClassWriter, env
 /// because kotlinc appends the stubs after every other member.
 pub(super) struct StubBridges<'a> {
     pending: Vec<&'a ReadOnlyStub>,
+    run: &'a EmitRun,
     formatter: JvmSignatureFormatter<'a>,
 }
 
@@ -96,6 +96,7 @@ impl<'a> StubBridges<'a> {
         });
         Self {
             pending,
+            run: env.run,
             formatter: JvmSignatureFormatter::new(ir, env),
         }
     }
@@ -111,24 +112,32 @@ impl<'a> StubBridges<'a> {
             )
             .count();
         for stub in self.pending.drain(..ready) {
-            emit_stub_bridge(class, cw, &self.formatter, stub);
+            emit_stub_bridge(self.run, class, cw, &self.formatter, stub);
         }
     }
 
     /// Emit every bridge not yet emitted.
     pub(super) fn emit_rest(self, class: &IrClass, cw: &mut ClassWriter) {
         for stub in &self.pending {
-            emit_stub_bridge(class, cw, &self.formatter, stub);
+            emit_stub_bridge(self.run, class, cw, &self.formatter, stub);
         }
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct StubHost<'a> {
+    pub(super) run: &'a EmitRun,
+    pub(super) class: &'a IrClass,
+}
+
 fn emit_stub_bridge(
+    run: &EmitRun,
     class: &IrClass,
     cw: &mut ClassWriter,
     formatter: &JvmSignatureFormatter<'_>,
     stub: &ReadOnlyStub,
 ) {
+    let host = StubHost { run, class };
     if let StubBody::Implemented {
         target,
         target_result,
@@ -155,7 +164,7 @@ fn emit_stub_bridge(
                     signature: None,
                 };
                 emit_forwarding::<{ 0x0001 | 0x0010 | 0x0040 }>(
-                    class,
+                    host,
                     cw,
                     &target,
                     &special,
@@ -181,12 +190,12 @@ fn emit_stub_bridge(
         };
         let Some(barrier) = stub.barrier else {
             emit_forwarding::<{ 0x0001 | 0x0040 | 0x1000 }>(
-                class, cw, &target, &method, *result, None,
+                host, cw, &target, &method, *result, None,
             );
             return;
         };
         emit_type_safe_special_bridges(
-            class,
+            host,
             cw,
             &target,
             &method,
@@ -232,7 +241,7 @@ fn emit_stub_bridge(
                 .method_positions(&stub.parameters, &stub.signature_result())
                 .filter(|signature| *signature != narrowed);
             emit_type_safe_special_bridges(
-                class,
+                host,
                 cw,
                 &target,
                 &method,
@@ -242,10 +251,10 @@ fn emit_stub_bridge(
             );
             return;
         }
-        emit_forwarding::<{ 0x0001 | 0x0040 | 0x1000 }>(class, cw, &target, &method, *result, None);
+        emit_forwarding::<{ 0x0001 | 0x0040 | 0x1000 }>(host, cw, &target, &method, *result, None);
         return;
     }
-    emit_throwing::<{ 0x0001 | 0x0040 | 0x1000 }>(class, cw, &method);
+    emit_throwing::<{ 0x0001 | 0x0040 | 0x1000 }>(run, class, cw, &method);
 }
 
 /// kotlinc's special bridge of a type-safe declaration is final, not synthetic, and tests each
@@ -254,7 +263,7 @@ fn emit_stub_bridge(
 /// the erased descriptor, then the final bridge at the target's result (`Object remove(Object)`,
 /// then `Integer remove(Object)`), the latter with its generic `signature`, if any.
 fn emit_type_safe_special_bridges(
-    class: &IrClass,
+    host: StubHost<'_>,
     cw: &mut ClassWriter,
     target: &Target<'_>,
     method: &ThrowingMethod<'_>,
@@ -268,7 +277,7 @@ fn emit_type_safe_special_bridges(
         && erased_result.is_reference();
     if !narrower {
         emit_forwarding::<{ 0x0001 | 0x0010 | 0x0040 }>(
-            class,
+            host,
             cw,
             target,
             method,
@@ -278,7 +287,7 @@ fn emit_type_safe_special_bridges(
         return;
     }
     emit_forwarding::<{ 0x0001 | 0x0010 | 0x0040 | 0x1000 }>(
-        class,
+        host,
         cw,
         target,
         method,
@@ -293,7 +302,7 @@ fn emit_type_safe_special_bridges(
             ..*method
         };
         emit_forwarding::<{ 0x0001 | 0x0010 | 0x0040 }>(
-            class,
+            host,
             cw,
             target,
             &special,
@@ -322,13 +331,14 @@ pub(super) struct Target<'a> {
 /// member boxed. A type-safe declaration's bridge first tests each
 /// checked argument against its declared type.
 pub(super) fn emit_forwarding<const ACCESS: u16>(
-    class: &IrClass,
+    host: StubHost<'_>,
     cw: &mut ClassWriter,
     target: &Target<'_>,
     bridge: &ThrowingMethod,
     erased_result: Ty,
     barrier: Option<(StubBarrier, &[Ty])>,
 ) {
+    let StubHost { run, class } = host;
     let targets = target.parameters;
     cw.reserve_method_pool(bridge.name, bridge.descriptor, bridge.signature, &[]);
     let words: u16 = bridge.parameters.iter().map(|ty| slot_words(*ty)).sum();
@@ -417,7 +427,7 @@ pub(super) fn emit_forwarding<const ACCESS: u16>(
         }
     }
     emit_return(erased_result, &mut code);
-    finish_code_sig::<ACCESS>(
+    run.finish_code_sig::<ACCESS>(
         cw,
         bridge.name,
         bridge.descriptor,
@@ -514,6 +524,7 @@ pub(super) struct ThrowingMethod<'a> {
 }
 
 fn emit_throwing<const ACCESS: u16>(
+    run: &EmitRun,
     class: &IrClass,
     cw: &mut ClassWriter,
     method: &ThrowingMethod,
@@ -534,7 +545,7 @@ fn emit_throwing<const ACCESS: u16>(
     let constructor = cw.methodref(EXCEPTION, "<init>", "(Ljava/lang/String;)V");
     code.invokespecial(constructor, 1, 0);
     code.athrow();
-    finish_code_sig::<ACCESS>(
+    run.finish_code_sig::<ACCESS>(
         cw,
         method.name,
         method.descriptor,

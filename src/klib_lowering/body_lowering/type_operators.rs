@@ -281,7 +281,7 @@ impl BodyLowering<'_> {
     }
 
     /// Whether `ty` names a type parameter, including `T & Any`.
-    fn is_type_parameter(ty: Ty) -> bool {
+    pub(super) fn is_type_parameter(ty: Ty) -> bool {
         match ty.non_null().kind() {
             TyKind::TyParam(..) => true,
             TyKind::DefinitelyNotNull(inner) => inner.is_ty_param(),

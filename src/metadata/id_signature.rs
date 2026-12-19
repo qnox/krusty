@@ -27,6 +27,10 @@ pub use metadata_declarations::{
     EnumClassMemberSignatures, MetadataAccessor, MetadataClass, MetadataContainer,
 };
 
+/// The signature mask flag kotlinc sets on every declaration a Native interop library serializes
+/// (`IdSignature.Flags.IS_NATIVE_INTEROP_LIBRARY`).
+const NATIVE_INTEROP_LIBRARY_MASK: u64 = 0b100;
+
 /// One exact qualified path in a public KLIB signature.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct KlibNamePath {
@@ -123,6 +127,15 @@ impl KlibPublicIdSignature {
             member_id: self.member_id,
             mask: self.mask,
         })
+    }
+
+    /// This identity as a library that is not a Native interop library serializes it: the same
+    /// declaration without the interop flag its mask carries when an interop library does.
+    pub(crate) fn outside_interop_library(&self) -> Self {
+        Self {
+            mask: self.mask & !NATIVE_INTEROP_LIBRARY_MASK,
+            ..self.clone()
+        }
     }
 
     /// The function `name` that this class declares, identified by its mangled signature as
@@ -295,6 +308,16 @@ impl KlibAccessorIdSignature {
 
     pub fn property(&self) -> &KlibPublicIdSignature {
         &self.property
+    }
+
+    /// This identity as a library that is not a Native interop library serializes it: see
+    /// [`KlibPublicIdSignature::outside_interop_library`].
+    pub(crate) fn outside_interop_library(&self) -> Self {
+        Self {
+            property: self.property.outside_interop_library(),
+            mask: self.mask & !NATIVE_INTEROP_LIBRARY_MASK,
+            ..self.clone()
+        }
     }
 
     /// This accessor's exact identity as a member of `class`, whose property keeps its member id:

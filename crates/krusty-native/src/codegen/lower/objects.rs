@@ -180,6 +180,8 @@ pub(super) struct DescriptorShape<'s> {
     /// Where the collector finds this type's references.
     pub(super) reference_offsets: &'s [u32],
     pub(super) vtable: &'s [FuncId],
+    /// The symbol the vtable is published under; `None` keeps it local.
+    pub(super) vtable_symbol: Option<&'s str>,
     /// Indexed by interface member number; empty for a type implementing no interface of the
     /// program.
     pub(super) itable: &'s [FuncId],
@@ -598,6 +600,7 @@ impl<'a> FileLowering<'a> {
             instance_size,
             reference_offsets,
             vtable,
+            vtable_symbol,
             itable,
             function_invokes,
             instantiable,
@@ -626,7 +629,7 @@ impl<'a> FileLowering<'a> {
             Some(id)
         };
 
-        let table = self.declare_local_data(&format!("kt_vtable_{base}"), false)?;
+        let table = self.declare_vtable_data(vtable_symbol, base)?;
         let mut description = DataDescription::new();
         description.define(vec![0; vtable.len() * 8].into_boxed_slice());
         description.set_align(8);
@@ -1020,6 +1023,7 @@ impl<'a> FileLowering<'a> {
                 instance_size: layout.instance_size,
                 reference_offsets: &layout.reference_offsets,
                 vtable: &vtable,
+                vtable_symbol: self.carried_pointed_vtable_symbol(class).as_deref(),
                 itable: &itable,
                 function_invokes: &function_invokes,
                 instantiable,
@@ -2449,6 +2453,16 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if function.dispatch_receiver.is_none() {
             return Err(declined!("a class-static call (`{}`)", function.name));
         }
+        // A value class is final and its receiver may be a runtime view that carries no table of
+        // the class: its members are called directly, never through a table.
+        if self.file.ir.classes[class as usize].is_value {
+            return self.value_method_call(class, fid, receiver, &arguments);
+        }
+        if let Some(realized) =
+            self.class_or_runtime_member(class, class, fid, receiver, &arguments)
+        {
+            return realized;
+        }
         if self.file.model.is_direct(fid) {
             return self.direct_method_call(fid, receiver, &arguments);
         }
@@ -2469,6 +2483,37 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return Ok(None);
         }
         self.dispatch_through(object, slot, &params, ret, &arguments)
+    }
+
+    /// A call of a member of a value class: the member takes the VALUE as its receiver, and the
+    /// receiver operand, a reference, is the class's box, whose value is read back out of it.
+    fn value_method_call(
+        &mut self,
+        class: ClassId,
+        fid: FunId,
+        receiver: u32,
+        args: &[u32],
+    ) -> Result<Option<Value>, Unsupported> {
+        let Some(id) = self.file.functions[fid as usize] else {
+            return Err(declined!(
+                "a direct call of the abstract method `{}`",
+                self.file.ir.functions[fid as usize].name
+            ));
+        };
+        let params = super::super::super::captures::carried_parameters(self.file.ir, fid);
+        let Some(object) = self.receiver(receiver)? else {
+            return Ok(None);
+        };
+        let classifier = self.file.ir.classes[class as usize].fq_name;
+        let value = self.unbox_value(object, classifier)?;
+        let mut arguments = vec![value];
+        arguments.extend(self.arguments(args, &params)?);
+        if self.terminated {
+            return Ok(None);
+        }
+        let func_ref = self.func_ref(id);
+        let call = self.emit_call(func_ref, &arguments)?;
+        Ok(self.builder.inst_results(call).first().copied())
     }
 
     /// A call of a method its class's table does not dispatch: a member of a dependency class
