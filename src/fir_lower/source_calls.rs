@@ -483,23 +483,27 @@ impl BodyLowering<'_> {
             .collect::<Vec<_>>();
         // The JVM inlines a suspending literal into the current method before transforming its
         // coroutine. Keep the structural expansion when the body itself is an inline template
-        // (its caller still owns the source map), or when the literal exits its caller's frame.
+        // (its caller still owns the source map) unless the literal hands a `crossinline` parameter
+        // to a suspend lambda, which only the compiled body regenerates, or when the literal exits
+        // its caller's frame.
         let compiled_suspend_lambda = self.ir.same_module_inlining()
             == crate::ir::SameModuleInlining::CompiledBodies
-            && self.inline_declaration.is_none()
             && inline.can_inline()
-            && matches!(inline_plan, Some(crate::fir::FirInlineBodyPlan::InvokeLambda { lambda_parameter, .. })
+            && matches!(inline_plan.and_then(crate::fir::FirInlineBodyPlan::lambda_parameter), Some(lambda_parameter)
             if arguments.iter().any(|argument| {
                 let IrCheckedArgument::Expression { parameter, value, .. } = *argument else {
                     return false;
                 };
-                if parameter != *lambda_parameter {
+                if parameter != lambda_parameter {
                     return false;
                 }
                 let IrExpr::Lambda { inline_body: Some(body), .. } = *self.ir.expr(value) else {
                     return false;
                 };
-                self.operand_suspends(body) && !self.ir.record_lambda_exit(body)
+                self.operand_suspends(body)
+                    && !self.ir.record_lambda_exit(body)
+                    && (self.inline_declaration.is_none()
+                        || self.regenerates_crossinline_parameter(value))
             }));
         if let Some(plan) = inline_plan.filter(|_| !compiled_suspend_lambda) {
             // A checked plan is an obligation, not an optimization hint. If its already-validated
@@ -2085,7 +2089,12 @@ impl BodyLowering<'_> {
             && function
                 .is_some_and(|function| !self.ir.foreign_inline_templates.contains(&function));
         let route = (callable.is_inline() && inherited_default_provider.is_none()).then(|| {
-            self.same_module_inline_route(target, function, has_defaults && !inlines_default_stub)
+            self.same_module_inline_route(
+                target,
+                function,
+                &inline_lambdas,
+                has_defaults && !inlines_default_stub,
+            )
         });
         if let Some(inline_route::InlineCallRoute::Expansion(reason)) = route {
             crate::trace_compiler!(
