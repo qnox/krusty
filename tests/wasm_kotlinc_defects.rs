@@ -20,7 +20,8 @@
 //! `WasmFusedFunInterfaceReferenceIgnoresContexts` (a reference converted in place to a fun
 //! interface leaves the contexts it binds out of its equality and hash), and
 //! `WasmSafeCallAlsoReboxesPrimitive` (a nullable primitive safe call through `also` re-boxes its
-//! returned integer).
+//! returned integer), and `GenericNumberAssertionChecksExactWrapper` (`f<T>()!!` of a `Long` read
+//! as `Int` throws).
 //! `wasmThrowableCapturesJavaScriptHostFrames` observes JavaScript host frames on `wasm-js`.
 //! `tests/kotlinc_defects_e2e.rs` pins kotlinc's answer on every platform and krusty's on the JVM
 //! and Native, through krusty's CLI. krusty compiles Kotlin/Wasm in process only, so this owning
@@ -39,6 +40,8 @@ enum Observed {
     Answer(&'static str),
     /// The program traps before `box()` answers.
     Trap,
+    /// The program ends with this uncaught exception class before `box()` answers.
+    Throws(&'static str),
 }
 
 /// One defect's program, what kotlinc-wasm's program observes, and the targets that have it.
@@ -146,6 +149,12 @@ const DEFECTS: &[WasmDefect] = &[
         stem: "wasmSafeCallAlsoReboxesPrimitive",
         source: include_str!("kotlinc_defects/wasmSafeCallAlsoReboxesPrimitive.kt"),
         observed: Observed::Answer("[false, true, false, true]"),
+        targets: BOTH,
+    },
+    WasmDefect {
+        stem: "wasmGenericNumberAssertionExactWrapper",
+        source: include_str!("kotlinc_defects/genericNumberAssertion.kt"),
+        observed: Observed::Throws("kotlin.ClassCastException"),
         targets: BOTH,
     },
 ];
@@ -323,6 +332,14 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
             );
             "a trap"
         }
+        (Observed::Throws(class), Err(error)) => {
+            assert!(
+                error.contains(class) || error.contains("WebAssembly.Exception"),
+                "kotlinc-wasm {} no longer ends with an uncaught {class} in {stem}: {error}",
+                target.name()
+            );
+            "an exception"
+        }
         (observed, reference) => panic!(
             "kotlinc-wasm {} no longer has the behaviour {stem} shows: expected {observed:?}, \
              got {reference:?}",
@@ -353,6 +370,13 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
             matches!(&outcome, Outcome::Failed(reason)
                 if reason.contains("RuntimeError") && !reason.contains("box() answered")),
             "{stem} on {} must trap as the reference does, got {outcome:?}",
+            target.name()
+        ),
+        Observed::Throws(class) => assert!(
+            matches!(&outcome, Outcome::Failed(reason)
+                if reason.contains("WebAssembly.Exception")
+                    && !reason.contains("box() answered")),
+            "{stem} on {} must end with an uncaught {class} as the reference does, got {outcome:?}",
             target.name()
         ),
     }
@@ -883,6 +907,10 @@ fn safe_call_also_preserves_boxed_identity_under_jvm_platform_behavior() {
         (
             "wasmSafeCallAlsoIdentityJvmBehavior",
             include_str!("kotlinc_defects/wasmSafeCallAlsoReboxesPrimitive.kt"),
+        ),
+        (
+            "wasmGenericNumberAssertionJvmBehavior",
+            include_str!("kotlinc_defects/genericNumberAssertion.kt"),
         ),
         (
             "wasmSafeCallLetReboxesJvmBehavior",

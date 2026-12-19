@@ -2156,6 +2156,13 @@ impl<'a> Body<'a> {
                 klib,
                 ..
             } => self.type_operation(id, op, arg, type_operand, klib.wasm)?,
+            IrExpr::NotNullAssert { operand, .. }
+                if let Some((erased, primitive)) = self.asserted_declaration_number(operand) =>
+            {
+                self.value(erased, objects::any())?;
+                self.require_nonnull_reference(REFERENCE)?;
+                self.number_read(primitive)?;
+            }
             IrExpr::NotNullAssert { operand, .. } => {
                 let operand_carrier = self.carrier_of(operand)?;
                 // `!!` on a nullable scalar reads the box back to its carrier. The box is keyed
