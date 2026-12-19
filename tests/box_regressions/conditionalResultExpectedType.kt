@@ -1,5 +1,5 @@
-// A conditional (`if`, `when`, elvis) whose branches all fit its expected type is typed by that
-// type, so each branch converts to it where the branch is produced, as kotlinc emits the casts.
+// A conditional (`if`, `when`, elvis) consumed as a supertype of its branches converts each branch
+// to it where the branch produces its value, as kotlinc emits the casts, not once after the join.
 open class Keys : AbstractSet<String>() {
     override val size: Int get() = 0
     override fun iterator(): Iterator<String> = emptyList<String>().iterator()

@@ -569,7 +569,20 @@ impl Emitter<'_> {
                             self.emit_deferred_coercion(initializer, call, code);
                             slot
                         }
-                        None => self.emit_consumed_operand(initializer, code),
+                        None => match self.conditional_distributing_to(initializer, slot_ty) {
+                            // The conditional's branches convert to the declared type where they
+                            // produce the value, so the slot takes it as it is.
+                            Some(conditional) => {
+                                self.branch_casts.insert(conditional, slot_ty);
+                                let produced = self.emit_consumed_operand(initializer, code);
+                                if self.branch_casts.remove(&conditional).is_none() {
+                                    slot_ty
+                                } else {
+                                    produced
+                                }
+                            }
+                            None => self.emit_consumed_operand(initializer, code),
+                        },
                     };
                     self.declared_try = outer_try;
                     self.leave_declared_initializer(previous);
