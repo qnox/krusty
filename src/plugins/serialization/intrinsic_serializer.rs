@@ -13,7 +13,7 @@
 //! as a synthesized call, so lowering realizes the exact declaration; nothing here looks a member up
 //! again.
 
-use crate::ir::{ExprId, IrExpr, IrFile};
+use crate::ir::{ExprId, IrFile};
 use crate::plugins::{
     FrontendExpressionContext, FrontendResolvedSingletonCall, PluginContext,
     PluginSynthesizedOperand,
@@ -213,22 +213,17 @@ pub(super) fn specialize(
 ) -> bool {
     match (kind, exprs, data, types) {
         (CONSTRUCTED, arguments, [serializer], []) => {
-            let arity = arguments.len();
             // The intrinsic constructs the runtime serializer directly over its operands, without
             // narrowing them.
-            ir.exprs[index] = IrExpr::New {
-                internal: *serializer,
-                args: arguments.to_vec(),
-                ctor_params: Some(vec![Ty::obj(KSERIALIZER_FQ); arity]),
-                declared_params: None,
-                ctor_desc: Some(
-                    format!("({})V", "Lkotlinx/serialization/KSerializer;".repeat(arity))
-                        .into_boxed_str(),
-                ),
-                external_target: None,
-                defaults: Box::new([]),
-                default_prefix_count: 0,
-            };
+            let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
+            let constructed = super::runtime_bindings::SerializationRuntime::construct(
+                ir,
+                *serializer,
+                runtime.standard_constructor(*serializer),
+                arguments.to_vec(),
+            );
+            ir.exprs[index] = ir.exprs[constructed as usize].clone();
+            move_declared_parameters(ir, constructed, index);
             true
         }
         (NULLABLE, [inner], [], [serialized]) => {
