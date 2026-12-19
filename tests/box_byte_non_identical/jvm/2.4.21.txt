@@ -527,7 +527,6 @@ finally/notChainCatch.kt
 finally/returnNullFromInlined.kt
 finally/someStuff.kt
 finally/tryLoopTry.kt
-fir/contextSensitiveResolution/otherExpressionKindsPosition.kt
 fir/functionsDifferInTypeParameterBounds3.kt
 fir/localInvokeExtension.kt
 fp/remainderMixedIntFp.kt
