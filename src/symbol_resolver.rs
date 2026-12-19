@@ -25,7 +25,6 @@ pub(crate) use classifier_reference::ClassifierReferenceStep;
 mod classifier_scope;
 mod classifier_static_scope;
 pub(crate) mod contextual_call_parameters;
-
 pub(crate) use classifier_scope::{
     classifier_candidates_at_import_level, classifier_precedence_levels,
     explicit_classifier_candidates, scoped_classifier_candidates_at_import_level,
@@ -127,8 +126,9 @@ pub(crate) use member_hierarchy::{
     lexical_enclosing_classifier_names, member_declarations_in_hierarchy, member_is_inheritable,
     members_in_hierarchy, nested_classifier_supertypes, normalize_inherited_member_functions,
     override_input_shapes_match, override_parameter_types_match, property_declaration_identity,
-    specialize_member_function, supertype_preorder, BoundInnerConstructorContext,
-    InheritedNestedClassifier, InnerAliasOuterApplication, OverrideInputShape,
+    property_override_input_slots_match, specialize_member_function, supertype_preorder,
+    BoundInnerConstructorContext, InheritedNestedClassifier, InnerAliasOuterApplication,
+    OverrideInputShape,
 };
 #[cfg(test)]
 use member_specialization::bind_member_return;

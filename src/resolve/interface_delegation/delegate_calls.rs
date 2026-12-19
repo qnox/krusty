@@ -72,7 +72,7 @@ pub(in crate::resolve) fn delegate_member_calls(
                         .map(ResolvedDelegateMemberCalls::Function)
                 }
                 ResolvedDelegatedMember::Property(property) => {
-                    delegate_property_calls(source, index, delegate, property)
+                    delegate_property_calls(source, index, interface, delegate, property)
                 }
             };
             crate::trace_compiler!(
@@ -157,15 +157,11 @@ fn delegate_function_call(
     delegate: Ty,
     forwarded: &ResolvedDelegatedFunction,
 ) -> Option<ResolvedDelegateCall> {
-    // A member extension forwards the interface's own declaration.
-    if forwarded.call.extension_receiver_parameter.is_some() {
-        return Some(unchanged(&forwarded.call));
-    }
     let declaration = forwarded_declaration(source, index, interface, delegate, forwarded)?;
     let available =
         crate::symbol_resolver::member_declarations_in_hierarchy(source, delegate, &forwarded.name);
     let candidates = available.functions().iter().filter(|function| {
-        function.kind == FnKind::Member
+        matches!(function.kind, FnKind::Member | FnKind::Extension)
             && can_realize_interface_member(function.visibility)
             && crate::symbol_resolver::function_override_input_slots_match(
                 source,
@@ -185,22 +181,63 @@ fn delegate_function_call(
     Some(ResolvedDelegateCall { call, result_check })
 }
 
+fn forwarded_property_declaration(
+    source: &dyn SymbolSource,
+    index: &ResolvedModuleIndex,
+    interface: Ty,
+    delegate: Ty,
+    forwarded: &ResolvedDelegatedProperty,
+) -> Option<crate::libraries::PropertyInfo> {
+    let declaration = forwarded.overridden.first()?;
+    let applied_interface =
+        applied_owner_type(source, delegate, interface.kotlin_class_internal()?)?;
+    let declared = crate::symbol_resolver::member_declarations_in_hierarchy(
+        source,
+        applied_interface,
+        &forwarded.name,
+    );
+    declared
+        .properties()
+        .iter()
+        .find(|property| {
+            override_plans::property_declaration(index, property)
+                .is_some_and(|candidate| candidate.target == declaration.target)
+        })
+        .cloned()
+}
+
 fn delegate_property_calls(
     source: &dyn SymbolSource,
     index: &ResolvedModuleIndex,
+    interface: Ty,
     delegate: Ty,
     forwarded: &ResolvedDelegatedProperty,
 ) -> Option<ResolvedDelegateMemberCalls> {
-    // A member-extension property forwards the interface's own accessors.
-    if forwarded.getter.extension_receiver_parameter.is_some() {
-        return Some(unchanged_property(forwarded));
-    }
     let available =
         crate::symbol_resolver::member_declarations_in_hierarchy(source, delegate, &forwarded.name);
-    let candidates = available.properties().iter().filter(|property| {
-        property.kind == crate::libraries::PropKind::Member
-            && can_realize_interface_property(property)
-    });
+    let member_extension = forwarded.getter.extension_receiver_parameter.is_some();
+    let declaration = member_extension
+        .then(|| forwarded_property_declaration(source, index, interface, delegate, forwarded))
+        .flatten();
+    if member_extension && declaration.is_none() {
+        return None;
+    }
+    let candidates: Vec<_> = available
+        .properties()
+        .iter()
+        .filter(|property| can_realize_interface_property(property))
+        .filter(|property| match &declaration {
+            Some(declaration) => {
+                property.kind == crate::libraries::PropKind::MemberExtension
+                    && crate::symbol_resolver::property_override_input_slots_match(
+                        source,
+                        declaration,
+                        property,
+                    )
+            }
+            None => property.kind == crate::libraries::PropKind::Member,
+        })
+        .collect();
     let (getter, setter) = effective_property(source, index, delegate, candidates)?;
     let (_, property_type) = applied_property_signature(source, index, delegate, getter)?;
     let context_parameters = forwarded
@@ -208,10 +245,12 @@ fn delegate_property_calls(
         .iter()
         .map(|parameter| parameter.ty.get())
         .collect::<Vec<_>>();
-    let shape = |setter| PropertyCallShape {
+    let shape = |setter, property: &crate::libraries::PropertyInfo| PropertyCallShape {
         setter,
         context_parameters: &context_parameters,
-        extension_receiver: None,
+        extension_receiver: (property.kind == crate::libraries::PropKind::MemberExtension)
+            .then_some(property.receiver)
+            .flatten(),
         property_type,
     };
     // A Java read is flexible, or enhanced from the builtin property it realizes.
@@ -225,13 +264,13 @@ fn delegate_property_calls(
             .into_boxed_str()
     });
     let getter_call = ResolvedDelegateCall {
-        call: property_call(index, delegate, getter, shape(false))?,
+        call: property_call(index, delegate, getter, shape(false, getter))?,
         result_check,
     };
     let setter_call = match (&forwarded.setter, setter) {
         (None, _) => None,
         (Some(_), Some(setter)) => Some(ResolvedDelegateCall {
-            call: property_call(index, delegate, setter, shape(true))?,
+            call: property_call(index, delegate, setter, shape(true, setter))?,
             result_check: None,
         }),
         (Some(_), None) => return None,

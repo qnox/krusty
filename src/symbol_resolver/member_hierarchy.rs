@@ -1322,6 +1322,21 @@ fn property_override_input_shape<'a>(
     }
 }
 
+/// Whether two properties occupy the same semantic override input slot (kind, extension
+/// receiver, context parameters, and type-parameter shape).
+pub(crate) fn property_override_input_slots_match(
+    source: &dyn SymbolSource,
+    inherited: &crate::libraries::PropertyInfo,
+    implementation: &crate::libraries::PropertyInfo,
+) -> bool {
+    inherited.kind == implementation.kind
+        && override_input_shapes_match(
+            source,
+            property_override_input_shape(inherited),
+            property_override_input_shape(implementation),
+        )
+}
+
 fn property_overrides_in_family(
     source: &dyn SymbolSource,
     inherited: &crate::libraries::PropertyInfo,
@@ -1337,11 +1352,7 @@ fn property_overrides_in_family(
                 inherited.owner,
             )
         })
-        && override_input_shapes_match(
-            source,
-            property_override_input_shape(inherited),
-            property_override_input_shape(implementation),
-        )
+        && property_override_input_slots_match(source, inherited, implementation)
         && resolution_subtype(source, implementation.ty, inherited.ty)
 }
 
@@ -2443,6 +2454,78 @@ mod tests {
             &source,
             shape(&implicit),
             shape(&explicit_top),
+        ));
+    }
+
+    #[test]
+    fn property_override_input_slots_match_distinguishes_extension_receivers() {
+        let source = crate::libraries::EmptySymbolSource;
+        let member_ext = |owner: &str, receiver: Ty| -> crate::libraries::PropertyInfo {
+            let owner_name = crate::types::type_name(owner);
+            crate::libraries::PropertyInfo {
+                name: "tag".to_string(),
+                kind: crate::libraries::PropKind::MemberExtension,
+                receiver: Some(receiver),
+                associated_classifier: None,
+                associated_access_owner: None,
+                companion_associated: false,
+                formals: Vec::new(),
+                ty: Ty::String,
+                context_count: 0,
+                context_param_names: Vec::new(),
+                context_parameter_identities: Vec::new(),
+                getter: crate::libraries::LibraryCallable::library(
+                    owner_name,
+                    "getTag",
+                    vec![receiver],
+                    Ty::String,
+                    Ty::String,
+                    "(Ljava/lang/Object;)Ljava/lang/String;",
+                ),
+                setter: None,
+                setter_visibility: crate::types::Visibility::Public,
+                setter_parameter_name: None,
+                is_const: false,
+                implicit_integer_coercion: false,
+                compile_time_constant: None,
+                metadata_constant_read: false,
+                deprecated_hidden: false,
+                accessor_availability: Default::default(),
+                is_final: false,
+                visibility: crate::types::Visibility::Public,
+                owner: owner_name,
+                receiver_rank: 0,
+                source_key: None,
+                stable_declaration: None,
+                source_visible: true,
+                getter_declaration: None,
+                setter_declaration: None,
+                source_member: None,
+                producer: crate::libraries::PropertyProducer::KotlinAccessor,
+                read_stability: Default::default(),
+                stores_backing_field: false,
+                return_value_status: None,
+            }
+        };
+        let on_int = member_ext("sample/Base", Ty::Int);
+        let impl_int = member_ext("sample/Impl", Ty::Int);
+        let impl_string = member_ext("sample/Impl", Ty::String);
+        let mut plain_member = impl_int.clone();
+        plain_member.kind = crate::libraries::PropKind::Member;
+        plain_member.receiver = Some(Ty::obj("sample/Impl"));
+
+        assert!(property_override_input_slots_match(
+            &source, &on_int, &impl_int
+        ));
+        assert!(!property_override_input_slots_match(
+            &source,
+            &on_int,
+            &impl_string
+        ));
+        assert!(!property_override_input_slots_match(
+            &source,
+            &on_int,
+            &plain_member
         ));
     }
 }
