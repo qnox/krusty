@@ -531,9 +531,9 @@ fn descriptor_shape(ty: Ty) -> DescriptorShape {
             other => descriptor_shape(other.boxed_ref().unwrap_or(other)),
         },
         TyKind::DefinitelyNotNull(inner) => descriptor_shape(inner),
-        TyKind::Intersection(parts) => descriptor_shape(
-            super::physical_type::intersection_jvm_carrier(parts.as_slice()),
-        ),
+        TyKind::Intersection(parts) => {
+            descriptor_shape(super::physical_type::intersection_jvm_carrier(parts))
+        }
         TyKind::TyParam(_, bound)
         | TyKind::PlatformNullable(bound)
         | TyKind::MutabilityFlexible(bound)

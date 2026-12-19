@@ -552,8 +552,31 @@ impl super::Emitter<'_> {
                     // boxed the same way.
                     let args = args.clone();
                     // The stub takes its receiver as an ordinary parameter of the owner's type.
-                    self.emit_operand_at_slot(*receiver, Ty::obj_name(c.fq_name), code);
-                    let mut stub_params = vec![Ty::obj_name(c.fq_name)];
+                    // `emit_operand_at_slot` only coerces smart-cast wrappers; coerce subtype
+                    // receivers directly here, matching `kotlinc` (skipping the trailing
+                    // `checkcast` only when a value-class `box-impl` directly boxes into a
+                    // non-generic supertype).
+                    let receiver_slot = Ty::obj_name(c.fq_name);
+                    let receiver_ty = self.emit_operand_at_slot(*receiver, receiver_slot, code);
+                    let owner_is_generic = self
+                        .ir
+                        .class_signature_name(c.fq_name)
+                        .is_some_and(|signature| !signature.type_params.is_empty());
+                    if owner_is_generic
+                        || !method_defaults::is_value_class_box_result(self.ir, *receiver)
+                    {
+                        if self.is_carried_value(receiver_ty) {
+                            if !krusty::jvm::names::same_type_descriptor(receiver_ty, receiver_slot)
+                                && owner != "java/lang/Object"
+                            {
+                                let class = self.cw.class_ref(&owner);
+                                code.checkcast(class);
+                            }
+                        } else {
+                            self.coerce_reference_on_stack(receiver_ty, receiver_slot, code);
+                        }
+                    }
+                    let mut stub_params = vec![receiver_slot];
                     stub_params
                         .extend(self.emit_default_call_arguments(e, fid, &args, &param_tys, code));
                     let aw: i32 = stub_params.iter().map(|t| slot_words(*t) as i32).sum();
@@ -730,8 +753,11 @@ impl super::Emitter<'_> {
                         .map_or_else(
                             || (name, desc.clone(), None),
                             |realization| {
-                                let narrow = (realization.descriptor != desc && ret.is_reference())
-                                    .then(|| krusty::jvm::names::instanceof_internal_name(ret));
+                                let narrow = (realization.kind
+                                    != krusty::libraries::OverriddenCallKind::DelegatedForwarder
+                                    && realization.descriptor != desc
+                                    && ret.is_reference())
+                                .then(|| krusty::jvm::names::instanceof_internal_name(ret));
                                 (
                                     realization.physical_name.clone(),
                                     realization.descriptor.clone(),
@@ -1048,6 +1074,7 @@ impl super::Emitter<'_> {
                 Callee::Module { .. }
                 | Callee::ModuleDefaultEntry { .. }
                 | Callee::ModuleConstructorDefaultEntry { .. }
+                | Callee::DependencySupportEntry { .. }
                 | Callee::ModuleWithDefaults { .. }
                 | Callee::LocalWithDefaults { .. }
                 | Callee::ClassStaticWithDefaults { .. }

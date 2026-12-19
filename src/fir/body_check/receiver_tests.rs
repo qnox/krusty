@@ -285,6 +285,7 @@ fn smartcast_this_member_read_keeps_receiver_coordinate_and_checked_conversion()
             FirConversionKind::SmartCast {
                 to,
                 same_erased_upper_bound,
+                ..
             },
         ..
     }) = receiver.conversion
@@ -337,6 +338,7 @@ fn nullable_extension_receiver_smartcast_applies_to_bare_member_read() {
             FirConversionKind::SmartCast {
                 to,
                 same_erased_upper_bound,
+                ..
             },
         ..
     }) = receiver.conversion

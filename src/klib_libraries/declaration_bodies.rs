@@ -44,6 +44,9 @@ pub struct KlibDeclarationBodies {
     /// serialize. A Native interop library declares every direct C function and struct accessor
     /// here, so membership is a set lookup shared with the library's archive, not a scan.
     metadata_functions: Vec<std::sync::Arc<HashSet<KlibIrSignature>>>,
+    /// The direct supertypes of each class a library declares in its metadata alone, which its
+    /// trees do not serialize. A member such a class inherits is found through them.
+    metadata_classes: Vec<std::sync::Arc<MetadataClasses>>,
     /// The producer-declared module graph. These are manifest `depends` edges, not the roles the
     /// current compilation assigned its inputs.
     dependencies: HashMap<String, Vec<String>>,
@@ -63,6 +66,10 @@ pub struct KlibDeclarationBodies {
     /// The public classifiers each body's type table names.
     body_type_classifiers: body_facts::BodyFacts<Vec<TypeName>>,
 }
+
+/// The direct supertypes of the classes a library declares in its metadata alone.
+pub(crate) type MetadataClasses =
+    HashMap<crate::metadata::id_signature::KlibDeclarationPath, Vec<KlibPublicIdSignature>>;
 
 /// A public classifier search over one producer dependency closure.
 pub(crate) enum LocatedClass<'a> {
@@ -115,6 +122,8 @@ pub struct KlibBodyLibrary {
     trees: std::sync::Arc<KlibIrModuleTrees>,
     /// Functions the library declares in its metadata alone, which its trees do not serialize.
     metadata_functions: std::sync::Arc<HashSet<KlibIrSignature>>,
+    /// The classes the library declares in its metadata alone, with their direct supertypes.
+    metadata_classes: std::sync::Arc<MetadataClasses>,
     is_wasm_js: bool,
 }
 
@@ -135,6 +144,7 @@ impl KlibBodyLibrary {
             dependencies: manifest.depends().into_iter().map(str::to_owned).collect(),
             trees,
             metadata_functions: Default::default(),
+            metadata_classes: Default::default(),
             is_wasm_js: manifest.builtins_platform() == Some("WASM")
                 && manifest.targets().contains(&"wasm-js"),
         })
@@ -148,6 +158,21 @@ impl KlibBodyLibrary {
         signatures: impl IntoIterator<Item = KlibIrSignature>,
     ) -> Self {
         std::sync::Arc::make_mut(&mut self.metadata_functions).extend(signatures);
+        self
+    }
+
+    /// Declare the classes this library publishes in its metadata alone, with their direct
+    /// supertypes: the C struct classes of an interop library. A member such a class inherits
+    /// without overriding it links to the supertype's declaration, as for a serialized class.
+    pub(crate) fn declaring_metadata_classes(
+        mut self,
+        classes: impl IntoIterator<Item = (KlibPublicIdSignature, Vec<KlibPublicIdSignature>)>,
+    ) -> Self {
+        std::sync::Arc::make_mut(&mut self.metadata_classes).extend(
+            classes
+                .into_iter()
+                .map(|(class, supertypes)| (class.declaration_path(), supertypes)),
+        );
         self
     }
 
@@ -172,6 +197,7 @@ impl KlibBodyLibrary {
             dependencies: dependencies.into_iter().collect(),
             trees: std::sync::Arc::new(trees),
             metadata_functions: Default::default(),
+            metadata_classes: Default::default(),
             is_wasm_js: false,
         }
     }
@@ -529,14 +555,20 @@ impl KlibDeclarationBodies {
             .filter_map(|(index, library)| library.is_wasm_js.then_some(index))
             .collect();
         let direct_member_slots = (0..libraries.len()).map(|_| Default::default()).collect();
-        let (trees, metadata_functions) = libraries
+        let (trees, (metadata_functions, metadata_classes)) = libraries
             .into_iter()
-            .map(|input| (input.trees, input.metadata_functions))
+            .map(|input| {
+                (
+                    input.trees,
+                    (input.metadata_functions, input.metadata_classes),
+                )
+            })
             .unzip();
         Ok(Self {
             direct_member_slots,
             wasm_js_libraries,
             metadata_functions,
+            metadata_classes,
             libraries: trees,
             modules,
             input_order,
@@ -2432,6 +2464,7 @@ fn declaration_signature(signature: &KlibIrSignature) -> Option<KlibDeclarationS
 #[cfg(test)]
 mod tests {
     mod direct_member_slots;
+    mod metadata_class_inheritance;
 
     use super::*;
     use crate::metadata::id_signature::{
@@ -2543,15 +2576,15 @@ mod tests {
         }
     }
 
-    /// A module serializing one top-level property `group` whose single accessor, signed as the
-    /// getter of `signed_group`, stands in the `setter` slot when `in_setter_slot`.
+    /// A module serializing one top-level property `group` whose single accessor, loaded as the
+    /// getter of `loaded_group`, stands in the `setter` slot when `in_setter_slot`.
     fn top_level_property(
         group: &KlibPublicIdSignature,
-        signed_group: &KlibPublicIdSignature,
+        loaded_group: &KlibPublicIdSignature,
         in_setter_slot: bool,
     ) -> (KlibDeclarationBodies, KlibDependencyCallable) {
         let accessor = crate::metadata::id_signature::KlibAccessorIdSignature::new(
-            signed_group.clone(),
+            loaded_group.clone(),
             "<get-lastIndex>".to_owned(),
             1,
             0,
@@ -2625,7 +2658,7 @@ mod tests {
                 .map(|found| found.is_some()),
             refused
         );
-        // An accessor signed for another property group grants no authority over this one.
+        // An accessor loaded for another property group grants no authority over this one.
         let (bodies, identity) = top_level_property(&group, &other, false);
         assert_eq!(
             bodies

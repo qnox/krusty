@@ -77,8 +77,9 @@ impl Emitter<'_> {
     ///
     /// The checker selects a member of a type parameter's value through the bound declaring it
     /// and converts nothing, as kotlinc does. The value is erased to one bound, so kotlinc's
-    /// codegen materializes it at `owner` with a cast when that erasure neither is nor inherits
-    /// `owner` (`T : I1, T : I2` reading `I2.z`).
+    /// codegen materializes it at `owner` with a cast whenever that erasure is not `owner` itself,
+    /// including an erasure that inherits it (`T : I1, T : I2` reading `I2.z`; `T : J` reading
+    /// the `I.i` that `J : I` inherits).
     pub(super) fn bound_receiver_slot(
         &self,
         receiver: krusty::ir::ExprId,
@@ -97,13 +98,6 @@ impl Emitter<'_> {
         if krusty::jvm::jvm_class_map::type_names_map_to_same_jvm_internal(erased, owner) {
             return None;
         }
-        match crate::member_dispatch::inherits(self.dispatch_classifiers.as_ref(), erased, owner) {
-            Ok(true) => None,
-            Ok(false) => Some(krusty::types::Ty::obj_name(owner)),
-            Err(missing) => {
-                self.fail_member_dispatch(missing);
-                None
-            }
-        }
+        Some(krusty::types::Ty::obj_name(owner))
     }
 }
