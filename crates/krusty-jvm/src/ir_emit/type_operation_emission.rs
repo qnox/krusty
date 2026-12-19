@@ -266,12 +266,17 @@ impl Emitter<'_> {
                     self.emit_intrinsic_cast(internal, intrinsic, code);
                     return;
                 }
-                // A type-parameter value widened to `java/lang/Object` keeps its `checkcast` for the
-                // redundant-checkcast pass: an inlining caller's frames can hold a narrower value in
-                // that erased slot (a box), where kotlinc's inlined cast stays.
-                let redundant = if internal == "java/lang/Object"
-                    && semantic_arg.non_null().is_ty_param()
-                    && matches!(self.ir.expr(self.slot_operand(arg)), IrExpr::GetValue(_))
+                // For a written `as` cast, always emit `checkcast` and let `RedundantCheckCast`
+                // (`jvm::bytecode_passes::redundant_checkcasts`) remove genuinely redundant casts —
+                // keeping casts on `this` (`"fake"` owner), casts in methods with a reified marker,
+                // and casts to `java/lang/Object` from narrower types, matching kotlinc. Compiler-
+                // inserted narrowings (`!written_casts.contains(&expression)`, e.g. `as?` after
+                // `is` or smart casts) skip `checkcast` when the operand already has the target
+                // class.
+                let redundant = if self.ir.written_casts.contains(&expression)
+                    || (internal == "java/lang/Object"
+                        && semantic_arg.non_null().is_ty_param()
+                        && matches!(self.ir.expr(self.slot_operand(arg)), IrExpr::GetValue(_)))
                 {
                     false
                 } else if physical_arg.is_jvm_scalar() {
@@ -567,12 +572,15 @@ impl Emitter<'_> {
                 self.release_temporary(lease);
             }
         }
-        // kotlinc writes a `checkcast` for every cast and then deletes the ones whose operand
-        // already has exactly the target's JVM type; a cast to `java/lang/Object` from anything
-        // narrower stays.
+        // Written `as` casts always emit `checkcast` so `RedundantCheckCast` owns elimination
+        // (retaining `this as T` / `this as C` under `"fake"` and casts in reified inline bodies,
+        // plus casts to `java/lang/Object` from narrower types). Compiler-inserted non-null casts
+        // skip `checkcast` when the operand already has the target class.
         if let Some(intrinsic) = self.written_cast_intrinsic(expression, type_operand) {
             self.emit_intrinsic_cast(internal, intrinsic, code);
-        } else if physical_internal.as_deref() != Some(internal) {
+        } else if self.ir.written_casts.contains(&expression)
+            || physical_internal.as_deref() != Some(internal)
+        {
             let class = self.cast_class_ref(expression, internal);
             code.checkcast(class);
         }
@@ -1138,5 +1146,89 @@ impl Emitter<'_> {
         let semantic = self.ir.logical_type(operand).unwrap_or(physical);
         self.emit_value(operand, code);
         (physical, semantic)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ir_emit::invariant_tests::emit_for_test;
+    use crate::ir_emit::EmitRun;
+    use krusty::ir::test_support::blank_class;
+    use krusty::ir::{IrExpr, IrFile, IrFunction, IrTypeOp};
+    use krusty::jvm::classreader::read_method_code;
+    use krusty::types::{type_name, Ty};
+
+    #[test]
+    fn written_cast_emits_checkcast_and_lets_redundant_pass_keep_this_and_prune_param() {
+        let mut ir = IrFile::default();
+        let box_name = type_name("demo/Box");
+        let mut cls = blank_class("demo/Box");
+        cls.declaration_name = Some(krusty::types::ClassifierDeclarationName::TopLevel {
+            package: type_name("demo"),
+            name: "Box".into(),
+        });
+        let box_ty = Ty::obj("demo/Box");
+
+        let this_read = ir.add_expr(IrExpr::GetValue(0));
+        ir.set_logical_type(this_read, box_ty);
+        let this_cast = ir.add_expr(IrExpr::type_op(IrTypeOp::CastNonNull, this_read, box_ty));
+        ir.written_casts.insert(this_cast);
+        let this_ret = ir.add_expr(IrExpr::Return(Some(this_cast)));
+        let cast_this = ir.add_fun(IrFunction {
+            name: "castThis".into(),
+            params: vec![],
+            ret: box_ty,
+            body: Some(this_ret),
+            is_static: false,
+            dispatch_receiver: Some(box_name),
+            param_checks: vec![],
+        });
+        cls.methods.push(cast_this);
+        ir.add_class(cls);
+        krusty::metadata::class_declarations::record_all(&mut ir);
+
+        let param_read = ir.add_expr(IrExpr::GetValue(0));
+        ir.set_logical_type(param_read, box_ty);
+        let param_cast = ir.add_expr(IrExpr::type_op(IrTypeOp::CastNonNull, param_read, box_ty));
+        ir.written_casts.insert(param_cast);
+        let param_ret = ir.add_expr(IrExpr::Return(Some(param_cast)));
+        ir.add_fun(IrFunction {
+            name: "castParam".into(),
+            params: vec![box_ty],
+            ret: box_ty,
+            body: Some(param_ret),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![],
+        });
+
+        let classes = emit_for_test(&ir, "demo/BoxKt", &EmitRun::default())
+            .expect("test emission should succeed");
+        let box_bytes = &classes
+            .iter()
+            .find(|(name, _)| name == "demo/Box")
+            .expect("demo/Box class emitted")
+            .1;
+        let facade_bytes = &classes
+            .iter()
+            .find(|(name, _)| name == "demo/BoxKt")
+            .expect("demo/BoxKt facade emitted")
+            .1;
+
+        let cast_this_code = read_method_code(box_bytes, "castThis", "()Ldemo/Box;")
+            .expect("castThis method present");
+        assert!(
+            cast_this_code.code.contains(&0xc0),
+            "written cast on `this` must retain `checkcast`: {:?}",
+            cast_this_code.code
+        );
+
+        let cast_param_code = read_method_code(facade_bytes, "castParam", "(Ldemo/Box;)Ldemo/Box;")
+            .expect("castParam method present");
+        assert!(
+            !cast_param_code.code.contains(&0xc0),
+            "written cast on typed parameter must be pruned by RedundantCheckCast: {:?}",
+            cast_param_code.code
+        );
     }
 }

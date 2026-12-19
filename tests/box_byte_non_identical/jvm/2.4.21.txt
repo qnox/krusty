@@ -256,7 +256,6 @@ coroutines/beginWithExceptionNoHandleException.kt
 coroutines/bridges/interfaceGenericDefault.kt
 coroutines/bridges/mapSuspendAbstractClear.kt
 coroutines/captureMutableLocalVariableInsideCoroutineBlock.kt
-coroutines/castWithSuspend.kt
 coroutines/controlFlow/breakFinally.kt
 coroutines/controlFlow/doWhileWithInline.kt
 coroutines/controlFlow/forWithStep.kt
@@ -586,8 +585,6 @@ increment/classWithGetSet.kt
 increment/genericClassWithGetSet.kt
 increment/mutableListElement.kt
 inference/capturedSelfInsideIntersection.kt
-inference/capturedSelfInsideIntersection2.kt
-inference/capturedSelfInsideIntersection3.kt
 inference/capturedTypesSubstitutionIntoAbbreviation.kt
 inference/coercionToUnitWithLastLambdaExpression.kt
 inference/coerctionToUnitForLastExpressionWithStarProjection.kt
