@@ -10,32 +10,12 @@ use super::common;
 #[path = "value_class_constructor_bodies_e2e/constructor_lines.rs"]
 mod constructor_lines;
 
-const SRC: &str = "var sink: Any? = null\n\
-    var last = 0\n\
-    var label = \"\"\n\
-    @JvmInline value class Size(val x: Int) {\n\
-    \x20   constructor(s: String) : this(s.length) {\n\
-    \x20       sink = this\n\
-    \x20       class Local(val text: String) { init { label = text } }\n\
-    \x20       Local(s)\n\
-    \x20   }\n\
-    \x20   init {\n\
-    \x20       sink = this\n\
-    \x20       last = x\n\
-    \x20   }\n\
-    }\n\
-    fun box(): String {\n\
-    \x20   Size(3)\n\
-    \x20   if (sink != Size(3) || last != 3) return \"fail primary\"\n\
-    \x20   Size(\"abcd\")\n\
-    \x20   if (sink != Size(4) || last != 4 || label != \"abcd\") return \"fail secondary\"\n\
-    \x20   return \"OK\"\n\
-    }\n";
+const SRC: &str = include_str!("box_regressions/valueClassConstructorBodiesRun.kt");
 
 fn built(class: &str) -> common::ReferenceComparison {
     common::compare_with_kotlinc_plugin(
         "ConstructorBodies",
-        SRC,
+        &common::portable_sources::for_jvm(SRC),
         class,
         &[common::stdlib_jar()],
         "25",
@@ -73,9 +53,4 @@ fn a_class_in_a_value_class_constructor_is_enclosed_by_its_constructor_impl() {
     let reference = enclosing(&built.reference);
     assert_eq!(reference, [Some("Size.constructor-impl".to_owned())]);
     assert_eq!(enclosing(&built.krusty), reference);
-}
-
-#[test]
-fn value_class_constructor_bodies_run() {
-    common::expect_box_same_as_kotlinc(SRC, "ValueClassConstructorBodies");
 }
