@@ -571,6 +571,12 @@ pub(super) fn declarations(
                 .declaration_evidence()
                 .map_err(|reason| format!("an invalid class declaration: {reason:?}"))?
             {
+                // A member its library's metadata does not publish (private, internal, or of an
+                // internal class) has no provider record; it is emitted with its class when a
+                // body of the library reaches it, so it is no declaration evidence to freeze.
+                if is_unpublished_declaration(bodies, &declaration) {
+                    continue;
+                }
                 if state.declared.insert(declaration.clone()) {
                     state.declarations.push(
                         platform
@@ -968,6 +974,21 @@ fn unpublished_member_class(
     )
 }
 
+/// Whether `identity` is a member its library's metadata does not publish.
+fn is_unpublished_declaration(
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> bool {
+    declaring_class(bodies, identity)
+        .zip(bodies.function(identity))
+        .is_some_and(|(declaring, (_, function))| {
+            crate::klib_lowering::is_unpublished_member(
+                function.base.flags,
+                declaring.class.base.flags,
+            )
+        })
+}
+
 /// Whether the serialized member `identity` is declared private, so only its class calls it.
 fn is_private_member(bodies: &KlibDeclarationBodies, identity: &KlibDependencyCallable) -> bool {
     bodies.function(identity).is_some_and(|(_, function)| {
@@ -984,9 +1005,10 @@ fn unpublished_class_contract(
     identity: &KlibDependencyCallable,
     declaring: DeclaringClass<'_>,
 ) -> Option<crate::libraries::KlibBodyClassContract> {
-    // A class a compiler plugin added to the library's IR is declared by its serialized
-    // declaration alone; any other class by the library's metadata, which a provider records.
-    let contract = if declaring.class.base.generated_by_plugin() {
+    // A class the library's metadata publishes is declared by it, which a provider records; a
+    // class a compiler plugin added to the library's IR is published by no provider and is
+    // declared by its serialized declaration alone.
+    let contract = if !platform.publishes_klib_class(declaring.classifier) {
         crate::klib_lowering::serialized_class_contract(
             bodies,
             &identity.module,
