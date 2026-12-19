@@ -9,7 +9,6 @@ assert/jvmInlineLambda.kt
 assert/jvmNestedClass.kt
 boxingOptimization/checkcastAndInstanceOf.kt
 boxingOptimization/checkcastAndInstanceOf_before.kt
-boxingOptimization/safeCallToPrimitiveEquality3.kt
 callableReference/kt39612.kt
 capturedVarsOptimization/capturedValInLambdaInitializedOutside.kt
 capturedVarsOptimization/returnValueOfArrayConstructor.kt
@@ -53,7 +52,6 @@ inline/noFakeVariableForInlineOnlyFun.kt
 inlineClasses/boxingForNonLocalAndLabeledReturnsOfInlineClasses.kt
 inlineClasses/equalsIsCalledByInlineClass.kt
 inlineClasses/noManglingForFunctionsWithJvmName.kt
-inlineClasses/passInlineClassesWithSpreadOperatorToVarargs.kt
 inlineClasses/resultApiDoesntCallSpecializedEquals.kt
 inlineClasses/toStringOfReferenceInlineClassValue.kt
 innerClasses/kt27936.kt
@@ -66,11 +64,9 @@ invokedynamic/streamApi.kt
 isArrayOf.kt
 javaFields.kt
 javaStatics.kt
-kt10259_3.kt
 kt82651_before.kt
 localInitializationLVT/inlineClass.kt
 localInitializationLVT/inlineClassVar.kt
-mapGetOrDefault.kt
 nullCheckOptimization/safeCallAndElvisChains.kt
 properties/lateinit/companionObject.kt
 properties/lateinit/companionObjectFromLambda.kt
@@ -85,6 +81,5 @@ suspendCoroutineUninterceptedOrReturn.kt
 temporaryVals/safeCallElvisSafeCallElvisSomething.kt
 toArray/noAccessorForToArray.kt
 typeAnnotationsOfLocalFunctions.kt
-unsignedTypes/whenByUnsigned.kt
 varargs/doNotCopyImmediatelyCreatedArrays.kt
 when/whenNull.kt

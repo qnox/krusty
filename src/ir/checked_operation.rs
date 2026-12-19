@@ -155,6 +155,8 @@ pub enum IrCheckedOperation {
         /// Whether `variable` holds a compiler-generated destructuring container (`<destruct>`)
         /// rather than a source-named loop variable.
         destructuring_container: bool,
+        /// The loop variable's declared semantic type (widened if source wrote `for (i: T in …)`).
+        variable_ty: Ty,
         counter: Ty,
         source: IrProgressionSource,
         /// The selected comparison ordering an unsigned counter; `None` for any other counter.

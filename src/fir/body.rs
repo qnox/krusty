@@ -1498,6 +1498,7 @@ pub enum FirLoopHeader {
     /// `unsigned_compare` is the comparison resolution selected for an unsigned counter.
     Range {
         variable: LocalValueId,
+        variable_ty: ResolvedTy,
         counter: FirRangeCounterKind,
         operation: FirRangeOperation,
         start: FirExprId,
@@ -1507,12 +1508,14 @@ pub enum FirLoopHeader {
     /// A counted loop over a progression built by `kotlin.ranges` or held in a value.
     Progression {
         variable: LocalValueId,
+        variable_ty: ResolvedTy,
         counter: FirRangeCounterKind,
         source: FirProgressionSource,
         unsigned_compare: Option<FirRuntimeFunction>,
     },
     Iterable {
         variable: LocalValueId,
+        element_ty: ResolvedTy,
         variable_ty: ResolvedTy,
         kind: FirBuiltinIterableKind,
         iterable: FirExprId,

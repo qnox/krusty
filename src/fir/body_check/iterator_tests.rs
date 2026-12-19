@@ -246,6 +246,71 @@ fn unsigned_down_to_forms_a_checked_uint_range_loop() {
     assert_eq!(*counter, FirRangeCounterKind::UInt);
     assert_eq!(*operation, crate::fir::FirRangeOperation::DownTo);
     assert!(unsigned_compare.is_some());
+
+#[test]
+fn explicit_nullable_range_loop_variable_keeps_declared_type() {
+    let (body, _) = checked_function_body(
+        "fun run() {\n\
+             for (i: Int? in 1..3) { i }\n\
+         }\n",
+        "run",
+    );
+    let FirExprKind::Block { statements, .. } = &body.expr(root_expression(&body)).unwrap().kind
+    else {
+        panic!("function body must be a FIR block")
+    };
+    let FirStatementKind::Loop {
+        header:
+            FirLoopHeader::Range {
+                variable,
+                variable_ty,
+                counter,
+                ..
+            },
+        ..
+    } = &body.statement(statements[0]).unwrap().kind
+    else {
+        panic!("range loop must form FirLoopHeader::Range")
+    };
+    assert_eq!(*counter, FirRangeCounterKind::Int);
+    assert_eq!(
+        variable_ty.get(),
+        crate::types::Ty::nullable(crate::types::Ty::Int)
+    );
+    assert_eq!(body.debug_value_name(*variable), Some("i"));
+}
+
+#[test]
+fn explicit_widened_array_loop_variable_keeps_element_and_declared_types() {
+    let (body, _) = checked_function_body_with_platform(
+        "fun run(xs: DoubleArray) {\n\
+             for (x: Any in xs) { x }\n\
+         }\n",
+        "run",
+        jvm_stdlib_semantics(),
+    );
+    let FirExprKind::Block { statements, .. } = &body.expr(root_expression(&body)).unwrap().kind
+    else {
+        panic!("function body must be a FIR block")
+    };
+    let FirStatementKind::Loop {
+        header:
+            FirLoopHeader::Iterable {
+                element_ty,
+                variable_ty,
+                ..
+            },
+        ..
+    } = &body.statement(statements[0]).unwrap().kind
+    else {
+        panic!("array loop must form FirLoopHeader::Iterable")
+    };
+    assert_eq!(element_ty.get(), crate::types::Ty::Double);
+    assert_eq!(
+        variable_ty.get(),
+        crate::types::Ty::obj_name(crate::types::wk::any())
+    );
+}
 }
 
 /// Whether a plain loop over `iterable` selects `next` on the iterable's own source class: the

@@ -253,20 +253,24 @@ impl BodyFirChecker<'_> {
             .map(|element| (element, FirBuiltinIterableKind::Array))
             .or((receiver_ty == Ty::String).then_some((Ty::Char, FirBuiltinIterableKind::String)));
         if let Some((element_ty, kind)) = indexed {
+            let element_ty = self.resolved_type(span, element_ty)?;
             return Ok(Some(FirLoopHeader::Iterable {
                 variable: element,
-                variable_ty: self.resolved_type(span, element_ty)?,
+                element_ty,
+                variable_ty: element_ty,
                 kind,
                 iterable: receiver,
             }));
         }
         if declared_receiver.obj_internal() == Some(crate::types::wk::char_sequence()) {
+            let element_ty = self.resolved_type(span, Ty::Char)?;
             return self
                 .char_sequence_indexing(span, declared_receiver)?
                 .map(|indexing| {
                     Ok(FirLoopHeader::Iterable {
                         variable: element,
-                        variable_ty: self.resolved_type(span, Ty::Char)?,
+                        element_ty,
+                        variable_ty: element_ty,
                         kind: FirBuiltinIterableKind::CharSequence(Box::new(indexing)),
                         iterable: receiver,
                     })
@@ -280,9 +284,13 @@ impl BodyFirChecker<'_> {
         // loop's header is the `withIndex()` receiver's protocol.
         protocol.receiver_next = None;
         let element_ty = self.resolved_type(span, protocol.elem_ty)?;
-        if let Some(header) =
-            self.progression_loop_header(element, element_ty, receiver_source, receiver)?
-        {
+        if let Some(header) = self.progression_loop_header(
+            element,
+            element_ty,
+            element_ty,
+            receiver_source,
+            receiver,
+        )? {
             return Ok(Some(header));
         }
         self.iterator_loop_header_from_protocol(statement, element, element_ty, receiver, &protocol)
