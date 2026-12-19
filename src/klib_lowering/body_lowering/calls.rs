@@ -417,8 +417,9 @@ impl BodyLowering<'_> {
     /// `operand!!`, lowered as checked FIR lowers the source assertion: the operand, checked for
     /// `null`, typed as its non-null type and widened to `ty` when `ty` is a non-null supertype.
     ///
-    /// The intrinsic is `CHECK_NOT_NULL<T0 : Any>(arg0: T0?): T0`: the call is normally typed by
-    /// its type argument, or by a non-null supertype of `T0`, and its operand is an argument of
+    /// The intrinsic is `CHECK_NOT_NULL<T0 : Any>(arg0: T0?): T0`: kotlinc types the call by what
+    /// consumes it, so it is typed by its type argument or by any supertype of `T0`, nullable or
+    /// not (`last = array[i]!!` into a `String?` property), and its operand is an argument of
     /// `T0?`, converted as any call's argument is. A compiler plugin may rewrite the operand after
     /// the type argument was inferred, as atomicfu replaces a reference atomic's read with the
     /// `Any?` read of its field.
@@ -433,7 +434,7 @@ impl BodyLowering<'_> {
         };
         let asserted = self.semantic(asserted)?;
         let operand = self.operand(operand, Ty::nullable(asserted))?;
-        if asserted.is_nullable() || ty.is_nullable() {
+        if asserted.is_nullable() {
             return Err(mismatch(
                 "`CHECK_NOT_NULL` is typed apart from its type argument",
             ));
@@ -823,7 +824,10 @@ impl BodyLowering<'_> {
                         "a `super` call of an accessor this unit does not implement",
                     );
                 };
-                (KlibDeclarationSignature::Accessor(accessor.clone()), linked)
+                (
+                    KlibDeclarationSignature::Accessor(accessor.clone()),
+                    *linked,
+                )
             }
             KlibIrSignature::FileLocal { .. } | KlibIrSignature::TypeParameter { .. } => {
                 return unsupported("a `super` call of a member without a public signature")
@@ -1013,7 +1017,7 @@ impl BodyLowering<'_> {
                 context_count: linked.context_count,
                 class_type_parameters: &linked.class_type_parameters,
                 parameter_defaults: &linked.parameter_defaults,
-                vararg: None,
+                vararg: linked.vararg,
                 declaration: Some((&declared_parameters, &declared_formals)),
             },
         )?;
@@ -1523,7 +1527,7 @@ impl BodyLowering<'_> {
             LinkedAccessorCall::Property(linked) => linked,
             // An accessor the unit emits is called as any function of the unit is, binding its
             // own type parameters at the access's type arguments.
-            LinkedAccessorCall::Function(linked) => return self.linked_call(linked, access, ty),
+            LinkedAccessorCall::Function(linked) => return self.linked_call(*linked, access, ty),
             LinkedAccessorCall::Program {
                 property,
                 write,
