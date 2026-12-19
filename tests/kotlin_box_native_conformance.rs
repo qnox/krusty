@@ -507,6 +507,30 @@ fn native_dependency_annotation_class_instance_check_runs() {
 }
 
 #[test]
+fn native_map_entry_call_reaches_whoever_made_the_entry() {
+    let source = include_str!("box_regressions/multimodule/mapEntryByMaker.kt");
+    super::box_reference_classes::checked_box(source, "mapEntryByMaker")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "mapEntryByMaker"),
+        Outcome::Pass,
+        "an entry of a library class and a runtime entry must each answer through their own members"
+    );
+}
+
+#[test]
+fn native_list_plus_assign_reaches_whoever_made_the_list() {
+    let source = include_str!("box_regressions/multimodule/mutableListAlgorithmsByMaker.kt");
+    super::box_reference_classes::checked_box(source, "mutableListAlgorithmsByMaker")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "mutableListAlgorithmsByMaker"),
+        Outcome::Pass,
+        "a list of a library class and a runtime list must each take `+=` through their own members"
+    );
+}
+
+#[test]
 fn native_count_trailing_zero_bits_reaches_the_runtime() {
     let source = include_str!("box_regressions/countTrailingZeroBits.kt");
     expect_native_klib_box(source, "nativeCountTrailingZeroBits");
