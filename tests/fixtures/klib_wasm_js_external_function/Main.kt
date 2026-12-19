@@ -1,4 +1,5 @@
 import fixture.host.absent
+import fixture.host.bridgedCounter
 import fixture.host.castCounter
 import fixture.host.chars
 import fixture.host.counted
@@ -27,7 +28,7 @@ fun main() {
             chars() == 'b' && longs() == 5_000_000_001L && unsigned() == 4_000_000_001u &&
             wide() == 18_446_744_073_709_551_615uL &&
             privateSum() == 42 && privateTick() == 3 && narrowCallback() == -1001 &&
-            nullableScalars() && nullableCallback() == 1 && castCounter() == 42
+            nullableScalars() && nullableCallback() == 1 && castCounter() == 42 && bridgedCounter() == 42
         ) "OK" else "FAIL"
     )
 }

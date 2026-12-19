@@ -121,3 +121,8 @@ fun castCounter(): Int {
     val any: Any = hostCounter(40)
     return (any as Counter).total()
 }
+
+fun bridgedCounter(): Int {
+    val total: (Counter) -> Int = { counter -> counter.total() }
+    return total(hostCounter(40))
+}
