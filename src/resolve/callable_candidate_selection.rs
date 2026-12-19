@@ -111,6 +111,7 @@ impl Checker<'_> {
         let mut applicable = Vec::new();
         let mut sam_converted = crate::fx_hash::HashSet::default();
         let mut misfits = crate::fx_hash::HashSet::default();
+        let mut mapped_declarations = HashMap::<usize, crate::libraries::GenericSig>::default();
         let mut unreachable_results = crate::fx_hash::HashSet::default();
         let mut discarded_reference_results = crate::fx_hash::HashSet::default();
         let mut empty_intersection_diagnostics = HashMap::default();
@@ -1368,6 +1369,33 @@ impl Checker<'_> {
                     ))
                 })
                 .collect::<Option<Vec<_>>>()?;
+            // The declaration comparison reads the declared parameters the arguments map to, with
+            // the declaration's own type variables kept rigid; `declaration_specificity_params`
+            // above is the classifier view of the same positions.
+            let mapped_declaration = argument_parameters
+                .iter()
+                .copied()
+                .zip(named_whole_arrays.iter().copied())
+                .enumerate()
+                .map(|(argument, (visible_parameter, whole_array))| {
+                    let parameter = *shape.parameter_indices.get(visible_parameter)?;
+                    let declared = *declared_signature.params.get(parameter)?;
+                    Some(
+                        if shape.call_sig.vararg_index == Some(visible_parameter)
+                            && !whole_array
+                            && !self.file.is_spread_arg(args[argument])
+                        {
+                            declared.array_read_elem().unwrap_or(declared)
+                        } else {
+                            declared
+                        },
+                    )
+                })
+                .collect::<Option<Vec<_>>>()?;
+            mapped_declarations.insert(
+                index,
+                crate::symbol_resolver::mapped_call_shape(&declared_signature, mapped_declaration),
+            );
             let inferred_ret = crate::symbol_resolver::instantiate_slot(
                 &source,
                 Some(&signature),
@@ -1790,10 +1818,12 @@ impl Checker<'_> {
             let source = self.fed_source();
             let shapes = maximal
                 .iter()
-                .map(|(_, _, _, _, _, candidate, _, _)| {
-                    candidate.info.generic_sig.as_ref().and_then(|_| {
-                        crate::symbol_resolver::declared_call_shape(&candidate.info, arg_tys.len())
-                    })
+                .map(|(_, _, index, _, _, candidate, _, _)| {
+                    candidate
+                        .info
+                        .generic_sig
+                        .as_ref()
+                        .and_then(|_| mapped_declarations.get(index).cloned())
                 })
                 .collect::<Vec<_>>();
             let retained = crate::symbol_resolver::declaration_dominance_maxima(&source, &shapes)
@@ -1817,10 +1847,7 @@ impl Checker<'_> {
                 .filter_map(|entry| {
                     let candidate = &entry.5;
                     candidate.info.generic_sig.as_ref()?;
-                    let shape = crate::symbol_resolver::declared_call_shape(
-                        &candidate.info,
-                        arg_tys.len(),
-                    )?;
+                    let shape = mapped_declarations.get(&entry.2)?.clone();
                     (shape.params.len() == arg_tys.len()
                         && shape
                             .params

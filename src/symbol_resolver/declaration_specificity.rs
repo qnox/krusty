@@ -27,6 +27,17 @@ pub(crate) fn declared_call_shape(
     Some(signature)
 }
 
+/// A declaration as kotlinc's declaration comparison reads it at one call: its receiver and its own
+/// type variables over exactly the value parameters the call's arguments map to, in argument order.
+/// A defaulted parameter the call omits takes no part, so an overload that omits defaults is
+/// compared by the parameters it actually receives.
+pub(crate) fn mapped_call_shape(declared: &GenericSig, mapped: Vec<Ty>) -> GenericSig {
+    GenericSig {
+        params: mapped,
+        ..declared.clone()
+    }
+}
+
 /// Whether `general` is strictly less specific than `specific` by declaration: it accepts
 /// `specific`'s receiver and parameters over its own type variables, and `specific` does not accept
 /// its. `C.h(vararg e: T)` accepts `C.h(e: Collection<T>?)` with `T := Collection<T>?`, so the
