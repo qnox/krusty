@@ -328,8 +328,18 @@ impl BodyGraph {
                     &identity.declaration,
                     crate::libraries::KlibDeclarationSignature::Accessor(_)
                 ) {
-                    let edge =
-                        klib_dependency_member_call_edge(source, owner, selected.name(), external)?;
+                    // A member private to its class is published to no hierarchy, so no lookup
+                    // through the owner finds it; its realization is the declaration.
+                    let edge = if realization.callable.visibility
+                        == crate::types::Visibility::Private
+                    {
+                        CheckedMemberCallEdge {
+                            semantic_role: realization.callable.semantic_role,
+                            overridden: realization.callable.overridden_declarations.clone(),
+                        }
+                    } else {
+                        klib_dependency_member_call_edge(source, owner, selected.name(), external)?
+                    };
                     member_edges.insert(identity, edge);
                 }
             }
@@ -387,6 +397,9 @@ impl BodyGraph {
                 // Emission emits each member dispatch reaches with the class, though no walked body
                 // calls it.
                 pending.extend(initialization.dispatched_members().unwrap_or_default());
+                // The interface defaults the class inherits wait, as an object's do, for a walked
+                // body to call a declaration one implements, as emission holds them.
+                inherited_defaults.extend(initialization.inherited_defaults().unwrap_or_default());
             }
             if expansions == 0 {
                 break;
