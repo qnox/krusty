@@ -22,10 +22,11 @@ pub(super) enum ErasedResult {
     CopiedSuspension { result: krusty::ir::ExprId },
     /// A block of no statements whose value is a generic call's erased result under its coercion
     /// (a lambda body `{ id(x) }`): kotlinc's block yields that value unmaterialized, so the
-    /// block's consumer narrows it. `result` is that coercion and `slot` the call's.
+    /// block's consumer narrows it. `result` is the block's value and `inner` how that value
+    /// reaches the consumer erased.
     BlockValue {
         result: krusty::ir::ExprId,
-        slot: Ty,
+        inner: ErasedBlockValue,
     },
     /// A mutable captured variable read from `Ref$ObjectRef.element`, whose JVM slot is
     /// `Ljava/lang/Object;`. Consumers materialize it at their own type rather than eagerly
@@ -34,6 +35,14 @@ pub(super) enum ErasedResult {
         holder: krusty::ir::ExprId,
         elem: Ty,
     },
+}
+
+/// The erased classification a block propagates from its value.
+pub(super) enum ErasedBlockValue {
+    /// The value is a call's erased result under its coercion; `slot` is the call's.
+    Coerced { slot: Ty },
+    /// The value is a function value's `invoke`, whose result is `Object`.
+    Invocation,
 }
 
 /// How a reference value reaches a consumer's reference type.
@@ -145,8 +154,10 @@ impl Emitter<'_> {
                     || self.retains_declaration_result_slot(expression, call, slot)
         ) || matches!(
             self.erased_reference_result(expression),
-            Some(ErasedResult::BlockValue { result, .. })
-                if matches!(self.ir.expr(result), IrExpr::InvokeFunction { .. })
+            Some(ErasedResult::BlockValue {
+                inner: ErasedBlockValue::Invocation,
+                ..
+            })
         ) {
             self.emit_consumed_operand(expression, code)
         } else {
@@ -266,11 +277,14 @@ impl Emitter<'_> {
                 self.erased_results.remove(&result);
                 Ty::obj("java/lang/Object")
             }
-            Some(ErasedResult::BlockValue { result, slot }) => {
+            Some(ErasedResult::BlockValue { result, inner }) => {
                 self.erased_results.insert(result);
                 self.emit_value(expression, code);
                 self.erased_results.remove(&result);
-                slot
+                match inner {
+                    ErasedBlockValue::Coerced { slot } => slot,
+                    ErasedBlockValue::Invocation => Ty::obj("java/lang/Object"),
+                }
             }
             Some(ErasedResult::SharedCell { holder, elem }) => {
                 self.emit_shared_cell_read(holder, elem, false, code)
@@ -357,11 +371,11 @@ impl Emitter<'_> {
             } if stmts.is_empty() => match self.erased_reference_result(*result) {
                 Some(ErasedResult::Coerced { slot, .. }) => Some(ErasedResult::BlockValue {
                     result: *result,
-                    slot,
+                    inner: ErasedBlockValue::Coerced { slot },
                 }),
                 Some(ErasedResult::Invocation) => Some(ErasedResult::BlockValue {
                     result: *result,
-                    slot: Ty::obj("java/lang/Object"),
+                    inner: ErasedBlockValue::Invocation,
                 }),
                 _ => None,
             },
