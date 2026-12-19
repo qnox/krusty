@@ -66,7 +66,12 @@ impl StableMemberIndex {
             }
         }
         for class in table.class_declarations() {
-            for (name, property) in &class.declared_props {
+            for (name, property) in class.declared_props.iter().chain(
+                class
+                    .redeclared_props
+                    .iter()
+                    .map(|(name, prop)| (name, prop)),
+            ) {
                 let Some(declaration) = property.stable_declaration else {
                     continue;
                 };

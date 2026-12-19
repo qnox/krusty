@@ -80,6 +80,8 @@ impl Checker<'_> {
         callable_bounds: bool,
     ) -> Vec<bool> {
         let diags = &mut *self.diags;
+        let forbid_array_upper_bounds =
+            self.compilation_target == crate::compilation_target::CompilationTarget::Jvm;
         super::cyclic_upper_bounds::report(
             source_names,
             source_bounds.iter().map(|(owner, reference)| {
@@ -94,12 +96,17 @@ impl Checker<'_> {
             written,
             identities,
             !callable_bounds,
-            &mut |span, message| {
-                diags.error_named(
-                    span,
-                    crate::diag::names::CYCLIC_GENERIC_UPPER_BOUND,
-                    message,
-                )
+            forbid_array_upper_bounds,
+            &mut |kind, span, message| {
+                let name = match kind {
+                    super::cyclic_upper_bounds::UpperBoundDiagnostic::Cyclic => {
+                        crate::diag::names::CYCLIC_GENERIC_UPPER_BOUND
+                    }
+                    super::cyclic_upper_bounds::UpperBoundDiagnostic::Array => {
+                        crate::diag::names::UPPER_BOUND_CANNOT_BE_ARRAY
+                    }
+                };
+                diags.error_named(span, name, message)
             },
         )
     }
@@ -641,7 +648,7 @@ impl Checker<'_> {
     /// type and spelling comes from the stable declaration header.
     pub(super) fn record_finalized_type_parameter_bounds(
         &mut self,
-        _scope: &super::CheckerScope<'_>,
+        scope: &super::CheckerScope<'_>,
         declaration: crate::fir::DeclarationId,
         parameters: &[String],
         bounds: &[(String, TypeRef)],
@@ -699,11 +706,26 @@ impl Checker<'_> {
             };
             let semantic =
                 crate::types::ty_with_transitive_param_bounds(semantic, &semantic_bounds);
-            let Some(mut spelling) = spellings.bound(parameter, bound).cloned() else {
-                return false;
-            };
-            rewrite_spelling_deferred_bound_occurrences(&mut spelling, &semantic_bounds);
-            self.record_finalized_declaration_type(reference, semantic, &spelling);
+            match spellings.bound(parameter, bound) {
+                Some(crate::spelling::DeclaredSpellingRole::Selected { spelling, .. }) => {
+                    let mut spelling = spelling.clone();
+                    rewrite_spelling_deferred_bound_occurrences(&mut spelling, &semantic_bounds);
+                    self.record_finalized_declaration_type(reference, semantic, &spelling);
+                }
+                Some(crate::spelling::DeclaredSpellingRole::Active(source_facts)) => {
+                    let checked = self.check_declaration_type_with_source_facts(
+                        scope,
+                        reference,
+                        Some(source_facts),
+                    );
+                    if checked == Ty::Error
+                        || self.checked_declaration_spelling(reference).is_none()
+                    {
+                        return false;
+                    }
+                }
+                None => return false,
+            }
             let interface =
                 crate::fir::ResolvedTypeParameterBound::is_interface_type(semantic, |owner| {
                     self.fed_source()

@@ -193,7 +193,7 @@ impl ProductionSignatureSemantics<'_> {
         // written arguments (a required parameter the call omits) must not join the family, or an
         // omitted slot makes it look as applicable as the overload that defaults it.
         let callables = {
-            let names = Self::probe_argument_names(arguments);
+            let names = crate::fir::probe_argument_names(arguments);
             let (mut functions, properties) = callables.into_parts();
             functions.overloads = Self::structurally_applicable_call_candidates(
                 std::mem::take(&mut functions.overloads),
@@ -258,7 +258,7 @@ impl ProductionSignatureSemantics<'_> {
         }) {
             return None;
         }
-        let names = Self::probe_argument_names(arguments);
+        let names = crate::fir::probe_argument_names(arguments);
         let extra_admitted = |first: usize, extra: usize| {
             Self::same_vararg_element_probe(&arguments[first], &arguments[extra])
         };
@@ -512,51 +512,6 @@ impl ProductionSignatureSemantics<'_> {
             arguments: source_arguments.to_vec(),
             bindings: recorded,
         }
-    }
-
-    /// Project the selected callable's parameter types back onto postponed source arguments. An
-    /// explicit fixed-point refresh also projects callable shapes onto materialized arguments; the
-    /// evaluator retains which of those arguments were originally postponed. The shared argument
-    /// mapper owns named/default/trailing-lambda placement; this inversion only preserves the
-    /// many-source-arguments-to-one-vararg relationship which a parameter-slot vector cannot
-    /// represent. Positional vararg arguments expect the element type, while named/spread arguments
-    /// expect the declared array type.
-    pub(super) fn postponed_expectations(
-        arguments: &[crate::fir::SigCallArgumentProbe<'_>],
-        slots: &[Option<usize>],
-        parameters: &[Ty],
-        refresh_typed_postponed: bool,
-    ) -> Box<[Option<crate::fir::ResolvedTy>]> {
-        let mut expectations = vec![None; arguments.len()];
-        for (slot, source) in slots.iter().enumerate() {
-            let Some(source) = *source else {
-                continue;
-            };
-            let contextual_call = matches!(
-                arguments.get(source),
-                Some(crate::fir::SigCallArgumentProbe::Typed(argument))
-                    if argument.contextual_call
-            );
-            let postponed_callable = matches!(
-                arguments.get(source),
-                Some(
-                    crate::fir::SigCallArgumentProbe::PostponedLambda { .. }
-                        | crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. },
-                )
-            );
-            let typed_refresh = refresh_typed_postponed
-                && arguments
-                    .get(source)
-                    .is_some_and(crate::fir::SigCallArgumentProbe::is_typed);
-            if contextual_call || postponed_callable || typed_refresh {
-                expectations[source] = parameters.get(slot).copied().and_then(|parameter| {
-                    (contextual_call || parameter.non_null().is_fun())
-                        .then(|| crate::fir::ResolvedTy::new(parameter).ok())
-                        .flatten()
-                });
-            }
-        }
-        expectations.into_boxed_slice()
     }
 
     /// Normalize selected declaration parameters into the callable shapes used to materialize

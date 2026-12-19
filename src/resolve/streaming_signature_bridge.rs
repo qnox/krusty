@@ -761,6 +761,7 @@ impl ProductionSignatureSemantics<'_> {
         declaration: crate::fir::DeclarationId,
         source: crate::fir::SourceFileId,
         span: Span,
+        name: Option<crate::diag::DiagnosticName>,
         identity: crate::diag::DiagnosticIdentity,
         message: String,
     ) -> crate::fir::DiagnosticId {
@@ -776,6 +777,7 @@ impl ProductionSignatureSemantics<'_> {
             declaration,
             file,
             span,
+            name,
             message,
             identity,
         ));
@@ -1428,7 +1430,7 @@ impl ProductionSignatureSemantics<'_> {
         arguments: &[crate::fir::SigCallArgumentProbe<'_>],
         trailing_lambda: bool,
     ) -> Option<crate::libraries::FunctionInfo> {
-        let names = Self::probe_argument_names(arguments);
+        let names = crate::fir::probe_argument_names(arguments);
         let extra_admitted = |first: usize, extra: usize| {
             Self::same_vararg_element_probe(&arguments[first], &arguments[extra])
         };
@@ -1469,62 +1471,6 @@ impl ProductionSignatureSemantics<'_> {
                 crate::symbol_resolver::CallArgKind::LambdaLiteral(Ty::Error)
             }
         }
-    }
-
-    fn postponed_call_expectations(
-        arguments: &[crate::fir::SigCallArgumentProbe<'_>],
-        parameters: &[Ty],
-        call_sig: &crate::libraries::CallSig,
-        trailing_lambda: bool,
-        refresh_typed_postponed: bool,
-    ) -> Option<Box<[Option<crate::fir::ResolvedTy>]>> {
-        let names = Self::probe_argument_names(arguments);
-        let sources = (0..arguments.len()).collect::<Vec<_>>();
-        let slots = crate::libraries::map_call_args(
-            &sources,
-            Some(&names),
-            crate::libraries::ParameterSlots::of(call_sig, parameters.len()),
-            trailing_lambda,
-        )
-        .ok()?;
-        let mut expectations = vec![None; arguments.len()];
-        for (source, argument) in arguments.iter().enumerate() {
-            let contextual_call = matches!(
-                argument,
-                crate::fir::SigCallArgumentProbe::Typed(argument) if argument.contextual_call
-            );
-            let postponed_callable = matches!(
-                argument,
-                crate::fir::SigCallArgumentProbe::PostponedLambda { .. }
-                    | crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. }
-            );
-            if !contextual_call && !postponed_callable && !refresh_typed_postponed {
-                continue;
-            }
-            let parameter = slots
-                .iter()
-                .position(|slot| *slot == Some(source))
-                .or(call_sig.vararg_index)?;
-            let mut expected = *parameters.get(parameter)?;
-            let whole_vararg = call_sig.vararg_index == Some(parameter)
-                && match argument {
-                    crate::fir::SigCallArgumentProbe::Typed(argument) => {
-                        argument.name.is_some() || argument.spread
-                    }
-                    crate::fir::SigCallArgumentProbe::PostponedLambda { name, spread, .. }
-                    | crate::fir::SigCallArgumentProbe::PostponedCallableReference {
-                        name,
-                        spread,
-                    } => name.is_some() || *spread,
-                };
-            if call_sig.vararg_index == Some(parameter) && !whole_vararg {
-                expected = expected.array_read_elem().unwrap_or(expected);
-            }
-            expectations[source] = (contextual_call || expected.non_null().is_fun())
-                .then(|| crate::fir::ResolvedTy::new(expected).ok())
-                .flatten();
-        }
-        Some(expectations.into_boxed_slice())
     }
 
     fn demanded_source_signature(

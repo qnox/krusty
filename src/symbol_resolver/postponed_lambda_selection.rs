@@ -80,13 +80,57 @@ pub(super) fn select_with_postponed_lambda_results(
     }
 }
 
-fn refines_by_lambda_result(candidate: &FunctionInfo) -> bool {
+pub(crate) fn refines_by_lambda_result(candidate: &FunctionInfo) -> bool {
     candidate
         .callable
         .annotations
         .contains(&crate::types::type_name(
             "kotlin/OverloadResolutionByLambdaReturnType",
         ))
+}
+
+/// Provisional selection when `tied` candidates are overloaded under
+/// `@OverloadResolutionByLambdaReturnType` and agree on the single lambda literal's inputs:
+/// contextualize that lambda with an open result variable so its body can supply the refining type.
+pub(crate) fn provisional_lambda_result_refinement(
+    tied: &[FunctionInfo],
+    args: &[CallArgKind],
+    type_arguments: &[Ty],
+) -> Option<(FunctionInfo, Vec<Ty>)> {
+    if tied.len() < 2 {
+        return None;
+    }
+    let candidate_refs: Vec<&FunctionInfo> = tied.iter().collect();
+    let indices: Vec<usize> = (0..tied.len()).collect();
+    let specialized: Vec<Vec<Ty>> = tied
+        .iter()
+        .map(|candidate| super::specialized_function_params(candidate, args, type_arguments))
+        .collect();
+    let refines = lambda_result_refines(&candidate_refs, &indices, args, &|candidate, arg| {
+        let candidate_info = tied.get(candidate)?;
+        specialized
+            .get(candidate)?
+            .get(candidate_info.context_count + arg)
+            .copied()
+    });
+    if !refines {
+        return None;
+    }
+    let lambda = args
+        .iter()
+        .position(|argument| argument.is_lambda_literal())?;
+    let selected = tied.first()?.clone();
+    let mut value_parameters = specialized.first()?.get(selected.context_count..)?.to_vec();
+    let slot = value_parameters.get_mut(lambda)?;
+    let TyKind::Fun(signature) = slot.non_null().kind() else {
+        return None;
+    };
+    let open_result = Ty::ty_param(
+        "\0sig:lambda-result-refinement",
+        Ty::nullable(Ty::obj("kotlin/Any")),
+    );
+    *slot = signature.with_components(signature.params.clone(), open_result);
+    Some((selected, value_parameters))
 }
 
 /// Whether a most-specific tie may be refined by its lambda's checked result: some tied candidate

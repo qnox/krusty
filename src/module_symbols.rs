@@ -1730,6 +1730,7 @@ mod tests {
             generated_nested_classifiers: vec![],
             props: vec![],
             declared_props: HashMap::default(),
+            redeclared_props: vec![],
             contextual_props: HashMap::default(),
             constants: HashMap::default(),
             member_ext_props: HashMap::default(),

@@ -52,10 +52,9 @@ impl ProductionSignatureSemantics<'_> {
     ) -> CallExpectationMatch {
         let ClassifierCallee(scope, classifier, spelling) = callee;
         let resolved_type_arguments: Vec<_> = type_arguments.iter().map(|a| a.get()).collect();
-        let argument_names = Self::probe_argument_names(arguments);
+        let argument_names = crate::fir::probe_argument_names(arguments);
         self.with_resolver(scope, |resolver| {
-            let (receiver, raw_candidates) =
-                resolver.classifier_call_candidates(classifier, spelling)?;
+            let (receiver, raw_candidates) = resolver.classifier_call_candidates(classifier, spelling)?;
             let candidates = Self::structurally_applicable_call_candidates(
                 raw_candidates,
                 &argument_names,
@@ -107,17 +106,25 @@ impl ProductionSignatureSemantics<'_> {
                             beside_reference,
                         )
                         .unwrap_or_else(|| selected.applied_params().to_vec());
+                    let bounds = if beside_reference {
+                        crate::symbol_resolver::contextual_call_parameters::integer_literal_lower_bounds(
+                            &selected, &kinds,
+                        )
+                    } else {
+                        crate::fir::IntegerLiteralBounds::EMPTY
+                    };
                     let parameters = parameters
                         .get(selected.context_count.min(parameters.len())..)
                         .unwrap_or_default()
                         .iter()
                         .copied();
                     let shapes = Self::functional_parameter_shapes(resolver, &selected, parameters);
-                    Self::postponed_call_expectations(
+                    crate::fir::postponed_call_expectations(
                         arguments,
                         &shapes,
                         &selected.call_sig,
                         trailing_lambda,
+                        &bounds,
                         refresh_typed_postponed,
                     )
                 });
@@ -457,7 +464,13 @@ impl ProductionSignatureSemantics<'_> {
             let mut candidates = functions.clone();
             candidates.extend(statics);
             match self
-                .applicable_receiverless_reference_types(scope, candidates, expected_fun, demand)?
+                .applicable_receiverless_reference_types(
+                    scope,
+                    candidates,
+                    expected_fun,
+                    crate::fir::IntegerLiteralBounds::empty(),
+                    demand,
+                )?
                 .as_slice()
             {
                 [selected] => {
@@ -487,7 +500,13 @@ impl ProductionSignatureSemantics<'_> {
                 .map(Ty::kind),
         ) {
             return self
-                .select_receiverless_function_reference(scope, functions, expected, demand)
+                .select_receiverless_function_reference(
+                    scope,
+                    functions,
+                    expected,
+                    crate::fir::IntegerLiteralBounds::empty(),
+                    demand,
+                )
                 .map(Some);
         }
         if let Some(nearest) = functions

@@ -49,6 +49,14 @@ impl IntegerConstant {
         matches!(self, Self::Unsigned(_))
     }
 
+    /// Natural source runtime type of this constant before contextual adaptation (`Int` or `UInt`).
+    pub(crate) fn natural_ty(self) -> Ty {
+        match self {
+            Self::Signed(_) | Self::DivisionByZero | Self::ExplicitCall => Ty::Int,
+            Self::Unsigned(_) => Ty::UInt,
+        }
+    }
+
     /// Expected primitive of a division-by-zero `Int` constant.
     ///
     /// Every `Int` adapts to `Long`. Without a magnitude, `Byte` and `Short` stay `Int`.
