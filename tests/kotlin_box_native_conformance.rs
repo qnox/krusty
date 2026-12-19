@@ -513,6 +513,12 @@ fn native_count_trailing_zero_bits_reaches_the_runtime() {
 }
 
 #[test]
+fn native_class_member_overriding_an_interface_member_dispatches_virtually() {
+    let source = include_str!("box_regressions/classMemberOverridesInterfaceMember.kt");
+    expect_native_klib_box(source, "nativeClassMemberOverridesInterfaceMember");
+}
+
+#[test]
 fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyConstructsPrivateClassBelowDependencyClass.kt"
@@ -1369,6 +1375,18 @@ fn native_official_dependency_override_call_takes_the_inherited_default() {
     );
 }
 
+/// A library body stores a `!!` read into a nullable property, which kotlinc types as the
+/// property's nullable type.
+#[test]
+fn native_official_dependency_not_null_assertion_into_a_nullable_property_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt"
+        ),
+        "DependencyBodyAssertsNonNullIntoNullableProperty",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //
@@ -1410,6 +1428,17 @@ fn native_official_dependency_loops_over_stepped_range() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyBodyLoopsOverSteppedRange.kt"),
         "DependencyBodyLoopsOverSteppedRange",
+    );
+}
+
+/// A library body constructs a class private to its file that extends a standard library class.
+#[test]
+fn native_official_dependency_constructs_private_class_extending_library_class() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyConstructsPrivateClassExtendingLibraryClass.kt"
+        ),
+        "DependencyBodyConstructsPrivateClassExtendingLibraryClass",
     );
 }
 
