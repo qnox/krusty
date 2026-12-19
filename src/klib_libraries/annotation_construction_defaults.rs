@@ -76,17 +76,22 @@ fn close(
         .filter(|ordinal| supplied[*ordinal].is_none())
         .map(|ordinal| u32::try_from(ordinal).ok())
         .collect::<Option<Vec<_>>>()?;
-    let values = supplied
-        .into_iter()
-        .enumerate()
-        .map(|(ordinal, value)| {
-            value.or_else(|| published.default_values.get(ordinal).cloned().flatten())
-        })
-        .collect::<Option<Vec<_>>>()?;
+    // An omitted member takes the annotation class's own default, which it must declare.
+    let mut defaults = published.default_values.clone();
+    defaults.resize(names.len(), None);
+    if omitted
+        .iter()
+        .any(|ordinal| defaults[*ordinal as usize].is_none())
+    {
+        return None;
+    }
     Some(DefaultValue::Annotation {
         classifier,
+        // A library annotation has no declaration in this module.
+        constructor: None,
         members: names.iter().cloned().zip(published.params).collect(),
-        values,
+        values: supplied,
+        defaults,
         // The IR lists arguments by member ordinal, so the order they were written in is unknown.
         arguments: AnnotationArgumentProvenance::checked(names.len(), None, omitted)?,
     })
