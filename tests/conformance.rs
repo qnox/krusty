@@ -28,6 +28,8 @@ mod box_klib_bytes;
 mod box_lane;
 #[path = "box_lane_klib_route.rs"]
 mod box_lane_klib_route;
+#[path = "box_lane_node_runner.rs"]
+mod box_lane_node_runner;
 #[path = "box_lane_profile.rs"]
 mod box_lane_profile;
 #[path = "box_plugin_host.rs"]

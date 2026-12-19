@@ -4,9 +4,10 @@ use crate::fir::{
     FirAdaptedReferenceArgument, FirCallableReferenceBinding, FirCallableReferenceTarget,
     FirReceiver, FirReferenceAdaptation,
 };
-use crate::ir::{ExprId, IrCallableReference, IrCheckedArgument, IrExpr, IrFunction};
+use crate::ir::{ExprId, IrCallableReference, IrCheckedArgument, IrExpr};
 use crate::types::{Ty, TyKind};
 
+use super::callable_reference_adapters::CallableReferenceAdapterSpec;
 use super::{BodyLowering, FirLoweringFailure};
 
 pub(super) struct CheckedExternalReference {
@@ -295,26 +296,14 @@ impl BodyLowering<'_> {
         let body = self
             .ir
             .callable_reference_adapter_body(call, result.get(), reference.ret);
-        let mut wrapper_parameters = capture_types;
-        wrapper_parameters.extend(reference.params.iter().copied());
-        let function = self.ir.add_fun(IrFunction {
-            name: format!(
-                "$fir_external_ref_{}_{}",
-                self.body.owner().raw(),
-                self.ir.functions.len()
-            ),
-            params: wrapper_parameters,
-            ret: crate::types::stored_value_ty(reference.ret),
-            body: Some(body),
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
-        });
-        if reference.suspend {
-            self.ir.suspend_funs.push(function);
-        }
-        self.ir
-            .set_method_visibility(function, crate::types::Visibility::Private);
+        let function = self
+            .add_callable_reference_adapter(CallableReferenceAdapterSpec::from_signature(
+                "$fir_external_ref",
+                capture_types,
+                reference,
+                body,
+            ))
+            .function;
         self.ir
             .lambda_own_params_from
             .insert(function, captures.len() as u32);

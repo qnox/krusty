@@ -165,6 +165,7 @@ impl super::IrExpr {
             erased: None,
             klib_operand_coercion: false,
             same_erased_upper_bound: false,
+            upcast: false,
             parameter_names: None,
             klib: super::IrKlibChecks::default(),
         }
@@ -177,6 +178,14 @@ impl super::IrExpr {
         } = &mut self
         {
             *parameter_names = names;
+        }
+        self
+    }
+
+    /// This coercion recording that its operand type is already a subtype of its target.
+    pub fn with_upcast(mut self, is_upcast: bool) -> Self {
+        if let Self::TypeOp { upcast, .. } = &mut self {
+            *upcast = is_upcast;
         }
         self
     }
