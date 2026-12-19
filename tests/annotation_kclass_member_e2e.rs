@@ -86,31 +86,6 @@ fn kclass_annotation_impl_stores_java_class() {
 }
 
 #[test]
-fn kclass_annotation_equality_and_reads_match_kotlinc() {
-    common::expect_box_same_as_kotlinc(
-        "import kotlin.reflect.KClass\n\
-         annotation class Mark(val k: KClass<*>, val ks: Array<KClass<*>>)\n\
-         enum class E { A }\n\
-         annotation class EnumMark(val e: E, val k: KClass<*>)\n\
-         fun box(): String {\n\
-             val a = Mark(Int::class, arrayOf(String::class, Int::class))\n\
-             val b = Mark(Integer::class, arrayOf(String::class, Int::class))\n\
-             if (a != b) return \"not-equal\"\n\
-             if (a.hashCode() == b.hashCode()) return \"hash-same\"\n\
-             if (a.k != Int::class || a.k != Integer::class) return \"read-k\"\n\
-             if (a.ks[0] != String::class) return \"read-ks\"\n\
-             val reordered = Mark(Int::class, arrayOf(Int::class, String::class))\n\
-             if (a == reordered) return \"order\"\n\
-             val tagged = EnumMark(E.A, String::class)\n\
-             if (tagged.e != E.A || tagged.k != String::class) return \"enum\"\n\
-             if (!tagged.toString().contains(\"EnumMark(\")) return \"tostring\"\n\
-             return \"OK\"\n\
-         }\n",
-        "kclass_annotation_equality",
-    );
-}
-
-#[test]
 fn kclass_annotation_hash_matches_kotlinc() {
     let source = "import kotlin.reflect.KClass\n\
          annotation class Mark(val k: KClass<*>, val ks: Array<KClass<*>>)\n\

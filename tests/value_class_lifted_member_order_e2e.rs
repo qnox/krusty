@@ -9,31 +9,13 @@
 
 use super::common;
 
-const SOURCE: &str = r#"@JvmInline
-value class Text(val v: String) {
-    fun lazyCopy(): Lazy<String> = lazy { v + "!" }
-
-    fun measured(): Int {
-        fun plus(x: Int) = x + v.length
-        return plus(1)
-    }
-
-    fun counter(): () -> Int = { v.length }
-}
-
-fun box(): String {
-    val text = Text("ab")
-    val got = text.lazyCopy().value + text.measured() + text.counter()()
-    return if (got == "ab!32") "OK" else got
-}
-"#;
+const SOURCE: &str = include_str!("box_regressions/liftedMembersRun.kt");
 
 #[test]
 fn lifted_members_follow_the_representation_members() {
-    common::assert_classes_identical_to_kotlinc("ValueClassLiftedMembers", SOURCE, &["Text"]);
-}
-
-#[test]
-fn lifted_members_run() {
-    common::expect_box_ok_with_stdlib(SOURCE, "ValueClassLiftedMembers");
+    common::assert_classes_identical_to_kotlinc(
+        "ValueClassLiftedMembers",
+        &common::portable_sources::for_jvm(SOURCE),
+        &["Text"],
+    );
 }
