@@ -834,12 +834,17 @@ fn initialization_objects(
     bodies: &KlibDeclarationBodies,
 ) -> Vec<KlibPublicIdSignature> {
     let (arena, roots) = (plan.header.arena, initialization_roots(plan));
+    // The objects the initializers read, and those the members of each local class they construct
+    // read.
     let mut objects: Vec<KlibPublicIdSignature> = Vec::new();
-    for symbol in arena.emitted_object_symbols_from(roots.clone(), super::EMITTED_CALL_FORMS) {
-        if let KlibIrSignature::Public(signature) = &symbol.signature {
-            if !objects.contains(signature) {
-                objects.push(signature.clone());
-            }
+    for signature in bodies.emitted_roots_objects(
+        &plan.header.contract.module,
+        arena,
+        roots.clone(),
+        super::EMITTED_CALL_FORMS,
+    ) {
+        if !objects.contains(&signature) {
+            objects.push(signature);
         }
     }
     let entries = arena.emitted_enum_entry_symbols_from(roots, super::EMITTED_CALL_FORMS);

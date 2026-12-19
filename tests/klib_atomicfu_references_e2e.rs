@@ -27,6 +27,8 @@ use crate::common;
 use krusty::diag::DiagSink;
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 
+const LITERAL_OBJECT: &str =
+    include_str!("box_regressions/multimodule/DependencyConstructorLiteralReadsObject.kt");
 const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
 const NESTED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNestedLambdas.kt");
@@ -74,6 +76,13 @@ fn dependency_atomicfu_plain_property_references_update_their_field() {
             "-XXLanguage:-IrRichCallableReferencesInKlibs",
         ],
     );
+}
+
+/// A library constructor initializes a property with an object literal whose member reads a
+/// library object, the library built by kotlinc-native like ktor's pipeline.
+#[test]
+fn a_dependency_constructor_literal_reads_a_library_object() {
+    atomicfu_consumer_runs(LITERAL_OBJECT, &[]);
 }
 
 #[test]
