@@ -79,7 +79,7 @@ pub(super) fn plan(
         operation(
             NULLABLE,
             Vec::new(),
-            Vec::new(),
+            vec![checked],
             kserializer_of(ty),
             vec![planned],
         )
@@ -231,8 +231,8 @@ pub(super) fn specialize(
             };
             true
         }
-        (NULLABLE, [inner], [], []) => {
-            let wrapped = wrap_nullable_serializer(ir, *inner);
+        (NULLABLE, [inner], [], [serialized]) => {
+            let wrapped = wrap_nullable_serializer(ir, *inner, *serialized);
             ir.exprs[index] = ir.exprs[wrapped as usize].clone();
             move_declared_parameters(ir, wrapped, index);
             true
