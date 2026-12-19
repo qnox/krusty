@@ -161,6 +161,24 @@ pub enum FirInlineBodyPlan {
     },
 }
 
+impl FirInlineBodyPlan {
+    /// The parameter whose lambda argument the plan's body invokes, when it invokes one.
+    pub fn lambda_parameter(&self) -> Option<u32> {
+        match self {
+            Self::ReifiedTypeTest { .. } => None,
+            Self::InvokeLambda {
+                lambda_parameter, ..
+            }
+            | Self::Iteration {
+                lambda_parameter, ..
+            }
+            | Self::CollectionTransform {
+                lambda_parameter, ..
+            } => Some(*lambda_parameter),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FirInlineCollectionLocalNames {
     pub outer_receiver: Box<str>,
