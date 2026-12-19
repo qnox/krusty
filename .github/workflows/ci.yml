@@ -93,6 +93,7 @@ jobs:
   lint:
     needs: [route]
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '{}')['lint'] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
+    timeout-minutes: 30
     permissions:
       contents: read
     outputs:
@@ -233,6 +234,7 @@ jobs:
     # keeps placing it there.
     needs: [route]
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '{}')['plugin-host'] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
+    timeout-minutes: 40
     permissions:
       contents: read
       # The package-cache step exchanges the job's GitHub OIDC token for a cache token.
@@ -381,6 +383,7 @@ jobs:
 
   ci:
     runs-on: ubuntu-latest
+    timeout-minutes: 180
     permissions:
       contents: read
       # The package-cache step exchanges the job's GitHub OIDC token for a cache token.
@@ -732,6 +735,7 @@ jobs:
   build-tool-bins:
     needs: [route]
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '{}')['build-tool-bins'] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
+    timeout-minutes: 60
     permissions:
       contents: read
       # The last step asks the runner controller where the jobs waiting for this one run.
@@ -835,6 +839,7 @@ jobs:
     # and the queue cancelled three merge-queue runs there at about 60 minutes. The route answer is
     # not read for this job until the process fits the self-hosted pool with two threads.
     runs-on: ubuntu-latest
+    timeout-minutes: 240
     permissions:
       contents: read
       # The package-cache step exchanges the job's GitHub OIDC token for a cache token.
@@ -1105,6 +1110,7 @@ jobs:
     # its suite deadline on these 8 GB runners; sharing decoded KLIB trees (#3274) halved its lane
     # and its peak memory. Separate target rows preserve independent measurements.
     runs-on: ${{ fromJSON(needs.build-tool-bins.outputs.runs-on || '{}')['conformance'][format('{0}|{1}', matrix.version, matrix.target)] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
+    timeout-minutes: 240
     permissions:
       contents: read
       # The Native row's package-cache step exchanges the job's GitHub OIDC token for a cache token.
@@ -1803,6 +1809,7 @@ jobs:
     needs: [ci, lint, plugin-host, e2e, conformance, gradle, tool-checks]
     if: always()
     runs-on: [self-hosted, utility]
+    timeout-minutes: 5
     steps:
       - name: require every merge gate to succeed
         env:
@@ -2032,6 +2039,7 @@ jobs:
     needs: [build-tool-bins, plugin-host]
     if: ${{ !cancelled() && needs.build-tool-bins.result == 'success' }}
     runs-on: ${{ fromJSON(needs.build-tool-bins.outputs.runs-on || '{}')['tool-checks'] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
+    timeout-minutes: 45
     permissions:
       contents: read
       # The package-cache step exchanges the job's GitHub OIDC token for a cache token.
@@ -2206,6 +2214,7 @@ jobs:
           - { triple: x86_64-pc-windows-msvc,   os: windows-latest }
           - { triple: aarch64-pc-windows-msvc,  os: windows-11-arm }
     runs-on: ${{ matrix.target.os }}
+    timeout-minutes: 120
     steps:
       - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
