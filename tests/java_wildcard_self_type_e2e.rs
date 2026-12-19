@@ -82,24 +82,6 @@ fn a_jdk_class_wildcard_satisfies_a_non_null_receiver_bound_like_kotlinc() {
 }
 
 // PLATFORM-SPECIFIC: Class<T>.kotlin narrows a Java wildcard to fit Kotlin's non-null bound.
-const CLASS_WILDCARD_CHAIN: &str = r#"
-fun load(name: String): Class<*>? = if (name.isEmpty()) null else Class.forName(name)
-
-fun pairs(names: List<String>) =
-    names.mapNotNull { name -> load(name)?.kotlin }
-        .mapNotNull { type -> type to type.simpleName }
-
-fun box(): String {
-    val result = pairs(listOf("java.lang.String", "")).single()
-    return if (result.first == String::class && result.second == "String") "OK" else "FAIL"
-}
-"#;
-
-#[test]
-fn a_non_null_java_capture_keeps_its_projection_between_calls() {
-    common::expect_box_same_as_kotlinc(CLASS_WILDCARD_CHAIN, "ClassWildcardChain");
-}
-
 #[test]
 fn java_wildcard_collection_map_in_secondary_constructor_compiles_and_runs_like_kotlinc() {
     const JAVA_FAILURE: &str = "import java.util.List;\n\

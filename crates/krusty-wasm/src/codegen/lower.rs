@@ -344,8 +344,20 @@ pub(super) fn lower_file(
         }
         if let Some(js) = js_code_functions::js_code_function(ir, callables, id as FunId)? {
             let import = if let Some(initializer) = js.dependency_initializer {
-                let initializer = indices[initializer as usize]
-                    .ok_or("a JavaScript function with an un-emitted file initializer")?;
+                let initializer = match initializer {
+                    js_code_functions::JsDependencyInitializer::Local(initializer) => indices
+                        [initializer as usize]
+                        .ok_or("a JavaScript function with an un-emitted file initializer")?,
+                    js_code_functions::JsDependencyInitializer::External(entry) => call_targets
+                        .instance(
+                            &krusty::backend::instance_links::InstanceEntry::DependencySupport(
+                                entry,
+                            ),
+                        )
+                        .ok_or(
+                            "a JavaScript function whose external file initializer is not linked",
+                        )?,
+                };
                 let import = module.declare();
                 let mut code = Code::default();
                 code.call(initializer);
@@ -1783,6 +1795,23 @@ impl<'a> Body<'a> {
                     krusty::backend::default_arguments::mask_words(params.len()),
                 ));
                 self.direct_call(function, &frame, &args)?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver: None,
+                args,
+            } if let Callee::DependencySupportEntry { entry, params, .. } = &**call_callee => {
+                let function = self
+                    .calls
+                    .instance(
+                        &krusty::backend::instance_links::InstanceEntry::DependencySupport(
+                            entry.clone(),
+                        ),
+                    )
+                    .ok_or_else(|| {
+                        "a dependency support call whose entry was not linked".to_string()
+                    })?;
+                self.direct_call(function, params, &args)?;
             }
             // Only a function whose whole body is the call realizes `js(…)`, by importing it.
             IrExpr::Call {
