@@ -1825,7 +1825,11 @@ pub(crate) fn lower_value_classes(
                 && !ir
                     .physical_type(*arg)
                     .is_some_and(|physical| physical.is_erased_top())
-                && !boxedness::is_erased_reference_slot_read(&ir.exprs[*arg as usize])
+                && !boxedness::is_erased_reference_slot_read(
+                    &ir.exprs[*arg as usize],
+                    *arg,
+                    ir.node_types(),
+                )
                 && !matches!(repr_ctx.repr(*arg), Repr::Boxed(_)) =>
             {
                 let fq_name = type_operand.non_null().obj_internal().unwrap();

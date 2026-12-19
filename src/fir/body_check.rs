@@ -2236,6 +2236,7 @@ impl BodyFirChecker<'_> {
                 range,
                 body,
                 label,
+                var_type: _,
             } => self
                 .info
                 .for_range_iterator_protocol(statement)
@@ -2288,7 +2289,11 @@ impl BodyFirChecker<'_> {
                 ty: range_ty,
                 kind: FirExprKind::Call(call),
             });
-            let variable_ty = self.resolved_type(span, plan.protocol.elem_ty)?;
+            let element_ty = self
+                .info
+                .for_variable_type(statement)
+                .unwrap_or(plan.protocol.elem_ty);
+            let variable_ty = self.resolved_type(span, element_ty)?;
             let variable = self.loop_variable(statement, &name);
             let body = self.checked_loop_body(
                 target,
@@ -2855,6 +2860,7 @@ impl BodyFirChecker<'_> {
                 range,
                 body,
                 label,
+                var_type: _,
             } => {
                 let target = self.body.add_control_target(FirControlTarget {
                     origin,
@@ -2886,7 +2892,7 @@ impl BodyFirChecker<'_> {
                             BodyCheckFailureKind::UnsupportedStatement(StatementForm::For),
                         )
                     })?;
-                let variable_ty = self.resolved_type(
+                let counter_ty = self.resolved_type(
                     self.file
                         .stmt_spans
                         .get(statement.0 as usize)
@@ -2896,8 +2902,18 @@ impl BodyFirChecker<'_> {
                         })?,
                     variable_ty,
                 )?;
-                let (start, end) =
-                    self.counted_range_bounds(range.start, range.end, variable_ty)?;
+                let span = self
+                    .file
+                    .stmt_spans
+                    .get(statement.0 as usize)
+                    .copied()
+                    .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+                let declared_ty = self
+                    .info
+                    .for_variable_type(statement)
+                    .unwrap_or_else(|| counter_ty.get());
+                let variable_ty = self.resolved_type(span, declared_ty)?;
+                let (start, end) = self.counted_range_bounds(range.start, range.end, counter_ty)?;
                 let variable = self.loop_variable(statement, name);
                 self.counted_loop_variables.insert(variable);
                 let body = self.checked_loop_body(
@@ -2919,6 +2935,7 @@ impl BodyFirChecker<'_> {
                     target,
                     header: FirLoopHeader::Range {
                         variable,
+                        variable_ty,
                         counter,
                         operation: Self::range_operation(range.kind),
                         start,
@@ -2938,6 +2955,7 @@ impl BodyFirChecker<'_> {
                 iterable,
                 body,
                 label,
+                var_type: _,
             } => self.for_each_statement(statement, origin, name, *iterable, *body, label)?,
             Stmt::Expr(expression) => FirStatementKind::Expression(self.expression(*expression)?),
             Stmt::Destructure { entries, init } => {

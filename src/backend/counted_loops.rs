@@ -99,6 +99,7 @@ pub fn realize(
         let IrCheckedOperation::RangeLoop {
             variable,
             variable_name,
+            variable_ty,
             destructuring_container,
             counter,
             source,
@@ -125,6 +126,7 @@ pub fn realize(
         let replacement = realizer.progression_loop(CountedLoop {
             variable,
             variable_name,
+            variable_ty,
             destructuring_container,
             counter,
             source,
@@ -304,6 +306,7 @@ fn finish_membership(
 struct CountedLoop {
     variable: u32,
     variable_name: Option<Box<str>>,
+    variable_ty: Ty,
     destructuring_container: bool,
     counter: Ty,
     source: IrProgressionSource,

@@ -415,16 +415,18 @@ pub enum Stmt {
         cond: ExprId,
         label: Option<String>,
     },
-    /// `for (name in start <op> end (step s)?) body` over an integer range.
+    /// `for (name(: var_type)? in start <op> end (step s)?) body` over an integer range.
     For {
         name: String,
+        var_type: Option<TypeRef>,
         range: ForRange,
         body: ExprId,
         label: Option<String>,
     },
-    /// `for (name in iterable) body` over an array (element iteration).
+    /// `for (name(: var_type)? in iterable) body` over an array or iterable.
     ForEach {
         name: String,
+        var_type: Option<TypeRef>,
         iterable: ExprId,
         body: ExprId,
         label: Option<String>,

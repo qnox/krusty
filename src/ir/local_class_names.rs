@@ -568,11 +568,13 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
         }
         IrCheckedOperation::RangeLoop {
             counter,
+            variable_ty,
             source,
             unsigned_compare,
             ..
         } => {
             *counter = ty(*counter, names);
+            *variable_ty = ty(*variable_ty, names);
             progression_source(source, names);
             if let Some(compare) = unsigned_compare {
                 runtime_function(compare, names);
@@ -2380,6 +2382,7 @@ mod tests {
         let mut range = IrCheckedOperation::RangeLoop {
             variable: 0,
             variable_name: None,
+            variable_ty: source_ty,
             destructuring_container: false,
             counter: source_ty,
             source: IrProgressionSource::Step {
@@ -2404,6 +2407,7 @@ mod tests {
         };
         checked_operation(&mut range, &IdentityRemap::classifiers(&names));
         let IrCheckedOperation::RangeLoop {
+            variable_ty,
             counter,
             source: IrProgressionSource::Step { last_element, .. },
             unsigned_compare: Some(unsigned_compare),
@@ -2412,6 +2416,7 @@ mod tests {
         else {
             unreachable!()
         };
+        assert_eq!(variable_ty, target_ty);
         assert_eq!(counter, target_ty);
         assert_eq!(last_element.parameters, vec![target_ty]);
         assert_eq!(last_element.result, target_ty);

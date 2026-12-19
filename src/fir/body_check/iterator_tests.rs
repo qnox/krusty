@@ -246,3 +246,51 @@ fn unsigned_down_to_forms_a_checked_uint_range_loop() {
     assert_eq!(*operation, crate::fir::FirRangeOperation::DownTo);
     assert!(unsigned_compare.is_some());
 }
+
+#[test]
+fn explicit_loop_variable_type_preserves_declared_type_on_range_and_progression() {
+    let (body, _) = checked_function_body_with_platform(
+        "fun run(prog: IntProgression) {\n\
+             for (a: Int? in 1..3) { a }\n\
+             for (b: Number in prog) { b }\n\
+         }\n",
+        "run",
+        jvm_stdlib_semantics(),
+    );
+    let FirExprKind::Block { statements, .. } = &body.expr(root_expression(&body)).unwrap().kind
+    else {
+        panic!("function body must be a FIR block")
+    };
+    let FirStatementKind::Loop {
+        header:
+            FirLoopHeader::Range {
+                variable_ty,
+                counter,
+                ..
+            },
+        ..
+    } = &body.statement(statements[0]).unwrap().kind
+    else {
+        panic!("first loop must be FirLoopHeader::Range")
+    };
+    assert_eq!(*counter, FirRangeCounterKind::Int);
+    assert_eq!(
+        variable_ty.get(),
+        crate::types::Ty::nullable(crate::types::Ty::Int)
+    );
+
+    let FirStatementKind::Loop {
+        header:
+            FirLoopHeader::Progression {
+                variable_ty: prog_var_ty,
+                counter: prog_counter,
+                ..
+            },
+        ..
+    } = &body.statement(statements[1]).unwrap().kind
+    else {
+        panic!("second loop must be FirLoopHeader::Progression")
+    };
+    assert_eq!(*prog_counter, FirRangeCounterKind::Int);
+    assert_eq!(prog_var_ty.get(), crate::types::Ty::obj("kotlin/Number"));
+}

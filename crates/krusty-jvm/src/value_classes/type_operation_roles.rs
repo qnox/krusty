@@ -90,33 +90,47 @@ pub(super) fn recorded_unbox_type_operation_receivers(
         })
 }
 
-/// A primitive-array allocation has no method descriptor. Record its carrier so a later result
-/// classification can tell that fact from a missing descriptor.
+/// A primitive-array allocation or element read over a primitive-array value class has no JVM
+/// method descriptor. Record its carrier so a later result classification can tell that fact from a
+/// reference slot or a missing descriptor.
 pub(super) fn record_primitive_array_allocation_carriers(ir: &mut IrFile, under: &Under) {
-    let allocations = ir
+    let carriers = ir
         .exprs
         .iter()
         .enumerate()
         .filter_map(|(id, expr)| {
             let IrExpr::Call {
                 callee: call_callee,
+                dispatch_receiver,
                 ..
             } = expr
             else {
                 return None;
             };
-            let Callee::Intrinsic {
-                operation: krusty::ir::IrIntrinsic::PrimitiveArrayNew { element },
-                ..
-            } = &**call_callee
-            else {
-                return None;
-            };
-            let carrier = carrier_slot(Ty::array(*element), under)?;
-            Some((id as ExprId, carrier))
+            match &**call_callee {
+                Callee::Intrinsic {
+                    operation: krusty::ir::IrIntrinsic::PrimitiveArrayNew { element },
+                    ..
+                } => {
+                    let carrier = carrier_slot(Ty::array(*element), under)?;
+                    Some((id as ExprId, carrier))
+                }
+                Callee::Intrinsic {
+                    operation: krusty::ir::IrIntrinsic::ArrayGet { .. },
+                    ret,
+                } => {
+                    let receiver = (*dispatch_receiver)?;
+                    let array_name = ir.checked_type(receiver)?.non_null().obj_internal()?;
+                    let _ = primitive_array_value_class(array_name, under)?;
+                    let vc = ret.non_null().obj_internal()?;
+                    let carrier = under.get(&vc).copied()?;
+                    Some((id as ExprId, carrier))
+                }
+                _ => None,
+            }
         })
         .collect::<Vec<_>>();
-    for (id, carrier) in allocations {
+    for (id, carrier) in carriers {
         ir.set_physical_type_if_absent(id, carrier);
     }
 }
@@ -303,5 +317,47 @@ mod tests {
             ir.value_class_type_operations[&unbox_cast].role,
             IrValueClassTypeRole::Carrier
         );
+    }
+
+    #[test]
+    fn array_get_stamps_carrier_only_for_primitive_array_value_classes() {
+        let uint = krusty::types::type_name("kotlin/UInt");
+        let uint_array = krusty::types::type_name("kotlin/UIntArray");
+        let mut under = Under::default();
+        under.insert(uint, Ty::Int);
+        under.insert(uint_array, Ty::obj("kotlin/IntArray"));
+
+        let mut ir = IrFile::default();
+        let prim_receiver = ir.add_expr(IrExpr::GetValue(0));
+        ir.set_logical_type(prim_receiver, Ty::obj_name(uint_array));
+        let idx = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(0)));
+        let prim_get = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Intrinsic {
+                operation: krusty::ir::IrIntrinsic::array_get(),
+                ret: Ty::obj_name(uint),
+            }),
+            dispatch_receiver: Some(prim_receiver),
+            args: vec![idx],
+        });
+
+        let ref_receiver = ir.add_expr(IrExpr::GetValue(1));
+        ir.set_logical_type(
+            ref_receiver,
+            Ty::obj_args("kotlin/Array", &[Ty::obj_name(uint)]),
+        );
+        let ref_idx = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(0)));
+        let ref_get = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Intrinsic {
+                operation: krusty::ir::IrIntrinsic::array_get(),
+                ret: Ty::obj_name(uint),
+            }),
+            dispatch_receiver: Some(ref_receiver),
+            args: vec![ref_idx],
+        });
+
+        record_primitive_array_allocation_carriers(&mut ir, &under);
+
+        assert_eq!(ir.physical_type(prim_get), Some(Ty::Int));
+        assert_eq!(ir.physical_type(ref_get), None);
     }
 }
