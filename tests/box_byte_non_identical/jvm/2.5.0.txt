@@ -1033,7 +1033,6 @@ regressions/arrayFactoriesAreOrdinaryCalls.kt
 regressions/arrayListIteratorInterfaces.kt
 regressions/arrayListListIteratorInterfaces.kt
 regressions/arrayListRange.kt
-regressions/arrayListThroughCollectionInterfaces.kt
 regressions/arrayListValueMembers.kt
 regressions/arrayLiteralSpread.kt
 regressions/atomicCompareExchange.kt
