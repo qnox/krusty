@@ -1359,6 +1359,7 @@ fn assert_classes_identical_to_kotlinc_full(
         "-d".to_string(),
         reference_dir.to_string_lossy().into_owned(),
     ];
+    arguments.extend(super::common_core::language_directives::kotlinc_args(src));
     if !libraries.is_empty() {
         let classpath = std::env::join_paths(libraries).expect("classpath");
         arguments.push("-cp".to_string());

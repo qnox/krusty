@@ -441,12 +441,20 @@ impl Checker<'_> {
         &mut self,
         scope: &CheckerScope<'_>,
         lambda: ExprId,
+        body: ExprId,
         tail: Ty,
         coerce_return_to_unit: bool,
     ) -> Ty {
         match self.file.anon_fun_ret.get(&lambda.0).cloned() {
             Some(declared) => self.type_ref_ty(scope, &declared),
             None if coerce_return_to_unit => Ty::Unit,
+            // The body is a `return` that was already reported as prohibited. Its result is not a
+            // returned value of the function, so the function keeps the body's own type however
+            // many times the literal is typed.
+            None if self.returns_in_implicit_expression_body(lambda, body) => {
+                self.lambda_returns.take_returned_type(lambda);
+                tail
+            }
             None => match self.lambda_returns.take_returned_type(lambda) {
                 None => tail,
                 Some(returned) if tail == Ty::Nothing => returned,
@@ -484,14 +492,21 @@ impl Checker<'_> {
 
     /// kotlinc forbids `return` as the whole body of an anonymous function that has an expression
     /// body and no declared return type.
+    fn returns_in_implicit_expression_body(&self, lambda: ExprId, body: ExprId) -> bool {
+        self.file.anon_fun_expression_bodies.contains(&lambda.0)
+            && !self.file.anon_fun_ret.contains_key(&lambda.0)
+            && matches!(
+                self.file
+                    .expr(super::conditional_branch::branch_value_expression(
+                        self.file, body
+                    )),
+                Expr::Return { .. }
+            )
+    }
+
     fn report_return_in_implicit_expression_body(&mut self, lambda: ExprId, body: ExprId) {
-        if !self.file.anon_fun_expression_bodies.contains(&lambda.0)
-            || self.file.anon_fun_ret.contains_key(&lambda.0)
-        {
-            return;
-        }
-        let result = super::conditional_branch::branch_value_expression(self.file, body);
-        if matches!(self.file.expr(result), Expr::Return { .. }) {
+        if self.returns_in_implicit_expression_body(lambda, body) {
+            let result = super::conditional_branch::branch_value_expression(self.file, body);
             self.diags.error(
                 self.span(result),
                 "returns are prohibited in functions with expression body and without explicit return type. Use block body '{...}' or add an explicit return type.".to_string(),
@@ -587,7 +602,7 @@ impl Checker<'_> {
         result_constraint: LambdaResultConstraint,
     ) -> Ty {
         let has_value_returns = self.lambda_returns.returned_type(lambda).is_some();
-        let inferred = self.lambda_ret_ty(scope, lambda, tail, coerce_to_unit);
+        let inferred = self.lambda_ret_ty(scope, lambda, body, tail, coerce_to_unit);
         let inferred = if !coerce_to_unit
             && result_constraint.is_open()
             && !self.file.anon_fun_ret.contains_key(&lambda.0)
@@ -624,11 +639,19 @@ impl Checker<'_> {
                 };
                 let result = super::conditional_branch::branch_value_expression(self.file, body);
                 self.expect_lambda_value(lambda, result, expected, produced);
+                // The tail is committed to the result position as a labelled `return` is.
+                self.narrow_platform_value(expected, body, super::PlatformNarrowing::Declaration);
                 // A lambda whose every result is `Unit` (a statement tail such as an assignment or
                 // a declaration, an `else`-less `if`, a `Unit` call) returns `Unit` itself, a
-                // subtype of the expected function type, as kotlinc infers it.
-                if inferred == Ty::Unit {
-                    Ty::Unit
+                // subtype of the expected function type, as kotlinc infers it. Likewise, an
+                // anonymous function with an explicit return type (`fun(): T`) keeps its declared
+                // `T` when assignable to `expected` rather than widening it to `expected`.
+                if inferred == Ty::Unit
+                    || (self.file.anon_fun_ret.contains_key(&lambda.0)
+                        && inferred != Ty::Error
+                        && self.receiver_is_assignable(inferred, expected))
+                {
+                    inferred
                 } else {
                     expected
                 }
@@ -709,8 +732,8 @@ impl Checker<'_> {
             || signature
                 .params
                 .iter()
-                .zip(sam.params.iter())
-                .any(|(checked, expected)| !same_enhanced_sam_input(*checked, *expected))
+                .zip(sam.argument_parameters())
+                .any(|(&checked, expected)| !same_enhanced_sam_input(checked, expected))
             || signature.context_count != sam.context_count
             || signature.has_receiver != sam.has_receiver
             || signature.suspend != sam.suspend
@@ -872,6 +895,15 @@ impl Checker<'_> {
             .statement(statement)
             .map(|label| Span::new(label.lo, label.lo + 1))
             .unwrap_or(self.file.stmt_spans[statement.0 as usize]);
+        self.diags.error(span, "unresolved label.".to_string());
+    }
+
+    /// Report a `this@label` that names no enclosing receiver. kotlinc words it `unresolved label.`
+    /// and anchors it on the `@label` that follows `this`, like an unresolved `return@label`.
+    pub(super) fn report_unresolved_this_label(&mut self, expression: ExprId, label: &str) {
+        let written = self.span(expression);
+        let at = written.lo + "this".len() as u32;
+        let span = Span::new(at, at + 1 + label.len() as u32);
         self.diags.error(span, "unresolved label.".to_string());
     }
 

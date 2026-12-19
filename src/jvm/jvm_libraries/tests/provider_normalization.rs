@@ -1060,6 +1060,47 @@ fn range_construction_helpers_declare_their_kotlin_parameters() {
         assert_eq!(declared(construction.until), Some(vec![element, element]));
         assert!(construction.through_static.is_none());
     }
+    for (lo, hi, expected_descriptor) in [
+        (Ty::Byte, Ty::Byte, "(BB)Lkotlin/ranges/IntRange;"),
+        (Ty::Short, Ty::Short, "(SS)Lkotlin/ranges/IntRange;"),
+        (Ty::Byte, Ty::Short, "(BS)Lkotlin/ranges/IntRange;"),
+        (Ty::Int, Ty::Long, "(IJ)Lkotlin/ranges/LongRange;"),
+        (Ty::Long, Ty::Byte, "(JB)Lkotlin/ranges/LongRange;"),
+    ] {
+        let construction = libraries
+            .range_construction(lo, hi)
+            .expect("a narrow or mixed integral range construction");
+        let until = construction.until.expect("an until helper");
+        assert_eq!(until.descriptor, expected_descriptor);
+        assert_eq!(until.declared_params.map(Vec::from), Some(vec![lo, hi]));
+    }
+    for (lo, hi, expected_params, expected_descriptor) in [
+        (
+            Ty::ty_param("T", Ty::Byte),
+            Ty::ty_param("T", Ty::Byte),
+            vec![Ty::Byte, Ty::Byte],
+            "(BB)Lkotlin/ranges/IntRange;",
+        ),
+        (
+            Ty::Int,
+            Ty::ty_param("T", Ty::Long),
+            vec![Ty::Int, Ty::Long],
+            "(IJ)Lkotlin/ranges/LongRange;",
+        ),
+        (
+            Ty::ty_param("T", Ty::Char),
+            Ty::ty_param("T", Ty::Char),
+            vec![Ty::Char, Ty::Char],
+            "(CC)Lkotlin/ranges/CharRange;",
+        ),
+    ] {
+        let construction = libraries
+            .range_construction(lo, hi)
+            .expect("a bounded type parameter range construction");
+        let until = construction.until.expect("an until helper");
+        assert_eq!(until.descriptor, expected_descriptor);
+        assert_eq!(until.declared_params.map(Vec::from), Some(expected_params));
+    }
     for element in [Ty::Double, Ty::Float] {
         let construction = libraries
             .range_construction(element, element)
@@ -1127,4 +1168,291 @@ fn an_enum_publishes_each_entry_with_the_annotations_its_field_states() {
         type_name("fixture/Wire")
     );
     assert_eq!(libraries.enum_entries(type_name("java/lang/String")), None);
+}
+
+#[test]
+fn top_level_jvmoverloads_bridges_are_omitted_on_kotlin_facades() {
+    use crate::jvm::classfile::{ACC_FINAL, ACC_PUBLIC, ACC_STATIC, ACC_SYNTHETIC};
+    use crate::metadata::builder::{build_package, FnMeta};
+    use crate::metadata::module::{build_kotlin_module, PackagePart};
+    use crate::metadata::DeclaredValueParameter;
+
+    let directory = std::env::temp_dir().join(format!(
+        "krusty-top-level-jvmoverloads-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let mut function = FnMeta::plain(
+        "makeTag",
+        vec![("name".into(), Ty::String), ("active".into(), Ty::Boolean)],
+        Ty::String,
+    );
+    function.param_modifiers = vec![
+        DeclaredValueParameter::defaulted(false),
+        DeclaredValueParameter::defaulted(true),
+    ];
+    let (d1, d2) = build_package(&[function], &[], &[], (Some("fixture"), &[]), false);
+    let mut writer =
+        crate::jvm::classfile::ClassWriter::new("fixture/OverloadsKt", "java/lang/Object");
+    writer.set_access(ACC_PUBLIC | ACC_FINAL);
+    for (flags, name, descriptor) in [
+        (
+            ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
+            "makeTag",
+            "(Ljava/lang/String;Z)Ljava/lang/String;",
+        ),
+        (
+            ACC_PUBLIC | ACC_STATIC | ACC_SYNTHETIC,
+            "makeTag$default",
+            "(Ljava/lang/String;ZILjava/lang/Object;)Ljava/lang/String;",
+        ),
+        (
+            ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
+            "makeTag",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+        ),
+    ] {
+        let mut body = crate::jvm::classfile::CodeBuilder::new(4);
+        body.aconst_null();
+        body.areturn();
+        writer.add_method(flags, name, descriptor, &body);
+    }
+    writer.set_kotlin_metadata(
+        2,
+        crate::jvm::classfile::MetadataStamp {
+            version: [2, 2, 0],
+            pre_release: false,
+        },
+        48,
+        &crate::metadata::encoding::bytes_to_strings(&d1),
+        &d2,
+    );
+    let facade = directory.join("fixture/OverloadsKt.class");
+    std::fs::create_dir_all(facade.parent().expect("package")).expect("package directory");
+    std::fs::write(&facade, writer.finish()).expect("facade class");
+    let module = directory.join("META-INF/fixture.kotlin_module");
+    std::fs::create_dir_all(module.parent().expect("META-INF")).expect("META-INF");
+    std::fs::write(
+        &module,
+        build_kotlin_module(
+            &[("fixture".into(), vec![PackagePart::from("OverloadsKt")])],
+            [2, 2, 0],
+        ),
+    )
+    .expect("kotlin_module");
+
+    let libraries = initialized_libraries(std::sync::Arc::new(super::Classpath::new(vec![
+        directory.clone(),
+    ])));
+    let overloads = libraries.top_level_overloads("makeTag", type_name("fixture"));
+    std::fs::remove_dir_all(&directory).expect("remove fixture");
+
+    let descriptors = overloads
+        .iter()
+        .map(|overload| {
+            (
+                overload.callable.descriptor.as_str(),
+                overload.callable.default_call,
+                overload.callable.declared_params.as_deref(),
+                overload
+                    .callable
+                    .default_realization
+                    .as_deref()
+                    .map(|default| default.descriptor.as_str()),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        descriptors,
+        vec![(
+            "(Ljava/lang/String;Z)Ljava/lang/String;",
+            false,
+            Some(&[Ty::String, Ty::Boolean][..]),
+            Some("(Ljava/lang/String;ZILjava/lang/Object;)Ljava/lang/String;"),
+        )]
+    );
+}
+
+#[test]
+fn jvmstatic_object_members_attach_receiverless_default_realization() {
+    use crate::jvm::classfile::{ACC_FINAL, ACC_PRIVATE, ACC_PUBLIC, ACC_STATIC, ACC_SYNTHETIC};
+    use crate::metadata::class_builder::{
+        build_class, ClassTail, FnMeta, JvmClassSignatures, JvmFunctionSignature,
+    };
+    use crate::metadata::DeclaredValueParameter;
+
+    let directory = std::env::temp_dir().join(format!(
+        "krusty-jvmstatic-object-defaults-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let mut basic = FnMeta::plain(
+        "basic".into(),
+        vec![("a".into(), Ty::String), ("b".into(), Ty::String)],
+        Ty::String,
+    );
+    basic.param_modifiers = vec![
+        DeclaredValueParameter::defaulted(false),
+        DeclaredValueParameter::defaulted(true),
+    ];
+    let mut overloaded = FnMeta::plain(
+        "overloaded".into(),
+        vec![("a".into(), Ty::String), ("b".into(), Ty::Boolean)],
+        Ty::String,
+    );
+    overloaded.param_modifiers = vec![
+        DeclaredValueParameter::defaulted(false),
+        DeclaredValueParameter::defaulted(true),
+    ];
+    let owner = type_name("fixture/Obj");
+    let (d1, d2) = build_class(
+        &crate::metadata::class_id::ResolvedClassId::declared(
+            owner,
+            type_name("fixture"),
+            &["Obj"],
+        ),
+        &[],
+        &[],
+        &[basic, overloaded],
+        &[],
+        &ClassTail {
+            // Class kind OBJECT (5 << 6) and visibility PUBLIC (3 << 1).
+            flags: (5 << 6) | (3 << 1),
+            ..ClassTail::default()
+        },
+        &JvmClassSignatures {
+            functions: vec![
+                JvmFunctionSignature {
+                    name: Some("basic".into()),
+                    desc: Some("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;".into()),
+                },
+                JvmFunctionSignature {
+                    name: Some("overloaded".into()),
+                    desc: Some("(Ljava/lang/String;Z)Ljava/lang/String;".into()),
+                },
+            ],
+            ..JvmClassSignatures::default()
+        },
+    )
+    .expect("object metadata encodes cleanly");
+
+    let mut writer = crate::jvm::classfile::ClassWriter::new("fixture/Obj", "java/lang/Object");
+    writer.set_access(ACC_PUBLIC | ACC_FINAL);
+    writer.add_field(
+        ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
+        "INSTANCE",
+        "Lfixture/Obj;",
+    );
+    let mut init = crate::jvm::classfile::CodeBuilder::new(2);
+    init.aload(0);
+    init.invokespecial(writer.methodref("java/lang/Object", "<init>", "()V"), 1, 0);
+    init.ret_void();
+    writer.add_method(ACC_PRIVATE, "<init>", "()V", &init);
+    for (flags, name, descriptor) in [
+        (
+            ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
+            "basic",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        ),
+        (
+            ACC_PUBLIC | ACC_STATIC | ACC_SYNTHETIC,
+            "basic$default",
+            "(Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;",
+        ),
+        (
+            ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
+            "overloaded",
+            "(Ljava/lang/String;Z)Ljava/lang/String;",
+        ),
+        (
+            ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
+            "overloaded",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+        ),
+        (
+            ACC_PUBLIC | ACC_STATIC | ACC_SYNTHETIC,
+            "overloaded$default",
+            "(Ljava/lang/String;ZILjava/lang/Object;)Ljava/lang/String;",
+        ),
+    ] {
+        let mut body = crate::jvm::classfile::CodeBuilder::new(4);
+        body.aconst_null();
+        body.areturn();
+        writer.add_method(flags, name, descriptor, &body);
+    }
+    writer.set_kotlin_metadata(
+        1,
+        crate::jvm::classfile::MetadataStamp {
+            version: [2, 2, 0],
+            pre_release: false,
+        },
+        48,
+        &crate::metadata::encoding::bytes_to_strings(&d1),
+        &d2,
+    );
+    let class_file = directory.join("fixture/Obj.class");
+    std::fs::create_dir_all(class_file.parent().expect("package")).expect("package directory");
+    std::fs::write(&class_file, writer.finish()).expect("object class");
+
+    let libraries = initialized_libraries(std::sync::Arc::new(super::Classpath::new(vec![
+        directory.clone(),
+    ])));
+    let obj_ty = Ty::obj_name(owner);
+    let basic_members = libraries.member_functions(obj_ty, "basic");
+    let overloaded_members = libraries.member_functions(obj_ty, "overloaded");
+    std::fs::remove_dir_all(&directory).expect("remove fixture");
+
+    assert_eq!(basic_members.overloads.len(), 1);
+    let basic_callable = &basic_members.overloads[0].callable;
+    assert_eq!(
+        basic_callable.member_realization,
+        crate::libraries::MemberRealization::Direct {
+            pass_receiver: false
+        }
+    );
+    assert_eq!(
+        basic_callable
+            .default_realization
+            .as_deref()
+            .map(|default| (
+                default.owner,
+                default.name.as_str(),
+                default.descriptor.as_str()
+            )),
+        Some((
+            owner,
+            "basic$default",
+            "(Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;",
+        ))
+    );
+
+    assert_eq!(overloaded_members.overloads.len(), 1);
+    let overloaded_callable = &overloaded_members.overloads[0].callable;
+    assert_eq!(
+        overloaded_callable.member_realization,
+        crate::libraries::MemberRealization::Direct {
+            pass_receiver: false
+        }
+    );
+    assert_eq!(
+        overloaded_callable
+            .default_realization
+            .as_deref()
+            .map(|default| (
+                default.owner,
+                default.name.as_str(),
+                default.descriptor.as_str()
+            )),
+        Some((
+            owner,
+            "overloaded$default",
+            "(Ljava/lang/String;ZILjava/lang/Object;)Ljava/lang/String;",
+        ))
+    );
 }

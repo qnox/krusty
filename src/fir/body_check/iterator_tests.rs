@@ -217,7 +217,7 @@ fn range_loop_commits_a_platform_integer_bound_to_its_checked_lower_bound() {
 }
 
 #[test]
-fn unsigned_down_to_keeps_the_selected_infix_range_declaration() {
+fn unsigned_down_to_forms_a_checked_uint_range_loop() {
     let (body, _) = checked_function_body_with_platform(
         "fun run(first: UByte, last: UByte) {\n\
              for (value in first downTo last) { value }\n\
@@ -231,26 +231,83 @@ fn unsigned_down_to_keeps_the_selected_infix_range_declaration() {
     };
     let FirStatementKind::Loop {
         header:
-            FirLoopHeader::Iterator {
-                variable_ty,
-                iterable,
+            FirLoopHeader::Range {
+                counter,
+                operation,
+                unsigned_compare,
                 ..
             },
         ..
     } = &body.statement(statements[0]).unwrap().kind
     else {
-        panic!("UByte.downTo must retain its checked progression and iterator protocol")
+        panic!("UByte.downTo must form a checked unsigned range loop")
     };
-    let range = body.expr(*iterable).expect("checked downTo call");
-    assert_eq!(
-        range.ty.get(),
-        crate::types::Ty::obj("kotlin/ranges/UIntProgression")
+    assert_eq!(*counter, FirRangeCounterKind::UInt);
+    assert_eq!(*operation, crate::fir::FirRangeOperation::DownTo);
+    assert!(unsigned_compare.is_some());
+}
+
+#[test]
+fn explicit_nullable_range_loop_variable_keeps_declared_type() {
+    let (body, _) = checked_function_body(
+        "fun run() {\n\
+             for (i: Int? in 1..3) { i }\n\
+         }\n",
+        "run",
     );
-    assert_eq!(variable_ty.get(), crate::types::Ty::UInt);
-    let FirExprKind::Call(call) = &range.kind else {
-        panic!("downTo must be a selected semantic call")
+    let FirExprKind::Block { statements, .. } = &body.expr(root_expression(&body)).unwrap().kind
+    else {
+        panic!("function body must be a FIR block")
     };
-    assert!(matches!(call.target, FirCallTarget::External { .. }));
-    assert!(call.extension_receiver.is_some());
-    assert_eq!(call.arguments.len(), 1);
+    let FirStatementKind::Loop {
+        header:
+            FirLoopHeader::Range {
+                variable,
+                variable_ty,
+                counter,
+                ..
+            },
+        ..
+    } = &body.statement(statements[0]).unwrap().kind
+    else {
+        panic!("range loop must form FirLoopHeader::Range")
+    };
+    assert_eq!(*counter, FirRangeCounterKind::Int);
+    assert_eq!(
+        variable_ty.get(),
+        crate::types::Ty::nullable(crate::types::Ty::Int)
+    );
+    assert_eq!(body.debug_value_name(*variable), Some("i"));
+}
+
+#[test]
+fn explicit_widened_array_loop_variable_keeps_element_and_declared_types() {
+    let (body, _) = checked_function_body_with_platform(
+        "fun run(xs: DoubleArray) {\n\
+             for (x: Any in xs) { x }\n\
+         }\n",
+        "run",
+        jvm_stdlib_semantics(),
+    );
+    let FirExprKind::Block { statements, .. } = &body.expr(root_expression(&body)).unwrap().kind
+    else {
+        panic!("function body must be a FIR block")
+    };
+    let FirStatementKind::Loop {
+        header:
+            FirLoopHeader::Iterable {
+                element_ty,
+                variable_ty,
+                ..
+            },
+        ..
+    } = &body.statement(statements[0]).unwrap().kind
+    else {
+        panic!("array loop must form FirLoopHeader::Iterable")
+    };
+    assert_eq!(element_ty.get(), crate::types::Ty::Double);
+    assert_eq!(
+        variable_ty.get(),
+        crate::types::Ty::obj_name(crate::types::wk::any())
+    );
 }

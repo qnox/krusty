@@ -122,19 +122,11 @@ pub fn run_live(
     ))
 }
 
-/// What a reference compiler printed on stderr, without the lines its JVM prints on its own when
-/// the host exports `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS` or `JDK_JAVA_OPTIONS`: those are the
-/// machine's, not the compiler's, and must not reach a comparison.
+/// What a reference compiler printed on stderr, without its JVM's launcher banners.
 pub fn reference_stderr(bytes: &[u8]) -> String {
-    const BANNERS: [&str; 3] = [
-        "Picked up JAVA_TOOL_OPTIONS:",
-        "Picked up _JAVA_OPTIONS:",
-        "NOTE: Picked up JDK_JAVA_OPTIONS:",
-    ];
-    String::from_utf8_lossy(bytes)
-        .split_inclusive('\n')
-        .filter(|line| !BANNERS.iter().any(|banner| line.starts_with(banner)))
-        .collect()
+    krusty_test_support::jvm_launcher_banner::without_launcher_banners(&String::from_utf8_lossy(
+        bytes,
+    ))
 }
 
 /// The `-libraries` values among `args`, and the other arguments in order.
@@ -155,19 +147,4 @@ fn split_libraries(args: &[String]) -> (Vec<String>, Vec<String>) {
         }
     }
     (libraries, rest)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::reference_stderr;
-
-    #[test]
-    fn jvm_option_banners_are_not_the_reference_output() {
-        let raw = b"Picked up JAVA_TOOL_OPTIONS: -Dx=1\nPicked up _JAVA_OPTIONS: -Dy=2\n\
-NOTE: Picked up JDK_JAVA_OPTIONS: -Dz=3\nerror: boom\nnot Picked up JAVA_TOOL_OPTIONS: kept\n";
-        assert_eq!(
-            reference_stderr(raw),
-            "error: boom\nnot Picked up JAVA_TOOL_OPTIONS: kept\n"
-        );
-    }
 }

@@ -4,9 +4,10 @@ use crate::fir::{
     FirAdaptedReferenceArgument, FirCallableReferenceBinding, FirClassifierCallable,
     FirReferenceAdaptation, ResolvedTy,
 };
-use crate::ir::{ExprId, IrCallableReference, IrExpr, IrFunction};
+use crate::ir::{ExprId, IrCallableReference, IrExpr};
 use crate::types::{Ty, TyKind, TypeName};
 
+use super::callable_reference_adapters::CallableReferenceAdapterSpec;
 use super::source_calls::{ExternalConstructorRequest, ModuleConstructorRequest};
 use super::{BodyLowering, FirLoweringFailure};
 
@@ -119,25 +120,14 @@ impl BodyLowering<'_> {
             let body =
                 self.ir
                     .callable_reference_adapter_body(construction, result.get(), reference.ret);
-            let adapter_name = format!(
-                "$fir_ctor_ref_{}_{}",
-                self.body.owner().raw(),
-                self.ir.functions.len()
-            );
-            let function = self.ir.add_fun(IrFunction {
-                name: adapter_name.clone(),
-                params: reference.params.to_vec(),
-                ret: crate::types::stored_value_ty(reference.ret),
-                body: Some(body),
-                is_static: true,
-                dispatch_receiver: None,
-                param_checks: Vec::new(),
-            });
-            if reference.suspend {
-                self.ir.suspend_funs.push(function);
-            }
-            self.ir
-                .set_method_visibility(function, crate::types::Visibility::Private);
+            let function = self
+                .add_callable_reference_adapter(CallableReferenceAdapterSpec::from_signature(
+                    "$fir_ctor_ref",
+                    Vec::new(),
+                    reference,
+                    body,
+                ))
+                .function;
 
             return Ok(self.structural_constructor_reference(
                 crate::ir::IrCallableReferenceTarget::Constructor {
@@ -301,26 +291,14 @@ impl BodyLowering<'_> {
         let body =
             self.ir
                 .callable_reference_adapter_body(construction, result.get(), reference.ret);
-        wrapper_parameters.extend(reference.params.iter().copied());
-        let adapter_name = format!(
-            "$fir_ctor_ref_{}_{}",
-            self.body.owner().raw(),
-            self.ir.functions.len()
-        );
-        let function = self.ir.add_fun(IrFunction {
-            name: adapter_name.clone(),
-            params: wrapper_parameters.clone(),
-            ret: crate::types::stored_value_ty(reference.ret),
-            body: Some(body),
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
-        });
-        if reference.suspend {
-            self.ir.suspend_funs.push(function);
-        }
-        self.ir
-            .set_method_visibility(function, crate::types::Visibility::Private);
+        let function = self
+            .add_callable_reference_adapter(CallableReferenceAdapterSpec::from_signature(
+                "$fir_ctor_ref",
+                wrapper_parameters,
+                reference,
+                body,
+            ))
+            .function;
         let capture = match captures.as_slice() {
             [] => None,
             [capture] => Some(*capture),
@@ -540,11 +518,11 @@ impl BodyLowering<'_> {
             (callable.classifier, callable.parameters, callable.result);
         let failed = || FirLoweringFailure::UnsupportedClassifierCallableReference(classifier);
         // An adapted reflective enum `valueOf` needs a reflected signature distinct from its
-        // adapter, which this carrier does not represent. A plain function-typed enum `valueOf`
-        // stays a lambda. A fun-interface constructor is a reference for both uses: equality
-        // compares the interface `Class`, including when the expected type is a function type.
-        let reflective_enum_value_of =
-            reflective && matches!(callable.operation, FirClassifierCallable::EnumValueOf);
+        // adapter, which this carrier does not represent. Every non-adapted `Enum::valueOf`
+        // reference (reflective, function-typed, or SAM-adapted) and every fun-interface
+        // constructor lowers as a structural classifier reference, matching kotlinc's
+        // `FunctionReferenceImpl` / `FunctionAdapter`.
+        let enum_value_of = matches!(callable.operation, FirClassifierCallable::EnumValueOf);
         let sam_constructor = matches!(
             callable.operation,
             FirClassifierCallable::SamConstructor { .. }
@@ -553,7 +531,7 @@ impl BodyLowering<'_> {
             callable.operation,
             FirClassifierCallable::ArrayConstructor { .. }
         );
-        if reflective_enum_value_of && adaptation.is_some() {
+        if reflective && enum_value_of && adaptation.is_some() {
             return Err(failed());
         }
         if binding != FirCallableReferenceBinding::Static {
@@ -562,7 +540,6 @@ impl BodyLowering<'_> {
         let TyKind::Fun(reference) = reference_ty.non_null().kind() else {
             return Err(failed());
         };
-        let arity = u8::try_from(reference.params.len()).map_err(|_| failed())?;
         let arguments = if let Some(adaptation) = adaptation {
             if adaptation.arguments.len() != parameters.len() {
                 return Err(failed());
@@ -610,25 +587,16 @@ impl BodyLowering<'_> {
         let body = self
             .ir
             .callable_reference_adapter_body(call, result.get(), reference.ret);
-        let function = self.ir.add_fun(IrFunction {
-            name: format!(
-                "$fir_classifier_ref_{}_{}",
-                self.body.owner().raw(),
-                self.ir.functions.len()
-            ),
-            params: reference.params.clone(),
-            ret: crate::types::stored_value_ty(reference.ret),
-            body: Some(body),
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
-        });
-        if reference.suspend {
-            self.ir.suspend_funs.push(function);
-        }
-        self.ir
-            .set_method_visibility(function, crate::types::Visibility::Private);
-        if reflective_enum_value_of {
+        let adapter =
+            self.add_callable_reference_adapter(CallableReferenceAdapterSpec::from_signature(
+                "$fir_classifier_ref",
+                Vec::new(),
+                reference,
+                body,
+            ));
+        let function = adapter.function;
+        let arity = adapter.lambda_arity.ok_or_else(failed)?;
+        if enum_value_of && adaptation.is_none() {
             return Ok(self.structural_classifier_reference(
                 classifier,
                 crate::ir::IrClassifierCallable::EnumValueOf,
@@ -693,7 +661,7 @@ impl BodyLowering<'_> {
             result,
         } = callable;
         let failed = || FirLoweringFailure::UnsupportedClassifierCallableReference(classifier);
-        Ok(match (operation, arguments) {
+        let lowered = match (operation, arguments) {
             (FirClassifierCallable::EnumValues, []) => {
                 self.ir.add_expr(IrExpr::EnumValues { classifier })
             }
@@ -728,6 +696,10 @@ impl BodyLowering<'_> {
                 .sam_function_value_adapter(&conversion, *function)
                 .ok_or_else(failed)?,
             _ => return Err(failed()),
-        })
+        };
+        // Classifier callable adapters lower outside `BodyLowering::expression`, so record their
+        // checked result here before enum realization or backend lowering rewrites the node in place.
+        self.ir.set_logical_type_if_absent(lowered, result.get());
+        Ok(lowered)
     }
 }

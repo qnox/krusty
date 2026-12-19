@@ -79,7 +79,7 @@ pub(super) fn emit_sam_wrapper_class(
         &[(field.name.as_str(), field_descriptor.as_str())],
     );
     if wrapper.public_inline {
-        finish_code_sig::<0x0001>(
+        env.run.finish_code_sig::<0x0001>(
             &mut cw,
             "<init>",
             &constructor,
@@ -88,7 +88,7 @@ pub(super) fn emit_sam_wrapper_class(
             constructor_signature.as_deref(),
         );
     } else {
-        finish_code_sig::<0x0000>(
+        env.run.finish_code_sig::<0x0000>(
             &mut cw,
             "<init>",
             &constructor,
@@ -170,6 +170,7 @@ pub(super) fn emit_function_adapter(
     let kotlin_function = cw.class_ref("kotlin/Function");
     code.checkcast(kotlin_function);
     code.areturn();
+    code.link();
     cw.reserve_method_lvt(&this);
     cw.add_method_sig(
         0x0011,

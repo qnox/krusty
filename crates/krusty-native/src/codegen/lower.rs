@@ -36,7 +36,6 @@ mod frame_objects;
 mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
-use declared_capabilities::implemented_collections;
 pub use declared_capabilities::ProgramDeclarations;
 mod atomic_accesses;
 mod functions;
@@ -183,7 +182,8 @@ pub struct FileInput<'a> {
     /// object-local and never enter the source module's C ABI.
     pub unit_kind: krusty::backend::CheckedIrUnitKind,
     /// Stable dependency symbols this file must export, keyed by its common-IR callable identity.
-    pub dependency_exports: &'a HashMap<FunId, super::DependencyExportDefinition>,
+    pub dependency_exports:
+        &'a std::collections::BTreeMap<FunId, super::DependencyExportDefinition>,
     /// The KLIB identities this file publishes, among them those of its interface members.
     pub dependency_signatures: &'a krusty::backend::DependencyExportSignatures,
     /// Stable dependency exports already published by preceding source modules, keyed by the exact
@@ -346,6 +346,7 @@ pub fn lower_file(
         static_classes: HashMap::default(),
         comdat_objects: Vec::new(),
         nominal_descriptors: HashMap::default(),
+        address_box_descriptors: HashMap::default(),
         strings: HashMap::default(),
         string_objects: HashMap::default(),
         classes: Vec::new(),
@@ -360,9 +361,9 @@ pub fn lower_file(
         reference_identities: HashMap::default(),
         holders: HashMap::default(),
         references: HashMap::default(),
+        reference_ordinals: 0,
         dependency_properties,
         dependency_property_skips: HashMap::default(),
-        implemented_collections: implemented_collections(ir, classifiers),
         // Filled once the class model can be consulted: which classes are walkable is which ones
         // a thunk could be emitted for, and only the model knows that.
         unwalkable_collections: krusty::fx_hash::HashSet::default(),
@@ -400,6 +401,7 @@ pub fn lower_file(
     // defined: a class initializer may itself contain `C::property`.
     lowering.declare_property_references()?;
     lowering.declare_local_property_references()?;
+    lowering.declare_emitted_property_references()?;
     lowering.define_local_delegate_helpers()?;
     lowering.define_classes()?;
     let statics_init = lowering.define_statics_init()?;
@@ -591,6 +593,8 @@ struct FileLowering<'a> {
     comdat_objects: Vec<DataId>,
     /// The nominal descriptors of dependency classifiers this file asked about, by identity.
     nominal_descriptors: HashMap<krusty::backend::KlibClassIdentity, DataId>,
+    address_box_descriptors:
+        HashMap<krusty::backend::KlibClassIdentity, nominal_descriptors::AddressBoxType>,
     /// String literal data, deduplicated by content.
     strings: HashMap<Vec<u8>, DataId>,
     /// The interned string OBJECT for each distinct literal text — one slot per text, filled on
@@ -621,6 +625,8 @@ struct FileLowering<'a> {
     holders: HashMap<String, DataId>,
     /// The emitted pieces of each property reference, by the expression that creates it.
     references: HashMap<u32, references::ReferenceSite>,
+    /// How many `kt_prop_<n>` reference types have been named, so each name is drawn once.
+    reference_ordinals: usize,
     /// One marker per (referenced declaration, bound-ness) this file mentions.
     reference_identities: HashMap<functions::ReferenceIdentity, DataId>,
     /// The runtime-known types this file puts a class of its OWN behind, by resolved identity.
@@ -628,14 +634,6 @@ struct FileLowering<'a> {
     /// A receiver typed by one of these may be an object of the program's rather than one the
     /// runtime made, and the tables that answer a dependency member answer only for the runtime's.
     implemented_dependencies: krusty::fx_hash::HashSet<krusty::types::TypeName>,
-    /// The collection SHAPES this file declares a class of its own behind.
-    ///
-    /// A receiver typed by one of those goes to the runtime's own dispatch, which knows only the
-    /// collections this runtime MAKES — a range and a list. An object of the program's own behind
-    /// that type would have its vtable read for an entry it does not have, so a receiver of a
-    /// shape listed here declines by name instead of being answered wrongly. A receiver of any
-    /// OTHER shape is answered as usual; see [`implemented_collections`].
-    implemented_collections: krusty::fx_hash::HashSet<super::super::intrinsics::CollectionShape>,
     /// Accessors synthesized for each dependency-property reference, keyed by expression site.
     dependency_properties:
         &'a krusty::fx_hash::HashMap<u32, super::super::dependency_references::DependencyProperty>,
@@ -854,6 +852,48 @@ impl<'a> FileLowering<'a> {
         Ok(id)
     }
 
+    /// The stub a call of the variadic C function `symbol` goes through when `vector_registers`
+    /// vector registers carry arguments: `mov al, N; jmp symbol`. System V x86-64 callees read the
+    /// count from `%al` to decide whether to save the vector registers their `va_arg` reads.
+    /// One stub exists per symbol, count and call-site signature, which its name encodes.
+    fn vector_count_stub(
+        &mut self,
+        symbol: &str,
+        target: FuncId,
+        vector_registers: usize,
+        carried: &[Ty],
+        signature: Signature,
+    ) -> Result<FuncId, Unsupported> {
+        let shape: String = carried
+            .iter()
+            .map(|ty| match self.carrier(*ty) {
+                carrier::Carrier::Scalar(clif, _) => clif.to_string(),
+                _ => "ref".to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join("_");
+        let name = format!("{symbol}$vector_count_{vector_registers}${shape}");
+        if let Some(cranelift_module::FuncOrDataId::Func(existing)) = self.module.get_name(&name) {
+            return Ok(existing);
+        }
+        let id = self
+            .module
+            .declare_function(&name, Linkage::Local, &signature)
+            .map_err(|error| format!("declaring the variadic stub `{name}` ({error})"))?;
+        // `mov al, imm8` then `jmp rel32` to `symbol`.
+        let code = [0xB0, vector_registers as u8, 0xE9, 0, 0, 0, 0];
+        let relocation = cranelift_module::ModuleReloc {
+            offset: 3,
+            kind: cranelift_codegen::binemit::Reloc::X86CallPLTRel4,
+            name: cranelift_module::ModuleRelocTarget::user(0, target.as_u32()),
+            addend: -4,
+        };
+        self.module
+            .define_function_bytes(id, 16, &code, &[relocation])
+            .map_err(|error| format!("defining the variadic stub `{name}` ({error})"))?;
+        Ok(id)
+    }
+
     /// A string literal's UTF-8 bytes as read-only data, shared between identical literals.
     /// The slot holding the interned object for one literal text; see [`BodyLowering::string_literal`].
     fn string_object_slot(&mut self, bytes: &[u8]) -> Result<DataId, Unsupported> {
@@ -929,6 +969,7 @@ impl<'a> FileLowering<'a> {
                     values: HashMap::default(),
                     declared_value_types: HashMap::default(),
                     erased_value_types: HashMap::default(),
+                    guarded_inline_primitive_boxes: HashMap::default(),
                     lowering_depth: 0,
                     result: carried,
                     result_type: result,
@@ -1112,6 +1153,8 @@ struct BodyLowering<'a, 'b, 'c> {
     /// The slots an inlined declaration stores at a type parameter's erasure, known before the
     /// declaration is lowered: an operand's physical type is asked before the operand is.
     erased_value_types: HashMap<u32, Ty>,
+    /// Inline call-operand slots rewritten to keep a guarded primitive box under Native's quirk.
+    guarded_inline_primitive_boxes: HashMap<u32, Ty>,
     /// Nesting of the statement/expression walkers. A root inventories all of its declarations;
     /// recursive walks are already covered and do not rescan their subtrees.
     lowering_depth: usize,
@@ -1353,6 +1396,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .extend(self.file.ir.declared_value_slot_types(id));
             self.erased_value_types
                 .extend(self.file.ir.erased_inline_value_slot_types(id));
+            self.record_guarded_inline_primitive_slots(id);
         }
         self.lowering_depth += 1;
         let result = self.statement_effect(id);
@@ -1478,6 +1522,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         .file
                         .ir
                         .erased_inline_declaration_type(id)
+                        .or_else(|| self.guarded_inline_primitive_boxes.get(&index).copied())
                         .unwrap_or(ty),
                 };
                 if self.carrier(ty) == Carrier::Void {
@@ -1611,33 +1656,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     ..
                 } = &**checked_op =>
             {
-                if extension_receiver.is_some() || !context_arguments.is_empty() {
-                    self.receiver_property(
-                        target,
-                        *dispatch_receiver,
-                        *extension_receiver,
-                        context_arguments,
-                        Some(*value),
-                    )?;
-                    return Ok(());
-                }
-                // A property declared in another file of the module has no layout here; its
-                // declaring file exports the entry points of one shared plan. A copy of its
-                // class this file realizes keeps the property's layout, and its own storage.
-                if self.file.is_imported_property(target)
-                    && !self.has_property_layout_at(id, target)
-                {
-                    return self.module_property_write(target, *dispatch_receiver, &[], *value);
-                }
-                match self.checked_property_at(id, target) {
-                    Ok(objects::CheckedProperty::Member(class, index)) => {
-                        self.property_write(class, index, *dispatch_receiver, *value)?
-                    }
-                    Ok(objects::CheckedProperty::TopLevel) => {
-                        self.top_level_write(target, *value)?;
-                    }
-                    Err(reason) => return Err(reason),
-                }
+                self.imported_property(
+                    target,
+                    *dispatch_receiver,
+                    *extension_receiver,
+                    context_arguments,
+                    Some(*value),
+                )?;
             }
             _ => {
                 self.expression(id)?;
@@ -1676,7 +1701,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.builder.ins().jump(body_block, &[]);
             return Ok(());
         }
-        let condition = self.expression(cond)?;
+        let condition = self.coerce(cond, Ty::Boolean)?;
         if self.terminated {
             return Ok(());
         }
@@ -1788,7 +1813,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         for (condition, body) in branches {
             match condition {
                 Some(condition) => {
-                    let condition = self.expression(*condition)?;
+                    let condition = self.coerce(*condition, Ty::Boolean)?;
                     if self.terminated {
                         break;
                     }
@@ -1903,6 +1928,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .extend(self.file.ir.declared_value_slot_types(id));
             self.erased_value_types
                 .extend(self.file.ir.erased_inline_value_slot_types(id));
+            self.record_guarded_inline_primitive_slots(id);
         }
         self.lowering_depth += 1;
         let result = self.expression_value(id);
@@ -2005,7 +2031,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         | IrTypeOp::NotInstanceOf
                         | IrTypeOp::Cast
                         | IrTypeOp::CastNonNull
-                ) && self.is_unresolved_reified_operation(id, type_operand)
+                ) && self.is_unresolved_reified_operation(type_operand)
                 {
                     // The operand precedes kotlinc's reified-operation marker, keeping its effects.
                     let _ = self.expression(arg)?;
@@ -2116,6 +2142,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 args,
                 params,
                 ret,
+                ..
             } => self.invoke_function(func, &args, &params, ret),
             IrExpr::RefNew { elem, init } => self.ref_new(elem, init),
             IrExpr::RefGet { holder, elem } => self.ref_get(holder, elem),
@@ -2437,27 +2464,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     ..
                 } = &**checked_op =>
             {
-                if extension_receiver.is_some() || !context_arguments.is_empty() {
-                    return self.receiver_property(
-                        target,
-                        *dispatch_receiver,
-                        *extension_receiver,
-                        context_arguments,
-                        None,
-                    );
-                }
-                if self.file.is_imported_property(target)
-                    && !self.has_property_layout_at(id, target)
-                {
-                    return self.module_property_read(target, *dispatch_receiver, &[]);
-                }
-                match self.checked_property_at(id, target) {
-                    Ok(objects::CheckedProperty::Member(class, index)) => {
-                        self.property_read(class, index, *dispatch_receiver)
-                    }
-                    Ok(objects::CheckedProperty::TopLevel) => self.top_level_read(target),
-                    Err(reason) => Err(reason),
-                }
+                self.imported_property(
+                    target,
+                    *dispatch_receiver,
+                    *extension_receiver,
+                    context_arguments,
+                    None,
+                )
             }
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::PropertyReference { .. } = &**checked_op =>
@@ -2468,7 +2481,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             IrExpr::LocalPropertyReference(_) => self.local_property_reference(id),
             IrExpr::KClassLiteral {
                 classifier, value, ..
-            } => self.class_literal(id, classifier, value),
+            } => self.class_literal(classifier, value),
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::RangeConstruction {
                     operation,
@@ -2790,6 +2803,7 @@ fn callee_kind(callee: &Callee) -> &'static str {
         | Callee::ModuleWithDefaults { .. }
         | Callee::ModuleDefaultEntry { .. }
         | Callee::ModuleConstructorDefaultEntry { .. } => "same-module",
+        Callee::DependencySupportEntry { .. } => "dependency-support",
         Callee::External { .. } => "dependency",
         Callee::Static { .. } => "static",
         Callee::Virtual { .. } => "virtual",

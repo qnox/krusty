@@ -134,12 +134,15 @@ impl BodyFirChecker<'_> {
             target.call.as_ref(),
             crate::resolve::ResolvedCall::MemberExtension { .. }
         ) {
-            let mut call = self.member_extension_operator_call_on_value(
-                receiver_source,
-                target.call.as_ref(),
-                receiver,
-                std::slice::from_ref(&argument_source),
-            )?;
+            let mut call =
+                self.with_operator_selection(receiver_source, Some(&target), |checker| {
+                    checker.member_extension_operator_call_on_value(
+                        receiver_source,
+                        target.call.as_ref(),
+                        receiver,
+                        std::slice::from_ref(&argument_source),
+                    )
+                })?;
             self.guard_operator_extension_receiver(receiver_source, &mut call)?;
             return Ok(self.body.add_expr(FirExpr {
                 origin,
@@ -195,13 +198,14 @@ impl BodyFirChecker<'_> {
             value: receiver,
             conversion: None,
         };
+        let substitutions = self.operator_substitutions(span, &selected.target, &target)?;
         let mut call = FirCall {
             target: selected.target,
             dispatch_receiver: (!selected.extension).then_some(bound),
             extension_receiver: selected.extension.then_some(bound),
             parameter_types,
             arguments: arguments.into_boxed_slice(),
-            substitutions: Box::new([]),
+            substitutions,
         };
         self.guard_operator_extension_receiver(receiver_source, &mut call)?;
         Ok(self.body.add_expr(FirExpr {
@@ -324,12 +328,26 @@ impl BodyFirChecker<'_> {
     /// replaces a temporary whose initializer is a constant or a read of an immutable value with
     /// that value, so an access operand of this shape takes no slot.
     pub(super) fn is_foldable_operand(&self, expression: FirExprId) -> bool {
-        matches!(
-            self.body
-                .expr(expression)
-                .map(|expression| &expression.kind),
-            Some(FirExprKind::Constant(_))
-        ) || self.is_immutable_binding_read(expression)
+        self.is_foldable_constant(expression) || self.is_immutable_binding_read(expression)
+    }
+
+    fn is_foldable_constant(&self, expression: FirExprId) -> bool {
+        match self
+            .body
+            .expr(expression)
+            .map(|expression| &expression.kind)
+        {
+            Some(FirExprKind::Constant(_)) => true,
+            Some(FirExprKind::ImplicitConversion { value, conversion })
+                if matches!(
+                    conversion.kind,
+                    crate::fir::FirConversionKind::NumericConversion { .. }
+                ) =>
+            {
+                self.is_foldable_constant(*value)
+            }
+            _ => false,
+        }
     }
 
     /// Whether `expression` is a plain read of a lexical `val`, a parameter, or a `this` receiver
@@ -381,7 +399,7 @@ impl BodyFirChecker<'_> {
             }) => {
                 self.body.lifting_site().is_none_or(|site| site.lifted)
                     && self.outer_values.values().any(|(depth, binding)| {
-                        depth == enclosing_depth && binding.value == *source && immutable(binding)
+                        depth == *enclosing_depth && binding.value == *source && immutable(&binding)
                     })
             }
             _ => false,

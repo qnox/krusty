@@ -305,6 +305,54 @@ fn a_suspend_function_type_reference_template_counts_the_continuation() {
 }
 
 #[test]
+fn spliced_suspend_callable_reference_binds_current_continuation() {
+    let ir = lower_single_source(
+        r#"
+            fun sink(): Unit {}
+            fun tagged(value: String): Unit {}
+            suspend inline fun invokeZero(fn: suspend () -> Unit) { fn() }
+            suspend inline fun invokeOne(fn: suspend (String) -> Unit, value: String) { fn(value) }
+            suspend fun caller() {
+                invokeZero(::sink)
+                invokeOne(::tagged, "OK")
+            }
+        "#,
+        "SplicedSuspendReferenceContinuation",
+    );
+
+    let caller = ir
+        .functions
+        .iter()
+        .find(|function| function.name == "caller")
+        .expect("caller function");
+    let body = caller.body.expect("caller body");
+    let mut continuation_bindings = Vec::new();
+    let mut pending = vec![body];
+    while let Some(expression) = pending.pop() {
+        if let IrExpr::Variable {
+            init: Some(init), ..
+        } = *ir.expr(expression)
+        {
+            if matches!(ir.expr(init), IrExpr::CurrentContinuation)
+                && matches!(
+                    ir.debug_local_provenance(expression),
+                    Some(crate::ir::IrDebugLocalProvenance::InlineLambdaContinuation { depth: 0 })
+                )
+            {
+                assert!(ir.invocation_operand_bindings.contains(&expression));
+                continuation_bindings.push(expression);
+            }
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    assert_eq!(
+        continuation_bindings.len(),
+        2,
+        "each spliced suspend-adapted callable reference must bind CurrentContinuation"
+    );
+}
+
+#[test]
 fn direct_suspend_source_reference_becomes_suspend_wrapper() {
     let ir = lower_source_from_set(
         &[
@@ -738,7 +786,7 @@ fn a_local_reference_coerces_substituted_arguments_to_declared_slots() {
 }
 
 #[test]
-fn adapted_reference_arguments_keep_checked_target_coercions() {
+fn adapted_reference_arguments_keep_declared_parameter_types() {
     let ir = lower_single_source(
         r#"
             fun collect(vararg values: Any) {}
@@ -748,7 +796,7 @@ fn adapted_reference_arguments_keep_checked_target_coercions() {
                 val widened: (Int) -> Unit = ::consume
             }
         "#,
-        "AdaptedReferenceCoercions",
+        "AdaptedReferenceDeclaredParameters",
     );
 
     let packed = ir
@@ -764,14 +812,16 @@ fn adapted_reference_arguments_keep_checked_target_coercions() {
         })
         .expect("collected Any vararg");
     assert_eq!(packed.len(), 2);
-    assert!(packed.iter().all(|element| matches!(
-        ir.expr(*element),
-        IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            type_operand,
-            ..
-        } if *type_operand == Ty::obj("kotlin/Any")
-    )));
+    let refs = semantic_references(&ir);
+    assert_eq!(refs.len(), 2);
+    assert!(matches!(
+        refs[0].function_type.kind(),
+        TyKind::Fun(sig) if sig.params == [Ty::obj("kotlin/Any"), Ty::obj("kotlin/Any")]
+    ));
+    assert!(matches!(
+        refs[1].function_type.kind(),
+        TyKind::Fun(sig) if sig.params == [Ty::obj("kotlin/Any")]
+    ));
     assert_eq!(
         ir.exprs
             .iter()
@@ -784,23 +834,28 @@ fn adapted_reference_arguments_keep_checked_target_coercions() {
                 } if *type_operand == Ty::obj("kotlin/Any")
             ))
             .count(),
-        3,
-        "two collected values and one ordinary adapted parameter cross the checked Any boundary"
+        0,
+        "reference parameters stay at the declaration's Any type without an adapter coercion"
     );
 }
 
 #[test]
-fn unbound_extension_reference_keeps_checked_receiver_coercion() {
+fn unbound_extension_reference_keeps_declared_receiver_type() {
     let ir = lower_single_source(
         r#"
             fun Any.describe(): String = "OK"
             fun reference(): Int.() -> String = Any::describe
         "#,
-        "UnboundExtensionReferenceReceiverCoercion",
+        "UnboundExtensionReferenceDeclaredReceiver",
     );
 
-    assert_eq!(semantic_references(&ir).len(), 1);
-    assert!(ir.exprs.iter().any(|expression| matches!(
+    let refs = semantic_references(&ir);
+    assert_eq!(refs.len(), 1);
+    assert!(matches!(
+        refs[0].function_type.kind(),
+        TyKind::Fun(sig) if sig.params == [Ty::obj("kotlin/Any")] && sig.ret == Ty::String
+    ));
+    assert!(ir.exprs.iter().all(|expression| !matches!(
         expression,
         IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
@@ -811,17 +866,22 @@ fn unbound_extension_reference_keeps_checked_receiver_coercion() {
 }
 
 #[test]
-fn unadapted_reference_argument_keeps_checked_parameter_coercion() {
+fn unadapted_reference_argument_keeps_declared_parameter_type() {
     let ir = lower_single_source(
         r#"
             fun consume(value: Any): String = "OK"
             fun reference(): (Int) -> String = ::consume
         "#,
-        "UnadaptedReferenceParameterCoercion",
+        "UnadaptedReferenceDeclaredParameter",
     );
 
-    assert_eq!(semantic_references(&ir).len(), 1);
-    assert!(ir.exprs.iter().any(|expression| matches!(
+    let refs = semantic_references(&ir);
+    assert_eq!(refs.len(), 1);
+    assert!(matches!(
+        refs[0].function_type.kind(),
+        TyKind::Fun(sig) if sig.params == [Ty::obj("kotlin/Any")] && sig.ret == Ty::String
+    ));
+    assert!(ir.exprs.iter().all(|expression| !matches!(
         expression,
         IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
@@ -850,7 +910,7 @@ fn adapted_generic_extension_reference_consumes_published_substitution() {
         ir.functions[wrapper as usize].params,
         [
             Ty::Int,
-            Ty::obj_args("kotlin/Array", &[Ty::String]),
+            Ty::obj_args("kotlin/Array", &[Ty::out_projection(Ty::String)]),
             Ty::Int,
         ]
     );
@@ -1823,7 +1883,7 @@ fn expression_contains_enum_value_of(ir: &IrFile, expression: crate::ir::ExprId)
 }
 
 #[test]
-fn function_typed_enum_value_of_reference_stays_a_lambda() {
+fn function_typed_enum_value_of_reference_is_a_classifier_reference() {
     let ir = lower_single_source(
         "enum class E { ENTRY }\n\
          fun apply(f: (String) -> E, name: String): E = f(name)\n\
@@ -1831,21 +1891,32 @@ fn function_typed_enum_value_of_reference_stays_a_lambda() {
         "EnumValueOfFunction",
     );
 
-    assert!(
-        semantic_references(&ir).is_empty(),
-        "a function-typed enum valueOf reference is a lambda, not a reflective carrier"
-    );
-    assert!(ir.exprs.iter().any(|expression| matches!(
-        expression,
-        IrExpr::Lambda { captures, .. } if captures.is_empty()
-    )));
-    assert!(ir.exprs.iter().any(|expression| matches!(
-        expression,
-        IrExpr::EnumValueOf {
-            declaration: crate::ir::EnumValueOfDeclaration::Member,
-            ..
-        }
-    )));
+    let references = semantic_references(&ir);
+    let [reference] = references.as_slice() else {
+        panic!("one semantic classifier callable-reference value")
+    };
+    assert!(matches!(
+        reference.target,
+        crate::ir::IrCallableReferenceTarget::Classifier {
+            classifier,
+            operation: crate::ir::IrClassifierCallable::EnumValueOf,
+        } if classifier == crate::types::type_name("E")
+    ));
+    assert_common_ir_has_no_jvm_reference_carrier(&ir);
+    let value_of_id = ir
+        .exprs
+        .iter()
+        .position(|expression| {
+            matches!(
+                expression,
+                IrExpr::EnumValueOf {
+                    declaration: crate::ir::EnumValueOfDeclaration::Member,
+                    ..
+                }
+            )
+        })
+        .expect("synthesized enum valueOf call") as u32;
+    assert_eq!(ir.checked_type(value_of_id), Some(Ty::obj("E")));
 }
 
 #[test]
@@ -1913,67 +1984,111 @@ fn constructor_reference_stays_semantic_through_common_lowering() {
 }
 
 #[test]
-fn suspend_adapted_classifier_and_constructor_references_mark_their_adapters_suspend() {
+fn suspend_adapted_constructor_reference_registers_adapter_as_suspend() {
     let ir = lower_single_source(
-        r#"
-            sealed interface UiState {
-                data class Success(val label: String) : UiState
-            }
-            class WithDefault(val x: String, val tag: String = "d")
-            enum class Color { RED }
-            class Formatter {
-                fun fmt(x: String): String = x
-            }
-            fun ctorRef(): suspend (String) -> UiState = UiState::Success
-            fun defaultCtorRef(): suspend (String) -> WithDefault = ::WithDefault
-            fun enumValueOfRef(): suspend (String) -> Color = Color::valueOf
-            fun boundMemberRef(f: Formatter): suspend (String) -> String = f::fmt
-        "#,
-        "SuspendAdaptedClassifierAndConstructorReferences",
+        "class Boxed(val value: String)\n\
+         fun take(f: suspend (String) -> Boxed): Any = f\n\
+         fun reference(): Any = take(::Boxed)\n",
+        "SuspendAdaptedConstructorReference",
     );
 
     let references = semantic_references(&ir);
-    assert_eq!(
-        references.len(),
-        3,
-        "expected 3 structural callable references"
+    let [reference] = references.as_slice() else {
+        panic!("one semantic constructor-reference value")
+    };
+    assert!(matches!(
+        reference.target,
+        crate::ir::IrCallableReferenceTarget::Constructor { .. }
+    ));
+    assert!(
+        ir.suspend_funs.contains(&reference.adapter),
+        "suspend-adapted constructor-reference adapter must be registered in suspend_funs"
     );
-    assert!(matches!(
-        references[0].target,
-        crate::ir::IrCallableReferenceTarget::Constructor { .. }
-    ));
-    assert!(matches!(
-        references[1].target,
-        crate::ir::IrCallableReferenceTarget::Constructor { .. }
-    ));
-    assert!(matches!(
-        references[2].target,
-        crate::ir::IrCallableReferenceTarget::Module(_)
-    ));
-    for (index, reference) in references.iter().enumerate() {
-        assert!(
-            ir.suspend_funs.contains(&reference.adapter),
-            "reference[{index}] adapter {} should be marked suspend",
-            reference.adapter
-        );
-    }
+}
 
-    let classifier_lambda_adapter = ir
+#[test]
+fn suspend_adapted_bound_inner_constructor_reference_registers_adapter_as_suspend() {
+    let ir = lower_single_source(
+        "class Outer(val prefix: String) {\n\
+             inner class Inner(val suffix: String)\n\
+         }\n\
+         fun take(f: suspend (String) -> Outer.Inner): Any = f\n\
+         fun reference(outer: Outer): Any = take(outer::Inner)\n",
+        "SuspendAdaptedInnerConstructorReference",
+    );
+
+    let references = semantic_references(&ir);
+    let [reference] = references.as_slice() else {
+        panic!("one semantic inner constructor-reference value")
+    };
+    assert!(matches!(
+        reference.target,
+        crate::ir::IrCallableReferenceTarget::Constructor { .. }
+    ));
+    assert!(reference.bound_receiver.is_some());
+    assert!(
+        ir.suspend_funs.contains(&reference.adapter),
+        "suspend-adapted inner constructor-reference adapter must be registered in suspend_funs"
+    );
+}
+
+#[test]
+fn suspend_adapted_classifier_reference_registers_adapter_as_suspend() {
+    let ir = lower_single_source(
+        "enum class Tag { ENTRY }\n\
+         fun take(f: suspend (String) -> Tag): Any = f\n\
+         fun reference(): Any = take(Tag::valueOf)\n",
+        "SuspendAdaptedClassifierReference",
+    );
+
+    let adapters = ir
         .exprs
         .iter()
-        .find_map(|expression| match expression {
-            IrExpr::Lambda { impl_fn, .. }
+        .filter_map(|expression| match expression {
+            crate::ir::IrExpr::Lambda { impl_fn, arity, .. }
                 if ir.functions[*impl_fn as usize]
                     .name
                     .starts_with("$fir_classifier_ref_") =>
             {
-                Some(*impl_fn)
+                Some((*impl_fn, *arity))
             }
             _ => None,
         })
-        .expect("classifier callable lambda adapter for Color::valueOf");
+        .collect::<Vec<_>>();
+    let [(adapter, arity)] = adapters.as_slice() else {
+        panic!("one classifier-reference adapter lambda, got {adapters:?}");
+    };
+    assert_eq!(*arity, 2);
     assert!(
-        ir.suspend_funs.contains(&classifier_lambda_adapter),
-        "classifier callable adapter {classifier_lambda_adapter} should be marked suspend"
+        ir.suspend_funs.contains(adapter),
+        "suspend-adapted classifier-reference adapter must be registered in suspend_funs"
+    );
+}
+
+#[test]
+fn suspend_adapted_sam_constructor_reference_registers_adapter_as_suspend() {
+    let ir = lower_single_source(
+        "fun interface MySam {\n\
+             fun run(x: Int): Int\n\
+         }\n\
+         fun take(f: suspend ((Int) -> Int) -> MySam): Any = f\n\
+         fun reference(): Any = take(::MySam)\n",
+        "SuspendAdaptedSamConstructorReference",
+    );
+
+    let references = semantic_references(&ir);
+    let [reference] = references.as_slice() else {
+        panic!("one semantic SAM constructor-reference value")
+    };
+    assert!(matches!(
+        reference.target,
+        crate::ir::IrCallableReferenceTarget::Classifier {
+            operation: crate::ir::IrClassifierCallable::SamConstructor,
+            ..
+        }
+    ));
+    assert!(
+        ir.suspend_funs.contains(&reference.adapter),
+        "suspend-adapted SAM constructor-reference adapter must be registered in suspend_funs"
     );
 }

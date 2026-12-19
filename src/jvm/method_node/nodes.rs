@@ -171,6 +171,12 @@ pub struct MethodNode {
     pub try_catch_blocks: Vec<TryCatchBlock>,
     pub local_variables: Vec<LocalVariable>,
     pub(crate) inline_local_ranges: Vec<InlineLocalRange>,
+    /// The labels standing where a loop ends. kotlinc's closing inline marker
+    /// follows such a label, so a line number that starts at one does not describe an instruction
+    /// a rewrite inserts right after it.
+    pub(crate) marker_ends: Vec<LabelId>,
+    /// Targets of dead jumps recorded during emission, kept as arrivals for temporary cleanup.
+    pub(crate) dead_arrival_labels: Vec<LabelId>,
     pub max_stack: u16,
     pub max_locals: u16,
     pub(super) label_count: u32,
@@ -187,6 +193,8 @@ impl MethodNode {
             try_catch_blocks: Vec::new(),
             local_variables: Vec::new(),
             inline_local_ranges: Vec::new(),
+            marker_ends: Vec::new(),
+            dead_arrival_labels: Vec::new(),
             max_stack: 0,
             max_locals: 0,
             label_count: 0,

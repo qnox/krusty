@@ -324,7 +324,7 @@ fn analyze(
 }
 
 /// Whether the compiled inline body `callee`, with the call's lambdas bound in `parameters`,
-/// passes one of them to a call that keeps it as a value: any method call or `invokedynamic`
+/// returns one or passes it to a call that keeps it as a value: any method call or `invokedynamic`
 /// except a `FunctionN.invoke` on it, the parameter null check the inliner removes, and the
 /// constructor of an anonymous object regenerated around it. A store or load of the lambda is
 /// not such a use: the inliner deletes it. kotlinc's frontend rules such a use
@@ -414,7 +414,7 @@ fn keeps_value(
             Insn::Method {
                 op: INVOKESTATIC, ..
             } => at >= 2 && is_load_before_parameter_check(&node.nodes, at - 2),
-            Insn::Method { .. } | Insn::InvokeDynamic { .. } => false,
+            Insn::Method { .. } | Insn::InvokeDynamic { .. } | Insn::Op(ARETURN) => false,
             _ => true,
         };
         !removed

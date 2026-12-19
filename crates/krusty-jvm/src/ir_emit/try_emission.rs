@@ -261,6 +261,13 @@ impl Emitter<'_> {
         if !diverges && self.emit_try_statement_block(branch, code) {
             return;
         }
+        if diverges && !self.discarding_diverges(branch) {
+            // A branch typed `Nothing` through a generic call is an erased value call; only the
+            // value form closes it with `KotlinNothingValueException`. Emitting it as a
+            // statement falls through into whatever follows the branch.
+            self.emit_value(branch, code);
+            return;
+        }
         self.emit(branch, code);
     }
 
@@ -310,14 +317,23 @@ impl Emitter<'_> {
         let start = code.new_label();
         let end = code.new_label();
         let after = code.new_label();
+        let entry_stack = code.stack_snapshot();
+        let saves_stack = !code.is_dead() && entry_stack.height() != 0;
 
         // kotlinc opens every protected region with a `nop` carrying the `try` keyword's line, so the
         // region starts at an instruction of its own rather than sharing the body's first one. The
-        // exception table's `from` is that `nop`. `visitTry` marks the line before its region's
-        // start label is bound, so that label stands after the line number, right before the `nop`.
+        // exception table's `from` is that `nop`. `visitTry` marks the line before `saveStackBeforeTry`
+        // and its region's start label is bound, so that label stands right before the `nop`, with
+        // the save stores ahead of the protected region and the restores inside `try` and `catch`.
         self.mark_expression_start(expression, code);
+        if saves_stack {
+            code.save_stack_before_try();
+        }
         self.bind(start, code);
         code.nop();
+        if saves_stack {
+            code.restore_stack_in_try_catch();
+        }
         let body_diverges = if is_stmt {
             self.discarding_diverges(body)
         } else {
@@ -409,7 +425,7 @@ impl Emitter<'_> {
                 .segments
         };
         let mut after_reachable = false;
-        if !body_diverges {
+        if !body_diverges && !code.is_dead() {
             if let Some(f) = finally {
                 // The result has just been stored and is loaded again at `after`, so it is live
                 // across the finalizer inlined here. A finalizer that introduces control flow — a
@@ -433,11 +449,20 @@ impl Emitter<'_> {
                 self.mark_block_exit(f, code);
             }
             if !fin_diverges {
-                code.goto(after);
-                after_reachable = true;
+                if code.is_dead() {
+                    code.record_dead_jump_target(after);
+                } else {
+                    code.goto(after);
+                    after_reachable = true;
+                }
             }
-        } else if let Some(f) = finally {
-            self.emit_dead_finalizer_copy(f, code);
+        } else {
+            if let Some(f) = finally {
+                self.emit_dead_finalizer_copy(f, code);
+            }
+            if !fin_diverges {
+                code.record_dead_jump_target(after);
+            }
         }
 
         // The `finally` catch-all must protect the body and each catch BODY, but NOT the inlined finally
@@ -450,6 +475,7 @@ impl Emitter<'_> {
             // body leaves the stream dead exactly here, so binding must revive on the range it guards
             // rather than on an incoming branch.
             code.bind_handler(handler, &typed_catch_ranges);
+            code.set_stack_widths([1]);
             // kotlinc marks the clause's own line, its `catch` keyword's, at the handler's entry: the
             // store of the caught exception belongs to the clause, not to its body's first line.
             if let Some(line) = c.line {
@@ -494,6 +520,10 @@ impl Emitter<'_> {
                 code.invokestatic(marker, 2, 0);
             }
             store(exc_ty, cslot, code);
+            if saves_stack {
+                code.restore_stack_in_try_catch();
+                code.restore_stack(&entry_stack);
+            }
             let local_start =
                 (code.bytes.len() <= u16::MAX as usize).then_some(code.bytes.len() as u16);
             let cbody_start = code.new_label();
@@ -549,7 +579,7 @@ impl Emitter<'_> {
                     }
                 }
             }
-            if !cbody_diverges {
+            if !cbody_diverges && !code.is_dead() {
                 if let Some(f) = finally {
                     // Same as the normal path: this catch stored the result, and `after` loads it.
                     let parked = result_slot.map(|slot| self.lease_temporary(slot, rt));
@@ -575,13 +605,25 @@ impl Emitter<'_> {
                     // finalizer, in the way and still needs it.
                     // Falling in leaves the stream live, so `after` is reached without a branch
                     // and its frame is still recorded for the edges that do branch to it.
-                    if finally.is_some() || ordinal + 1 != catches.len() {
-                        code.goto(after);
+                    let needs_jump = finally.is_some() || ordinal + 1 != catches.len();
+                    if code.is_dead() {
+                        if needs_jump {
+                            code.record_dead_jump_target(after);
+                        }
+                    } else {
+                        if needs_jump {
+                            code.goto(after);
+                        }
+                        after_reachable = true;
                     }
-                    after_reachable = true;
                 }
-            } else if let Some(f) = finally {
-                self.emit_dead_finalizer_copy(f, code);
+            } else {
+                if let Some(f) = finally {
+                    self.emit_dead_finalizer_copy(f, code);
+                }
+                if !fin_diverges && (finally.is_some() || ordinal + 1 != catches.len()) {
+                    code.record_dead_jump_target(after);
+                }
             }
             // Preserve catch declaration priority: register every body segment for this catch
             // before moving to the next typed catch.
@@ -599,6 +641,7 @@ impl Emitter<'_> {
             // Exception edge — see the `catch` handler above; this one guards the body and every
             // catch body (`fin_ranges`), which are complete by now.
             code.bind_handler(fin_handler, &fin_ranges);
+            code.set_stack_widths([1]);
             let thr_ty = Ty::obj("java/lang/Throwable");
             // kotlinc enters the caught throwable as a temporary at the handler, above whatever the
             // `try` still holds (its result temporary), and leaves it after the reload that
@@ -644,6 +687,11 @@ impl Emitter<'_> {
             // numeric key into the semantic slot map.
             let result_lease = result_slot.map(|slot| self.lease_temporary(slot, rt));
             self.bind(after, code);
+            if inline_cleanup_result {
+                code.restore_stack_with_result(&entry_stack, slot_words(rt) as u8);
+            } else {
+                code.restore_stack(&entry_stack);
+            }
             if let Some(slot) = result_slot.filter(|_| !inline_cleanup_result && !discarded) {
                 // A declaration's initializer line is marked before its saved value is read.
                 if self.declared_try == Some(expression) {
@@ -692,10 +740,8 @@ impl Emitter<'_> {
         // There is deliberately no fallback to the innermost loop: a label no open loop carries
         // means the transfer and its loop disagree about which loop this is, and jumping to the
         // innermost one would emit a program that branches somewhere the source never wrote.
-        let (cont, end, depth) = match self.loop_transfer_target(label) {
-            Some(super::non_local_jumps::LoopTransferTarget::Own(cont, end, depth)) => {
-                (cont, end, depth)
-            }
+        let open = match self.loop_transfer_target(label) {
+            Some(super::non_local_jumps::LoopTransferTarget::Own(open)) => open,
             Some(super::non_local_jumps::LoopTransferTarget::Outer(position)) => {
                 self.emit_non_local_loop_jump(transfer, position, brk, code);
                 return;
@@ -716,16 +762,23 @@ impl Emitter<'_> {
             label
                 .as_deref()
                 .and_then(|frame| self.unit_return_fallthrough(transfer, frame))
-                .unwrap_or(end)
+                .unwrap_or(open.end)
         } else {
-            cont
+            open.cont
         };
         self.mark_expression_start(transfer, code);
         let transfer_line = code.current_line();
         code.nop();
-        let cleanup = self.emit_transfer_finalizers(depth, code);
+        let cleanup = self.emit_transfer_finalizers(open.finalizer_depth, code);
         if cleanup.survives {
-            self.finish_loop_transfer(label, target, brk, transfer_line, code);
+            self.finish_loop_transfer(
+                label,
+                target,
+                brk,
+                transfer_line,
+                open.entry_stack_height,
+                code,
+            );
         }
         cleanup.finish(code);
         self.reopen_finally_segments(code);
@@ -739,8 +792,15 @@ impl Emitter<'_> {
         target: Label,
         brk: bool,
         transfer_line: Option<u16>,
+        entry_stack_height: i32,
         code: &mut CodeBuilder,
     ) {
+        if !code.is_dead() {
+            if let Some(line) = transfer_line {
+                code.mark_line(u32::from(line));
+            }
+            code.pop_stack_to(entry_stack_height);
+        }
         // Every break to an inline-return frame leaves that result on the stack. A path that
         // skips `finally` and a path that never entered it (`setup() ?: return false` beside
         // `return block()`) meet at the same label, and kotlinc's landing use is the store, not
@@ -771,16 +831,6 @@ impl Emitter<'_> {
                         }
                     }
                 }
-            }
-        }
-        // A transfer's finalizer copies run under their own source lines. Restore the line
-        // `mark_expression_start` already checked — the mapped output line of an inline copy —
-        // at the physical jump, as return emission restores it at `xreturn`. A dead jump is
-        // the finalizer's own exit; marking it lets goto cleanup thread this transfer into
-        // that copy.
-        if !code.is_dead() {
-            if let Some(line) = transfer_line {
-                code.mark_line(u32::from(line));
             }
         }
         code.goto(target);

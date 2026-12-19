@@ -15,6 +15,11 @@ pub(in super::super) enum LambdaParameterBinding<'callee> {
     /// its parameters with them, and its locals take them at this expansion's type arguments.
     Declared {
         callee: Option<&'callee str>,
+        /// The expanded call runs the callee's default entry.
+        default_entry: bool,
+        /// The lambda is the callee's own default for the parameter: the callee's frame and function
+        /// the statements it leaves are recorded under. The frame is the callee's.
+        default_lambda: Option<(&'callee super::inline_callee::InlineFrame, crate::ir::FunId)>,
         specialization: Option<&'callee crate::fx_hash::HashMap<String, crate::types::Ty>>,
     },
     /// Parameters directly reuse value slots supplied by their arguments.
@@ -71,6 +76,7 @@ pub(super) fn preflight(
     ir: &crate::ir::IrFile,
     invocation: ExprId,
     mut next_temporary: u32,
+    binds_continuation: bool,
 ) -> Option<u32> {
     let IrExpr::InvokeFunction {
         func, args, params, ..
@@ -130,6 +136,9 @@ pub(super) fn preflight(
         if !reuses_slot {
             next_temporary = next_temporary.checked_add(1)?;
         }
+    }
+    if binds_continuation && ir.suspend_funs.contains(&implementation) {
+        next_temporary = next_temporary.checked_add(1)?;
     }
     let formal_count = u32::try_from(parameter_types.len()).ok()?;
     let local_count = local_count(ir, inline_body, formal_count, next_temporary)?;

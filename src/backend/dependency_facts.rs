@@ -18,7 +18,7 @@ mod declaration_identity_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub use references::referenced_dependencies;
 
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 use std::collections::hash_map::Entry;
 
 pub use crate::fir::BuiltinImplementation;
@@ -944,6 +944,22 @@ struct SingletonEdge {
     class_contract: Option<crate::libraries::KlibBodyClassContract>,
 }
 
+/// The holder a class's forwarder of an inherited dependency default calls, decided once when the
+/// dependency facts are frozen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InheritedDefaultHolder {
+    /// The dependency interface the class inherits the default through republishes it on a holder
+    /// of its own.
+    Republished(crate::libraries::NonvirtualCallRealization),
+    /// The declaring interface's own holder is the only body: the class inherits the default
+    /// through the declaring interface itself, or through a dependency interface that does not
+    /// republish it.
+    Declaring,
+    /// The class inherits the default through an interface of this module. kotlinc forwards to that
+    /// interface's own holder, which is not written for a dependency default.
+    SourceIntermediate,
+}
+
 /// The physical method header of a dependency member, as its provider realized it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DependencyMemberHeader {
@@ -966,6 +982,9 @@ pub struct CheckedBackendCallables {
     callables: HashMap<ExternalCallableId, BackendCallableFact>,
     /// SAM slot headers never grant executable dependency or export obligations.
     sam_declarations: HashMap<ExternalCallableId, BackendCallableFact>,
+    /// Declaration headers of external overrides on sibling-file source superclasses:
+    /// used only to plan superclass bridge signatures, never executable dependency roots.
+    superclass_override_declarations: HashMap<ExternalCallableId, BackendCallableFact>,
     /// Header-only declaration identities never participate in executable dependency closure.
     member_declarations: HashMap<ExternalCallableId, KlibDependencyCallable>,
     /// The method headers of dependency members a target compares by signature only (a member
@@ -979,6 +998,9 @@ pub struct CheckedBackendCallables {
     /// The runtime declarations native plugins selected at the handoff for their generated code,
     /// with the parameters a plugin's transform appended to each.
     plugin_runtime: HashMap<ExternalCallableId, Box<[Ty]>>,
+    /// Where each dependency holder default a class inherits is called, keyed by the default and
+    /// the direct superinterface the class inherits it through.
+    inherited_default_holders: HashMap<(ExternalCallableId, TypeName), InheritedDefaultHolder>,
     char_sequence_protocol: Option<CharSequenceProtocol>,
 }
 
@@ -1141,7 +1163,117 @@ impl CheckedBackendCallables {
                 .ok_or(DependencyFactError::UnknownCallable(identity))
         })?;
         facts.freeze_member_headers(ir, provider)?;
+        facts.freeze_superclass_override_declarations(ir, provider, classifiers)?;
         Ok(facts)
+    }
+
+    /// Freeze the one holder decision of every dependency holder default a class inherits.
+    fn freeze_inherited_default_holders(
+        &mut self,
+        ir: &crate::ir::IrFile,
+        provider: &dyn SymbolSource,
+    ) {
+        for default in ir.inherited_defaults.values().flatten() {
+            let crate::fir::InheritedDefaultBody::DependencyHolder(identity) = default.body else {
+                continue;
+            };
+            let holder = if default.dispatch_interface == default.declaring_interface {
+                InheritedDefaultHolder::Declaring
+            } else if let Some(holder) =
+                provider.republished_default_holder(default.dispatch_interface, identity)
+            {
+                InheritedDefaultHolder::Republished(holder)
+            } else if provider.classifier(default.dispatch_interface).is_some() {
+                InheritedDefaultHolder::Declaring
+            } else {
+                InheritedDefaultHolder::SourceIntermediate
+            };
+            self.inherited_default_holders
+                .insert((identity, default.dispatch_interface), holder);
+        }
+    }
+
+    fn freeze_superclass_override_declarations(
+        &mut self,
+        ir: &crate::ir::IrFile,
+        provider: &dyn SymbolSource,
+        classifiers: &super::CheckedBackendClassifiers<'_>,
+    ) -> Result<(), DependencyFactError> {
+        use crate::fir::{
+            InheritedDefaultBody, ResolvedDelegatedMember, ResolvedFunctionOverrideTarget,
+            ResolvedPropertyOverrideTarget,
+        };
+        let local_classes: HashSet<TypeName> =
+            ir.classes.iter().map(|class| class.fq_name).collect();
+        let mut seen = HashSet::default();
+        let mut identities = Vec::new();
+        for class in &ir.classes {
+            for &superclass in ir.superclass_chain(class.fq_name) {
+                if local_classes.contains(&superclass) || !seen.insert(superclass) {
+                    continue;
+                }
+                let Some(members) = classifiers.module().source_class_members(superclass) else {
+                    continue;
+                };
+                for edge in &members.function_overrides {
+                    for target in [edge.implementation, edge.overridden] {
+                        if let ResolvedFunctionOverrideTarget::External(identity) = target {
+                            identities.push(identity);
+                        }
+                    }
+                }
+                for edge in &members.property_overrides {
+                    for target in [edge.implementation, edge.overridden] {
+                        if let ResolvedPropertyOverrideTarget::External(identity) = target {
+                            identities.push(identity);
+                        }
+                    }
+                }
+                for delegation in &members.interface_delegations {
+                    for member in &delegation.members {
+                        match member {
+                            ResolvedDelegatedMember::Function(function) => {
+                                for overridden in &function.overridden {
+                                    if let ResolvedFunctionOverrideTarget::External(identity) =
+                                        overridden.target
+                                    {
+                                        identities.push(identity);
+                                    }
+                                }
+                            }
+                            ResolvedDelegatedMember::Property(property) => {
+                                for overridden in &property.overridden {
+                                    if let ResolvedPropertyOverrideTarget::External(identity) =
+                                        overridden.target
+                                    {
+                                        identities.push(identity);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                for default in &members.inherited_defaults {
+                    if let InheritedDefaultBody::DependencyInterfaceMethod(identity)
+                    | InheritedDefaultBody::DependencyHolder(identity) = default.body
+                    {
+                        identities.push(identity);
+                    }
+                }
+            }
+        }
+        let mut callable = |identity| provider.external_callable(identity);
+        for identity in identities {
+            if self.callables.contains_key(&identity) {
+                continue;
+            }
+            Self::freeze_callable_in(
+                &mut self.superclass_override_declarations,
+                identity,
+                &mut callable,
+            )?;
+        }
+        Ok(())
     }
 
     /// Freeze the header of every dependency member of the file's member slots that the file does
@@ -1249,6 +1381,7 @@ impl CheckedBackendCallables {
                 Self::freeze_callable_in(&mut facts.sam_declarations, identity, &mut callable)?;
             }
         }
+        facts.freeze_inherited_default_holders(ir, provider);
         let mut singleton_dispatches = ir
             .external_singleton_dispatches
             .iter()
@@ -1448,6 +1581,67 @@ impl CheckedBackendCallables {
         self.freeze_callables(identities, provider)
     }
 
+    /// Freeze one external callable selected by a module-IR plugin.
+    pub(crate) fn freeze_plugin_external_callable(
+        &mut self,
+        identity: ExternalCallableId,
+        provider: &dyn SymbolSource,
+    ) -> Result<(), DependencyFactError> {
+        if self.callables.contains_key(&identity) {
+            return Ok(());
+        }
+        self.freeze_callable(identity, &mut |id| provider.external_callable(id))?;
+        Ok(())
+    }
+
+    /// Freeze one external property selected by a module-IR plugin, returning its getter and
+    /// optional setter callable identities.
+    pub(crate) fn freeze_plugin_external_property(
+        &mut self,
+        property: ExternalPropertyId,
+        provider: &dyn SymbolSource,
+    ) -> Result<(ExternalCallableId, Option<ExternalCallableId>), DependencyFactError> {
+        if !self.properties.contains_key(&property) {
+            self.freeze_property(property, provider)?;
+        }
+        let fact = self
+            .properties
+            .get(&property)
+            .ok_or(DependencyFactError::UnknownProperty(property))?;
+        Ok((fact.getter, fact.setter))
+    }
+
+    /// Freeze any newly introduced dependency callables and properties referenced in `ir` (for
+    /// example after expanding an inline dependency template during plugin IR decoding), returning
+    /// every referenced callable identity (including property accessors).
+    pub(crate) fn freeze_plugin_ir_dependencies(
+        &mut self,
+        ir: &crate::ir::IrFile,
+        provider: &dyn SymbolSource,
+    ) -> Result<Vec<ExternalCallableId>, DependencyFactError> {
+        let referenced = references::referenced_dependencies(ir);
+        let mut callables =
+            Vec::with_capacity(referenced.callables.len() + referenced.properties.len() * 2);
+        for &identity in &referenced.callables {
+            callables.push(identity);
+        }
+        self.freeze_callables(referenced.callables, &mut |id| {
+            provider.external_callable(id)
+        })?;
+        for property in referenced.properties {
+            if !self.properties.contains_key(&property) {
+                self.freeze_property(property, provider)?;
+            }
+            if let Some(fact) = self.properties.get(&property) {
+                callables.push(fact.getter);
+                if let Some(setter) = fact.setter {
+                    callables.push(setter);
+                }
+            }
+        }
+        Ok(callables)
+    }
+
     fn freeze_callables(
         &mut self,
         identities: impl IntoIterator<Item = ExternalCallableId>,
@@ -1576,6 +1770,38 @@ impl CheckedBackendCallables {
     /// is not one of this file's.
     pub fn callable(&self, identity: ExternalCallableId) -> Option<&BackendCallableFact> {
         self.callables.get(&identity)
+    }
+
+    /// The frozen declaration fact for a dependency callable referenced by this file or by a
+    /// sibling-file source superclass's override edges.
+    pub fn callable_declaration(
+        &self,
+        identity: ExternalCallableId,
+    ) -> Option<&BackendCallableFact> {
+        self.callables
+            .get(&identity)
+            .or_else(|| self.superclass_override_declarations.get(&identity))
+    }
+
+    /// The holder decision frozen for the dependency default `identity` a class inherits through
+    /// the direct superinterface `dispatch_interface`.
+    pub fn inherited_default_holder(
+        &self,
+        identity: ExternalCallableId,
+        dispatch_interface: TypeName,
+    ) -> Option<&InheritedDefaultHolder> {
+        self.inherited_default_holders
+            .get(&(identity, dispatch_interface))
+    }
+
+    /// The source interface and dependency default of the first (in identity order) inherited
+    /// default no holder decision can serve, for a backend to decline with.
+    pub fn first_source_intermediate_default(&self) -> Option<(ExternalCallableId, TypeName)> {
+        self.inherited_default_holders
+            .iter()
+            .filter(|(_, holder)| matches!(holder, InheritedDefaultHolder::SourceIntermediate))
+            .map(|(&(identity, interface), _)| (identity, interface))
+            .min_by_key(|&(identity, _)| identity)
     }
 
     /// A SAM declaration's frozen header, without selecting an executable dependency body.

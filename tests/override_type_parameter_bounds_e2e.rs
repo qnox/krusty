@@ -5,25 +5,7 @@
 
 use super::common;
 
-const BOUNDS: &str = "open class ShapeA\n\
-open class ShapeB\n\
-open class Painter {\n\
-    open fun <T : ShapeA> apply(shape: T): Int = 1\n\
-    open fun <T : ShapeB> apply(shape: T): Int = 2\n\
-}\n\
-class Brush : Painter() {\n\
-    override fun <T : ShapeB> apply(shape: T): Int = 3\n\
-}\n\
-fun box(): String {\n\
-    val brush: Painter = Brush()\n\
-    val total = brush.apply(ShapeA()) + brush.apply(ShapeB())\n\
-    return if (total == 4) \"OK\" else \"fail: \" + total\n\
-}\n";
-
-#[test]
-fn bound_distinguished_override_runs() {
-    common::expect_box_ok_with_stdlib(BOUNDS, "Bounds");
-}
+const BOUNDS: &str = include_str!("box_regressions/boundDistinguishedOverrideRuns.kt");
 
 #[test]
 fn bound_distinguished_override_surface_matches_kotlinc() {
