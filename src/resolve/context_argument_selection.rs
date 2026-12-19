@@ -134,18 +134,7 @@ impl super::Checker<'_> {
                         ty: actual,
                         current: receiver.current,
                         receiver_depth: receiver.receiver_depth,
-                        classifier: receiver
-                            .class_receiver
-                            .then(|| {
-                                self.resolved_index?.classifier_declaration(
-                                    receiver
-                                        .declared_ty
-                                        .non_null()
-                                        .kotlin_class_internal()
-                                        .or_else(|| actual.non_null().kotlin_class_internal())?,
-                                )
-                            })
-                            .flatten(),
+                        classifier: self.class_receiver_classifier(&receiver),
                         context_binding: None,
                         singleton: self.selected_implicit_singleton(
                             &receiver,
@@ -212,10 +201,7 @@ impl super::Checker<'_> {
                     let receiver = self
                         .implicit_receivers(scope)
                         .into_iter()
-                        .find(|receiver| {
-                            receiver.receiver_depth == receiver_depth
-                                && (receiver.receiver_depth != usize::MAX || receiver.ty == ty)
-                        })
+                        .find(|receiver| receiver.receiver_depth == receiver_depth)
                         .ok_or(MissingContextParameter { index, ty: want })?;
                     let receiver_role = receiver.receiver_role;
                     let context_binding = context_receiver_binding(
@@ -230,18 +216,7 @@ impl super::Checker<'_> {
                             ty,
                             current,
                             receiver_depth,
-                            classifier: receiver
-                                .class_receiver
-                                .then(|| {
-                                    self.resolved_index?.classifier_declaration(
-                                        receiver
-                                            .declared_ty
-                                            .non_null()
-                                            .kotlin_class_internal()
-                                            .or_else(|| ty.non_null().kotlin_class_internal())?,
-                                    )
-                                })
-                                .flatten(),
+                            classifier: self.class_receiver_classifier(&receiver),
                             context_binding,
                             singleton: self.selected_implicit_singleton(&receiver, ty, current),
                             context_parameter: receiver_role

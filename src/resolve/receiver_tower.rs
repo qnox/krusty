@@ -588,6 +588,19 @@ impl Checker<'_> {
         }
     }
 
+    /// The declaration of a class receiver's own classifier. A class receiver's declared type is
+    /// its class; the narrowed view of the value never names a different one.
+    pub(super) fn class_receiver_classifier(
+        &self,
+        receiver: &ImplicitReceiver,
+    ) -> Option<crate::fir::DeclarationId> {
+        if !receiver.class_receiver {
+            return None;
+        }
+        self.resolved_index?
+            .classifier_declaration(receiver.declared_ty.non_null().kotlin_class_internal()?)
+    }
+
     pub(super) fn implicit_receiver_selection(
         &self,
         receiver: ImplicitReceiver,
@@ -604,18 +617,7 @@ impl Checker<'_> {
             ty,
             current: receiver.current,
             receiver_depth: receiver.receiver_depth,
-            classifier: receiver
-                .class_receiver
-                .then(|| {
-                    self.resolved_index?.classifier_declaration(
-                        receiver
-                            .declared_ty
-                            .non_null()
-                            .kotlin_class_internal()
-                            .or_else(|| receiver.ty.non_null().kotlin_class_internal())?,
-                    )
-                })
-                .flatten(),
+            classifier: self.class_receiver_classifier(&receiver),
             context_binding: None,
             singleton: self.selected_implicit_singleton(&receiver, receiver.ty, receiver.current),
             context_parameter: receiver

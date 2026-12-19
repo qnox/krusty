@@ -502,6 +502,10 @@ impl BodyFirChecker<'_> {
             }));
         }
 
+        // A named singleton enclosing this callable is its object value, not a captured receiver.
+        // The resolver records the same fact on a selection when the receiver is enclosing; only a
+        // callable boundary the resolver cannot see (a lambda or local function in the object's own
+        // member) is decided here, from the declaration's singleton flag.
         if self.is_named_singleton_classifier(classifier.declaration) {
             let value = self.body.add_expr(FirExpr {
                 origin,
@@ -720,21 +724,8 @@ impl BodyFirChecker<'_> {
                 .materialize_context_binding(span, origin, origin, name, *source)
                 .map(Some);
         }
-        if let Some(singleton) = selected.singleton.as_ref() {
-            let ty = ResolvedTy::new(selected.ty).map_err(|error| {
-                self.failure(span, BodyCheckFailureKind::UnpublishableType(error))
-            })?;
-            let value = self.body.add_expr(FirExpr {
-                origin,
-                ty,
-                kind: FirExprKind::SingletonValue {
-                    classifier: singleton.classifier,
-                },
-            });
-            return Ok(Some(FirReceiver {
-                value,
-                conversion: None,
-            }));
+        if let Some(receiver) = self.materialize_selected_singleton(span, origin, selected)? {
+            return Ok(Some(receiver));
         }
         if !selected.current {
             if let Some(receiver) = self.local_class_enclosing_receiver(origin, selected)? {
@@ -812,6 +803,32 @@ impl BodyFirChecker<'_> {
         }))
     }
 
+    /// The singleton value the resolver selected for an implicit receiver, read as the object
+    /// instance rather than through a receiver slot or capture.
+    fn materialize_selected_singleton(
+        &mut self,
+        span: Option<Span>,
+        origin: OriginId,
+        selected: &crate::resolve::ImplicitReceiverSelection,
+    ) -> Result<Option<FirReceiver>, BodyCheckFailure> {
+        let Some(singleton) = selected.singleton.as_ref() else {
+            return Ok(None);
+        };
+        let ty = ResolvedTy::new(selected.ty)
+            .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
+        let value = self.body.add_expr(FirExpr {
+            origin,
+            ty,
+            kind: FirExprKind::SingletonValue {
+                classifier: singleton.classifier,
+            },
+        });
+        Ok(Some(FirReceiver {
+            value,
+            conversion: None,
+        }))
+    }
+
     /// Materialize the resolver-selected enclosing instance used by a constructor delegation.
     ///
     /// A module classifier selection already carries its stable declaration identity. Constructor
@@ -836,6 +853,9 @@ impl BodyFirChecker<'_> {
             .synthetic(cause, SyntheticOriginKind::ImplicitReceiver);
         let selected_ty = ResolvedTy::new(selected.ty)
             .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
+        if let Some(receiver) = self.materialize_selected_singleton(span, origin, selected)? {
+            return Ok(Some(receiver));
+        }
         // `current` describes the receiver at the construction site. Inside an anonymous/local
         // classifier's constructor that same value is a captured prefix parameter, so consult the
         // declaration-owned capture ledger before interpreting the construction-site flag in this
