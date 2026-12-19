@@ -2974,6 +2974,9 @@ pub enum ExprLowering {
         ty: Ty,
         context_params: Vec<Ty>,
         context_args: Vec<ResolvedContextArgument>,
+        /// The substitutions the selection bound for the property's own type parameters; `None`
+        /// when the property declares none.
+        type_arguments: Option<Box<SelectedGenericCall>>,
     },
     /// A bare-name read of a TOP-LEVEL property (`import pkg.plugin; plugin.tag`), resolved to its
     /// declaring facade's receiver-less static getter. The checker is the sole resolver; lowering emits
@@ -3180,6 +3183,9 @@ pub enum StmtLowering {
         ty: Ty,
         context_params: Vec<Ty>,
         context_args: Vec<ResolvedContextArgument>,
+        /// The substitutions the selection bound for the property's own type parameters; `None`
+        /// when the property declares none.
+        type_arguments: Option<Box<SelectedGenericCall>>,
     },
     /// `recv.name = value` resolved to a top-level extension property. The same selected property
     /// crosses the checker/lowerer boundary for module and dependency declarations.
@@ -4545,27 +4551,7 @@ impl<'a> Checker<'a> {
                 }
             }
             PropertyReadSelection::MemberExtension(property) => {
-                self.record_flexible_member_extension_property(expression, &property);
-                self.mark_extension_receiver_used(expression, property.dispatch_receiver);
-                self.mark_context_extension_receiver_used(
-                    scope,
-                    expression,
-                    &property.context_args,
-                );
-                self.expr_lowers.insert(
-                    expression,
-                    ExprLowering::MemberExtensionPropertyRead {
-                        stable_declaration: property.stable_declaration,
-                        getter: property.getter.map(Box::new),
-                        dispatch_receiver: self
-                            .implicit_receiver_selection(property.dispatch_receiver),
-                        owner: property.owner,
-                        receiver: property.declared_receiver,
-                        ty: property.ty,
-                        context_params: property.context_params,
-                        context_args: property.context_args,
-                    },
-                );
+                self.record_member_extension_property_read(scope, expression, *property);
             }
             PropertyReadSelection::Extension(access, postponed_receiver) => {
                 if let Some((actual, declared)) = postponed_receiver.zip(access.property.receiver) {
