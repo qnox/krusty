@@ -45,6 +45,7 @@ pub(super) enum PendingInitialization<'a> {
     OwnDelegation {
         secondary: usize,
         arguments: Vec<Option<crate::metadata::klib_ir::tree::KlibIrExprId>>,
+        prefix: &'a [crate::metadata::klib_ir::tree::KlibIrStatement],
     },
     /// The arguments of each constant of a materialized enum class, in declaration order, which
     /// lower to the constants' own rather than to the function's body.
@@ -201,11 +202,19 @@ pub(super) fn lower_pending_body<'a>(
                     PendingInitialization::OwnDelegation {
                         secondary,
                         arguments,
+                        prefix,
                     },
                 )),
                 Some(member),
             ) => lowering
-                .delegate_within_class(*class, *secondary, member, arguments, body.statements)
+                .delegate_within_class(
+                    *class,
+                    *secondary,
+                    member,
+                    arguments,
+                    prefix,
+                    body.statements,
+                )
                 .and_then(|lowered| {
                     publish_constructor_defaults(
                         body.arena,

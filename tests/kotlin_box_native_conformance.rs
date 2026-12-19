@@ -513,6 +513,26 @@ fn native_count_trailing_zero_bits_reaches_the_runtime() {
 }
 
 #[test]
+fn native_library_constructor_delegation_runs_its_argument_temporaries() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyConstructsThroughDelegationTemporaries.kt"
+    );
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyBodyConstructsThroughDelegationTemporaries",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(
+            source,
+            "DependencyBodyConstructsThroughDelegationTemporaries"
+        ),
+        Outcome::Pass,
+        "a library constructor must evaluate its delegation's temporaries before the call"
+    );
+}
+
+#[test]
 fn native_class_member_overriding_an_interface_member_dispatches_virtually() {
     let source = include_str!("box_regressions/classMemberOverridesInterfaceMember.kt");
     expect_native_klib_box(source, "nativeClassMemberOverridesInterfaceMember");
