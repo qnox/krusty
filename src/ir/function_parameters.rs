@@ -451,6 +451,25 @@ impl IrFile {
             .collect()
     }
 
+    /// The values of `fid` that hold a `crossinline` parameter, numbered as its body numbers its
+    /// parameters: a member's dispatch receiver first, then every declared parameter in order,
+    /// the extension receiver among them.
+    pub fn crossinline_parameter_values(&self, fid: u32) -> Vec<u32> {
+        let Some(info) = self.facts(fid).params.as_ref() else {
+            return Vec::new();
+        };
+        let function = &self.functions[fid as usize];
+        let first = u32::from(function.dispatch_receiver.is_some() && !function.is_static);
+        info.inline_modifiers
+            .iter()
+            .enumerate()
+            .filter(|(_, modifier)| {
+                **modifier == crate::types::InlineParameterModifier::Crossinline
+            })
+            .map(|(position, _)| first + position as u32)
+            .collect()
+    }
+
     /// The single common-IR contract for a function's complete source parameter identities.
     ///
     /// Source lowering and a generated-member producer publish through different owning records,
