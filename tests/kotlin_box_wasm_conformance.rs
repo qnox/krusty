@@ -2248,6 +2248,9 @@ fn an_eager_initialization_property_initializes_its_file_at_start() {
 #[path = "wasm_unsigned_decimal.rs"]
 mod unsigned_decimal;
 
+#[path = "wasm_value_class_collection_delegation.rs"]
+mod value_class_collection_delegation;
+
 #[path = "wasm_console_output.rs"]
 mod console_output;
 
