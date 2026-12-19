@@ -1,15 +1,21 @@
 // A dependency body builds an object literal whose `init` block runs a member after the
-// literal's own properties are set, in a member of an inner class that reads the outer class's
-// private state, as ktor's case-insensitive key set iterator does: on Native and Wasm the body is
-// lowered from the library's KLIB.
+// literal's own properties are set, and that reads its enclosing instance's private state, as
+// ktor's case-insensitive key set iterator does: on Native and Wasm the body is lowered from the
+// library's KLIB.
 // MODULE: lib
 class Table(private val storage: Array<String?>) {
     private val count get() = storage.size
+    private var cachedKeys: KeySet? = null
 
-    fun keys(): Iterator<String> = KeySet().iterator()
+    val keys: MutableSet<String>
+        get() = cachedKeys ?: KeySet().also { cachedKeys = it }
 
-    private inner class KeySet {
-        fun iterator(): Iterator<String> = object : Iterator<String> {
+    private inner class KeySet : AbstractMutableSet<String>() {
+        override val size: Int get() = storage.count { it != null }
+
+        override fun add(element: String): Boolean = false
+
+        override fun iterator(): MutableIterator<String> = object : MutableIterator<String> {
             private var index = 0
 
             init {
@@ -27,6 +33,10 @@ class Table(private val storage: Array<String?>) {
                 advance()
                 return key
             }
+
+            override fun remove() {
+                throw UnsupportedOperationException()
+            }
         }
     }
 }
@@ -34,6 +44,6 @@ class Table(private val storage: Array<String?>) {
 // MODULE: main(lib)
 fun box(): String {
     val seen = ArrayList<String>()
-    for (key in Table(arrayOf(null, "a", null, "b", null)).keys()) seen.add(key)
+    for (key in Table(arrayOf(null, "a", null, "b", null)).keys) seen.add(key)
     return if (seen == listOf("a", "b")) "OK" else seen.toString()
 }
