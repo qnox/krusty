@@ -1124,7 +1124,16 @@ impl BodyLowering<'_> {
         // names the dependency member the method implements, which is called without dispatch.
         if let (CallDispatch::Direct(direct), Some(receiver)) = (&dispatch, dispatch_receiver) {
             match &callee {
-                Callee::Local(function) if self.ir.overridable_method(*function).is_some() => {
+                // A method of the unit's own class no subclass can override implements no dependency
+                // member, so its call is the one the unit's own call of it already is.
+                Callee::Local(function)
+                    if self.ir.overridable_method(*function).is_some()
+                        && self
+                            .ir
+                            .dependency_methods
+                            .values()
+                            .any(|method| method == function) =>
+                {
                     callee = self.super_callee(*function, direct.qualifier, receiver)?;
                 }
                 Callee::External {
