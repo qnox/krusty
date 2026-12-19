@@ -78,6 +78,26 @@ impl BodyLowering<'_> {
         }
     }
 
+    /// Whether `argument`, a literal written in the inline function being lowered, hands one of
+    /// that function's `crossinline` parameters to a suspend lambda, directly or through the
+    /// lambdas written around it. kotlinc regenerates such a lambda around the literal a call
+    /// binds to the parameter, so a call taking `argument` is inlined from the callee's compiled
+    /// body as in any suspend caller, and the calls it holds are kept with it.
+    pub(super) fn regenerates_crossinline_parameter(&self, argument: ExprId) -> bool {
+        let Some(function) = self.inline_declaration.and_then(|inline| {
+            let callable = self.index.callable_for_declaration(inline.declaration)?;
+            self.ir
+                .checked_callable_functions
+                .get(&callable.id)
+                .copied()
+        }) else {
+            return false;
+        };
+        let crossinline = crossinline_parameter_values(self.ir, function);
+        !crossinline.is_empty()
+            && reaches_suspend_lambda(self.ir, argument, &crossinline, &mut HashSet::default())
+    }
+
     fn compiled_body_exclusion(
         &mut self,
         target: CallableId,
@@ -96,6 +116,10 @@ impl BodyLowering<'_> {
         if self
             .inline_declaration
             .is_some_and(|inline| suspend(inline.declaration))
+            && !inline_lambdas
+                .iter()
+                .flatten()
+                .any(|&lambda| self.regenerates_crossinline_parameter(lambda))
         {
             return Some(ExpansionReason::SuspendCallee);
         }
@@ -241,6 +265,94 @@ impl BodyLowering<'_> {
                 .insert(call, type_arguments);
         }
     }
+}
+
+/// The values of `function` that hold a `crossinline` parameter.
+fn crossinline_parameter_values(ir: &crate::ir::IrFile, function: FunId) -> HashSet<u32> {
+    ir.crossinline_parameter_values(function)
+        .into_iter()
+        .collect()
+}
+
+/// How a body uses the inline parameters among its values.
+#[derive(Default)]
+struct ParameterUses {
+    /// A suspend lambda the body builds captures one.
+    retained: bool,
+    /// The body invokes one in its own frame.
+    invoked: bool,
+}
+
+impl ParameterUses {
+    fn merge(&mut self, other: Self) {
+        self.retained |= other.retained;
+        self.invoked |= other.invoked;
+    }
+}
+
+/// How `body`, which numbers its own values, uses the values `tainted`.
+fn parameter_uses(
+    ir: &crate::ir::IrFile,
+    body: ExprId,
+    tainted: &HashSet<u32>,
+    seen: &mut HashSet<(ExprId, Vec<u32>)>,
+) -> ParameterUses {
+    let mut uses = ParameterUses::default();
+    let mut key: Vec<u32> = tainted.iter().copied().collect();
+    key.sort_unstable();
+    if !seen.insert((body, key)) {
+        return uses;
+    }
+    let mut pending = vec![body];
+    while let Some(expression) = pending.pop() {
+        if let IrExpr::Lambda {
+            impl_fn,
+            captures,
+            inline_body,
+            ..
+        } = ir.expr(expression)
+        {
+            let inner: HashSet<u32> = captures
+                .iter()
+                .enumerate()
+                .filter(|(_, &capture)| {
+                    matches!(ir.expr(capture), IrExpr::GetValue(value) if tainted.contains(value))
+                })
+                .map(|(position, _)| position as u32)
+                .collect();
+            pending.extend(captures.iter().copied());
+            if inner.is_empty() {
+                continue;
+            }
+            if ir.suspend_funs.contains(impl_fn) {
+                uses.retained = true;
+                continue;
+            }
+            if let Some(lambda_body) = inline_body.or(ir.functions[*impl_fn as usize].body) {
+                uses.merge(parameter_uses(ir, lambda_body, &inner, seen));
+            }
+            continue;
+        }
+        if let IrExpr::InvokeFunction { func, .. } = ir.expr(expression) {
+            if matches!(ir.expr(*func), IrExpr::GetValue(value) if tainted.contains(value)) {
+                uses.invoked = true;
+            }
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    uses
+}
+
+/// Whether `body` captures one of `tainted` in a suspend lambda without also invoking it: the
+/// compiled-body inliner places a parameter either as invoked or as retained, not as both.
+fn reaches_suspend_lambda(
+    ir: &crate::ir::IrFile,
+    body: ExprId,
+    tainted: &HashSet<u32>,
+    seen: &mut HashSet<(ExprId, Vec<u32>)>,
+) -> bool {
+    let uses = parameter_uses(ir, body, tainted, seen);
+    uses.retained && !uses.invoked
 }
 
 /// The values of a body that hold an inline parameter of the inline function it is written in:
