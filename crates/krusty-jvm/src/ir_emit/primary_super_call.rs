@@ -59,7 +59,16 @@ impl Emitter<'_> {
         }
         if !super_defaults.is_empty() {
             super_param_tys = jvm_tys(&super_ctor_params);
-            for mask in constructor_default_masks(super_defaults, super_ctor_params.len()) {
+            let super_prefix_count = self.ir.class_id_by_name(c.superclass).map_or(0, |id| {
+                self.ir.classes[id as usize].constructor_prefix_count as usize
+            });
+            let super_source_count = super_ctor_params
+                .len()
+                .checked_sub(super_prefix_count)
+                .unwrap_or(super_ctor_params.len());
+            let mask_shift =
+                super::constructor_defaults::constructor_default_mask_shift(self.ir, c.superclass);
+            for mask in constructor_default_masks(super_defaults, super_source_count, mask_shift) {
                 ctor.push_int(mask, self.cw);
                 super_param_tys.push(Ty::Int);
             }
