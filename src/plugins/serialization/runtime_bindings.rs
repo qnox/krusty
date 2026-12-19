@@ -393,6 +393,84 @@ impl SerializationRuntime {
         call
     }
 
+    /// Pass the checked type arguments `arguments` to `call`, a call of a generic bound
+    /// declaration, in the declaration's own formal order.
+    pub(super) fn with_type_arguments(ir: &mut IrFile, call: ExprId, arguments: &[Ty]) -> ExprId {
+        let IrExpr::Call { callee, .. } = &mut ir.exprs[call as usize] else {
+            unreachable!("a generic runtime call is a call")
+        };
+        let Callee::External {
+            target,
+            params,
+            ret,
+            substitutions,
+            ..
+        } = &mut **callee
+        else {
+            unreachable!("a bound runtime call has an external callee")
+        };
+        let target = *target;
+        // The declarations the plugin binds name their one formal `T`; the checked call carries
+        // the declaration's signature at the type arguments it passes.
+        let bindings: crate::fx_hash::HashMap<String, Ty> = arguments
+            .first()
+            .map(|&value| ("T".to_owned(), value))
+            .into_iter()
+            .collect();
+        let declared_params: Box<[Ty]> = params.as_slice().into();
+        let declared_ret = *ret;
+        let instantiate = |ty: Ty| crate::types::ty_subst_applied_arguments(ty, &bindings);
+        for parameter in params.iter_mut() {
+            *parameter = instantiate(*parameter);
+        }
+        *ret = instantiate(*ret);
+        let result = *ret;
+        *substitutions = arguments
+            .iter()
+            .enumerate()
+            .map(|(ordinal, &value)| crate::ir::IrCheckedSubstitution {
+                parameter: crate::fir::FirTypeParameterRef::External {
+                    callable: target,
+                    ordinal: ordinal as u32,
+                },
+                reified: false,
+                value,
+                reified_runtime: value,
+                additional_bounds: Vec::new(),
+            })
+            .collect();
+        ir.set_logical_type(call, result);
+        // The declaration's own, uninstantiated signature is what a target passes and returns: a
+        // value-class argument stays boxed in a type-variable slot and its result is unboxed
+        // only after the call.
+        ir.call_declared_params.insert(call, declared_params);
+        if !declared_ret.is_nullable() {
+            ir.call_declared_ret.insert(call, declared_ret);
+        }
+        call
+    }
+
+
+    /// A call of the bound extension `function` on `receiver`, which is the declaration's first
+    /// parameter, carried as the call's receiver like a checked call of an extension.
+    pub(super) fn extension_call(
+        ir: &mut IrFile,
+        function: &BoundRuntimeFunction,
+        receiver: ExprId,
+    ) -> ExprId {
+        let call = Self::call(ir, function, Some(receiver), Vec::new());
+        let IrExpr::Call { callee, .. } = &mut ir.exprs[call as usize] else {
+            unreachable!("`call` builds a call")
+        };
+        let Callee::External { params, .. } = &mut **callee else {
+            unreachable!("`call` builds an external callee")
+        };
+        // A checked source call of an extension carries its receiver as the dispatch receiver and
+        // lists the parameters after it.
+        params.remove(0);
+        call
+    }
+
     /// A call of the bound member `name` of the encoding interface `owner` on `receiver`.
     pub(super) fn codec_call(
         &self,
