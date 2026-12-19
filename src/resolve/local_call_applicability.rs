@@ -184,7 +184,9 @@ impl<'a> Checker<'a> {
                 .iter()
                 .any(|formal| !bindings.contains_key(formal.as_str()))
             {
-                let symbolic = crate::symbol_resolver::infer_generic_call_bindings(
+                let source = self.fed_source();
+                let symbolic = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
+                    &source,
                     &generic,
                     parameters
                         .iter()
