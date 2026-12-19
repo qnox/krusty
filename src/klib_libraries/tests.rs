@@ -1583,6 +1583,7 @@ mod serialized_references;
 mod shared_inline_trees;
 mod shared_libraries;
 mod top_level_storage;
+mod unrecorded_members;
 
 /// Kotlin/Wasm imports `kotlin.js.*` into every file on both targets, so `JsAny` resolves
 /// without an import.
