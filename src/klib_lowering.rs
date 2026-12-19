@@ -70,6 +70,7 @@ pub use plugin_function::module_function_signature;
 pub use plugin_function::{klib_function, ExternalCallees, KlibFunction};
 pub use program_redeclarations::ProgramRedeclarations;
 pub(crate) use receiver_members::{emits_represented_final_member, is_receiver_member};
+pub(crate) use class_headers::is_unpublished_member;
 pub(crate) use serialized_class_contract::serialized_class_contract;
 
 /// The classifier a serialized object symbol names, when its signature names a class.
