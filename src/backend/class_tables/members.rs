@@ -286,10 +286,12 @@ pub(crate) fn overridden_functions(
     laid_out: bool,
 ) -> Result<HashMap<FunId, Vec<FunId>>, Unsupported> {
     let mut map: HashMap<FunId, Vec<FunId>> = HashMap::default();
-    let Some(overrides) = ir.function_overrides.get(&class.fq_name_id()) else {
-        return Ok(map);
-    };
-    for edge in overrides {
+    for edge in ir
+        .function_overrides
+        .get(&class.fq_name_id())
+        .into_iter()
+        .flatten()
+    {
         let implementation = match (&edge.implementation, edge.implementation_function) {
             (_, Some(fid)) => Some(fid),
             (ResolvedFunctionOverrideTarget::Module(callable), None) => {
@@ -351,6 +353,21 @@ pub(crate) fn overridden_functions(
                 // method's own slot, listed in `ClassTable::function_invokes`; nothing is recorded
                 // here.
             }
+        }
+    }
+    // A method overriding a method of a superclass a KLIB lowering unit installed in this file
+    // replaces that method's slot. An interface member is numbered by the interface table.
+    for edge in &class.installed_interface_overrides {
+        let declares_a_superclass_method = ir.functions[edge.overridden as usize]
+            .dispatch_receiver
+            .and_then(|owner| ir.class_id_by_name(owner))
+            .is_some_and(|owner| !ir.classes[owner as usize].is_interface);
+        if !declares_a_superclass_method {
+            continue;
+        }
+        let targets = map.entry(edge.implementation).or_default();
+        if !targets.contains(&edge.overridden) {
+            targets.push(edge.overridden);
         }
     }
     Ok(map)
