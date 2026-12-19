@@ -94,11 +94,16 @@ impl WasmLane {
                 return Outcome::Harness(format!("writing {name}: {error}"));
             }
         }
-        let outcome = box_lane::run_program(
-            Command::new("node")
-                .arg("--no-warnings")
-                .arg(directory.join("box.mjs")),
-        );
+        // A `wasm-js` loader is a module that runs at import, so a resident Node process runs it
+        // without starting one per case. A WASI program owns the process's descriptors and
+        // `process.argv`, so it keeps a process of its own.
+        let loader = directory.join("box.mjs");
+        let outcome = match self.target {
+            WasmTarget::Js => box_lane::run_resident_node(&loader),
+            WasmTarget::Wasi => {
+                box_lane::run_program(Command::new("node").arg("--no-warnings").arg(&loader))
+            }
+        };
         let outcome = box_lane::retain_failure(
             &format!("{}-{stem}-{suffix}", self.target.name()),
             source,
@@ -897,6 +902,14 @@ fn wasm_count_trailing_zero_bits_matches_the_jvm() {
 }
 
 #[test]
+fn wasm_subclass_and_library_iterator_share_a_primitive_iterator_type() {
+    expect_wasm_box(
+        include_str!("box_regressions/classMemberOverridesInterfaceMember.kt"),
+        "classMemberOverridesInterfaceMember",
+    );
+}
+
+#[test]
 fn wasm_a_hash_set_copies_the_collection_it_is_given() {
     expect_wasm_box(
         include_str!("box_regressions/hashSetCopyConstructor.kt"),
@@ -1386,6 +1399,28 @@ fn wasm_source_library_generic_superclasses_keep_constructor_and_call_frames() {
             lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
             Outcome::Pass,
             "generic superclass constructor and super-call frames on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_library_not_null_assertion_into_a_nullable_property_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt"
+    );
+    let stem = "DependencyBodyAssertsNonNullIntoNullableProperty";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the not-null assertion module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a not-null assertion stored into a nullable property on {}",
             target.name()
         );
     }
@@ -2623,6 +2658,30 @@ fn wasm_links_a_library_with_constant_member_properties_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryConstantMemberProperties.kt"),
         "wasmLibraryConstantMemberProperties",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_with_annotation_class_declarations_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryAnnotationClassDeclarations.kt"),
+        "wasmLibraryAnnotationClassDeclarations",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_with_parameter_annotations_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryParameterAnnotations.kt"),
+        "wasmLibraryParameterAnnotations",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_with_annotation_scalar_arguments_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryAnnotationScalarArguments.kt"),
+        "wasmLibraryAnnotationScalarArguments",
     );
 }
 

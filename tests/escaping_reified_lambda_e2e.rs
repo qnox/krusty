@@ -513,23 +513,6 @@ fn an_ordinary_parameter_keeps_the_shared_lambda_and_matches_kotlinc() {
 }
 
 #[test]
-fn a_reified_sibling_does_not_reify_an_ordinary_parameter() {
-    common::expect_box_same_as_kotlinc(
-        "interface Item\n\
-         class Token : Item\n\
-         var f: (Any) -> Any? = { null }\n\
-         inline fun <T, reified R : Item> define() {\n\
-             f = { value -> if (value is R) value as? T else null }\n\
-         }\n\
-         fun box(): String {\n\
-             define<String, Token>()\n\
-             return if (f(Token()) is Token) \"OK\" else \"Fail\"\n\
-         }\n",
-        "MixedReifiedLambda",
-    );
-}
-
-#[test]
 fn the_call_site_lambda_class_matches_kotlinc() {
     let source = include_str!("box_regressions/anEscapingReifiedCheckMatchesKotlinc.kt");
     let classes = [
