@@ -175,6 +175,7 @@ fn specialize_typed_expression(
         }
         IrExpr::PluginPlaceholder { types, .. } => specialize_tys(types, bindings),
         IrExpr::Lambda { sam: Some(sam), .. } => specialize_sam_target(sam, bindings),
+        IrExpr::MethodCall { type_arguments, .. } => specialize_tys(type_arguments, bindings),
         IrExpr::Const(_)
         | IrExpr::ClassConst { .. }
         | IrExpr::SingletonValue { .. }
@@ -201,7 +202,6 @@ fn specialize_typed_expression(
         | IrExpr::New {
             ctor_params: None, ..
         }
-        | IrExpr::MethodCall { .. }
         | IrExpr::EnumEntry { .. }
         | IrExpr::StaticInstance { .. }
         | IrExpr::ExternalStaticField { .. }
@@ -463,9 +463,10 @@ fn specialize_callee(
             specialize_tys(params, bindings);
             specialize_ty(ret, bindings);
         }
-        Callee::Local(_)
-        | Callee::LocalWithDefaults { .. }
-        | Callee::ClassStatic { .. }
+        Callee::Local { type_arguments, .. } | Callee::LocalWithDefaults { type_arguments, .. } => {
+            specialize_tys(type_arguments, bindings);
+        }
+        Callee::ClassStatic { .. }
         | Callee::ClassStaticWithDefaults { .. }
         | Callee::ClassStaticDefault { .. }
         | Callee::LocalDefault(_)
@@ -808,5 +809,65 @@ mod tests {
         let copy_kept = copy_point.kept_call.as_deref().expect("copied kept call");
         assert_eq!(copy_kept.ret, Ty::String);
         assert_eq!(copy_kept.substitutions[0].value, Ty::String);
+    }
+
+    #[test]
+    fn specializes_local_and_method_call_type_arguments() {
+        let formal = Ty::ty_param("wrap::T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let receiver_val = Ty::obj("fixture/Holder");
+        let mut ir = IrFile::default();
+        let recv = ir.add_expr(IrExpr::Const(IrConst::Null));
+        ir.set_logical_type(recv, receiver_val);
+        let local_call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(crate::ir::Callee::Local {
+                function: 0,
+                type_arguments: Box::new([formal]),
+            }),
+            dispatch_receiver: None,
+            args: Vec::new(),
+        });
+        let local_defaults_call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(crate::ir::Callee::LocalWithDefaults {
+                function: 1,
+                defaults: Box::new([0]),
+                type_arguments: Box::new([formal]),
+            }),
+            dispatch_receiver: None,
+            args: Vec::new(),
+        });
+        let method_call = ir.add_expr(IrExpr::MethodCall {
+            class: 0,
+            index: 0,
+            receiver: recv,
+            args: Vec::new(),
+            type_arguments: Box::new([formal]),
+        });
+        let mut bindings = HashMap::default();
+        bindings.insert("wrap::T".to_owned(), Ty::String);
+        let runtime = HashMap::default();
+        for expr in [local_call, local_defaults_call, method_call] {
+            specialize_inline_copy(&mut ir, expr, &bindings, &runtime)
+                .expect("generic local and method calls specialize cleanly");
+        }
+
+        let IrExpr::Call { callee, .. } = ir.expr(local_call) else {
+            panic!("local call stays Call");
+        };
+        assert!(matches!(
+            &**callee,
+            crate::ir::Callee::Local { type_arguments, .. } if type_arguments.as_ref() == [Ty::String]
+        ));
+        let IrExpr::Call { callee, .. } = ir.expr(local_defaults_call) else {
+            panic!("local defaults call stays Call");
+        };
+        assert!(matches!(
+            &**callee,
+            crate::ir::Callee::LocalWithDefaults { type_arguments, .. }
+                if type_arguments.as_ref() == [Ty::String]
+        ));
+        let IrExpr::MethodCall { type_arguments, .. } = ir.expr(method_call) else {
+            panic!("method call stays MethodCall");
+        };
+        assert_eq!(type_arguments.as_ref(), [Ty::String]);
     }
 }

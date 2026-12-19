@@ -1731,7 +1731,7 @@ refusal: false,
             let IrExpr::Call { callee, args, .. } = &self.ir.exprs[expression as usize] else {
                 continue;
             };
-            let Callee::Local(function) = **callee else {
+            let Callee::Local { function, .. } = **callee else {
                 continue;
             };
             let Some(extension) = self

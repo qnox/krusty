@@ -821,7 +821,7 @@ pub(super) fn linked_member(
 ) -> super::body_lowering::LinkedCallee {
     let declared = &ir.functions[function as usize];
     super::body_lowering::LinkedCallee {
-        callee: crate::ir::Callee::Local(function),
+        callee: crate::ir::Callee::local(function),
         receiver: Some(class.self_type),
         params: declared.params.clone(),
         ret: declared.ret,

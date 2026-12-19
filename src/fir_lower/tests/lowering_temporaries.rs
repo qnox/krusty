@@ -82,7 +82,7 @@ fn destructuring_a_mutable_binding_or_a_call_keeps_its_container() {
             IrExpr::Call {
                 callee: call_callee,
                 ..
-            } if matches!(&**call_callee, Callee::Local(_))
+            } if matches!(&**call_callee, Callee::Local { .. })
         )),
         1
     );

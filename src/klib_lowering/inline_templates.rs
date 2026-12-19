@@ -1213,7 +1213,7 @@ impl TemplateCalls<'_, '_> {
             }
         };
         if needs_template {
-            linked.callee = Callee::Local(
+            linked.callee = Callee::local(
                 self.dependency_template(ir, identity, &realization)
                     .map_err(callee_declined)?,
             );
@@ -1279,6 +1279,25 @@ impl TemplateCalls<'_, '_> {
     }
 }
 
+fn linked_type_parameter_bounds(
+    declaration: &crate::metadata::klib_ir::tree::KlibIrFunction,
+    realization: &ExternalCallableRealization,
+    formal_count: usize,
+) -> Result<Option<Vec<Vec<Ty>>>, KlibBodyDeclineReason> {
+    if declaration.type_parameters.len() != formal_count {
+        return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
+            "{} serialized type parameters, {} selected",
+            declaration.type_parameters.len(),
+            formal_count
+        )));
+    }
+    Ok(realization
+        .callable
+        .generic_sig
+        .as_ref()
+        .map(|signature| signature.formal_bounds.clone()))
+}
+
 /// A template's call of the generic top-level function or extension `declaration`, by the
 /// provider's identity `target`. Its signature is the provider's, naming the provider's type
 /// parameters `formals`, which each call binds to its type arguments.
@@ -1288,13 +1307,8 @@ fn generic_call(
     realization: &ExternalCallableRealization,
     formals: Vec<crate::types::TyParamName>,
 ) -> Result<LinkedCallee, KlibBodyDeclineReason> {
-    if declaration.type_parameters.len() != formals.len() {
-        return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
-            "{} serialized type parameters, {} selected",
-            declaration.type_parameters.len(),
-            formals.len()
-        )));
-    }
+    let type_parameter_bounds =
+        linked_type_parameter_bounds(declaration, realization, formals.len())?;
     let extension = declaration.extension_receiver.is_some();
     let expected_kind = if extension {
         ExternalCallableKind::Extension
@@ -1332,11 +1346,7 @@ fn generic_call(
         context_count,
         singleton_dispatch: None,
         type_parameters: formals,
-        type_parameter_bounds: realization
-            .callable
-            .generic_sig
-            .as_ref()
-            .map(|signature| signature.formal_bounds.clone()),
+        type_parameter_bounds,
         class_type_parameters: Vec::new(),
         parameter_defaults: Vec::new(),
         vararg: None,
@@ -1354,10 +1364,10 @@ struct MemberDeclaration<'a> {
 }
 
 /// A template's call of the member `callee`, by the provider's identity `target`. Its signature is
-/// the provider's: the member declares no type parameters or extension receiver, and the
-/// serialized declaration must belong to the class metadata names as its owner. The dispatch
-/// receiver is read at its class's type, applied to the class's own type parameters when the class
-/// is generic.
+/// the provider's: any type parameters of the member follow the provider's generic signature, an
+/// extension receiver remains declined, and the serialized declaration must belong to the class
+/// metadata names as its owner. The dispatch receiver is read at its class's type, applied to the
+/// class's own type parameters when the class is generic.
 fn member_call(
     source: &dyn crate::symbol_source::SymbolSource,
     member: MemberDeclaration<'_>,
@@ -1371,16 +1381,15 @@ fn member_call(
         receiver,
         reference_dispatch,
     } = member;
-    let generic = realization
+    let formals = realization
         .callable
         .generic_sig
         .as_deref()
-        .is_some_and(|generic| !generic.formals.is_empty());
-    if !declaration.type_parameters.is_empty() || generic {
-        return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
-            "type parameters",
-        ));
-    }
+        .map(|generic| generic.formals.clone())
+        .unwrap_or_default();
+    let type_parameter_bounds =
+        linked_type_parameter_bounds(declaration, realization, formals.len())?
+            .or_else(|| Some(Vec::new()));
     if declaration.extension_receiver.is_some() {
         return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
             "a member extension",
@@ -1398,6 +1407,7 @@ fn member_call(
         // has no class-dependent parameter/result positions; keep the referenced receiver itself
         // rather than redoing a hierarchy walk while lowering its call.
         if dispatch.declaring_receiver.obj_internal() != Some(owner)
+            || !formals.is_empty()
             || realization.callable.ret.mentions_ty_param()
             || !realization.callable.params.is_empty()
         {
@@ -1427,8 +1437,8 @@ fn member_call(
         ret,
         context_count: realization.callable.context_count,
         singleton_dispatch: None,
-        type_parameters: Vec::new(),
-        type_parameter_bounds: Some(Vec::new()),
+        type_parameters: formals,
+        type_parameter_bounds,
         class_type_parameters,
         parameter_defaults: Vec::new(),
         vararg: None,

@@ -377,11 +377,12 @@ impl BodyLowering<'_> {
         // A class the target lays out runs its constructor's own statements in this unit.
         if let Some(function) = body {
             let callee = if defaults.is_empty() {
-                Callee::Local(function)
+                Callee::local(function)
             } else {
                 Callee::LocalWithDefaults {
                     function,
                     defaults: defaults.into_boxed_slice(),
+                    type_arguments: Box::default(),
                 }
             };
             return Ok(self.ir.add_expr(IrExpr::Call {

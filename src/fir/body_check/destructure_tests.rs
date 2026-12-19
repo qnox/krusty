@@ -172,6 +172,7 @@ fn generic_local_extension_component_keeps_body_local_identity_and_specialized_t
         extension_receiver: Some(receiver),
         arguments,
         parameter_types,
+        ..
     } = &body.expr(component).expect("local component call").kind
     else {
         panic!("local extension component must remain a local FIR call")

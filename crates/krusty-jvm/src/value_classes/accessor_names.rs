@@ -363,7 +363,7 @@ mod tests {
     fn a_replaced_accessor_call_retires_its_binding() {
         let mut ir = IrFile::default();
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(0)),
+            callee: Box::new(Callee::local(0)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -382,7 +382,7 @@ mod tests {
                 IrExpr::Call {
                     callee: call_callee,
                     ..
-                } if matches!(&**call_callee, Callee::Local(0))
+                } if matches!(&**call_callee, Callee::Local { function: 0, .. })
             ),
             "a retired binding is not renamed"
         );
@@ -393,7 +393,7 @@ mod tests {
     fn a_bound_call_that_is_not_virtual_is_not_left_plain() {
         let mut ir = IrFile::default();
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(0)),
+            callee: Box::new(Callee::local(0)),
             dispatch_receiver: None,
             args: Vec::new(),
         });

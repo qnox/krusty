@@ -56,9 +56,10 @@ pub(super) fn splice_inline_property_accessors(
 }
 
 pub(super) fn publish_reified_anonymous_accessors(
+    index: &crate::fir::ResolvedModuleIndex,
     ir: &mut crate::ir::IrFile,
 ) -> Result<(), super::FirFileLoweringFailure> {
-    escaping_anonymous::publish_accessors(ir).map_err(super::FirFileLoweringFailure::Body)
+    escaping_anonymous::publish_accessors(index, ir).map_err(super::FirFileLoweringFailure::Body)
 }
 
 /// What one physical operand position of an inline expansion fills.

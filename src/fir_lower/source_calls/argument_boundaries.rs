@@ -34,6 +34,7 @@ pub(super) fn record(
     call: ExprId,
     declaration_parameters: &[Ty],
     omitted: &[u32],
+    boundary_coercions: &[ExprId],
 ) {
     let omitted = omitted
         .iter()
@@ -60,14 +61,7 @@ pub(super) fn record(
                     argument,
                     parameter,
                     declaration,
-                    retarget_coercion: match ir.expr(argument) {
-                        IrExpr::TypeOp {
-                            op: crate::ir::IrTypeOp::ImplicitCoercion,
-                            type_operand,
-                            ..
-                        } => crate::types::ty_mentions_any_param(*type_operand),
-                        _ => false,
-                    },
+                    retarget_coercion: boundary_coercions.contains(&argument),
                 },
             )
         })

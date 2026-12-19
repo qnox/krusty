@@ -130,6 +130,7 @@ fn descriptor_access(
         index,
         receiver: instance,
         args: vec![],
+        type_arguments: Box::default(),
     });
     ir.set_logical_type(call, ir.functions[getter as usize].ret);
     call

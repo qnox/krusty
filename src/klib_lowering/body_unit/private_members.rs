@@ -71,7 +71,7 @@ impl<'u, 's> Linker<'u, 's> {
             ));
         };
         Ok(Some(LinkedCallee {
-            callee: Callee::Local(function),
+            callee: Callee::local(function),
             receiver: Some(receiver),
             params: params.to_vec(),
             ret: declared.ret,
@@ -202,7 +202,7 @@ pub(super) fn private_member_reference(
     identity: &KlibDependencyCallable,
     call: LinkedCallee,
 ) -> Result<LinkedCallableReference, KlibBodyDeclineReason> {
-    let (Callee::Local(function), Some(receiver)) = (&call.callee, call.receiver) else {
+    let (Callee::Local { function, .. }, Some(receiver)) = (&call.callee, call.receiver) else {
         return Err(KlibBodyDeclineReason::SignatureMismatch(
             "a private member reference reaches no emitted member".to_owned(),
         ));

@@ -70,7 +70,12 @@ fn a_call_of_a_dependency_function_lowers_its_callee_into_the_unit() {
             crate::ir::IrExpr::Call {
                 callee: call_callee,
                 ..
-            } if let crate::ir::Callee::Local(callee) = &**call_callee => Some(*callee),
+            } if let crate::ir::Callee::Local {
+                function: callee, ..
+            } = &**call_callee =>
+            {
+                Some(*callee)
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -109,7 +114,7 @@ fn a_generic_local_call_publishes_its_declared_result() {
             matches!(
                 expression,
                 crate::ir::IrExpr::Call { callee, .. }
-                    if matches!(**callee, crate::ir::Callee::Local(function) if function == id)
+                    if matches!(**callee, crate::ir::Callee::Local { function, .. } if function == id)
             )
         })
         .expect("the call") as u32;
@@ -151,7 +156,12 @@ fn overlapping_roots_share_their_transitive_callee_when_selected_in_reverse_orde
             crate::ir::IrExpr::Call {
                 callee: call_callee,
                 ..
-            } if let crate::ir::Callee::Local(callee) = &**call_callee => Some(*callee),
+            } if let crate::ir::Callee::Local {
+                function: callee, ..
+            } = &**call_callee =>
+            {
+                Some(*callee)
+            }
             _ => None,
         })
         .collect::<Vec<_>>();

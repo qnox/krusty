@@ -101,6 +101,22 @@ pub(super) fn score(
     })
 }
 
+/// Bound type arguments for a local function call in declaration-formal order.
+pub(super) fn bound_local_type_arguments(
+    signature: &Signature,
+    bindings: &crate::symbol_resolver::GSigBinds,
+) -> Box<[Ty]> {
+    let Some(generic) = signature.generic_sig.as_ref() else {
+        return Box::default();
+    };
+    generic
+        .formals
+        .iter()
+        .filter_map(|formal| bindings.get(formal.as_str()).copied())
+        .collect::<Vec<_>>()
+        .into_boxed_slice()
+}
+
 /// The syntactic call a lexical callable is being specialized for.
 pub(super) struct LexicalCallArguments<'a> {
     pub(super) args: &'a [ExprId],
@@ -176,6 +192,27 @@ impl<'a> Checker<'a> {
             );
             for (formal, actual) in inferred {
                 bindings.entry(formal).or_insert(actual);
+            }
+            // A bare type-variable argument (an enclosing declaration's `T`) binds a formal only
+            // when no concrete argument did: it is evidence of last resort, not a competitor.
+            if generic
+                .formals
+                .iter()
+                .any(|formal| !bindings.contains_key(formal.as_str()))
+            {
+                let symbolic = crate::symbol_resolver::infer_generic_call_bindings(
+                    &generic,
+                    parameters
+                        .iter()
+                        .copied()
+                        .zip(actuals.iter().copied())
+                        .filter(|(_, actual)| actual.is_ty_param())
+                        .map(|(parameter, actual)| (parameter, actual, false)),
+                    sig.vararg_index,
+                );
+                for (formal, actual) in symbolic {
+                    bindings.entry(formal).or_insert(actual);
+                }
             }
             let substitute = |ty: Ty, bindings: &crate::symbol_resolver::GSigBinds| {
                 crate::symbol_resolver::ty_subst_keep_unbound(ty, bindings)
@@ -279,6 +316,45 @@ enum class Mode {
                 .get(&call)
                 .map(|selected| selected.arguments()),
             Some([Some(Ty::String)].as_slice())
+        );
+    }
+
+    #[test]
+    fn local_context_parameter_call_binds_open_formal() {
+        let source = "\
+// LANGUAGE: +ContextParameters
+class Slot<V>(val value: V)
+fun Slot<String>.run(): String {
+    context(s: Slot<T>)
+    fun <T> pick(): Slot<T> = s
+    return pick().value
+}
+";
+        let mut diagnostics = DiagSink::new();
+        let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let info = info.expect("checked TypeInfo");
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+        let call = file
+            .expr_arena
+            .iter()
+            .enumerate()
+            .find_map(|(index, expr)| {
+                matches!(
+                    expr,
+                    Expr::Call { callee, .. }
+                        if matches!(file.expr(*callee), Expr::Name(name) if name == "pick")
+                )
+                .then_some(ExprId(index as u32))
+            })
+            .expect("pick call");
+        assert_eq!(
+            match info.resolved_calls.get(&call) {
+                Some(super::ResolvedCall::LocalFunction(local)) => {
+                    Some(local.type_arguments.as_ref())
+                }
+                _ => None,
+            },
+            Some([Ty::String].as_slice())
         );
     }
 }

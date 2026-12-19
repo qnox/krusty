@@ -23,7 +23,7 @@ fn file() -> IrFile {
 fn returned_self_call(ir: &mut IrFile) -> ExprId {
     let argument = ir.add_expr(IrExpr::GetValue(0));
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(FUNCTION)),
+        callee: Box::new(Callee::local(FUNCTION)),
         dispatch_receiver: None,
         args: vec![argument],
     });
@@ -75,6 +75,7 @@ fn returned_member_call(ir: &mut IrFile, receiver: ExprId, temp: u32) -> ExprId 
         index: 0,
         receiver: read,
         args: vec![Some(argument)],
+        type_arguments: Box::default(),
     });
     let block = ir.add_expr(IrExpr::Block {
         stmts: vec![binding],
@@ -119,7 +120,7 @@ fn a_self_call_under_a_coercion_replaces_its_return() {
     let mut ir = file();
     let argument = ir.add_expr(IrExpr::GetValue(0));
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(FUNCTION)),
+        callee: Box::new(Callee::local(FUNCTION)),
         dispatch_receiver: None,
         args: vec![argument],
     });
@@ -169,7 +170,7 @@ fn a_self_call_under_a_not_null_assertion_replaces_its_return() {
     let mut ir = file();
     let argument = ir.add_expr(IrExpr::GetValue(0));
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(FUNCTION)),
+        callee: Box::new(Callee::local(FUNCTION)),
         dispatch_receiver: None,
         args: vec![argument],
     });
@@ -220,7 +221,7 @@ fn a_self_call_under_an_explicit_bang_bang_is_left_alone() {
     let mut ir = file();
     let argument = ir.add_expr(IrExpr::GetValue(0));
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(FUNCTION)),
+        callee: Box::new(Callee::local(FUNCTION)),
         dispatch_receiver: None,
         args: vec![argument],
     });
@@ -250,7 +251,7 @@ fn a_self_call_on_a_spilled_pure_argument_still_steps() {
     });
     let read = ir.add_expr(IrExpr::GetValue(1));
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(FUNCTION)),
+        callee: Box::new(Callee::local(FUNCTION)),
         dispatch_receiver: None,
         args: vec![read],
     });
@@ -285,7 +286,7 @@ fn a_self_call_whose_spilled_argument_suspends_stays_a_call() {
     });
     ir.suspend_funs.push(suspendee);
     let suspension = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(suspendee)),
+        callee: Box::new(Callee::local(suspendee)),
         dispatch_receiver: None,
         args: Vec::new(),
     });
@@ -297,7 +298,7 @@ fn a_self_call_whose_spilled_argument_suspends_stays_a_call() {
     });
     let read = ir.add_expr(IrExpr::GetValue(1));
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(FUNCTION)),
+        callee: Box::new(Callee::local(FUNCTION)),
         dispatch_receiver: None,
         args: vec![read],
     });
@@ -323,13 +324,13 @@ fn a_self_call_whose_spilled_argument_suspends_stays_a_call() {
 fn a_self_call_whose_argument_suspends_across_a_unit_boundary_stays_a_call() {
     let mut ir = file();
     let suspension = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(FUNCTION)),
+        callee: Box::new(Callee::local(FUNCTION)),
         dispatch_receiver: None,
         args: Vec::new(),
     });
     ir.suspend_calls.insert(suspension, Ty::Int);
     let nested = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(FUNCTION)),
+        callee: Box::new(Callee::local(FUNCTION)),
         dispatch_receiver: None,
         args: vec![suspension],
     });
@@ -360,7 +361,7 @@ fn a_suspend_statement_before_the_tail_call_does_not_stop_the_step() {
     });
     ir.suspend_funs.push(suspendee);
     let suspension = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(suspendee)),
+        callee: Box::new(Callee::local(suspendee)),
         dispatch_receiver: None,
         args: Vec::new(),
     });
@@ -372,7 +373,7 @@ fn a_suspend_statement_before_the_tail_call_does_not_stop_the_step() {
     });
     let argument = ir.add_expr(IrExpr::GetValue(0));
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(FUNCTION)),
+        callee: Box::new(Callee::local(FUNCTION)),
         dispatch_receiver: None,
         args: vec![argument],
     });
@@ -460,6 +461,7 @@ fn the_loop_step_writes_the_reported_parameter_slots() {
         index: 0,
         receiver: read,
         args: vec![Some(argument)],
+        type_arguments: Box::default(),
     });
     let block = ir.add_expr(IrExpr::Block {
         stmts: vec![binding],
@@ -535,7 +537,7 @@ fn a_bare_return_retargets_the_block_edge_without_retyping_the_selected_call() {
     ir.functions[FUNCTION as usize].ret = Ty::Unit;
     let argument = ir.add_expr(IrExpr::GetValue(0));
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(FUNCTION)),
+        callee: Box::new(Callee::local(FUNCTION)),
         dispatch_receiver: None,
         args: vec![argument],
     });
@@ -759,7 +761,7 @@ fn an_inline_body_that_does_not_capture_a_parameter_captures_it_for_the_step() {
     });
     let argument = ir.add_expr(IrExpr::GetValue(0));
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(FUNCTION)),
+        callee: Box::new(Callee::local(FUNCTION)),
         dispatch_receiver: None,
         args: vec![argument],
     });
@@ -945,7 +947,10 @@ fn reference_coerced_primitive_constant_in_self_call_needs_no_temporary() {
             any_ty,
         ));
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(FUNCTION)),
+            callee: Box::new(Callee::Local {
+                function: FUNCTION,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: None,
             args: vec![next_n, coerced],
         });

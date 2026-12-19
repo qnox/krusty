@@ -17,7 +17,7 @@ pub(super) fn splice_called_impls(ir: &IrFile) -> krusty::fx_hash::HashSet<u32> 
                 ..
             } => matches!(
                 &ir.exprs[*body as usize],
-                IrExpr::Call { callee: call_callee, .. } if matches!(&**call_callee, Callee::Local(f) if *f == *impl_fn))
+                IrExpr::Call { callee: call_callee, .. } if matches!(&**call_callee, Callee::Local { function: f, .. } if *f == *impl_fn))
             .then_some(*impl_fn),
             _ => None,
         })
@@ -168,7 +168,7 @@ mod tests {
             inline_body: Some(body),
         });
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(impl_fn)),
+            callee: Box::new(Callee::local(impl_fn)),
             dispatch_receiver: None,
             args: vec![lambda],
         });

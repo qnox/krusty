@@ -1197,8 +1197,17 @@ fn pass_composer(
     let IrExpr::Call { callee, args, .. } = &mut ir.exprs[call as usize] else {
         unreachable!("a composable call is a call");
     };
+    let type_arguments = match &mut **callee {
+        Callee::Local { type_arguments, .. } | Callee::LocalWithDefaults { type_arguments, .. } => {
+            std::mem::take(type_arguments)
+        }
+        _ => Box::default(),
+    };
     // The callee fills its own defaults now, so the call passes every parameter.
-    **callee = Callee::Local(function);
+    **callee = Callee::Local {
+        function,
+        type_arguments,
+    };
     *args = physical;
 }
 
@@ -1958,6 +1967,7 @@ fn recompose_lambda(
     if defaults {
         args.push(ir.add_expr(IrExpr::GetValue(parameters + ints)));
     }
+    let type_arguments = ir.declared_type_arguments(function);
     let restart = match dispatch_receiver {
         // A member is called on the receiver the lambda captured.
         Some(receiver) => {
@@ -1978,10 +1988,14 @@ fn recompose_lambda(
                 index,
                 receiver,
                 args: args.into_iter().map(Some).collect(),
+                type_arguments,
             })
         }
         None => ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(function)),
+            callee: Box::new(Callee::Local {
+                function,
+                type_arguments,
+            }),
             dispatch_receiver: None,
             args,
         }),
@@ -2117,4 +2131,294 @@ pub(super) fn mark_line(ir: &mut IrFile, expression: ExprId, line: u32) {
 /// `$changed` mask. A lambda's arity is a byte in the IR, as the JVM's parameter limit bounds it.
 fn composer_arity(values: usize) -> u8 {
     u8::try_from(values + 2).expect("a composable lambda's arity fits the JVM parameter limit")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fir::ExternalCallableId;
+    use crate::ir::{IrClass, IrGenericSig, IrTypeParameter};
+    use crate::plugins::runtime_declarations::BoundRuntimeFunction;
+
+    fn dummy_bound() -> BoundRuntimeFunction {
+        BoundRuntimeFunction {
+            target: ExternalCallableId::from_raw(0),
+            params: vec![Ty::Int],
+            ret: Ty::Int,
+        }
+    }
+
+    fn dummy_runtime() -> ComposeRuntime {
+        let bound = dummy_bound();
+        ComposeRuntime {
+            start_restart_group: bound.clone(),
+            end_restart_group: bound.clone(),
+            should_execute: bound.clone(),
+            skip_to_group_end: bound.clone(),
+            start_replace_group: bound.clone(),
+            end_replace_group: bound.clone(),
+            start_defaults: bound.clone(),
+            end_defaults: bound.clone(),
+            defaults_invalid: bound.clone(),
+            update_scope: bound.clone(),
+            source_information: bound.clone(),
+            source_information_marker_start: bound.clone(),
+            source_information_marker_end: bound.clone(),
+            is_trace_in_progress: bound.clone(),
+            trace_event_start: bound.clone(),
+            trace_event_end: bound.clone(),
+            update_changed_flags: bound.clone(),
+            changed: Vec::new(),
+            changed_instance: bound.clone(),
+            composable_lambda_instance: bound.clone(),
+            remember_composable_lambda: bound.clone(),
+            remember: bound.clone(),
+            cache: bound,
+        }
+    }
+
+    fn generic_signature(include_captured: bool) -> IrGenericSig {
+        let mut type_params = Vec::new();
+        if include_captured {
+            type_params.push(IrTypeParameter {
+                name: "Outer".to_string(),
+                semantic_name: "\0tp:closure:Outer".to_string(),
+                bounds: Vec::new(),
+                variance: crate::types::TypeVariance::Invariant,
+                reified: false,
+                captured_from_enclosing: true,
+                erased_upper_bound: None,
+            });
+        }
+        type_params.push(IrTypeParameter {
+            name: "T".to_string(),
+            semantic_name: "T".to_string(),
+            bounds: Vec::new(),
+            variance: crate::types::TypeVariance::Invariant,
+            reified: false,
+            captured_from_enclosing: false,
+            erased_upper_bound: None,
+        });
+        IrGenericSig {
+            type_params,
+            params: vec![Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")))],
+            ret: Some(Ty::Unit),
+            supers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn pass_composer_and_recompose_lambda_preserve_generic_type_arguments() {
+        let mut ir = IrFile::default();
+        let top_callee = ir.add_fun(IrFunction {
+            name: "TopGeneric".to_string(),
+            param_checks: vec![None],
+            params: vec![
+                Ty::nullable(Ty::obj("kotlin/Any")),
+                runtime::composer(),
+                Ty::Int,
+                Ty::Int,
+            ],
+            ret: Ty::Unit,
+            body: None,
+            is_static: false,
+            dispatch_receiver: None,
+        });
+        ir.signatures.insert(top_callee, generic_signature(true));
+        let member_callee = ir.add_fun(IrFunction {
+            name: "MemberGeneric".to_string(),
+            param_checks: vec![None],
+            params: vec![
+                Ty::nullable(Ty::obj("kotlin/Any")),
+                runtime::composer(),
+                Ty::Int,
+            ],
+            ret: Ty::Unit,
+            body: None,
+            is_static: false,
+            dispatch_receiver: Some(crate::types::type_name("sample/ComposeHost")),
+        });
+        ir.signatures
+            .insert(member_callee, generic_signature(false));
+        let mut class_decl = IrClass::synthetic(crate::types::type_name("sample/ComposeHost"));
+        class_decl.methods.push(member_callee);
+        let class = ir.add_class(class_decl);
+        assert_eq!(class, 0);
+
+        let arg = ir.add_expr(IrExpr::Const(IrConst::String("x".to_string().into())));
+        let call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::LocalWithDefaults {
+                function: top_callee,
+                defaults: Box::new([]),
+                type_arguments: Box::new([Ty::String]),
+            }),
+            dispatch_receiver: None,
+            args: vec![arg],
+        });
+        let mut callees = crate::fx_hash::HashMap::default();
+        callees.insert(
+            top_callee,
+            CalleeShape {
+                parameters: vec![Ty::nullable(Ty::obj("kotlin/Any"))],
+                defaults: true,
+            },
+        );
+        pass_composer(
+            &mut ir,
+            Slots {
+                first: 0,
+                tracked: 0,
+                dispatch: false,
+                composer: 0,
+                changed: 1,
+                changed_ints: 1,
+                default: None,
+                dirty: None,
+            },
+            &callees,
+            &ComposableCallSite {
+                call,
+                arguments: vec![ArgumentState::Static],
+                library_mask: false,
+                inline_callee: false,
+                value_parameters: Vec::new(),
+                receiver: false,
+                stability: vec![Vec::new()],
+                marker: None,
+            },
+        );
+        assert!(matches!(
+            ir.expr(call),
+            IrExpr::Call { callee, .. }
+                if matches!(&**callee, Callee::Local { function, type_arguments }
+                    if *function == top_callee && type_arguments.as_ref() == [Ty::String])
+        ));
+
+        let runtime = dummy_runtime();
+        let formal_ty = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let top_lambda = recompose_lambda(
+            &mut ir,
+            &runtime,
+            &RestartableFunction {
+                function: top_callee,
+                restartable: true,
+                key: 1,
+                offsets: (0, 0),
+                source_information: None,
+                trace: None,
+                key_meta: false,
+                inferred_target: None,
+                applier_target: None,
+                opening_line: 1,
+                declaration_line: 1,
+                closing_line: 1,
+                parameters: vec![TrackedParameter {
+                    name: "value".to_string(),
+                    ty: formal_ty,
+                    used: true,
+                    default: None,
+                    lambda: None,
+                    stability: ParameterStability::Undecided,
+                }],
+                receiver: false,
+                dispatch: false,
+                calls: Vec::new(),
+                branches: Vec::new(),
+                lifting: (
+                    crate::ir::IrLiftingSequence {
+                        source: crate::fir::SourceFileId::from_raw(0),
+                        owner: "sample".into(),
+                        container: "ComposeHost".into(),
+                    },
+                    0,
+                ),
+            },
+        );
+        let IrExpr::Lambda {
+            impl_fn: top_impl, ..
+        } = *ir.expr(top_lambda)
+        else {
+            unreachable!();
+        };
+        let top_body = ir.functions[top_impl as usize].body.unwrap();
+        let IrExpr::Block { stmts, .. } = ir.expr(top_body).clone() else {
+            unreachable!();
+        };
+        assert!(matches!(
+            ir.expr(stmts[0]),
+            IrExpr::Call { callee, .. }
+                if matches!(&**callee, Callee::Local { function, type_arguments }
+                    if *function == top_callee && type_arguments.as_ref() == [formal_ty])
+        ));
+
+        let member_lambda = recompose_lambda(
+            &mut ir,
+            &runtime,
+            &RestartableFunction {
+                function: member_callee,
+                restartable: true,
+                key: 2,
+                offsets: (0, 0),
+                source_information: None,
+                trace: None,
+                key_meta: false,
+                inferred_target: None,
+                applier_target: None,
+                opening_line: 1,
+                declaration_line: 1,
+                closing_line: 1,
+                parameters: vec![
+                    TrackedParameter {
+                        name: "value".to_string(),
+                        ty: formal_ty,
+                        used: true,
+                        default: None,
+                        lambda: None,
+                        stability: ParameterStability::Undecided,
+                    },
+                    TrackedParameter {
+                        name: "$this".to_string(),
+                        ty: Ty::obj("sample/ComposeHost"),
+                        used: false,
+                        default: None,
+                        lambda: None,
+                        stability: ParameterStability::Stable,
+                    },
+                ],
+                receiver: false,
+                dispatch: true,
+                calls: Vec::new(),
+                branches: Vec::new(),
+                lifting: (
+                    crate::ir::IrLiftingSequence {
+                        source: crate::fir::SourceFileId::from_raw(0),
+                        owner: "sample".into(),
+                        container: "ComposeHost".into(),
+                    },
+                    1,
+                ),
+            },
+        );
+        let IrExpr::Lambda {
+            impl_fn: member_impl,
+            ..
+        } = *ir.expr(member_lambda)
+        else {
+            unreachable!();
+        };
+        let member_body = ir.functions[member_impl as usize].body.unwrap();
+        let IrExpr::Block { stmts, .. } = ir.expr(member_body).clone() else {
+            unreachable!();
+        };
+        assert!(matches!(
+            ir.expr(stmts[0]),
+            IrExpr::MethodCall {
+                class: 0,
+                index: 0,
+                type_arguments,
+                ..
+            } if type_arguments.as_ref() == [formal_ty]
+        ));
+        assert_eq!(ir.validate_semantic_contracts(), Ok(()));
+    }
 }

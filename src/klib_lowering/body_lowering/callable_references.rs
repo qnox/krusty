@@ -300,7 +300,7 @@ impl BodyLowering<'_> {
         signature: &KlibIrSignature,
     ) -> Lowered<LinkedCallableReference> {
         let call = self.linker.link_local_function(self.ir, signature)?;
-        let (Callee::Local(function), None) = (&call.callee, call.receiver) else {
+        let (Callee::Local { function, .. }, None) = (&call.callee, call.receiver) else {
             return unsupported("a reference to a private member or extension");
         };
         let function = *function;

@@ -476,7 +476,7 @@ impl Linker<'_, '_> {
 /// A call of the initialization function `function`, a statement.
 fn initialization_call(ir: &mut IrFile, function: FunId) -> crate::ir::ExprId {
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(function)),
+        callee: Box::new(Callee::local(function)),
         dispatch_receiver: None,
         args: Vec::new(),
     });

@@ -142,6 +142,7 @@ impl AnyToStringCalls {
                 index,
                 receiver,
                 args,
+                ..
             } if args.is_empty() => {
                 let function = ir.classes[*class as usize].methods[*index as usize];
                 let callable = self.callables.get(&function).copied();
@@ -491,6 +492,7 @@ mod tests {
             index: 0,
             receiver: recv_c,
             args: Vec::new(),
+            type_arguments: Box::default(),
         });
         let same_file_virtual_call = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::Virtual {
