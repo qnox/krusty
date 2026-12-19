@@ -1673,7 +1673,14 @@ impl JvmLibraries {
                 // comes from `JvmBuiltInsCustomizer`, JDK or not.
             } else {
                 for s in ci.interfaces.iter_ids() {
-                    supertypes.push_name(s);
+                    // A Java class's supertype that names a mapped JDK class is that class's Kotlin
+                    // builtin (`java.lang.String : kotlin.CharSequence`), even though the same JDK class
+                    // written explicitly in Kotlin source is the ordinary Java class.
+                    supertypes.push_name(if super::jvm_class_map::is_explicit_jvm_spelling(s) {
+                        super::jvm_class_map::to_kotlin_type_name(s)
+                    } else {
+                        s
+                    });
                 }
                 if let Some(s) = ci.super_class {
                     // ClassInfo retains the physical hierarchy for backend work; the common class
@@ -1697,7 +1704,15 @@ impl JvmLibraries {
             // `StringBuilder : java.lang.CharSequence` reaches `kotlin.CharSequence`, and Java collection
             // implementations reach their Kotlin collection interfaces. The mapping table owns the
             // equivalence; extension resolution must not reconstruct a platform-name list.
+            //
+            // An explicit JVM spelling (`java.lang.Number` written out) is the ordinary Java class: it is
+            // not a face of the builtin, so it does not inherit the builtin's Kotlin members (`toInt`).
+            // `java.lang.Object` alone keeps `kotlin.Any` as its root supertype.
             let mapped: Vec<TypeName> = std::iter::once(internal_name)
+                .filter(|&name| {
+                    name == crate::types::wk::java_object()
+                        || !super::jvm_class_map::is_explicit_jvm_spelling(name)
+                })
                 .chain(supertypes.iter_ids())
                 .filter_map(super::jvm_class_map::jvm_to_kotlin_builtin_metadata_name)
                 .collect();
@@ -2077,6 +2092,21 @@ impl JvmLibraries {
                     &mut members,
                     &builtin_members,
                 );
+            }
+            // An explicit JVM spelling keeps the members its class declares, except where one overrides
+            // a member of a mapped supertype: `java.lang.String.charAt` is `kotlin.CharSequence.get` and
+            // `length()` is `kotlin.CharSequence.length`, which the mapped supertype already publishes,
+            // so the Java spelling is not a second member.
+            if super::jvm_class_map::is_explicit_jvm_spelling(internal_name) {
+                members.retain(|member| {
+                    !supertypes.iter_ids().any(|supertype| {
+                        super::mapped_builtin_declarations::realizes_member_of(
+                            supertype,
+                            member.physical_name.as_deref().unwrap_or(&member.name),
+                            &member.descriptor,
+                        )
+                    })
+                });
             }
             // A static Java declaration blocks an inherited instance property but does not itself
             // become one. Private instance declarations are normalized as private PropertyInfo
@@ -3851,7 +3881,7 @@ mod tests {
     }
 
     #[test]
-    fn java_charsequence_get_realization_is_an_operator() {
+    fn explicit_java_charsequence_keeps_its_own_charat_and_length() {
         let (Some(stdlib), Some(jdk)) = (
             crate::toolchain::stdlib_jar(),
             crate::toolchain::jdk_modules(),
@@ -3864,18 +3894,12 @@ mod tests {
         let sequence = libraries
             .classifier_record(type_name("java/lang/CharSequence"))
             .expect("java.lang.CharSequence");
-        let operator_get = sequence
-            .declared_callables
-            .get("get")
-            .expect("CharSequence.get")
-            .functions()
-            .iter()
-            .any(|function| {
-                function.flags.operator
-                    && function.callable.name == "get"
-                    && function.callable.params.len() == 1
-            });
-        assert!(operator_get, "realized charAt must be operator get");
+        assert!(sequence.declared_callables.get("charAt").is_some());
+        assert!(sequence.declared_callables.get("length").is_some());
+        assert!(
+            sequence.declared_callables.get("get").is_none(),
+            "the Java class does not declare Kotlin's operator `get`"
+        );
     }
 
     #[test]
