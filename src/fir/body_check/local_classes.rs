@@ -973,14 +973,15 @@ impl BodyFirChecker<'_> {
         &self,
         binding: ClassCaptureBinding,
     ) -> Option<FirExprKind> {
-        (self.nested_body_depth == 0 && self.constructor_owns_capture(binding)).then_some(
-            FirExprKind::ConstructorCaptureRead {
-                owner: binding.owner,
-                field: binding.field,
-                shared_cell: binding.shared_cell,
-                site: crate::fir::FirConstructorCaptureSite::Parameter,
-            },
-        )
+        (!self.property_reference_delegate
+            && self.nested_body_depth == 0
+            && self.constructor_owns_capture(binding))
+        .then_some(FirExprKind::ConstructorCaptureRead {
+            owner: binding.owner,
+            field: binding.field,
+            shared_cell: binding.shared_cell,
+            site: crate::fir::FirConstructorCaptureSite::Parameter,
+        })
     }
 
     /// Lambda frames retain the root declaration that supplies the captured constructor value.
@@ -1128,6 +1129,19 @@ impl BodyFirChecker<'_> {
                 site,
             });
         }
+        if let Some(FirExprKind::ConstructorCaptureRead {
+            owner, field, site, ..
+        }) = self.constructor_parameter_capture_read(binding)
+        {
+            return Ok(FirExprKind::ConstructorCaptureSharedWrite {
+                owner,
+                field,
+                element: binding.ty,
+                value,
+                conversion,
+                site,
+            });
+        }
         if let Some((receiver, path)) = self.captured_class_storage_receiver(binding, origin)? {
             return Ok(FirExprKind::CapturedClassStorageSharedWrite {
                 owner: binding.owner,
@@ -1187,6 +1201,11 @@ impl BodyFirChecker<'_> {
                         field: binding.field,
                         site: self.capture_constructor_prefix(binding, origin),
                     }
+                } else if let Some(FirExprKind::ConstructorCaptureRead {
+                    owner, field, site, ..
+                }) = self.constructor_parameter_capture_read(binding)
+                {
+                    FirLocalClassCaptureSource::ConstructorCapture { owner, field, site }
                 } else if let Some((receiver, path)) =
                     self.captured_class_storage_receiver(binding, origin)?
                 {
@@ -1975,7 +1994,7 @@ impl BodyFirChecker<'_> {
             self.class_receiver_binding_at(selected_depth)
         };
         if let Some(binding) = captured_binding {
-            let kind = self.enclosing_receiver_capture_read(binding, origin, selected)?;
+            let kind = self.enclosing_receiver_capture_read(binding, origin)?;
             let value = self.body.add_expr(FirExpr {
                 origin,
                 ty: selected_ty,
@@ -2081,7 +2100,7 @@ impl BodyFirChecker<'_> {
             capture_identity: None,
             lexical_binding: None,
         };
-        let kind = self.enclosing_receiver_capture_read(binding, origin, selected)?;
+        let kind = self.enclosing_receiver_capture_read(binding, origin)?;
         let value = self.body.add_expr(FirExpr {
             origin,
             ty: selected_ty,
@@ -2093,22 +2112,15 @@ impl BodyFirChecker<'_> {
         }))
     }
 
-    /// A context parameter read during construction takes its captured constructor argument, as
-    /// an explicitly named context binding does. A later body reads the captured field instead.
+    /// A captured receiver read during construction takes its constructor parameter, as
+    /// kotlinc's constructor code does. A later body reads the captured field instead.
     fn enclosing_receiver_capture_read(
         &mut self,
         binding: ClassCaptureBinding,
         origin: OriginId,
-        selected: &crate::resolve::ImplicitReceiverSelection,
     ) -> Result<FirExprKind, BodyCheckFailure> {
-        // A context, extension or lambda receiver is a value parameter in kotlinc, so construction
-        // code reads its constructor parameter. A class receiver (`classifier`) is an instance.
-        if selected.context_parameter
-            || (selected.classifier.is_none() && selected.singleton.is_none())
-        {
-            if let Some(read) = self.constructor_parameter_capture_read(binding) {
-                return Ok(read);
-            }
+        if let Some(read) = self.constructor_parameter_capture_read(binding) {
+            return Ok(read);
         }
         self.class_storage_read_kind(binding, origin)
     }
