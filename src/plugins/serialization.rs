@@ -815,23 +815,12 @@ fn is_nullable(ty: &Ty) -> bool {
     ty.is_nullable()
 }
 
-/// Wrap an element serializer in `.nullable` (`BuiltinSerializersKt.getNullable(s)`), the way kotlinc
+/// Wrap an element serializer in `.nullable` (the `nullable` extension property), the way kotlinc
 /// builds the element serializer for a NULLABLE property carrying an explicit serializer — the nullable
 /// descriptor's `serialName` gains the trailing `?`.
 fn wrap_nullable_serializer(ir: &mut IrFile, base: ExprId) -> ExprId {
-    let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Static {
-            owner: type_name("kotlinx/serialization/builtins/BuiltinSerializersKt"),
-            name: "getNullable".to_string(),
-            descriptor: "(Lkotlinx/serialization/KSerializer;)Lkotlinx/serialization/KSerializer;"
-                .to_string(),
-            inline: InlineKind::None,
-        }),
-        dispatch_receiver: None,
-        args: vec![base],
-    });
-    declare_runtime_call(ir, call, &[class_ty(KSERIALIZER_FQ)]);
-    call
+    let runtime = runtime_bindings::SerializationRuntime::of(ir);
+    runtime_bindings::SerializationRuntime::call(ir, &runtime.nullable_serializer, None, vec![base])
 }
 
 /// The element serializer for property `name` of type `ty` IF it is contextual (`name` ∈ `contextual`):

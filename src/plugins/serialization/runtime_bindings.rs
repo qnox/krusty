@@ -50,6 +50,8 @@ pub(super) struct SerializationRuntime {
     pub(super) serialization_exception: BoundRuntimeFunction,
     /// `kotlin.lazy(mode, initializer)`, which builds each cached child serializer.
     pub(super) lazy: BoundRuntimeFunction,
+    /// The getter of the `KSerializer<T>.nullable` extension property.
+    pub(super) nullable_serializer: BoundRuntimeFunction,
     /// `Lazy.value`'s getter.
     pub(super) lazy_value: BoundRuntimeFunction,
     /// The encoder and decoder members the generated `serialize` and `deserialize` call, by the
@@ -63,6 +65,21 @@ struct CodecFunction {
     owner: &'static str,
     name: &'static str,
     function: BoundRuntimeFunction,
+}
+
+const BUILTINS_PACKAGE: &str = "kotlinx/serialization/builtins";
+
+/// `KSerializer<T>` of `val <T : Any> KSerializer<T>.nullable`.
+fn nullable_receiver() -> Ty {
+    Ty::obj_args(KSERIALIZER, &[Ty::ty_param("T", Ty::obj("kotlin/Any"))])
+}
+
+/// `KSerializer<T?>`, the result of that property.
+fn nullable_result() -> Ty {
+    Ty::obj_args(
+        KSERIALIZER,
+        &[Ty::nullable(Ty::ty_param("T", Ty::obj("kotlin/Any")))],
+    )
 }
 
 pub(super) const LAZY: &str = "kotlin/Lazy";
@@ -308,6 +325,15 @@ impl SerializationRuntime {
                 ret: Ty::obj_args(LAZY, &[strategy_type_variable()]),
                 appended: Vec::new(),
             })?,
+            nullable_serializer: runtime.function(&RuntimeFunction {
+                declaration: RuntimeDeclaration::PackageExtensionGetter(type_name(
+                    BUILTINS_PACKAGE,
+                )),
+                name: "nullable",
+                params: vec![nullable_receiver()],
+                ret: nullable_result(),
+                appended: Vec::new(),
+            })?,
             lazy_value: runtime.function(&RuntimeFunction {
                 declaration: RuntimeDeclaration::MemberGetter(type_name(LAZY)),
                 name: "value",
@@ -529,6 +555,7 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
             13,
         ),
         lazy_value: bound(strategy_type_variable(), Vec::new(), 14),
+        nullable_serializer: bound(nullable_result(), vec![nullable_receiver()], 15),
         codec: codec_signatures()
             .into_iter()
             .enumerate()

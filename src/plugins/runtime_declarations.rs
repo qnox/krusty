@@ -32,6 +32,9 @@ pub enum RuntimeDeclaration {
     /// A top-level extension function of this package. Its receiver is the first of the declared
     /// parameters.
     PackageExtension(TypeName),
+    /// The getter of a top-level extension property of this package; the requirement's name is the
+    /// property's and its one declared parameter is the receiver.
+    PackageExtensionGetter(TypeName),
     /// A member function this classifier declares.
     Member(TypeName),
     /// The getter of a member property this classifier declares; the requirement's name is the
@@ -153,7 +156,8 @@ impl RuntimeFunction {
     pub fn described(&self) -> String {
         let owner = match self.declaration {
             RuntimeDeclaration::Package(package)
-            | RuntimeDeclaration::PackageExtension(package) => package,
+            | RuntimeDeclaration::PackageExtension(package)
+            | RuntimeDeclaration::PackageExtensionGetter(package) => package,
             RuntimeDeclaration::Member(owner)
             | RuntimeDeclaration::MemberGetter(owner)
             | RuntimeDeclaration::Static(owner)

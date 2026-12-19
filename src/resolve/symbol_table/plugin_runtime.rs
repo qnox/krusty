@@ -73,6 +73,9 @@ fn declared_overloads(
     if let RuntimeDeclaration::MemberGetter(owner) = requirement.declaration {
         return declared_getters(source, owner, requirement.name);
     }
+    if let RuntimeDeclaration::PackageExtensionGetter(package) = requirement.declaration {
+        return declared_extension_getters(source, package, requirement.name);
+    }
     let (declared, kind) = match requirement.declaration {
         // A package declares its top-level functions in its own namespace.
         RuntimeDeclaration::Package(package) => (
@@ -98,8 +101,8 @@ fn declared_overloads(
                 .unwrap_or(Callables::None),
             FnKind::Member,
         ),
-        RuntimeDeclaration::MemberGetter(_) => {
-            unreachable!("a member getter is answered before the function kinds")
+        RuntimeDeclaration::MemberGetter(_) | RuntimeDeclaration::PackageExtensionGetter(_) => {
+            unreachable!("a property getter is answered before the function kinds")
         }
         // A classifier's static functions take no receiver: they live in its namespace.
         RuntimeDeclaration::Static(owner) => (
@@ -202,6 +205,31 @@ fn declared_getters(source: &dyn SymbolSource, owner: TypeName, name: &str) -> V
         .overloads
         .iter()
         .filter(|property| property.kind == PropKind::Member)
+        .map(|property| Declared {
+            deprecated_hidden: property.deprecated_hidden,
+            params: property.getter.params.clone(),
+            ret: property.ty,
+            identity: property.getter.external_identity,
+        })
+        .collect()
+}
+
+/// The getters of the top-level extension properties `package` declares under `name`; each one's
+/// declared parameter is its receiver.
+fn declared_extension_getters(
+    source: &dyn SymbolSource,
+    package: TypeName,
+    name: &str,
+) -> Vec<Declared> {
+    let (_, properties) = source
+        .symbols(SymbolNamespace::Package(package), name)
+        .callables
+        .clone()
+        .into_parts();
+    properties
+        .overloads
+        .iter()
+        .filter(|property| property.kind == PropKind::Extension)
         .map(|property| Declared {
             deprecated_hidden: property.deprecated_hidden,
             params: property.getter.params.clone(),
@@ -349,6 +377,92 @@ mod tests {
             declared.queries.get(),
             1,
             "selecting never queries the provider"
+        );
+    }
+
+    #[test]
+    fn an_extension_property_getter_is_selected_by_its_receiver() {
+        use crate::libraries::{
+            LibraryCallable, PropertyInfo, PropertyProducer, PropertyReadStability, PropertySet,
+        };
+        use crate::types::Visibility;
+        let package = type_name("example");
+        let mut getter = LibraryCallable::library(
+            type_name("example/ValueKt"),
+            "getValue",
+            vec![Ty::String],
+            Ty::Int,
+            Ty::Int,
+            "",
+        );
+        getter.external_identity = Some(ExternalCallableId::from_raw(9));
+        let property = PropertyInfo {
+            stores_backing_field: false,
+            return_value_status: None,
+            name: "value".to_owned(),
+            kind: PropKind::Extension,
+            receiver: Some(Ty::String),
+            associated_classifier: None,
+            associated_access_owner: None,
+            companion_associated: false,
+            formals: Vec::new(),
+            ty: Ty::Int,
+            context_count: 0,
+            context_param_names: Vec::new(),
+            context_parameter_identities: Vec::new(),
+            getter,
+            setter: None,
+            setter_visibility: Visibility::Private,
+            setter_parameter_name: None,
+            is_const: false,
+            implicit_integer_coercion: false,
+            compile_time_constant: None,
+            metadata_constant_read: false,
+            deprecated_hidden: false,
+            accessor_availability: Default::default(),
+            is_final: true,
+            visibility: Visibility::Public,
+            owner: type_name("example/ValueKt"),
+            receiver_rank: 0,
+            source_key: None,
+            stable_declaration: None,
+            source_visible: true,
+            getter_declaration: None,
+            setter_declaration: None,
+            source_member: None,
+            producer: PropertyProducer::KotlinAccessor,
+            read_stability: PropertyReadStability::Unstable,
+        };
+        let declared = Declarations {
+            symbols: ResolvedSymbols {
+                callables: Callables::Properties(PropertySet {
+                    overloads: vec![property],
+                }),
+                ..ResolvedSymbols::default()
+            },
+            queries: Cell::new(0),
+        };
+        let getter = |receiver: Ty| RuntimeFunction {
+            declaration: RuntimeDeclaration::PackageExtensionGetter(package),
+            name: "value",
+            params: vec![receiver],
+            ret: Ty::Int,
+            appended: Vec::new(),
+        };
+        let inventory = PluginRuntimeInventory::freeze(
+            &declared,
+            &[
+                getter(Ty::String).requirement(),
+                getter(Ty::Int).requirement(),
+            ],
+        );
+        assert_eq!(
+            inventory.select(&getter(Ty::String)).unwrap().target,
+            ExternalCallableId::from_raw(9)
+        );
+        assert_eq!(
+            inventory.select(&getter(Ty::Int)).unwrap_err(),
+            "the runtime on the classpath declares no single `example.value(Int): Int`"
         );
     }
 
