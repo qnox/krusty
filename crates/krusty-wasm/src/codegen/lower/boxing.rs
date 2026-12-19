@@ -115,7 +115,14 @@ impl Body<'_> {
         let value = self.local(REFERENCE);
         self.code.local_set(value);
         let mut open = 0;
-        for source in [Ty::Byte, Ty::Short, Ty::Int, Ty::Long, Ty::Float, Ty::Double] {
+        for source in [
+            Ty::Byte,
+            Ty::Short,
+            Ty::Int,
+            Ty::Long,
+            Ty::Float,
+            Ty::Double,
+        ] {
             let form = self
                 .boxed_form(source)?
                 .ok_or_else(|| format!("a number read from a `{}` box", describe(source)))?;

@@ -849,11 +849,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// example) `Integer` would reject the `Long` that Kotlin's following `Number.intValue`
     /// accepts.
     pub(super) fn asserted_declaration_number(&self, expression: u32) -> Option<(u32, Ty)> {
-        if self.checks_exact_number_wrapper() || !self
-            .file
-            .ir
-            .declaration_result_coercions
-            .contains(&expression)
+        if self.checks_exact_number_wrapper()
+            || !self
+                .file
+                .ir
+                .declaration_result_coercions
+                .contains(&expression)
         {
             return None;
         }
