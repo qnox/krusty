@@ -854,30 +854,34 @@ impl BodyLowering<'_> {
 
     /// The call without dispatch of `function`, the method this unit emits for the `qualifier`'s
     /// member, on `receiver`: the dependency member it implements is the `super` call's
-    /// declaration.
+    /// declaration. A method that implements none has no such call, which is `None`.
     fn super_callee(
         &self,
         function: crate::ir::FunId,
         qualifier: crate::types::TypeName,
         receiver: ExprId,
-    ) -> Lowered<Callee> {
+    ) -> Lowered<Option<Callee>> {
         let mut implemented = self
             .ir
             .dependency_methods
             .iter()
             .filter(|(_, &method)| method == function)
             .map(|(&declaration, _)| declaration);
-        let (Some(declaration), None) = (implemented.next(), implemented.next()) else {
-            return Err(mismatch(
-                "a `super` call's member is not exactly one method of its class",
-            ));
+        let declaration = match (implemented.next(), implemented.next()) {
+            (None, _) => return Err(mismatch("master")),
+            (Some(declaration), None) => declaration,
+            (Some(_), Some(_)) => {
+                return Err(mismatch(
+                    "a `super` call's member implements more than one dependency member",
+                ));
+            }
         };
         let dispatch_owner = self
             .lowered_type(receiver)
             .kotlin_class_internal()
             .ok_or_else(|| mismatch("a `super` call's receiver is not a class instance"))?;
         let declared = &self.ir.functions[function as usize];
-        Ok(Callee::Super {
+        Ok(Some(Callee::Super {
             qualifier,
             owner: qualifier,
             dispatch_owner,
@@ -894,7 +898,7 @@ impl BodyLowering<'_> {
             )),
             defaults: Vec::new(),
             source_member: None,
-        })
+        }))
     }
 
     /// The call without dispatch of the dependency member `target`, which the unit realizes
@@ -1120,8 +1124,15 @@ impl BodyLowering<'_> {
         // names the dependency member the method implements, which is called without dispatch.
         if let (CallDispatch::Direct(direct), Some(receiver)) = (&dispatch, dispatch_receiver) {
             match &callee {
+                // A method of the unit's own class that implements no dependency member, open or
+                // not, has no member to name: its `super` call is the direct call of the method
+                // that the unit's own call of it already is.
                 Callee::Local(function) if self.ir.overridable_method(*function).is_some() => {
-                    callee = self.super_callee(*function, direct.qualifier, receiver)?;
+                    if let Some(super_callee) =
+                        self.super_callee(*function, direct.qualifier, receiver)?
+                    {
+                        callee = super_callee;
+                    }
                 }
                 Callee::External {
                     target,
