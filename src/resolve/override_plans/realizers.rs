@@ -10,17 +10,17 @@ use crate::libraries::{PropertyInfo, PropertyProducer};
 use crate::types::Visibility;
 
 /// Whether a member declared with `visibility` can realize an interface member.
-pub(super) fn can_realize_interface_member(visibility: Visibility) -> bool {
+pub(in crate::resolve) fn can_realize_interface_member(visibility: Visibility) -> bool {
     !matches!(visibility, Visibility::Private | Visibility::PackagePrivate)
 }
 
 /// Whether `property`'s getter side can realize an interface property.
-pub(super) fn can_realize_interface_property(property: &PropertyInfo) -> bool {
+pub(in crate::resolve) fn can_realize_interface_property(property: &PropertyInfo) -> bool {
     property.producer != PropertyProducer::Field
         && can_realize_interface_member(property.visibility)
 }
 
 /// Whether `property` has a setter that can realize an interface property's setter.
-pub(super) fn can_realize_interface_property_setter(property: &PropertyInfo) -> bool {
+pub(in crate::resolve) fn can_realize_interface_property_setter(property: &PropertyInfo) -> bool {
     property.setter.is_some() && can_realize_interface_member(property.setter_visibility)
 }

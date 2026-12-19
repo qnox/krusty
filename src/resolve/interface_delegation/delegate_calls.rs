@@ -30,7 +30,7 @@ use super::{
     applied_owner_type, applied_property_signature, effective_function, effective_property,
     function_call, property_call, PropertyCallShape,
 };
-use crate::resolve::override_realizers::{
+use crate::resolve::override_plans::realizers::{
     can_realize_interface_member, can_realize_interface_property,
 };
 

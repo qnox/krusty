@@ -10,7 +10,7 @@
 
 use crate::fx_hash::HashSet;
 
-use super::super::override_realizers::{
+use super::realizers::{
     can_realize_interface_member, can_realize_interface_property,
     can_realize_interface_property_setter,
 };

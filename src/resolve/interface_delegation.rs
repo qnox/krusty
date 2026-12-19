@@ -25,7 +25,7 @@ use crate::libraries::{FnKind, FunctionInfo, PropKind, PropertyInfo};
 use crate::symbol_source::{CompositeSource, SymbolSource};
 use crate::types::{Ty, TypeName};
 
-use super::override_realizers::{
+use super::override_plans::realizers::{
     can_realize_interface_property, can_realize_interface_property_setter,
 };
 use super::SymbolTable;
