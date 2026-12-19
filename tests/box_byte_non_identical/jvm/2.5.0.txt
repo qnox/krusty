@@ -195,7 +195,6 @@ closures/kt19389.kt
 closures/kt19389_set.kt
 closures/kt4137.kt
 closures/kt47894_inlineFunWithObjectWithNothing.kt
-closures/localClassFunClosure.kt
 closures/localFunctionInInitBlock.kt
 closures/subclosuresWithinInitializers.kt
 collections/addCollectionStubWithCovariantOverride.kt

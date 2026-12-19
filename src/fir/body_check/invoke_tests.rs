@@ -718,3 +718,29 @@ fn property_reference_invoke_records_nominal_reflection_owner() {
         ]
     );
 }
+
+#[test]
+fn local_property_reference_invoke_preserves_nominal_reflection_owner() {
+    let (body, _) = checked_function_body_with_platform(
+        "import kotlin.reflect.*\n\
+         val topVal: Int = 1\n\
+         fun dispatch(): Int {\n\
+             val kp: KProperty0<Int> = ::topVal\n\
+             return kp()\n\
+         }\n",
+        "dispatch",
+        jvm_stdlib_semantics(),
+    );
+    let owners = (0..body.expression_count())
+        .filter_map(
+            |raw| match &body.expr(FirExprId::from_raw(raw as u32))?.kind {
+                FirExprKind::FunctionInvoke { owner, .. } => Some(*owner),
+                _ => None,
+            },
+        )
+        .collect::<Vec<_>>();
+    assert_eq!(
+        owners,
+        vec![Some(crate::types::type_name("kotlin/reflect/KProperty0"))]
+    );
+}

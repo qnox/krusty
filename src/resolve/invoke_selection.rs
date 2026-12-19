@@ -256,19 +256,21 @@ impl Checker<'_> {
     /// calls `F.invoke` rather than `Function1.invoke`. The builtin function classifiers
     /// (`KFunction0`, `KSuspendFunction1`) are function types of a reflective kind, so a value of
     /// one is still invoked as its function type.
+    fn is_nominal_callable_object(ty: Ty) -> bool {
+        matches!(
+            ty.non_null().kind(),
+            TyKind::Obj(classifier, _)
+                if crate::libraries::function_classifiers::classifier(classifier).is_none()
+        )
+    }
+
     pub(super) fn invoke_function_view(
         &self,
         scope: &CheckerScope<'_>,
         receiver: ExprId,
         receiver_ty: Ty,
     ) -> Option<Ty> {
-        let callable_object = match receiver_ty.non_null().kind() {
-            TyKind::Obj(classifier, _) => {
-                crate::libraries::function_classifiers::classifier(classifier).is_none()
-            }
-            _ => false,
-        };
-        if callable_object {
+        if Self::is_nominal_callable_object(receiver_ty) {
             // Only a callable reference carries an exact function shape beside its nominal
             // reflection type; any other classifier value is invoked through its member.
             return self
@@ -1759,7 +1761,12 @@ impl Checker<'_> {
         // A bare local call selects the receiver value and its function signature together. Publish
         // that committed semantic type on the callee expression; checked FIR consumes the same
         // decision instead of recovering from an earlier placeholder or re-reading storage type.
-        if semantic_receiver_ty.is_fun() && matches!(self.file.expr(receiver), Expr::Name(_)) {
+        // Nominal callable objects (`KProperty0`, etc.) keep their reflection type on the receiver
+        // so checked FIR retains the interface owner for bytecode dispatch.
+        if semantic_receiver_ty.is_fun()
+            && !Self::is_nominal_callable_object(receiver_ty)
+            && matches!(self.file.expr(receiver), Expr::Name(_))
+        {
             self.set(receiver, semantic_receiver_ty);
         }
         self.expr_lowers.insert(

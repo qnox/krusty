@@ -799,7 +799,7 @@ impl Inventor<'_> {
                 }
                 let own = Chain {
                     enclosing_function: chain.enclosing_function,
-                    ..Chain::classifier(Some(declaration), format!("anonymous:{}", declaration.0))
+                    ..Chain::classifier(Some(declaration), format!("anonymous:{}", class.span.lo))
                 };
                 self.class_body(declaration, class, &own, true);
             }
