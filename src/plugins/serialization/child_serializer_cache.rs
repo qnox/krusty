@@ -620,6 +620,7 @@ mod tests {
     fn an_underivable_cached_slot_refuses_the_file() {
         let element = Ty::obj_args("kotlin/collections/List", &[class_ty("demo/Unknown")]);
         let (mut ir, class_id, fields) = holder(element);
+        crate::plugins::serialization::runtime_bindings::record_for_test(&mut ir);
         let serialized = ir.classes[class_id as usize].fq_name_id();
 
         add_child_serializer_cache(
@@ -680,6 +681,7 @@ mod tests {
     fn a_derivable_cached_slot_builds_the_cache() {
         let element = Ty::obj_args("kotlin/collections/List", &[Ty::String]);
         let (mut ir, class_id, fields) = holder(element);
+        crate::plugins::serialization::runtime_bindings::record_for_test(&mut ir);
         let serialized = ir.classes[class_id as usize].fq_name_id();
         let serializer = ir.add_class(synthetic_class("demo/Holder$$serializer"));
         ir.record_generated_class(
@@ -722,6 +724,7 @@ mod tests {
     fn a_cache_without_a_serializer_has_no_accessor() {
         let element = Ty::obj_args("kotlin/collections/List", &[Ty::String]);
         let (mut ir, class_id, fields) = holder(element);
+        crate::plugins::serialization::runtime_bindings::record_for_test(&mut ir);
         let serialized = ir.classes[class_id as usize].fq_name_id();
 
         add_child_serializer_cache(
