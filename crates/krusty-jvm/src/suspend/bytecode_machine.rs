@@ -115,15 +115,21 @@ pub(super) fn route(
             return Routed::Failed;
         }
     }
-    if let Some(close) = ir.function_position(fid).close_line {
-        let own_result = route.context.orig_rets[fid as usize];
-        let tail_calls: Vec<ExprId> = suspensions
-            .iter()
-            .filter(|suspension| unit_return || suspension.result == own_result)
-            .map(|suspension| suspension.call)
-            .collect();
-        return_tail_calls(ir, body, &tail_calls, unit_return, close);
-    }
+    let tail_return_line = ir.function_position(fid).close_line.or_else(|| {
+        let IrExpr::Block { stmts, .. } = ir.expr(body) else {
+            return None;
+        };
+        let &last = stmts.last()?;
+        ir.implicit_return_end_line(last)
+            .or_else(|| ir.fallthrough_return_line(last))
+    });
+    let own_result = route.context.orig_rets[fid as usize];
+    let tail_calls: Vec<ExprId> = suspensions
+        .iter()
+        .filter(|suspension| unit_return || suspension.result == own_result)
+        .map(|suspension| suspension.call)
+        .collect();
+    return_tail_calls(ir, body, &tail_calls, unit_return, tail_return_line);
     if !box_returns(ir, body) {
         return Routed::Failed;
     }
