@@ -1933,10 +1933,31 @@ impl BodyLowering<'_> {
         } else {
             &[]
         };
+        // The formals a star receiver argument captured, which kotlinc approximates in a result.
+        let captured_formals = callee
+            .class_type_parameters
+            .iter()
+            .filter(|formal| {
+                bindings.get(*formal).is_some_and(|bound| {
+                    matches!(bound.kind(), crate::types::TyKind::StarProjection(_))
+                })
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let approximated = (!captured_formals.is_empty())
+            .then(|| {
+                super::call_result_types::approximated_capture(
+                    callee.ret,
+                    &captured_formals,
+                    &|owner, index| self.linker.classifier_parameter_variance(owner, index),
+                )
+            })
+            .flatten();
         let ret = super::call_result_types::checked_call_result(
             callee.declared_result,
             erased_receiver_formals,
             ret,
+            approximated,
             ty,
             |left, right| self.linker.same_type(left, right),
         )?;

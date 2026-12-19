@@ -507,6 +507,7 @@ pub(super) trait CallLinker {
         &mut self,
         _ir: &mut IrFile,
         _callee: &KlibAccessorIdSignature,
+        _types: &KlibTypeParameters,
     ) -> Lowered<Option<EmittedProperty>> {
         Ok(None)
     }
@@ -558,6 +559,14 @@ pub(super) trait CallLinker {
     /// calling compilation's class model: what a star or `out` projection of that slot captures
     /// besides its own read type.
     fn classifier_parameter_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty>;
+
+    /// The declaration-site variance of the classifier `owner`'s type parameter at `index` in the
+    /// calling compilation's class model.
+    fn classifier_parameter_variance(
+        &self,
+        owner: TypeName,
+        index: usize,
+    ) -> crate::types::TypeVariance;
 
     /// Constructor generic bounds consume explicit hierarchy/full-formal evidence without
     /// changing the independent operand-coercion capability.

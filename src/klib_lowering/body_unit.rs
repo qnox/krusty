@@ -1546,6 +1546,21 @@ impl<'s> CallLinker for Linker<'_, 's> {
         )
     }
 
+    fn classifier_parameter_variance(
+        &self,
+        owner: TypeName,
+        index: usize,
+    ) -> crate::types::TypeVariance {
+        crate::assignable::TypeOracle::type_param_variance(
+            &super::same_library_class::MaterializedClassModel {
+                classes: self.local_classes,
+                public: self.sources.callees.class_type_oracle(),
+            },
+            owner,
+            index,
+        )
+    }
+
     fn link_constructor(
         &mut self,
         ir: &mut IrFile,
@@ -1722,6 +1737,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         &mut self,
         ir: &mut IrFile,
         callee: &KlibAccessorIdSignature,
+        types: &super::klib_types::KlibTypeParameters,
     ) -> Result<Option<EmittedProperty>, KlibBodyDeclineReason> {
         let identity = self.accessor_identity(callee)?;
         let Some(linked) = self.private_class_member(ir, &identity)? else {
@@ -1733,6 +1749,11 @@ impl<'s> CallLinker for Linker<'_, 's> {
         let Some(name) = callee.property().declaration().segments().last() else {
             return Ok(None);
         };
+        // A reference reflects the property's type, which may name the class's type parameters:
+        // the class declares them as an installed class does.
+        if let Some(class) = owner.kotlin_class_internal() {
+            self.publish_continuation_owner(ir, &identity.module, class, types)?;
+        }
         Ok(Some(EmittedProperty {
             name: name.as_str().into(),
             getter,
