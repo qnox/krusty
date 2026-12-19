@@ -33,16 +33,25 @@ libraries=(
   "linux_x64 iconv"
 )
 
-# The signatures a library declares, one per line. Kotlin 2.4 names the tool
-# `dump-metadata-signatures`; 2.5 renamed it `dump-signatures`, whose `// Declared` section is the
-# same list (its `// Imported` section is not comparable, krusty builds in direct mode).
+# The signatures a library declares, one per line, read with the tool the release ships: Kotlin 2.4
+# names it `dump-metadata-signatures`; 2.5 renamed it `dump-signatures`, whose `// Declared` section
+# is the same list (its `// Imported` section is not comparable, krusty builds in direct mode). Any
+# other release is refused until its tool is named here.
 declared_signatures() {
   local root="$1" library="$2"
-  if "$root/bin/klib" dump-metadata-signatures "$library" 2> /dev/null; then
-    return
-  fi
-  "$root/bin/klib" dump-signatures "$library" |
-    awk '/^\/\/ Imported signatures/ { exit } /^\/\// { next } NF { print }'
+  case "$version" in
+    2.4.*)
+      "$root/bin/klib" dump-metadata-signatures "$library"
+      ;;
+    2.5.*)
+      "$root/bin/klib" dump-signatures "$library" |
+        awk '/^\/\/ Imported signatures/ { exit } /^\/\// { next } NF { print }'
+      ;;
+    *)
+      echo "no signature dump tool is named for Kotlin $version in $0" >&2
+      return 1
+      ;;
+  esac
 }
 
 make() {
