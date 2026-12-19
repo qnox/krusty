@@ -148,6 +148,23 @@ impl KlibIrModuleTrees {
             .then(|| (&tree.arena, tree.arena.function(function)))
     }
 
+    /// The function private to its file under the file-local `signature` that its tree declares:
+    /// the top-level declaration or accessor of [`Self::file_private_function`], or a member of
+    /// the class the tree declares or of a class nested in it. A function local to a body, a
+    /// lambda's included, is declared by none of them.
+    pub(crate) fn file_local_declared_function(
+        &self,
+        signature: &KlibIrSignature,
+    ) -> Option<(&KlibIrArena, &KlibIrFunction)> {
+        let (tree, function) = *self.local_functions.get(signature)?;
+        let tree = &self.trees[tree];
+        (tree.declaration.declares_top_level(function)
+            || tree
+                .declaration
+                .declares_class_member(&tree.arena, function))
+        .then(|| (&tree.arena, tree.arena.function(function)))
+    }
+
     /// The exact function root declared under a file-local slot. Accessor slots and nested
     /// functions can also be file-local, but never declare a top-level host function.
     pub(crate) fn file_private_function_root(
