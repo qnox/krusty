@@ -502,6 +502,30 @@ impl KlibIrModuleTrees {
             .then(|| self.resolve_function(entry, signature))?
     }
 
+    /// The function private to its file under the file-local `signature` that its tree declares:
+    /// the top-level declaration or accessor of [`Self::file_private_function`], or a member of
+    /// the class the tree declares or of a class nested in it. A function local to a body, a
+    /// lambda's included, is declared by none of them.
+    pub(crate) fn file_local_declared_function(
+        &self,
+        signature: &KlibIrSignature,
+    ) -> Option<(&KlibIrArena, &KlibIrFunction)> {
+        let entry = self.local_function_entry(signature)?;
+        let (arena, function) = self.resolve_function(entry, signature)?;
+        let tree = self.tree(entry.tree as usize)?;
+        let id = KlibIrFunctionId(
+            u32::try_from(
+                arena
+                    .functions
+                    .iter()
+                    .position(|candidate| std::ptr::eq(candidate, function))?,
+            )
+            .expect("arena fits u32"),
+        );
+        (entry.top_level || tree.declaration.declares_class_member(&tree.arena, id))
+            .then_some((arena, function))
+    }
+
     /// The serialized file whose top-level declaration, or top-level property accessor, is the
     /// function this module serializes under `signature`. `None` for a member, a local function
     /// or a signature the module does not serialize.
