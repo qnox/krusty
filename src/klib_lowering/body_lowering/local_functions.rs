@@ -111,6 +111,7 @@ impl<'a> BodyLowering<'a> {
             &header,
             statements,
             Vec::new(),
+            Vec::new(),
         )?;
         self.ir.functions[implementation as usize].body = Some(body);
         Ok(self.ir.add_expr(IrExpr::Block {
