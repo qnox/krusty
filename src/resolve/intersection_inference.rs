@@ -42,7 +42,7 @@ pub(super) struct InferredIntersection {
 /// substitutions, non-denotable bounds, and reified declaration identities together prevents an
 /// expected-type recheck from combining facts from two different winners.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct SelectedGenericCall {
+pub struct SelectedGenericCall {
     arguments: Vec<Option<Ty>>,
     argument_provenance: Vec<ReifiedArgumentProvenance>,
     additional_bounds: Vec<Vec<Ty>>,
