@@ -158,11 +158,27 @@ impl CodeBuilder {
     ) {
         let marker_end = range_end(entry.0, entry.1);
         let position = if precede_recorded_locals {
-            let first_local = self.local_entry_placements.iter().position(|placement| {
-                matches!(placement, LocalEntryPlacement::FrameLocal(owner, _) if *owner == frame)
-            });
+            // A local that ended before the marker closed with a nested block, ahead of the
+            // outermost scope the marker opens.
+            let frame_locals = || {
+                self.local_entries
+                    .iter()
+                    .zip(self.local_entry_placements.iter())
+                    .enumerate()
+                    .filter(|(_, (_, placement))| {
+                        matches!(
+                            placement,
+                            LocalEntryPlacement::FrameLocal(owner, _) if *owner == frame
+                        )
+                    })
+            };
+            let first_local = frame_locals()
+                .find(|(_, (recorded, _))| range_end(recorded.0, recorded.1) >= marker_end)
+                .map(|(position, _)| position);
             first_local.unwrap_or_else(|| {
-                self.local_entry_placements
+                let after_nested = frame_locals().last().map(|(position, _)| position + 1);
+                let after_catch = self
+                    .local_entry_placements
                     .iter()
                     .rposition(|placement| {
                         matches!(
@@ -170,7 +186,10 @@ impl CodeBuilder {
                             LocalEntryPlacement::FrameBeforeMarker(owner) if *owner == frame
                         )
                     })
-                    .map_or(self.local_entries.len(), |position| position + 1)
+                    .map(|position| position + 1);
+                after_nested
+                    .max(after_catch)
+                    .unwrap_or(self.local_entries.len())
             })
         } else {
             self.function_marker_position(frame, marker_end)
