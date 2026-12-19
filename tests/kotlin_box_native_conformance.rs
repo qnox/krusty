@@ -1407,6 +1407,18 @@ fn native_official_dependency_override_call_takes_the_inherited_default() {
     );
 }
 
+/// A library body stores a `!!` read into a nullable property, which kotlinc types as the
+/// property's nullable type.
+#[test]
+fn native_official_dependency_not_null_assertion_into_a_nullable_property_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt"
+        ),
+        "DependencyBodyAssertsNonNullIntoNullableProperty",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //

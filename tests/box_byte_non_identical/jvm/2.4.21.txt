@@ -157,7 +157,6 @@ classes/kt1120.kt
 classes/kt1157.kt
 classes/kt1247.kt
 classes/kt2224.kt
-classes/kt343.kt
 classes/kt471.kt
 classes/kt496.kt
 classes/kt5347.kt
@@ -912,11 +911,8 @@ operatorConventions/operatorSetLambda.kt
 operatorConventions/overloadedSet.kt
 optimizations/kt20844.kt
 platformTypes/primitives/dec.kt
-platformTypes/primitives/equals.kt
 platformTypes/primitives/hashCode.kt
 platformTypes/primitives/inc.kt
-platformTypes/primitives/notEquals.kt
-platformTypes/primitives/plusAssign.kt
 primitiveTypes/equalityWithObject/intEqualsNullableIntWithSmartCasts.kt
 primitiveTypes/equalityWithObject/whenNullableBoxed.kt
 primitiveTypes/equalsHashCodeToString.kt
@@ -1044,7 +1040,6 @@ regressions/kt1779.kt
 regressions/kt2470.kt
 regressions/kt344.kt
 regressions/kt47279.kt
-regressions/kt789.kt
 regressions/lambdaTailSmartCastPublishedType.kt
 regressions/libraryClassInheritedDefaults.kt
 regressions/libraryInterfaceTypeTests.kt
