@@ -250,9 +250,11 @@ impl BodyFirChecker<'_> {
                 let element_ty = receiver_ty.array_read_elem().ok_or_else(|| {
                     self.failure(Some(span), BodyCheckFailureKind::MissingSourceSpan)
                 })?;
+                let element_ty = self.resolved_type(span, element_ty)?;
                 return Ok(Some(FirLoopHeader::Iterable {
                     variable: element,
-                    variable_ty: self.resolved_type(span, element_ty)?,
+                    element_ty,
+                    variable_ty: element_ty,
                     kind: FirBuiltinIterableKind::UnsignedArray(Box::new(indexing)),
                     iterable: receiver,
                 }));
