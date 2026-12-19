@@ -655,10 +655,7 @@ impl<'a> BodyLowering<'a> {
                     delegation = self.constructor_body(self.arena.function(*id))?;
                 }
                 KlibIrMember::Function(_) | KlibIrMember::Property(_) => {}
-                KlibIrMember::AnonymousInitializer { statements, .. } if statements.is_empty() => {}
-                KlibIrMember::AnonymousInitializer { .. } => {
-                    return unsupported("an object literal initializer")
-                }
+                KlibIrMember::AnonymousInitializer { .. } => {}
                 KlibIrMember::Class(_) => {
                     return unsupported("a nested class in an object literal")
                 }
@@ -854,6 +851,9 @@ impl<'a> BodyLowering<'a> {
                                 .lexical_references_in_body(self.arena.function(*accessor)),
                         )?;
                     }
+                }
+                KlibIrMember::AnonymousInitializer { statements, .. } => {
+                    add_captures(self.arena.lexical_references_in_statements(statements))?;
                 }
                 _ => {}
             }
@@ -1284,7 +1284,8 @@ impl<'a> BodyLowering<'a> {
         })
     }
 
-    /// Stores each property with storage's initializer into its field, in declaration order.
+    /// Runs the object's property initializers and `init` blocks in declaration order: each
+    /// property with storage's initializer is stored into its field.
     fn initialize_object(
         &mut self,
         class: &KlibIrClass,
@@ -1294,11 +1295,15 @@ impl<'a> BodyLowering<'a> {
         storage: &ObjectStorage<'a>,
         stored: &[(&KlibIrField, Ty, u32, bool)],
     ) -> Lowered<()> {
-        if stored.iter().all(|(field, ..)| field.initializer.is_none()) {
+        let runs_blocks = class
+            .members
+            .iter()
+            .any(|member| matches!(member, KlibIrMember::AnonymousInitializer { .. }));
+        if !runs_blocks && stored.iter().all(|(field, ..)| field.initializer.is_none()) {
             return Ok(());
         }
         let frame = self.enter_initializer(class, class_id, owner, captures, storage)?;
-        let lowered = self.object_initializers(class_id, owner, stored);
+        let lowered = self.object_initializers(class, class_id, owner, stored);
         self.exit_member(frame);
         let body = self.ir.add_expr(IrExpr::Block {
             stmts: lowered?,
@@ -1311,27 +1316,47 @@ impl<'a> BodyLowering<'a> {
 
     fn object_initializers(
         &mut self,
+        class: &KlibIrClass,
         class_id: ClassId,
         owner: TypeName,
         stored: &[(&KlibIrField, Ty, u32, bool)],
     ) -> Lowered<Vec<ExprId>> {
-        let mut stores = Vec::new();
-        for (field, ty, index, _) in stored {
-            let Some(initializer) = field.initializer else {
-                continue;
-            };
-            let value = self.operand(initializer, *ty)?;
-            let receiver = self.ir.add_expr(IrExpr::GetValue(0));
-            self.ir.set_logical_type(receiver, Ty::obj_name(owner));
-            let store = self.ir.add_expr(IrExpr::SetField {
-                receiver,
-                class: class_id,
-                index: *index,
-                value,
-            });
-            stores.push(self.typed(store, Ty::Unit));
+        let mut steps = Vec::new();
+        for member in &class.members {
+            match member {
+                KlibIrMember::Property(property) => {
+                    let Some(field) = &property.backing_field else {
+                        continue;
+                    };
+                    let Some(initializer) = field.initializer else {
+                        continue;
+                    };
+                    let Some((_, ty, index, _)) = stored
+                        .iter()
+                        .find(|(stored, ..)| stored.base.symbol == field.base.symbol)
+                    else {
+                        return Err(mismatch("an object literal property has no storage"));
+                    };
+                    let value = self.operand(initializer, *ty)?;
+                    let receiver = self.ir.add_expr(IrExpr::GetValue(0));
+                    self.ir.set_logical_type(receiver, Ty::obj_name(owner));
+                    let store = self.ir.add_expr(IrExpr::SetField {
+                        receiver,
+                        class: class_id,
+                        index: *index,
+                        value,
+                    });
+                    steps.push(self.typed(store, Ty::Unit));
+                }
+                KlibIrMember::AnonymousInitializer { statements, .. } => {
+                    let block = self.block(statements)?;
+                    self.ir.callable_scopes.insert(block);
+                    steps.push(block);
+                }
+                _ => {}
+            }
         }
-        Ok(stores)
+        Ok(steps)
     }
 
     fn exit_member(&mut self, frame: MemberFrame<'a>) {

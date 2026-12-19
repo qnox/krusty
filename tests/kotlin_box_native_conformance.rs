@@ -1369,6 +1369,15 @@ fn native_official_dependency_override_call_takes_the_inherited_default() {
     );
 }
 
+/// A library body builds an object literal whose `init` block runs a member of the literal.
+#[test]
+fn native_official_dependency_object_literal_with_an_init_block_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyObjectLiteralWithInitBlock.kt"),
+        "DependencyObjectLiteralWithInitBlock",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //
