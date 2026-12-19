@@ -4550,29 +4550,7 @@ impl<'a> Checker<'a> {
                 }
             }
             PropertyReadSelection::MemberExtension(property) => {
-                self.record_flexible_member_extension_property(expression, &property);
-                self.mark_extension_receiver_used(expression, property.dispatch_receiver);
-                self.mark_context_extension_receiver_used(
-                    scope,
-                    expression,
-                    &property.context_args,
-                );
-                let type_arguments = self.selected_member_extension_type_arguments(&property);
-                self.expr_lowers.insert(
-                    expression,
-                    ExprLowering::MemberExtensionPropertyRead {
-                        type_arguments,
-                        stable_declaration: property.stable_declaration,
-                        getter: property.getter.map(Box::new),
-                        dispatch_receiver: self
-                            .implicit_receiver_selection(property.dispatch_receiver),
-                        owner: property.owner,
-                        receiver: property.declared_receiver,
-                        ty: property.ty,
-                        context_params: property.context_params,
-                        context_args: property.context_args,
-                    },
-                );
+                self.record_member_extension_property_read(scope, expression, *property);
             }
             PropertyReadSelection::Extension(access, postponed_receiver) => {
                 if let Some((actual, declared)) = postponed_receiver.zip(access.property.receiver) {
