@@ -2488,6 +2488,10 @@ impl BodyFirChecker<'_> {
                             BodyCheckFailureKind::MissingStablePropertyTarget,
                         )
                     })?;
+                    // The resolver selects no receiver for this write: it runs in the owner's own
+                    // constructor or `init` frame (an inline lambda there stays in that frame), so
+                    // the owner is the current `this`, never a receiver captured across a callable
+                    // boundary that could name the object value instead.
                     let dispatch_receiver = self.backing_field_dispatch_receiver(
                         target,
                         origin,
