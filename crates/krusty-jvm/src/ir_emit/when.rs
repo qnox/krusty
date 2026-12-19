@@ -6,6 +6,8 @@ use super::*;
 mod java_hash_map;
 #[cfg(test)]
 mod result_tests;
+#[cfg(test)]
+mod safe_call_line_tests;
 mod switch;
 
 /// Whether a discarded `when` still joins a value, as kotlinc's `visitWhen` has it: only a `when`
@@ -148,14 +150,30 @@ impl Emitter<'_> {
                         arm = *arg;
                     }
                     match emitter.ir.expr(arm) {
-                        // kotlinc still visits the constant, marking its line, and its optimizer leaves
-                        // a `nop` where it removes the constant and its `pop`. The `nop` survives only
-                        // where that line is new, after an inlined selector. After a selector that
-                        // diverges, the label of that mark is dead code kotlinc removes: the null path
-                        // keeps neither the line nor the `nop`.
-                        IrExpr::Const(_) if after_diverging => {}
+                        // kotlinc lowers discarded `Unit` safe calls with a `null` null-arm at
+                        // the safe call's position, marks that constant's line (except after a
+                        // diverging selector, whose null path keeps no mark), and leaves a `nop`
+                        // after simplifying `aconst_null; pop`. Emitting `nop` on the null path
+                        // also separates `null_path` from the following statement so `temporaries`
+                        // places the folded `pop` before the next statement's line, and
+                        // `redundant_nops` drops unneeded `nop`s afterwards.
                         IrExpr::Const(_) => {
-                            emitter.mark_expression_start(arm, code);
+                            if !after_diverging {
+                                emitter.mark_expression_start(arm, code);
+                            }
+                            code.nop();
+                        }
+                        IrExpr::UnitInstance if arm == null_result => {
+                            if !after_diverging {
+                                let line_owner = if emitter.ir.start_line(arm).is_some()
+                                    || emitter.ir.source_line(arm).is_some()
+                                {
+                                    arm
+                                } else {
+                                    guard
+                                };
+                                emitter.mark_expression_start(line_owner, code);
+                            }
                             code.nop();
                         }
                         IrExpr::UnitInstance => {}
