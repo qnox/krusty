@@ -95,9 +95,8 @@ fn run_two_module_program(program: &str, name: &str) {
         target,
     )
     .unwrap();
-    let output =
-        common::native_backend::run_native_image(&image, name, &[], &[])
-            .unwrap_or_else(|failure| panic!("Native consumer: {}", failure.as_failure()));
+    let output = common::native_backend::run_native_image(&image, name, &[], &[])
+        .unwrap_or_else(|failure| panic!("Native consumer: {}", failure.as_failure()));
     assert!(
         output.status.success(),
         "Native consumer: {}",
