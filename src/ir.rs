@@ -97,12 +97,11 @@ pub use generic_signature::{
 };
 mod coroutine_runtime;
 mod inline_copies;
-mod number_runtime;
+pub mod number_runtime;
 mod range_runtime;
 pub use coroutine_runtime::{IrCoroutineBase, IrCoroutineInbox, IrCoroutineRuntime};
 mod inline_return_frame_bodies;
 mod specialized_copies;
-pub use number_runtime::{IrNumberRuntime, NumberConversion};
 pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty, UnsignedWidening};
 pub use specialized_copies::{IrInlineCallee, IrSpecializedAnonymousClass, IrSpecializedFunction};
 mod suspension_points;
@@ -2298,9 +2297,7 @@ pub struct IrFile {
     pub coroutine_runtime: Option<IrCoroutineRuntime>,
     /// The stdlib declarations range realization calls on its own, selected by the handoff.
     pub range_runtime: IrRangeRuntime,
-    /// The `kotlin.Number` conversion members a target reads an erased generic number with,
-    /// selected by the handoff.
-    pub number_runtime: IrNumberRuntime,
+    pub number_runtime: number_runtime::IrNumberRuntime,
     /// Functions that exist only to forward an interface member to its delegate (`: I by d`).
     /// A suspend forwarder threads its own continuation into that one call. It is not a user tail
     /// call: a reference-carrier value class still forwards, and the backend checkcasts the carrier

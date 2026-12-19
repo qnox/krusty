@@ -400,7 +400,7 @@ pub(crate) struct PassTwoSymbols {
     pub(super) libraries: std::sync::Arc<dyn SemanticPlatform>,
     coroutine_runtime: Option<crate::ir::IrCoroutineRuntime>,
     range_runtime: crate::ir::IrRangeRuntime,
-    number_runtime: crate::ir::IrNumberRuntime,
+    number_runtime: crate::ir::number_runtime::IrNumberRuntime,
     plugin_runtime: PluginRuntimeInventory,
     char_sequence_protocol: Option<crate::fir::CharSequenceProtocol>,
     enum_entries_factory: Option<crate::fir::EnumEntriesFactory>,
@@ -436,7 +436,7 @@ impl PassTwoSymbols {
     }
 
     /// The `Number` conversions resolution selected for reads of an erased generic number.
-    pub(crate) fn number_runtime(&self) -> &crate::ir::IrNumberRuntime {
+    pub(crate) fn number_runtime(&self) -> &crate::ir::number_runtime::IrNumberRuntime {
         &self.number_runtime
     }
 
@@ -516,7 +516,7 @@ impl SymbolTable {
 
     /// The `Number` conversions the handoff selects, for tests that realize number reads.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn number_runtime(&self) -> crate::ir::IrNumberRuntime {
+    pub(crate) fn number_runtime(&self) -> crate::ir::number_runtime::IrNumberRuntime {
         number_runtime::selected(&*self.libraries)
     }
 

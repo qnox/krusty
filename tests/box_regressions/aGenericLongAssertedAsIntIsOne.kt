@@ -1,4 +1,4 @@
-// JVM_PLATFORM_BEHAVIOR: GenericNumberAssertionChecksExactWrapper
+// FIX_KOTLINC_DEFECTS: GenericNumberAssertionChecksExactWrapper
 @Suppress("UNCHECKED_CAST")
 fun <T> f() = 1L as T
 fun box(): String {

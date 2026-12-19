@@ -1,4 +1,4 @@
-// JVM_PLATFORM_BEHAVIOR: GenericNumberAssertionChecksExactWrapper
+// FIX_KOTLINC_DEFECTS: GenericNumberAssertionChecksExactWrapper
 class Seven : Number() {
     override fun toByte() = 7.toByte()
     override fun toShort() = 7.toShort()

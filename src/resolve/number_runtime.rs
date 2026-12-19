@@ -1,6 +1,7 @@
 //! Declarations selected for the read of an erased generic number.
 
-use crate::ir::{IrNumberRuntime, IrRuntimeFunction, NumberConversion};
+use crate::ir::number_runtime::{IrNumberRuntime, NumberConversion};
+use crate::ir::IrRuntimeFunction;
 use crate::symbol_source::SymbolSource;
 use crate::types::Ty;
 
