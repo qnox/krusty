@@ -55,6 +55,9 @@ pub struct IterationPlans {
     /// The size member each `indices` read is bounded with, keyed by the read, for a counted loop
     /// over it or membership in it.
     indices: HashMap<ExprId, IndicesSize>,
+    /// The checked type of the operand each `withIndex()` call was selected on, including an
+    /// implicit receiver: the selected declaration receives it as `Iterable<T>` or another view.
+    with_index_operands: HashMap<ExprId, Ty>,
 }
 
 /// The member kotlinc's `IndicesHandler` bounds a loop over `receiver.indices` with, selected on
@@ -121,6 +124,11 @@ impl IterationPlans {
         self.char_sequence.as_ref()
     }
 
+    /// The operand type `withIndex()` call `call` was selected on.
+    pub fn with_index_operand(&self, call: ExprId) -> Option<Ty> {
+        self.with_index_operands.get(&call).copied()
+    }
+
     /// The selected `size` and `get` of unsigned array class `array_ty`.
     pub fn unsigned_array(&self, array_ty: Ty) -> Option<&UnsignedArrayIndexing> {
         self.unsigned_arrays.get(&array_ty)
@@ -147,6 +155,11 @@ impl super::TypeInfo {
 
     pub fn char_sequence_indexing(&self) -> Option<&CharSequenceIndexing> {
         self.iteration_plans.char_sequence()
+    }
+
+    /// The operand type `withIndex()` call `call` was selected on.
+    pub fn with_index_operand(&self, call: ExprId) -> Option<Ty> {
+        self.iteration_plans.with_index_operand(call)
     }
 
     /// The selected `size` and `get` for unsigned array class `array_ty`.
@@ -252,6 +265,25 @@ impl SelectsExternalMembers for UnsignedArrayIndexing {
 }
 
 impl Checker<'_> {
+    /// Publish the extension call selected for `call` on an operand of type `operand`; a
+    /// `withIndex()` keeps that operand, which its declared receiver no longer names.
+    pub(super) fn insert_extension_call(
+        &mut self,
+        call: ExprId,
+        resolved: super::ResolvedExtensionCall,
+        operand: Ty,
+    ) {
+        if resolved.callable.compiler_intrinsic
+            == Some(crate::libraries::CompilerIntrinsic::WithIndex)
+        {
+            self.iteration_plans
+                .with_index_operands
+                .insert(call, operand);
+        }
+        self.resolved_calls
+            .insert(call, super::ResolvedCall::Extension(Box::new(resolved)));
+    }
+
     pub(super) fn stmt_for(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -628,7 +660,8 @@ impl Checker<'_> {
         {
             return;
         }
-        let (receiver_ty, operand) = (call.receiver, call.receiver_operand);
+        let receiver_ty = call.receiver;
+        let operand = self.iteration_plans.with_index_operand(iterable);
         self.record_indexed_value_properties();
         // The operand the call was selected on: an unsigned array is a `Collection`, so the
         // selected declaration receives it as `Iterable<T>` and only the operand keeps its class.
@@ -647,13 +680,9 @@ impl Checker<'_> {
         if class != Some(wk::iterable()) && class != Some(wk::sequence()) {
             return;
         }
-        let crate::ast::Expr::Call { callee, .. } = self.file.expr(iterable) else {
+        let Some(receiver) = crate::ast::explicit_call_receiver(self.file, iterable) else {
             return;
         };
-        let crate::ast::Expr::Member { receiver, .. } = self.file.expr(*callee) else {
-            return;
-        };
-        let receiver = *receiver;
         crate::trace_compiler!(
             "resolve",
             "withIndex loop receiver {receiver:?} iterated as {receiver_ty:?}",

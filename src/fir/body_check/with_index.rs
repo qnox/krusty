@@ -35,14 +35,11 @@ impl BodyFirChecker<'_> {
             return Ok(None);
         }
         let declared_receiver = call.receiver;
-        let operand = call.receiver_operand.map(Ty::platform_lower_bound);
-        let receiver_source = match self.file.expr(iterable) {
-            Expr::Call { callee, .. } => match self.file.expr(*callee) {
-                Expr::Member { receiver, .. } => Some(*receiver),
-                _ => None,
-            },
-            _ => None,
-        };
+        let operand = self
+            .info
+            .with_index_operand(iterable)
+            .map(Ty::platform_lower_bound);
+        let receiver_source = crate::ast::explicit_call_receiver(self.file, iterable);
         let Some(FirExprKind::Call(call)) = self.body.expr(checked).map(|call| &call.kind) else {
             return Ok(None);
         };
@@ -257,13 +254,7 @@ impl BodyFirChecker<'_> {
                 }));
             }
         }
-        let Some(receiver_source) = receiver_source else {
-            return Ok(None);
-        };
-        let receiver_ty = self
-            .info
-            .semantic_ty(receiver_source)
-            .platform_lower_bound();
+        let receiver_ty = operand.unwrap_or(declared_receiver);
         let indexed = receiver_ty
             .array_read_elem()
             .map(|element| (element, FirBuiltinIterableKind::Array))
@@ -289,6 +280,9 @@ impl BodyFirChecker<'_> {
                 })
                 .transpose();
         }
+        let Some(receiver_source) = receiver_source else {
+            return Ok(None);
+        };
         let Some(protocol) = self.info.iterator_protocol(receiver_source).cloned() else {
             return Ok(None);
         };
