@@ -33,7 +33,7 @@ pub use coroutine_support::{coroutine_sources, inject_coroutine_support};
 pub use duplicate_declarations::declares_a_classifier_in_several_units;
 pub use kotlinc_release_range::kotlinc_release_applicable;
 pub use native_box_configuration::{
-    native_box_configuration_applicable, native_def_contents_supported, native_reference_optimized,
+    native_box_configuration_applicable, native_def_contents_supported,
 };
 pub use reference_jvm::{
     reference_jvm_acceptance, reference_jvm_properties, ReferenceJvmAcceptance,

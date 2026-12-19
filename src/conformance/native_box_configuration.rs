@@ -105,27 +105,6 @@ fn native_target_directive(source: &str, directive: &str) -> bool {
     })
 }
 
-/// Whether kotlinc-native's own reference build of `source` is optimized. The Native oracle builds
-/// a debug binary, so a program Kotlin's testData ignores in a non-optimizing mode
-/// (`// IGNORE_NATIVE: optimizationMode=DEBUG` or `=NO`) has no debug answer to compare with; its
-/// answer is the optimized build's, which is the behavior the directive says the case has.
-pub fn native_reference_optimized(source: &str) -> bool {
-    source.lines().enumerate().any(|(index, line)| {
-        let Some(payload) = super::directive_line(index, line)
-            .trim()
-            .strip_prefix("//")
-            .map(str::trim_start)
-            .and_then(|line| line.strip_prefix("IGNORE_NATIVE:"))
-        else {
-            return false;
-        };
-        matches!(
-            payload.trim(),
-            "optimizationMode=DEBUG" | "optimizationMode=NO"
-        )
-    })
-}
-
 /// Target-invariant relevance checks from Kotlin's Native codegen-box provider.
 /// Cache, GC and test-mode conditions belong to their corresponding execution configurations.
 pub fn native_box_configuration_applicable(source: &str) -> bool {
@@ -142,22 +121,6 @@ pub fn native_box_configuration_applicable(source: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_case_ignored_in_a_non_optimizing_mode_is_referenced_optimized() {
-        for mode in ["DEBUG", "NO"] {
-            let source = format!("// IGNORE_NATIVE: optimizationMode={mode}\nfun box() = \"OK\"");
-            assert!(native_reference_optimized(&source), "{mode}");
-        }
-        for source in [
-            "// IGNORE_NATIVE: optimizationMode=OPT\nfun box() = \"OK\"",
-            "// DISABLE_NATIVE: optimizationMode=OPT\nfun box() = \"OK\"",
-            "// IGNORE_NATIVE: optimizationMode=DEBUG && target=linux_x64\nfun box() = \"OK\"",
-            "fun box() = \"OK\"",
-        ] {
-            assert!(!native_reference_optimized(source), "{source}");
-        }
-    }
 
     #[test]
     fn native_def_selection_stops_at_file_boundaries_and_inline_c() {
