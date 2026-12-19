@@ -15,16 +15,14 @@ fun box(): String {
     if (plain.lines().first() != caught.toString()) return "header: " + plain
     if (plain != caught.stackTraceToString()) return "unstable report"
 
+    val late = IllegalArgumentException("late")
     val outer = Wrapped("outer", caught)
-    outer.addSuppressed(IllegalArgumentException("late"))
+    outer.addSuppressed(late)
     val report = outer.stackTraceToString()
     val lines = report.lines()
     if (lines.first() != "Wrapped: outer") return "outer header: " + report
-    val causedBy = lines.indexOf("Caused by: " + caught.toString())
-    if (causedBy < 0) return "no cause section: " + report
-    if (lines.none { it.trim() == "Suppressed: java.lang.IllegalArgumentException: late" || it.trim() == "Suppressed: kotlin.IllegalArgumentException: late" }) {
-        return "no suppressed section: " + report
-    }
+    if (lines.indexOf("Caused by: " + caught.toString()) < 0) return "no cause section: " + report
+    if (lines.none { it.trim() == "Suppressed: " + late.toString() }) return "no suppressed section: " + report
     outer.printStackTrace()
     return "OK"
 }
