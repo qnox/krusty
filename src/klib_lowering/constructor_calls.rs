@@ -49,18 +49,19 @@ pub(super) fn require_constructor_kind(
     Ok(())
 }
 
+/// A constructor's initial delegation, preceded by the temporaries that evaluate its arguments
+/// and followed by the statements the constructor runs afterwards.
+type SecondaryBody<'a> = (
+    &'a [KlibIrStatement],
+    &'a KlibIrMemberAccess,
+    &'a [KlibIrStatement],
+);
+
 /// The constructor's initial delegation and the statements it runs afterwards.
 pub(super) fn secondary_body<'a>(
     arena: &'a KlibIrArena,
     function: &'a KlibIrFunction,
-) -> Result<
-    Option<(
-        &'a [KlibIrStatement],
-        &'a KlibIrMemberAccess,
-        &'a [KlibIrStatement],
-    )>,
-    KlibBodyDeclineReason,
-> {
+) -> Result<Option<SecondaryBody<'a>>, KlibBodyDeclineReason> {
     let Some(KlibIrBody::Block(statements)) = &function.body else {
         return Ok(None);
     };
