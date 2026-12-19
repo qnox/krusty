@@ -7,6 +7,7 @@
 //! shape. A local class written as its own statement is lowered where it is declared, and each
 //! construction of it passes the values it captures and its constructor's arguments.
 
+use super::super::class_initialization::record_initializer;
 use super::{mismatch, unsupported, BodyLowering, KlibBodyDeclineReason, Lowered};
 use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{
@@ -956,25 +957,13 @@ impl<'a> BodyLowering<'a> {
         }
         // An inner class's member reads its outer class's `this` from a field; an object literal
         // in it captures that instance as the enclosing class's receiver, as a closure does.
-        if let Some(field) = self
-            .captures
-            .get(symbol)
-            .copied()
-            .filter(|field| field.outer_instance)
-        {
-            let ty = self.ir.classes[field.class as usize].fields[field.index as usize].ty;
-            let classifier = ty
-                .kotlin_class_internal()
-                .ok_or_else(|| mismatch("an outer instance has no declared classifier"))?;
+        if let Some((ty, receiver)) = self.outer_instance_capture(symbol)? {
             return Ok(Some(Capture {
                 symbol: symbol.clone(),
-                name: "this$0".to_owned(),
+                name: crate::klib_lowering::body_unit::OUTER_INSTANCE_FIELD.to_owned(),
                 ty,
                 crossinline: None,
-                receiver: Some(crate::ir::IrCapturedReceiver::Enclosing {
-                    owner: None,
-                    classifier,
-                }),
+                receiver: Some(receiver),
                 cell: false,
             }));
         }
@@ -1345,42 +1334,36 @@ impl<'a> BodyLowering<'a> {
         owner: TypeName,
         stored: &[(&KlibIrField, Ty, u32, bool)],
     ) -> Lowered<Vec<ExprId>> {
+        // The steps are the class's own: `record_initializer` orders them by member and refuses a
+        // flagged (static) initializer exactly as it does for an ordinary class.
         let mut steps = Vec::new();
         for member in &class.members {
-            match member {
-                KlibIrMember::Property(property) => {
-                    let Some(field) = &property.backing_field else {
-                        continue;
-                    };
-                    let Some(initializer) = field.initializer else {
-                        continue;
-                    };
-                    let Some((_, ty, index, _)) = stored
+            let field = match member {
+                KlibIrMember::Property(property) => property.backing_field.as_ref().map(|field| {
+                    stored
                         .iter()
-                        .find(|(stored, ..)| stored.base.symbol == field.base.symbol)
-                    else {
-                        return Err(mismatch("an object literal property has no storage"));
-                    };
-                    let value = self.operand(initializer, *ty)?;
-                    let receiver = self.ir.add_expr(IrExpr::GetValue(0));
-                    self.ir.set_logical_type(receiver, Ty::obj_name(owner));
-                    let store = self.ir.add_expr(IrExpr::SetField {
-                        receiver,
-                        class: class_id,
-                        index: *index,
-                        value,
-                    });
-                    steps.push(self.typed(store, Ty::Unit));
-                }
-                KlibIrMember::AnonymousInitializer { statements, .. } => {
-                    let block = self.block(statements)?;
-                    self.ir.callable_scopes.insert(block);
-                    steps.push(block);
-                }
-                _ => {}
+                        .position(|(stored, ..)| stored.base.symbol == field.base.symbol)
+                        .map(|position| (position as u32, field))
+                        .ok_or_else(|| mismatch("an object literal property has no storage"))
+                }),
+                _ => None,
             }
+            .transpose()?;
+            record_initializer(member, field, &mut steps)?;
         }
-        Ok(steps)
+        self.initialization_statements(&steps, |lowering, position, initializer| {
+            let (_, ty, index, _) = stored[position as usize];
+            let value = lowering.operand(initializer, ty)?;
+            let receiver = lowering.ir.add_expr(IrExpr::GetValue(0));
+            lowering.ir.set_logical_type(receiver, Ty::obj_name(owner));
+            let store = lowering.ir.add_expr(IrExpr::SetField {
+                receiver,
+                class: class_id,
+                index,
+                value,
+            });
+            Ok(lowering.typed(store, Ty::Unit))
+        })
     }
 
     fn exit_member(&mut self, frame: MemberFrame<'a>) {
