@@ -543,7 +543,11 @@ fn frame_declared_type_parameters(ir: &IrFile, function: u32) -> Vec<&IrTypePara
     if let Some(signature) = ir.signatures.get(&function) {
         declared.extend(signature.type_params.iter());
     }
-    declared.extend(ir.recorded_lambda_type_parameters(function).into_iter().flatten());
+    declared.extend(
+        ir.recorded_lambda_type_parameters(function)
+            .into_iter()
+            .flatten(),
+    );
     // A parameter only the lambda's captured values name is still the frame's to declare.
     declared.extend(
         ir.recorded_lambda_closure_type_parameters(function)
