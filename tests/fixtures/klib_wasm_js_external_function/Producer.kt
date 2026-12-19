@@ -116,3 +116,8 @@ fun narrowCallback(): Int = hostNarrowCallback { byte, short -> byte * 1000 + sh
 external fun hostFunctionResult(): () -> Int
 
 fun functionResult(): Int = hostFunctionResult()()
+
+fun castCounter(): Int {
+    val any: Any = hostCounter(40)
+    return (any as Counter).total()
+}
