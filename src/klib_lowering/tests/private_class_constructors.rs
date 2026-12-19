@@ -236,7 +236,8 @@ fn the_constructor_chain_of_a_file_private_class_reaches_the_public_superclass()
         .external_callable(function.callable.external_identity.expect("identity"))
         .expect("realized");
     let selected = callable.klib_body_callable().expect("signed function");
-    let emitted = crate::klib_lowering::emitted_body(bodies, selected.identity());
+    let emitted = crate::klib_lowering::emitted_body(bodies, selected.identity())
+        .expect("the body lowers");
     let inherited: Vec<_> = emitted
         .callables
         .iter()
