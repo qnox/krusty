@@ -1375,6 +1375,15 @@ fn native_official_dependency_override_call_takes_the_inherited_default() {
     );
 }
 
+/// A library body calls a function and leaves out its `vararg`: the call passes an empty pack.
+#[test]
+fn native_official_dependency_body_call_leaving_out_a_vararg_passes_an_empty_pack() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyCallsVarargWithoutElements.kt"),
+        "DependencyBodyCallsVarargWithoutElements",
+    );
+}
+
 /// A library body stores a `!!` read into a nullable property, which kotlinc types as the
 /// property's nullable type.
 #[test]
