@@ -168,8 +168,7 @@ impl SerializedHierarchy {
             {
                 return Some(());
             }
-            let site = bodies.declaring_class_of(body_module, classifier).ok()??;
-            let (arena, class) = (site.arena, site.class);
+            let (arena, class) = bodies.declaring_class_of(body_module, classifier).ok()??;
             self.normalize(classifier.clone(), arena, class)?;
             pending.push((arena, class));
             Some(())
