@@ -464,15 +464,12 @@ compiler/testData/diagnostics/tests/inline/nonPublicMember/delegatedConstructorO
 compiler/testData/diagnostics/tests/inline/nonPublicMember/kt55179.kt
 compiler/testData/diagnostics/tests/inline/nonPublicMember/localClass2.kt
 compiler/testData/diagnostics/tests/inline/nonPublicMember/localFun.kt
-compiler/testData/diagnostics/tests/inline/nonVirtualMembersWithInline.kt
 compiler/testData/diagnostics/tests/inline/notExposingPrivateInNoInlineDefault.kt
-compiler/testData/diagnostics/tests/inline/override.kt
 compiler/testData/diagnostics/tests/inline/privateClass.kt
 compiler/testData/diagnostics/tests/inline/privateOperatorsInInline.kt
 compiler/testData/diagnostics/tests/inline/privateOperatorsInInlineAfterOld.kt
 compiler/testData/diagnostics/tests/inline/property/invoke.kt
 compiler/testData/diagnostics/tests/inline/property/propertyWithBackingField.kt
-compiler/testData/diagnostics/tests/inline/property/virtualProperty.kt
 compiler/testData/diagnostics/tests/inline/protectedCallError.kt
 compiler/testData/diagnostics/tests/inline/protectedJavaFieldInInline.kt
 compiler/testData/diagnostics/tests/inline/protectedMembers.kt
@@ -619,9 +616,7 @@ compiler/testData/diagnostics/tests/missingAbstractSuperCallWithObject.kt
 compiler/testData/diagnostics/tests/missingConflictingOverloads.kt
 compiler/testData/diagnostics/tests/missingMultipleDefaultsOnTransitiveInheritance2.kt
 compiler/testData/diagnostics/tests/modifiers/NoLocalVisibility.kt
-compiler/testData/diagnostics/tests/modifiers/const/rangeToAndUntil.kt
 compiler/testData/diagnostics/tests/modifiers/const/stringConcatenationWithObject.kt
-compiler/testData/diagnostics/tests/modifiers/const/typeOperator.kt
 compiler/testData/diagnostics/tests/modifiers/inlineParameters.kt
 compiler/testData/diagnostics/tests/modifiers/primaryConstructorMissingBrackets.kt
 compiler/testData/diagnostics/tests/moreThanOneOverriddenMissingK2.kt
@@ -1113,7 +1108,6 @@ compiler/testData/diagnostics/testsWithStdLib/properties/backingField/backingFie
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/backingFieldInitializedInInitAndConstructor.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/backingFieldTypeModifier.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldAndMultipleIntersectionWithVar.kt
-compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldInConstProperty.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldWithJvmField.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineAccessors.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineWithAnonymousFunction.kt

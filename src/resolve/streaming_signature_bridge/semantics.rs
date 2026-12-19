@@ -1900,7 +1900,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 let target =
                     AppliedSourceAlias::selected(selected.alias.as_ref(), &resolved_type_arguments)
                         .map_or_else(
-                            || Ty::obj_name(selected.classifier),
+                            || Ty::obj_args_name(selected.classifier, &resolved_type_arguments),
                             |alias| alias.expansion,
                         );
                 let sam = crate::symbol_resolver::semantic_sam_signature(&source, target)
@@ -1962,7 +1962,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 value_parameters: mut specialized_parameters,
                 kinds,
                 slots,
-            } = Self::select_mapped_top_level_candidate(
+            } = Self::mapped_top_level_expectation(
                 resolver,
                 spelling,
                 &candidates,

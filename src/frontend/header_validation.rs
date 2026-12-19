@@ -108,6 +108,31 @@ pub(super) fn validate_after_parsing(
     if !file.is_script {
         report_top_level_functions_without_bodies(file, diags);
     }
+    let prohibit_inline_ctor_param =
+        features.has("ProhibitInlineModifierOnPrimaryConstructorParameters");
+    for declaration in &file.decl_arena {
+        let Decl::Class(class) = declaration else {
+            continue;
+        };
+        for diagnostic in crate::declaration_validation::inline_constructor_parameter_diagnostics(
+            class,
+            &file.declaration_prefixes,
+            prohibit_inline_ctor_param,
+        )
+        .into_iter()
+        .chain(
+            crate::declaration_validation::virtual_inline_member_diagnostics(
+                class,
+                &file.declaration_prefixes,
+            ),
+        ) {
+            if diagnostic.warning {
+                diags.warning_named(diagnostic.span, diagnostic.name, diagnostic.message);
+            } else {
+                diags.error_named(diagnostic.span, diagnostic.name, diagnostic.message);
+            }
+        }
+    }
 }
 
 fn function_body_status(

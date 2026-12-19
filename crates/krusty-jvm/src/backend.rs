@@ -584,8 +584,14 @@ fn run_backend_passes_after_plugins(
         lambda_modes,
         &facts.specialized_suspend_lambda_classes,
     );
-    crate::overridden_calls::realize(ir, classifiers, callables, &facts.property_realizations)
-        .map_err(|missing| SkipReason::MemberDispatch(missing.0))?;
+    crate::overridden_calls::realize(
+        ir,
+        classifiers,
+        callables,
+        &facts.property_realizations,
+        &facts.override_results,
+    )
+    .map_err(|missing| SkipReason::MemberDispatch(missing.0))?;
     // Every type the emitter will test or cast against is final now: carry each referenced
     // classifier's checked role into the IR, where type operations read it.
     ir.publish_classifier_roles(classifiers);
@@ -1523,6 +1529,7 @@ impl Backend for JvmBackend {
             return Vec::new();
         }
         crate::constant_when_subjects::realize(&mut file.ir);
+        crate::inline_parameters::publish_external_inline_calls(&mut file.ir, &file.callables);
         let (spliced_getters, fun_interface_delegates) = match crate::function_references::realize(
             &mut file.ir,
             &file.callables,
@@ -1869,7 +1876,7 @@ pub fn facade_package_metadata_from_ir(
                 })
                 .collect::<String>();
             let ty_descriptor = krusty::jvm::names::type_descriptor(
-                krusty::jvm::method_descriptors::jvm_declared_ty(&erased_ty),
+                krusty::jvm::method_descriptors::jvm_value_ty(&erased_ty),
             );
             // A value class is stored as its carrier. The getter kotlinc records, and the field
             // descriptor a reader cannot derive from `S`, both name that carrier.
@@ -2006,10 +2013,11 @@ fn erased_value_class_descriptor(
         return None;
     };
     let field = ir.statics.get(*storage as usize)?;
-    field
-        .erased_declared_ty
-        .is_some()
-        .then(|| krusty::jvm::names::type_descriptor(field.ty))
+    field.erased_declared_ty.is_some().then(|| {
+        krusty::jvm::names::type_descriptor(krusty::jvm::method_descriptors::jvm_value_ty(
+            &field.ty,
+        ))
+    })
 }
 
 /// The facade field realizing a property, if any: a delegate's storage by its JVM name, or a

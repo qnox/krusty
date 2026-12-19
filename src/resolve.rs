@@ -40,6 +40,7 @@ mod class_names;
 mod common_supertype;
 use class_capture_discovery::*;
 mod argument_mapping_site;
+mod constructor_callable_references;
 mod constructor_delegation_failure;
 mod constructor_rung_failure;
 mod declaration_type_inference;
@@ -449,8 +450,7 @@ use source_type_resolution::{
     associated_companion_receiver_ty, associated_companion_receiver_ty_from_spelling,
     class_internal_resolver, classifier_over_default, definitely_non_null_binding,
     function_type_ref_shape, projected_classifier_argument_bindings, projected_typeref_argument,
-    ty_of_ref, ty_of_ref_with, type_argument_of_ref, typeref_classifier, typeref_leaf,
-    FunctionTypeRefShape,
+    ty_of_ref, ty_of_ref_with, typeref_classifier, typeref_leaf, FunctionTypeRefShape,
 };
 mod scope;
 mod selected_argument_commitment;
@@ -7643,7 +7643,13 @@ impl<'a> Checker<'a> {
                     // the same `ResolvedConstructor::Source` the lowerer's default-filling
                     // consumes — exactly like an unqualified `Inner(args)` construction.
                     let declaration = self.source_class_decl_by_internal(cls.internal_name());
-                    let mut arg_tys = self.arg_tys(scope, args);
+                    let mut arg_tys = self.qualified_source_constructor_arg_types(
+                        scope,
+                        call,
+                        cls.internal_name(),
+                        args,
+                        arg_names.as_deref(),
+                    );
                     for (index, actual) in self.contextualize_constructor_arrays(
                         scope,
                         call,
@@ -8461,7 +8467,11 @@ impl<'a> Checker<'a> {
                 let shaping = self.call_lambda_shaping(
                     scope,
                     call,
-                    (rt, &name),
+                    (
+                        rt,
+                        &name,
+                        lambda_call_shapes::ValueMemberFamilyScope::ExplicitReceiver,
+                    ),
                     UntypedLambdaCall {
                         args,
                         partial: &generic_member_partial,
@@ -9620,69 +9630,17 @@ impl<'a> Checker<'a> {
                 };
                 if let Some(callable) = local_function {
                     let mut sig = callable.signature;
-                    // Lexical member callables (notably methods on an enum-entry subclass) own the
-                    // same generic specialization step as local functions. The origin changes only
-                    // receiver realization; it must not leave `T` unsubstituted before argument
-                    // checking merely because the callable dispatches through an entry receiver.
-                    if let Some(generic) = sig.generic_sig.clone() {
-                        let actuals = candidate_arg_tys.clone().unwrap_or_else(|| {
-                            args.iter()
-                                .map(|&argument| {
-                                    if let Expr::Lambda { params, body } =
-                                        self.file.expr(argument).clone()
-                                    {
-                                        self.expr_inner_lambda(
-                                            scope,
-                                            argument,
-                                            None,
-                                            params,
-                                            body,
-                                            Some(&fname),
-                                        )
-                                    } else {
-                                        self.expr(scope, argument)
-                                    }
-                                })
-                                .collect()
-                        });
-                        let call_sig = sig.call_sig();
-                        let parameters = call_argument_parameter_indices(
-                            args.len(),
-                            generic.params.len(),
-                            arg_names.as_deref(),
-                            self.file.call_has_trailing_lambda.contains(&call.0),
-                            &call_sig,
-                        )
-                        .unwrap_or_else(|| (0..actuals.len()).collect());
-                        let explicit = self.resolved_explicit_type_args(scope, call);
-                        let mut bindings =
-                            crate::symbol_resolver::seeded_gsig_binds(&generic, &explicit);
-                        let inferred = crate::symbol_resolver::infer_generic_call_bindings(
-                            &generic,
-                            parameters
-                                .iter()
-                                .copied()
-                                .zip(actuals.iter().copied())
-                                // A constructed symbolic type is useful evidence (`Context<T>` can
-                                // bind a helper's `U`); only a bare foreign type variable is wholly
-                                // postponed. Declaration identity keeps same-spelled formals apart.
-                                .filter(|(_, actual)| !actual.is_ty_param())
-                                .map(|(parameter, actual)| (parameter, actual, false)),
-                            sig.vararg_index,
-                        );
-                        for (formal, actual) in inferred {
-                            bindings.entry(formal).or_insert(actual);
-                        }
-                        sig.params = generic
-                            .params
-                            .iter()
-                            .map(|parameter| {
-                                crate::symbol_resolver::ty_subst_keep_unbound(*parameter, &bindings)
-                            })
-                            .collect();
-                        sig.ret =
-                            crate::symbol_resolver::ty_subst_keep_unbound(generic.ret, &bindings);
-                    }
+                    let inferred_type_arguments = self.specialize_lexical_generic_callable(
+                        scope,
+                        call,
+                        &mut sig,
+                        local_call_applicability::LexicalCallArguments {
+                            args,
+                            names: arg_names.as_deref(),
+                            candidate_tys: candidate_arg_tys.as_ref(),
+                            callee: &fname,
+                        },
+                    );
                     if let LexicalCallableOrigin::Member { receiver, owner } = callable.origin {
                         let arg_tys =
                             candidate_arg_tys.unwrap_or_else(|| self.arg_tys(scope, args));
@@ -9700,7 +9658,13 @@ impl<'a> Checker<'a> {
                         {
                             self.mark_implicit_receiver_selection(call, dispatch_receiver);
                         }
-                        let ret = sig.ret;
+                        let ret = self.commit_lexical_member_call(
+                            scope,
+                            call,
+                            &sig,
+                            inferred_type_arguments,
+                            &arg_tys,
+                        );
                         self.resolved_calls.insert(
                             call,
                             ResolvedCall::Member(
@@ -10525,7 +10489,11 @@ impl<'a> Checker<'a> {
                         let shaping = self.call_lambda_shaping(
                             scope,
                             call,
-                            (receiver, &fname),
+                            (
+                                receiver,
+                                &fname,
+                                lambda_call_shapes::ValueMemberFamilyScope::MemberLevel,
+                            ),
                             UntypedLambdaCall {
                                 args,
                                 partial: &partial,
@@ -10801,35 +10769,19 @@ impl<'a> Checker<'a> {
                             // irreversibly widens both calls. Result/earlier-argument constraints may
                             // already have fixed the variable, in which case the substituted shape
                             // is a real contextual type and is propagated normally.
-                            let contextual = constructor_expectations
-                                .as_ref()
-                                .zip(bare_classifier)
-                                .and_then(|(plan, internal)| {
-                                    let shape = (*plan.symbolic.get(i)?)?;
-                                    if !shape.mentions_ty_param() {
-                                        return Some(shape);
-                                    }
-                                    let actuals = typed_args.borrow().clone();
-                                    let binds = self.construction_type_param_binds(
-                                        scope, call, internal, expected, plan, &actuals,
-                                    );
-                                    let shaped = crate::types::ty_subst_keep_unbound(shape, &binds);
-                                    (!plan.type_params.iter().any(|formal| {
-                                        ty_mentions_param(shaped, std::slice::from_ref(formal))
-                                    }))
-                                    .then_some(shaped)
-                                })
-                                .or_else(|| {
-                                    constructor_expectations
-                                        .as_ref()
-                                        .and_then(|plan| plan.symbolic.get(i))
-                                        .is_none_or(|shape| shape.is_none())
-                                        .then_some(declared)
-                                });
-                            return match contextual {
-                                Some(expected) => self.expr_expected(scope, a, expected),
-                                None => self.expr(scope, a),
-                            };
+                            return self.check_unqualified_constructor_argument(
+                                scope,
+                                constructor_callable_references::UnqualifiedConstructorArgumentCheck {
+                                    call,
+                                    argument: a,
+                                    argument_index: i,
+                                    declared,
+                                    expected,
+                                    plan: constructor_expectations.as_ref(),
+                                    classifier: bare_classifier,
+                                    typed_args: &typed_args,
+                                },
+                            );
                         }
                     }
                     if matches!(self.file.expr(a), Expr::Lambda { .. }) {
@@ -28687,86 +28639,6 @@ impl<'a> Checker<'a> {
         labels
     }
 
-    fn declare_enclosing_enum_entry_methods(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        class: &ClassDecl,
-    ) {
-        let Some((owner_declaration, owner, entry_index, entry)) =
-            enclosing_enum_entry_context(self.file, class)
-        else {
-            return;
-        };
-        let receiver = Ty::obj_name(type_name(&class_internal(self.file, &owner.name)));
-        let entry_owner = enum_entry_method_owner::for_entry(
-            receiver
-                .obj_internal()
-                .expect("enum receiver has a classifier"),
-            &entry.name,
-        );
-        for (method_index, method) in entry.methods.iter().enumerate() {
-            let stable_declaration = match self.active_declarations {
-                Some(active) => active.enum_entry_method_declaration(
-                    owner_declaration,
-                    entry_index as u32,
-                    method_index as u32,
-                ),
-                None => self.resolved_index.and_then(|index| {
-                    index.declaration_at(
-                        crate::fir::SourceFileId::from_raw(self.file_index),
-                        method.span,
-                        crate::fir::DeclarationKind::Function,
-                    )
-                }),
-            };
-            let ret = stable_declaration
-                .and_then(|declaration| self.resolved_index?.signature(declaration))
-                .map(|signature| signature.result.get())
-                .or_else(|| {
-                    method
-                        .ret
-                        .as_ref()
-                        .map(|reference| self.type_ref_ty(scope, reference))
-                })
-                .or_else(|| match method.body {
-                    FunBody::Expr(body) => Some(self.expr(scope, body)),
-                    FunBody::Block(_) | FunBody::None => None,
-                })
-                .unwrap_or(Ty::Unit);
-            let source_member = crate::libraries::SourceMember::EnumEntry {
-                file: self.file_index,
-                owner: owner_declaration.0,
-                entry: entry_index as u32,
-                method: method_index as u32,
-            };
-            let mut signature = if let Some(function) = stable_declaration.and_then(|declaration| {
-                self.module
-                    .finalized_function(declaration, entry_owner, false)
-            }) {
-                signature_from_resolved_function(&function)
-            } else {
-                let CheckerModuleSymbols::Legacy(module) = &self.module else {
-                    panic!("a streamed enum-entry method must have a finalized callable header")
-                };
-                enum_entry_member_signature(
-                    self.file,
-                    method,
-                    ret,
-                    &module.pass_one_symbols().class_names,
-                    &TParams::default(),
-                    self.compilation_id,
-                    self.file_index,
-                    source_member,
-                    self.libraries,
-                    self.diags,
-                )
-            };
-            signature.stable_declaration = stable_declaration;
-            signature.source_member = Some(source_member);
-            self.register_lexical_member(scope, &method.name, receiver, entry_owner, signature);
-        }
-    }
-
     fn scoped_properties(&self, scope: &CheckerScope<'_>, owner: TypeName) -> Vec<ScopedProperty> {
         fn collect(
             checker: &Checker<'_>,
@@ -32507,411 +32379,19 @@ impl<'a> Checker<'a> {
             if body_local_class {
                 self.check_class_abstract_members(d, cl, current_owner);
             }
-            // Enum entry bodies (`ENTRY { val y = … ; override fun m() = y }`): each override is
-            // checked like a method of the enum — `this` is the enum type, the enum's properties AND
-            // the entry's own body properties are in scope, and the return type comes from the
-            // abstract member it overrides.
-            if !self.signature_defaults_only || default_owned_class {
-                for (entry_index, entry) in cl.enum_entries.iter().enumerate() {
-                    if entry.methods.is_empty()
-                        && entry.props.is_empty()
-                        && entry.init_order.is_empty()
-                    {
-                        continue;
-                    }
-                    // Every declaration in the entry body shares the entry subclass's lexical scope and
-                    // `this@ENTRY` label. Its semantic receiver is still the enum type: the anonymous
-                    // subclass is an emission detail and must not leak into source typing.
-                    let entry_scope = scope.child(ScopeKind::Block);
-                    let entry_scope = &entry_scope;
-                    let nested_prefix = format!("{}.{}.", cl.name, entry.name);
-                    for &declaration in &self.file.decls {
-                        let Decl::Class(nested) = self.file.decl(declaration) else {
-                            continue;
-                        };
-                        let Some(simple) = nested.name.strip_prefix(&nested_prefix) else {
-                            continue;
-                        };
-                        if !simple.contains('.') {
-                            crate::trace_compiler!(
-                                "resolve",
-                                "entry nested classifier entry={} source={} simple={}",
-                                entry.name,
-                                nested.name,
-                                simple,
-                            );
-                            entry_scope.rebind(
-                                simple,
-                                Ns::Classifier,
-                                ScopeBinding::LocalClass(type_name(&class_internal(
-                                    self.file,
-                                    &nested.name,
-                                ))),
-                            );
-                        }
-                    }
-                    for property in &props {
-                        self.declare_scoped_property(entry_scope, property, false);
-                    }
-                    let label_depth = self.this_labels.len();
-                    if let Some(this_ty) = scope.this_ty() {
-                        self.this_labels
-                            .push((entry.name.clone(), this_ty, false, None));
-                    }
-                    let entry_receiver = scope
-                        .this_ty()
-                        .expect("an enum entry body has its enum receiver");
-                    let entry_owner = type_name_nested_child(
-                        current_owner.expect("enum class must have a source owner"),
-                        &entry.name,
-                    );
-                    let entry_tparams = class_tparams.clone();
-                    for (method_index, method) in entry.methods.iter().enumerate() {
-                        let stable_declaration = match self.active_declarations {
-                            Some(active) => active.enum_entry_method_declaration(
-                                d,
-                                entry_index as u32,
-                                method_index as u32,
-                            ),
-                            None => self.resolved_index.and_then(|index| {
-                                index.declaration_at(
-                                    crate::fir::SourceFileId::from_raw(self.file_index),
-                                    method.span,
-                                    crate::fir::DeclarationKind::Function,
-                                )
-                            }),
-                        };
-                        let ret = stable_declaration
-                            .and_then(|declaration| self.resolved_index?.signature(declaration))
-                            .map(|signature| signature.result.get())
-                            .or_else(|| {
-                                method
-                                    .ret
-                                    .as_ref()
-                                    .map(|ret| self.type_ref_ty(entry_scope, ret))
-                            })
-                            .or_else(|| match method.body {
-                                FunBody::Expr(body) => Some(self.expr(entry_scope, body)),
-                                FunBody::Block(_) | FunBody::None => None,
-                            })
-                            .unwrap_or(Ty::Unit);
-                        let source_member = crate::libraries::SourceMember::EnumEntry {
-                            file: self.file_index,
-                            owner: d.0,
-                            entry: entry_index as u32,
-                            method: method_index as u32,
-                        };
-                        let mut signature = if let Some(function) =
-                            stable_declaration.and_then(|declaration| {
-                                self.module
-                                    .finalized_function(declaration, entry_owner, false)
-                            }) {
-                            signature_from_resolved_function(&function)
-                        } else {
-                            let CheckerModuleSymbols::Legacy(module) = &self.module else {
-                                panic!(
-                                    "a streamed enum-entry method must have a finalized callable header"
-                                )
-                            };
-                            enum_entry_member_signature(
-                                self.file,
-                                method,
-                                ret,
-                                &module.pass_one_symbols().class_names,
-                                &entry_tparams,
-                                self.compilation_id,
-                                self.file_index,
-                                source_member,
-                                self.libraries,
-                                self.diags,
-                            )
-                        };
-                        signature.stable_declaration = stable_declaration;
-                        signature.source_member = Some(source_member);
-                        self.register_lexical_member(
-                            entry_scope,
-                            &method.name,
-                            entry_receiver,
-                            entry_owner,
-                            signature,
-                        );
-                    }
-
-                    // Type each entry-body property's initializer, then make it visible (as a member) to
-                    // that entry's methods and init blocks.
-                    let mut entry_props = props.clone();
-                    for (field, bp) in entry.props.iter().enumerate() {
-                        let property_scope =
-                            entry_scope.child(ScopeKind::Function { receiver: None });
-                        let property_tparams = property_scope
-                            .visible_tparams()
-                            .symbolic_extended_with(
-                                &bp.type_params,
-                                &bp.type_param_bounds,
-                                &|name| self.select_classifier(&property_scope, name).found(),
-                            )
-                            .alpha_renamed_declaration(
-                                &bp.type_params,
-                                self.compilation_id,
-                                self.file_index,
-                                bp.span.lo,
-                            );
-                        property_scope.declare_property_tparams(bp, &property_tparams);
-                        self.resolved_declaration_type_parameters.insert(
-                            bp.span.lo,
-                            bp.type_params
-                                .iter()
-                                .map(|source| {
-                                    property_tparams
-                                        .bound(source)
-                                        .ty_param_name()
-                                        .unwrap_or(source)
-                                        .to_string()
-                                })
-                                .collect(),
-                        );
-                        self.check_declaration_type_parameter_annotations(
-                            &property_scope,
-                            bp.span.lo,
-                        );
-                        self.check_callable_type_parameter_bounds(
-                            &property_scope,
-                            &bp.type_param_bounds,
-                        );
-                        self.check_duplicate_param_names(
-                            &bp.context_params,
-                            bp.context_params.len(),
-                            bp.span,
-                        );
-
-                        let ty = match (&bp.ty, bp.init, &bp.getter) {
-                            (Some(reference), _, _) => {
-                                self.check_declaration_type(&property_scope, reference)
-                            }
-                            (None, Some(init), _) => self.expr(&property_scope, init),
-                            (None, None, Some(FunBody::Expr(getter))) => self
-                                .property_decl_types
-                                .get(&(bp.span.lo, bp.span.hi))
-                                .copied()
-                                .unwrap_or_else(|| self.expr(&property_scope, *getter)),
-                            _ => Ty::Error,
-                        };
-                        if let (Some(r), Some(init)) = (&bp.ty, bp.init) {
-                            let declared = self.type_ref_ty(&property_scope, r);
-                            let nominal = self.expr_declared(&property_scope, init, declared);
-                            let it = self.recorded_expression_type_for_expected(
-                                &property_scope,
-                                init,
-                                nominal,
-                                declared,
-                            );
-                            let sp = self.value_diagnostic_span(init, it);
-                            self.narrow_platform_value(
-                                declared,
-                                init,
-                                PlatformNarrowing::Declaration,
-                            );
-                            self.expect_assignable(declared, it, sp, "property initializer");
-                        }
-                        if let Some(initializer) = bp.init {
-                            self.finish_executable_root(initializer);
-                        }
-                        let _owner = current_owner.expect("enum class must have a source owner");
-                        let Some(selected_property) =
-                            self.enum_entry_property_for(d, entry_index as u32, field as u32)
-                        else {
-                            self.diags
-                                .error(bp.span, "enum-entry property has no active declaration");
-                            continue;
-                        };
-                        self.declare_enum_entry_property_storage(
-                            entry_scope,
-                            &bp.name,
-                            ty,
-                            bp.is_var,
-                            EnumEntryStorage {
-                                owner: entry_owner,
-                                property: selected_property,
-                            },
-                        );
-                        entry_props.push(ScopedProperty {
-                            name: bp.name.clone(),
-                            ty,
-                            owner_storage_ty: None,
-                            is_var: bp.is_var,
-                            owner: entry_owner,
-                            dispatch_receiver_identity: entry_scope
-                                .innermost_class_receiver_identity(),
-                            class_storage: Some(field as u32),
-                            enum_entry_property: Some((selected_property, bp.span)),
-                            source_visible: true,
-                            source_member: None,
-                            stable_declaration: None,
-                        });
-
-                        // Entry-body properties are declarations of the synthetic entry subclass, not
-                        // ordinary enum members. Check their accessors on the entry's lexical receiver
-                        // rung now; the file-level declaration walk has no separate AST declaration to
-                        // revisit. Every transient expression fact produced here is consumed by the
-                        // selected Pass-2 accessor body and never becomes module identity.
-                        let extension_receiver = bp
-                            .receiver
-                            .as_ref()
-                            .map(|receiver| self.type_ref_ty(&property_scope, receiver));
-                        let previous_extension_receiver = self.this_extension_receiver;
-                        if let (Some(receiver), Some(reference)) =
-                            (extension_receiver, bp.receiver.as_ref())
-                        {
-                            self.this_labels.push((
-                                bp.name.clone(),
-                                receiver,
-                                false,
-                                Some(ReceiverDeclarationRole::Extension(
-                                    bp.receiver.as_ref().expect("receiver was resolved").span,
-                                )),
-                            ));
-                            let label_index = self.this_labels.len() - 1;
-                            self.extension_receiver_labels
-                                .push((label_index, reference.span));
-                            self.this_extension_receiver = Some(reference.span);
-                        }
-                        let context_receivers = bp
-                            .context_params
-                            .iter()
-                            .map(|parameter| {
-                                lexical_context_receiver(
-                                    self.file,
-                                    parameter,
-                                    self.type_ref_ty(&property_scope, &parameter.ty),
-                                )
-                            })
-                            .collect::<Vec<_>>();
-                        let accessor_scope = property_scope
-                            .declaration_function_child_with_context(
-                                extension_receiver,
-                                bp.receiver.as_ref().map(|receiver| {
-                                    lexical_receiver_declaration(self.file, receiver)
-                                }),
-                                &context_receivers,
-                            );
-                        for receiver in &context_receivers {
-                            if let Some(name) = receiver.name() {
-                                self.declare(&accessor_scope, name, receiver.ty, false);
-                                self.record_context_declaration(&accessor_scope, name, receiver);
-                            }
-                        }
-                        let field_ty =
-                            (bp.receiver.is_none() && bp.context_params.is_empty()).then_some(ty);
-                        if let Some(getter) = &bp.getter {
-                            let result = accessor_bodies::GetterResult {
-                                ty,
-                                field: field_ty
-                                    .filter(|_| backing_field_binding::getter_declares_field(bp)),
-                                declared: bp.ty.is_some(),
-                                declaration: None,
-                            };
-                            self.check_getter_body(&accessor_scope, bp, getter, result);
-                        }
-                        if let Some(setter) = &bp.setter {
-                            if let Some(body) = &setter.body {
-                                self.check_setter_body(
-                                    &accessor_scope,
-                                    bp,
-                                    setter,
-                                    body,
-                                    ty,
-                                    field_ty,
-                                );
-                            }
-                        }
-                        if extension_receiver.is_some() {
-                            self.extension_receiver_labels.pop();
-                            self.this_labels.pop();
-                        }
-                        self.this_extension_receiver = previous_extension_receiver;
-                    }
-                    for (entry_method, bm) in entry.methods.iter().enumerate() {
-                        let source_member = crate::libraries::SourceMember::EnumEntry {
-                            file: self.file_index,
-                            owner: d.0,
-                            entry: entry_index as u32,
-                            method: entry_method as u32,
-                        };
-                        let stable_declaration = self
-                            .active_source_member_declaration(source_member)
-                            .or_else(|| {
-                                let index = self.resolved_index?;
-                                let owner = current_owner
-                                    .and_then(|owner| index.classifier_declaration(owner))?;
-                                let entry = index.owned_declaration(
-                                    owner,
-                                    crate::fir::DeclarationKind::EnumEntry,
-                                    u32::try_from(entry_index).expect("too many enum entries"),
-                                )?;
-                                index.owned_declaration(
-                                    entry,
-                                    crate::fir::DeclarationKind::Function,
-                                    u32::try_from(entry_method)
-                                        .expect("too many enum-entry methods"),
-                                )
-                            });
-                        self.check_method_in_capture_plan(
-                            entry_scope,
-                            bm,
-                            &entry_props,
-                            method_capture_plan,
-                            method_check_index,
-                            (source_member, stable_declaration),
-                        );
-                        method_check_index += 1;
-                    }
-                    // A deferred entry-body `val` is writable only during the entry subclass's
-                    // initialization. Keep the ordinary entry scope immutable for methods/accessors,
-                    // then shadow just those storage bindings in the init scope with their one-time
-                    // assignment capability.
-                    let entry_init_scope = entry_scope.child(ScopeKind::Block);
-                    for (field, property) in
-                        entry.props.iter().enumerate().filter(|(_, property)| {
-                            !property.is_var
-                                && property.init.is_none()
-                                && (property.getter.is_none() || property.getter_reads_field)
-                                && property.ty.is_some()
-                        })
-                    {
-                        let ty = entry_props
-                            .iter()
-                            .rev()
-                            .find(|candidate| candidate.name == property.name)
-                            .map(|candidate| candidate.ty)
-                            .unwrap_or(Ty::Error);
-                        let Some(selected_property) =
-                            self.enum_entry_property_for(d, entry_index as u32, field as u32)
-                        else {
-                            self.diags.error(
-                                property.span,
-                                "enum-entry property has no active declaration",
-                            );
-                            continue;
-                        };
-                        self.declare_enum_entry_property_storage(
-                            &entry_init_scope,
-                            &property.name,
-                            ty,
-                            true,
-                            EnumEntryStorage {
-                                owner: entry_owner,
-                                property: selected_property,
-                            },
-                        );
-                    }
-                    for step in &entry.init_order {
-                        if let ClassInit::Block(body) = step {
-                            self.check_initializer_block(&entry_init_scope, *body);
-                        }
-                    }
-                    self.this_labels.truncate(label_depth);
-                }
-            }
+            self.check_enum_entry_bodies(
+                scope,
+                enum_entries::EnumEntryCheckContext {
+                    class: cl,
+                    declaration: d,
+                    current_owner,
+                    default_owned_class,
+                    class_tparams: &class_tparams,
+                    class_props: &props,
+                    method_capture_plan,
+                    method_check_index: &mut method_check_index,
+                },
+            );
             // Secondary constructors: check and record one delegation target before the body.
             let collected = match (&self.module, self.active_declarations) {
                 (CheckerModuleSymbols::Legacy(source), None) => current_owner
@@ -34288,142 +33768,7 @@ impl<'a> Checker<'a> {
             }
             self.check_class_variance(scope, cl, d, current_owner);
         }
-        // Enum entry constructor arguments (e.g. `RED(0xff0000)`) are type-checked in a
-        // static classifier-receiver scope. There is no entry INSTANCE yet: `this` is the nearest
-        // companion published by the enum classifier hierarchy (`Choice.Companion`, otherwise the
-        // companion declared by `kotlin.Enum`).
-        if cl.is_enum() && (!self.signature_defaults_only || default_owned_class) {
-            let static_this = current_owner.and_then(|owner| {
-                crate::symbol_resolver::classifier_companion_instance(
-                    &self.fed_source(),
-                    Ty::obj_name(owner),
-                )
-            });
-            let entry_scope = scope.singleton_receiver_child(
-                static_this
-                    .as_ref()
-                    .map(|instance| Ty::obj_name(instance.companion)),
-            );
-            let scope = &entry_scope;
-            let previous_static_this =
-                std::mem::replace(&mut self.static_companion_this, static_this);
-            let streamed_enum_owner = self
-                .active_declarations
-                .zip(self.resolved_index)
-                .and_then(|(active, index)| active.canonical_classifier_declaration(d, index));
-            let enum_signature = streamed_enum_owner.is_none().then(|| {
-                current_owner
-                    .and_then(|owner| {
-                        self.module
-                            .legacy_symbols()
-                            .and_then(|symbols| symbols.class_by_type_name(owner))
-                    })
-                    .expect("checked enum has a collected signature")
-                    .clone()
-            });
-            let constructor_candidates = if let Some(owner) = streamed_enum_owner {
-                self.streamed_source_constructor_candidates(scope, owner, Some(cl))
-            } else {
-                self.source_constructor_candidates(
-                    scope,
-                    Some(cl),
-                    enum_signature
-                        .as_ref()
-                        .expect("legacy enum signature must be available"),
-                )
-            };
-            for entry in &cl.enum_entries {
-                // Establish non-contextual argument types before selection, exactly as an ordinary
-                // source-constructor call does. Lambdas and callable references remain postponed
-                // until the selected parameter supplies their expected shape.
-                for &argument in &entry.args {
-                    if !self.file.is_callable_syntax(argument) {
-                        self.expr(scope, argument);
-                    }
-                }
-                let arguments =
-                    CtorDelegationCall::new(entry.args.clone(), entry.arg_names.clone(), false);
-                let selected = match self.select_source_constructor(
-                    scope,
-                    &arguments,
-                    &constructor_candidates,
-                    false,
-                ) {
-                    SourceConstructorSelection::Selected { resolved, .. } => {
-                        self.record_whole_array_delegation_arguments(&arguments, &resolved);
-                        *resolved
-                    }
-                    SourceConstructorSelection::NoMatch { rejected, .. } => {
-                        if !self.report_single_constructor_argument_mismatches(
-                            scope,
-                            &arguments,
-                            &constructor_candidates,
-                            &rejected,
-                        ) {
-                            self.diags.error(
-                            entry.span,
-                            format!(
-                                "none of the constructors of '{}' can be called with the arguments supplied",
-                                cl.name
-                            ),
-                        );
-                        }
-                        for &argument in &entry.args {
-                            self.finish_executable_root(argument);
-                        }
-                        continue;
-                    }
-                    SourceConstructorSelection::Ambiguous { .. } => {
-                        self.diags.error(
-                            entry.span,
-                            format!(
-                                "overload resolution ambiguity for enum entry '{}' constructor",
-                                entry.name
-                            ),
-                        );
-                        for &argument in &entry.args {
-                            self.finish_executable_root(argument);
-                        }
-                        continue;
-                    }
-                };
-                for (source_index, (&argument, &expected)) in
-                    entry.args.iter().zip(&selected.argument_types).enumerate()
-                {
-                    let has_receiver = selected
-                        .argument_lambda_receivers
-                        .get(source_index)
-                        .copied()
-                        .unwrap_or(false);
-                    let actual =
-                        self.check_argument_expected(scope, argument, expected, has_receiver, None);
-                    if !self.commit_implicit_integer_coercion(
-                        argument,
-                        expected,
-                        selected
-                            .argument_implicit_integer_coercion
-                            .get(source_index)
-                            .copied()
-                            .unwrap_or(false),
-                    ) {
-                        self.expect_assignable(
-                            expected,
-                            actual,
-                            self.span(argument),
-                            "enum entry argument",
-                        );
-                    }
-                }
-                self.record_enum_entry_constructor(
-                    scope,
-                    entry,
-                    streamed_enum_owner,
-                    enum_signature.as_ref(),
-                    selected,
-                );
-            }
-            self.static_companion_this = previous_static_this;
-        }
+        self.check_enum_entry_constructors(scope, cl, d, current_owner, default_owned_class);
         if current_owner.is_some() {
             self.lexical_class_context.remove(0);
         }
@@ -35615,8 +34960,10 @@ impl<'a> Checker<'a> {
             self.source_constructor_captured_bindings(scope, class, bound_outer);
         seeded.extend(captured_bindings.iter().map(|(name, ty)| (*name, *ty)));
         let mut contextual_actuals = HashMap::default();
+        let mut probed_callable_references = HashMap::default();
         for (slot, &(shape, definitely_non_null)) in parameter_shapes.iter().enumerate() {
-            let Some((argument, _)) = self.source_constructor_argument(slot, slots, args, arg_tys)
+            let Some((argument, probed_actual)) =
+                self.source_constructor_argument(slot, slots, args, arg_tys)
             else {
                 continue;
             };
@@ -35633,6 +34980,19 @@ impl<'a> Checker<'a> {
                         && !expected_bindings.contains_key(formal.as_str())
                 });
             if retains_constructor_formal {
+                self.probe_open_source_constructor_callable_reference(
+                    scope,
+                    constructor_callable_references::SourceConstructorCallableRefProbe {
+                        call,
+                        argument,
+                        type_params: &class.type_params,
+                        explicitly_bound: &explicitly_bound,
+                        expected_bindings: &expected_bindings,
+                        expected,
+                        probed_actual,
+                        probed_callable_references: &mut probed_callable_references,
+                    },
+                );
                 continue;
             }
             let contextual = match (self.file.expr(argument), expected.non_null().kind()) {
@@ -35694,6 +35054,7 @@ impl<'a> Checker<'a> {
                 {
                     let actual = contextual_actuals
                         .get(&argument)
+                        .or_else(|| probed_callable_references.get(&argument))
                         .copied()
                         .unwrap_or(probed_actual);
                     // A nested generic producer can have only a provisional result until this
@@ -35759,6 +35120,8 @@ impl<'a> Checker<'a> {
                                 })
                         })
                         .unwrap_or(actual);
+                    let (shape, actual) =
+                        self.constructor_functional_inference_pair(scope, argument, shape, actual);
                     merge_source_constructor_shape_bindings(
                         shape,
                         actual,
@@ -36091,6 +35454,19 @@ impl<'a> Checker<'a> {
                 // checked FIR must not retain the constructor declaration's open type parameter in
                 // a non-generic caller body.
                 self.check_argument_expected(scope, argument, substituted, has_receiver, None)
+            } else if !class
+                .type_params
+                .iter()
+                .any(|formal| ty_mentions_param(substituted, std::slice::from_ref(formal)))
+                && matches!(self.file.expr(argument), Expr::CallableRef { .. })
+            {
+                self.recheck_constructor_callable_reference(
+                    scope,
+                    argument,
+                    substituted,
+                    contextual_actuals.contains_key(&argument),
+                )
+                .unwrap_or(probed_actual)
             } else if self.call_result_can_bind_expected(argument, substituted) {
                 self.expr_expected(scope, argument, substituted)
             } else {
@@ -37019,23 +36395,6 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// The member family `receiver.name(...)` selects from: the receiver's member overloads, joined
-    /// by the inner-classifier constructors a member level offers beside them.
-    fn value_member_family(&self, receiver: Ty, name: &str) -> ProviderMemberFamily {
-        let mut members = self.resolver().member_overloads(receiver, name);
-        if !members.is_empty() {
-            members.splice(
-                0..0,
-                self.member_level_constructor_candidates(receiver, name),
-            );
-        }
-        ProviderMemberFamily {
-            result_constraint: CallResultConstraint::None,
-            receiver,
-            members,
-        }
-    }
-
     /// The [`CallArgKind`] for an already-checked argument — pure, no checking side effects.
     fn call_arg_kind(&self, scope: &CheckerScope<'_>, argument: ExprId) -> CallArgKind {
         let ty = if matches!(self.file.expr(argument), Expr::Lambda { .. })
@@ -37365,7 +36724,11 @@ impl<'a> Checker<'a> {
         let shaping = self.call_lambda_shaping(
             scope,
             call,
-            (receiver, name),
+            (
+                receiver,
+                name,
+                lambda_call_shapes::ValueMemberFamilyScope::ExplicitReceiver,
+            ),
             UntypedLambdaCall {
                 args,
                 partial: &partial,
@@ -44497,42 +43860,6 @@ impl<'a> Checker<'a> {
     /// Both bare and qualified/named construction reach this operation with the same selected target;
     /// source spelling and symbol origin are irrelevant. The selected parameter supplies the first
     /// real expectation, including a provider SAM method's parameter types. Arguments checked earlier
-    /// are left untouched so their bodies and diagnostics are never duplicated.
-    fn check_selected_constructor_lambdas(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        args: &[ExprId],
-        argument_types: &[Ty],
-    ) {
-        // A lambda argument whose checking the argument pass DEFERRED (still unchecked now) gets its
-        // first check here, against the selected constructor's parameter: a SAM-interface parameter
-        // contributes its method's parameter types — the conversion `expect_call_arg` applies after
-        // method-call selection — any other parameter is the expectation. An already-checked
-        // argument (every non-deferred call shape) is left as it is.
-        let recheck = |c: &mut Self, parameter: Ty, argument: ExprId| {
-            if matches!(c.file.expr(argument), Expr::Lambda { .. })
-                && c.expr_types[argument.0 as usize] == Ty::Error
-            {
-                crate::trace_compiler!(
-                    "lambda_apply",
-                    "selected constructor lambda argument={argument:?} parameter={parameter:?}"
-                );
-                if c.semantic_sam_signature(parameter).is_some() {
-                    // `expect_call_arg` ignores the provisional actual for a selected SAM and checks
-                    // the body against the SAM method. Pass the current slot only to preserve that
-                    // shared call-argument boundary.
-                    let actual = c.expr_types[argument.0 as usize];
-                    c.expect_call_arg(scope, parameter, argument, actual);
-                } else {
-                    c.check_argument_expected(scope, argument, parameter, false, None);
-                }
-            }
-        };
-        for (&argument, &parameter) in args.iter().zip(argument_types) {
-            recheck(self, parameter, argument);
-        }
-    }
-
     fn record_resolved_library_constructor(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -44759,12 +44086,10 @@ impl<'a> Checker<'a> {
                         continue;
                     };
                     let actual = self.expr_types[argument.0 as usize];
-                    // Constructor and caller type parameters are declaration-scoped. Their source
-                    // names may coincide (`class Wrapper<T>` inside `class Container<T>`), but the
-                    // constructor's `T` must still bind to the caller's symbolic `T`. Generic
-                    // call inference deliberately ignores `T` against itself within one signature;
-                    // constructor inference crosses declaration owners and therefore retains it.
-                    Self::constrain_constructor_parameter(*parameter, actual, &mut bindings);
+                    let (parameter, actual) = self.constructor_functional_inference_pair(
+                        scope, *argument, *parameter, actual,
+                    );
+                    Self::constrain_constructor_parameter(parameter, actual, &mut bindings);
                 }
                 crate::symbol_resolver::constrain_constructor_result(
                     internal,
@@ -44899,40 +44224,6 @@ impl<'a> Checker<'a> {
             }
         }
         Ty::obj_name(internal)
-    }
-
-    /// Collect one classifier-constructor constraint across declaration ownership. Generic-call
-    /// unification deliberately ignores a self equation, but a constructor result must still retain
-    /// a lexically fixed class parameter when both the selected symbolic parameter and its argument
-    /// carry that exact stable identity (`Wrapper<T>(value: T)`).
-    fn constrain_constructor_parameter(
-        declared: Ty,
-        actual: Ty,
-        bindings: &mut crate::symbol_resolver::GSigBinds,
-    ) {
-        match (declared.non_null().kind(), actual.non_null().kind()) {
-            (TyKind::TyParam(formal, _), TyKind::TyParam(actual_name, _))
-            | (TyKind::Var(formal, _), TyKind::Var(actual_name, _))
-                if actual_name == formal =>
-            {
-                bindings.insert(crate::types::TyParamName::new(&formal), actual.non_null());
-                return;
-            }
-            (
-                TyKind::Obj(declared_owner, declared_args),
-                TyKind::Obj(actual_owner, actual_args),
-            ) if declared_owner == actual_owner => {
-                for (&declared, &actual) in declared_args.iter().zip(actual_args) {
-                    Self::constrain_constructor_parameter(declared, actual, bindings);
-                }
-            }
-            (TyKind::InProjection(declared), TyKind::InProjection(actual))
-            | (TyKind::OutProjection(declared), TyKind::OutProjection(actual)) => {
-                Self::constrain_constructor_parameter(declared, actual, bindings);
-            }
-            _ => {}
-        }
-        crate::symbol_resolver::unify_inferred_ty(declared, actual, bindings);
     }
 
     /// Attach inferred source type arguments to a constructor result.
