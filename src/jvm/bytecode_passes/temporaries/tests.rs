@@ -1455,3 +1455,51 @@ fn single_load_across_local_end_folds_only_without_dead_arrival() {
     with_dead_arrival.method.dead_arrival_labels.push(end_label);
     assert_eq!(with_dead_arrival.run(), None);
 }
+
+#[test]
+fn a_nop_after_an_eliminated_temporary_store_survives_for_its_line() {
+    let ladd = 0x61;
+    let lload = |slot| var(0x16, slot);
+    let lstore = |slot| var(0x37, slot);
+    let code = Code::new(&[
+        op(LCONST_0),
+        op(LCONST_0),
+        op(ladd),
+        lstore(2),
+        op(NOP),
+        lload(2),
+        op(LCONST_0),
+        op(LRETURN),
+    ])
+    .line(0)
+    .line(3)
+    .line(5);
+    let expected = code.insns(&[
+        op(LCONST_0),
+        op(LCONST_0),
+        op(ladd),
+        op(NOP),
+        op(LCONST_0),
+        op(LRETURN),
+    ]);
+    assert_eq!(code.run(), Some(expected));
+}
+
+#[test]
+fn a_nop_after_a_retained_temporary_store_is_still_removed() {
+    let lload = |slot| var(0x16, slot);
+    let lstore = |slot| var(0x37, slot);
+    let code = Code::new(&[
+        op(LCONST_0),
+        lstore(2),
+        op(NOP),
+        lload(2),
+        lload(2),
+        op(LRETURN),
+    ])
+    .line(0)
+    .line(1)
+    .line(3);
+    let expected = code.insns(&[op(LCONST_0), lstore(2), lload(2), lload(2), op(LRETURN)]);
+    assert_eq!(code.run(), Some(expected));
+}

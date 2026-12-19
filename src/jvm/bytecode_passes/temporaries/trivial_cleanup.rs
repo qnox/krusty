@@ -35,9 +35,21 @@ pub(super) fn remove_discarded_loads(body: &mut Body) -> bool {
     removed
 }
 
-/// kotlinc's second trivial sweep: a `nop` goes when no kept label separates it from the
-/// instruction on one side, unless a protected range starts at it; `true` when one went.
+/// kotlinc's initial `nop` cleanup before null-check and temporary rewrites: only a `nop` whose
+/// following instruction stands on the same side of any debug/label boundary goes now, so a `nop`
+/// following a store (`Line(k); store t; nop; Line(k+1); load t`) stays in place until stack rules
+/// decide whether `store t` survives. A protected-range start stays.
+pub(super) fn remove_nops_before_rewrites(body: &mut Body) -> bool {
+    sweep_nops(body, false)
+}
+
+/// kotlinc's second trivial sweep after rewrites: a `nop` goes when no kept label separates it from
+/// the instruction on either side, unless a protected range starts at it; `true` when one went.
 pub(super) fn remove_nops(body: &mut Body) -> bool {
+    sweep_nops(body, true)
+}
+
+fn sweep_nops(body: &mut Body, remove_preceded: bool) -> bool {
     let mut removed = false;
     let mut cursor = body.first_insn();
     while let Some(nop) = cursor {
@@ -46,7 +58,8 @@ pub(super) fn remove_nops(body: &mut Body) -> bool {
             cursor = next;
             continue;
         }
-        let meaningful_before = body.prev_insn(nop).is_some() && !separated(body, nop);
+        let meaningful_before =
+            remove_preceded && body.prev_insn(nop).is_some() && !separated(body, nop);
         let meaningful_after = next.is_some_and(|next| !separated(body, next));
         if !body.protected_start(nop) && (meaningful_before || meaningful_after) {
             body.remove(nop);
