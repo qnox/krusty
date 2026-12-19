@@ -563,6 +563,14 @@ fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
 }
 
 #[test]
+fn native_library_object_literal_reads_a_lazy_delegated_property() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyDelegatesObjectLiteralProperty.kt"),
+        "DependencyBodyDelegatesObjectLiteralProperty",
+    );
+}
+
+#[test]
 fn native_reified_suspend_inline_extension_from_a_library_runs() {
     let source = include_str!("box_regressions/multimodule/reifiedSuspendInlineExtension.kt");
     super::box_reference_classes::checked_box(source, "reifiedSuspendInlineExtension")
