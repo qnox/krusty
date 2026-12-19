@@ -755,6 +755,7 @@ fn metadata_parameter(name: &str, id: u64) -> KotlinType {
         name: name.to_owned(),
         id: KotlinTypeParameterId(id),
         nullable: false,
+        type_annotations: Box::default(),
     }
 }
 
