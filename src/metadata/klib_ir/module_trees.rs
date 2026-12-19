@@ -462,6 +462,18 @@ impl KlibIrModuleTrees {
             .then(|| self.resolve_function(entry, signature))?
     }
 
+    /// The function private to its file under the file-local `signature` that the structure of
+    /// its tree declares: the top-level declaration or accessor of [`Self::file_private_function`],
+    /// or a member of a class the tree declares. A function local to a body, which only a decoded
+    /// body names, is declared by no structure and is not answered.
+    pub(crate) fn file_local_declared_function(
+        &self,
+        signature: &KlibIrSignature,
+    ) -> Option<(&KlibIrArena, &KlibIrFunction)> {
+        let entry = self.index.local_functions.get(signature).copied()?;
+        self.resolve_function(entry, signature)
+    }
+
     /// The serialized file whose top-level declaration, or top-level property accessor, is the
     /// function this module serializes under `signature`. `None` for a member, a local function
     /// or a signature the module does not serialize.

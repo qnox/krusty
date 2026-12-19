@@ -1058,6 +1058,20 @@ impl KlibIrMember {
     }
 }
 
+impl KlibIrMember {
+    /// Whether `function` is a member of the class this declaration is, or of a class nested in
+    /// it, or an accessor of a property of one: a function declared in a class body, never a
+    /// function local to a body.
+    pub fn declares_class_member(&self, arena: &KlibIrArena, function: KlibIrFunctionId) -> bool {
+        let Self::Class(class) = self else {
+            return false;
+        };
+        arena.class(*class).members.iter().any(|member| {
+            member.declares_top_level(function) || member.declares_class_member(arena, function)
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct KlibIrTypeAlias {
     pub base: KlibIrDeclarationBase,
