@@ -180,6 +180,9 @@ pub(super) fn score_with_declaration(
         let expected = checker.declared_function_semantic_type(expected);
         note_reference_result(argument, expected);
         let semantic_actual = checker.argument_type_for_expected(scope, argument, actual, expected);
+        let semantic_actual =
+            super::receiver_capture::projection_capture::CallCaptures::new(&checker.fed_source())
+                .operand_beside(expected, semantic_actual);
         let semantic_actual = checker
             .unit_coerced_lambda_type(argument, expected, semantic_actual)
             .unwrap_or(semantic_actual);
