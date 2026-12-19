@@ -1445,7 +1445,10 @@ fn single_load_across_local_end_folds_only_without_dead_arrival() {
     let folded = base()
         .run()
         .expect("no arrival blocks the single-load fold");
-    assert_eq!(folded, base().insns(&[call("g"), op(ARETURN)]));
+    assert_eq!(
+        folded,
+        base().insns(&[call("g"), op(NOP), op(NOP), op(ARETURN)])
+    );
 
     let mut with_dead_arrival = base();
     let end_label = with_dead_arrival.labels[2];
