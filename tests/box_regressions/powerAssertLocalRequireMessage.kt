@@ -1,4 +1,5 @@
 // WITH_POWER_ASSERT
+// FUNCTION: kotlin.require
 // WITH_STDLIB
 fun box(): String {
     val total = 2
