@@ -5,63 +5,16 @@
 //! Same-file, runnable.
 use super::common;
 
-/// Compile `src` through the CLI at language and API version 2.3 and run its `box()`. Before 2.4
-/// context parameters do not exist, so a context clause on a class keeps its historical receiver
-/// meaning; from 2.4 on kotlinc rejects any such clause (`class_context_clause_e2e`).
-fn run_historical_class_context(src: &str) -> String {
-    let work = common::scratch_dir().expect("scratch directory");
-    let source = work.join("Main.kt");
-    std::fs::write(&source, src).expect("write fixture");
-    let out = work.join("out");
-    let stdlib = common::stdlib_jar();
-    let result = std::process::Command::new(common::krusty_binary())
-        .args([
-            "-language-version",
-            "2.3",
-            "-api-version",
-            "2.3",
-            "-no-reflect",
-            "-d",
-        ])
-        .arg(&out)
-        .arg("-classpath")
-        .arg(&stdlib)
-        .arg(&source)
-        .output()
-        .expect("run krusty");
-    assert!(
-        result.status.success(),
-        "historical class context rejected: {}",
-        String::from_utf8_lossy(&result.stderr)
+/// kotlinc's complete error ledger for a context clause on a class, compiled at language and API
+/// version 2.3, which does not have context parameters.
+fn assert_class_context_diagnosed_before_context_parameters(src: &str) {
+    let mut args = common::language_directives::kotlinc_args(src);
+    args.extend(
+        ["-language-version", "2.3", "-api-version", "2.3"]
+            .iter()
+            .map(|argument| argument.to_string()),
     );
-    let mut classes = Vec::new();
-    let mut pending = vec![out.clone()];
-    while let Some(directory) = pending.pop() {
-        for entry in std::fs::read_dir(&directory)
-            .expect("read output")
-            .flatten()
-        {
-            let path = entry.path();
-            if path.is_dir() {
-                pending.push(path);
-            } else if path
-                .extension()
-                .is_some_and(|extension| extension == "class")
-            {
-                let name = path
-                    .strip_prefix(&out)
-                    .expect("class under the output directory")
-                    .with_extension("")
-                    .to_string_lossy()
-                    .into_owned();
-                classes.push((name, std::fs::read(&path).expect("read class")));
-            }
-        }
-    }
-    let box_class = common::find_box_class(&classes).expect("a box class");
-    let answer = common::run_box(&classes, &box_class, &[stdlib]).expect("box ran");
-    let _ = std::fs::remove_dir_all(work);
-    answer
+    common::assert_errors_match_kotlinc(&[("Main.kt", src)], &args);
 }
 
 fn run(src: &str) -> Option<String> {
@@ -1753,7 +1706,7 @@ fn contextual_class_retains_context_for_member_bodies() {
         class B { fun result(): String = value }
         fun box(): String = with(A("OK")) { B() }.result()
     "#;
-    assert_eq!(run_historical_class_context(SRC), "OK");
+    assert_class_context_diagnosed_before_context_parameters(SRC);
 }
 
 #[test]
@@ -1769,7 +1722,7 @@ fn contextual_class_retains_multiple_contexts_in_source_order() {
             return value.result()
         }
     "#;
-    assert_eq!(run_historical_class_context(SRC), "OK");
+    assert_class_context_diagnosed_before_context_parameters(SRC);
 }
 
 #[test]
@@ -1795,7 +1748,7 @@ fn contextual_class_constructors_forward_the_same_context_prefix() {
             if (primary == "OK" && secondary == "OK" && defaulted == "OK") "OK" else "fail"
         }
     "#;
-    assert_eq!(run_historical_class_context(SRC), "OK");
+    assert_class_context_diagnosed_before_context_parameters(SRC);
 }
 
 #[test]

@@ -88,19 +88,21 @@ impl Parser<'_> {
         }
     }
 
-    /// The buffered context clause of a class-like declaration. kotlinc rejects any context clause
-    /// on a class once `ContextParameters` is on, so the classifier keeps no parameters and only
-    /// the clause's spans survive for the checker to report: later errors then arise from a body
-    /// that never had the context, as in kotlinc.
+    /// The buffered context clause of a class-like declaration. Neither supported kotlinc binds a
+    /// context clause on a class at any language version, so the classifier keeps no parameters and
+    /// its body checks as if the clause were never written, as in kotlinc. Once `ContextParameters`
+    /// is on kotlinc also reports the clause itself, so its spans survive for the checker to report.
     pub(super) fn take_class_context_params(
         &mut self,
     ) -> (Vec<Param>, Option<crate::ast::RejectedContextClause>) {
         let clause = self.pending_context_span.take();
         let params = std::mem::take(&mut self.pending_context_params);
-        let Some(span) = clause.filter(|_| self.syntax.context_parameters && !params.is_empty())
-        else {
+        let Some(span) = clause.filter(|_| !params.is_empty()) else {
             return (params, None);
         };
+        if !self.syntax.context_parameters {
+            return (Vec::new(), None);
+        }
         let unnamed = params
             .iter()
             .filter(|parameter| {

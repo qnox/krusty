@@ -38002,8 +38002,7 @@ impl<'a> Checker<'a> {
                             );
                             ty
                         } else {
-                            self.diags
-                                .report_error(self.span(e), unresolved_reference(&n));
+                            self.report_unresolved_this_label(e, label);
                             Ty::Error
                         }
                     }
