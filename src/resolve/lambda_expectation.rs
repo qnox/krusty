@@ -200,6 +200,7 @@ pub(super) fn module_member_lambda_shape(
                 })
                 .or_else(|| member.params.get(parameter).copied())
                 .map(|shape| packed_vararg_element(shape, packed))
+                .map(|expected| lambda_function_expectation(source, expected))
         })
         .collect();
     let mut shape = MemberLambdaShape {
@@ -315,6 +316,20 @@ pub(super) fn module_member_lambda_shape(
         }
     });
     Some(shape)
+}
+
+/// The expectation a lambda argument is shaped against: a functional interface parameter expects
+/// the function type of its abstract method, result included, as a function-typed one does, so
+/// the postponed lambda frame reads one shape for both. Any other expectation stays as it is.
+fn lambda_function_expectation(source: &dyn SymbolSource, expected: Ty) -> Ty {
+    if expected.non_null().is_fun() {
+        return expected;
+    }
+    match crate::symbol_resolver::function_shape(source, expected) {
+        Some(function) if expected.is_nullable() => Ty::nullable(function),
+        Some(function) => function,
+        None => expected,
+    }
 }
 
 /// Declared parameter types of a generic member plan, in source-argument order.

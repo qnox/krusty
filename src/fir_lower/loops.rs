@@ -22,6 +22,7 @@ pub(super) enum LoopBinding<'a> {
 pub(super) struct IterableLoopContract<'a> {
     pub(super) target: ControlTargetId,
     pub(super) binding: LoopBinding<'a>,
+    pub(super) element_ty: ResolvedTy,
     pub(super) variable_ty: ResolvedTy,
     pub(super) kind: &'a FirBuiltinIterableKind,
     pub(super) iterable: FirExprId,
@@ -46,6 +47,7 @@ pub(super) struct IteratorLoopContract<'a> {
 pub(super) struct RangeLoopContract<'a> {
     pub(super) target: ControlTargetId,
     pub(super) binding: LoopBinding<'a>,
+    pub(super) variable_ty: ResolvedTy,
     pub(super) counter: FirRangeCounterKind,
     pub(super) source: std::borrow::Cow<'a, FirProgressionSource>,
     pub(super) unsigned_compare: Option<&'a crate::fir::FirRuntimeFunction>,
@@ -86,6 +88,7 @@ impl BodyLowering<'_> {
             FirLoopHeader::DoWhile { condition } => self.while_loop(target, *condition, body, true),
             FirLoopHeader::Range {
                 variable,
+                variable_ty,
                 counter,
                 operation,
                 start,
@@ -94,6 +97,7 @@ impl BodyLowering<'_> {
             } => self.range_loop(RangeLoopContract {
                 target,
                 binding: LoopBinding::Variable(*variable),
+                variable_ty: *variable_ty,
                 counter: *counter,
                 source: std::borrow::Cow::Owned(FirProgressionSource::Literal {
                     operation: *operation,
@@ -105,12 +109,14 @@ impl BodyLowering<'_> {
             }),
             FirLoopHeader::Progression {
                 variable,
+                variable_ty,
                 counter,
                 source,
                 unsigned_compare,
             } => self.range_loop(RangeLoopContract {
                 target,
                 binding: LoopBinding::Variable(*variable),
+                variable_ty: *variable_ty,
                 counter: *counter,
                 source: std::borrow::Cow::Borrowed(source),
                 unsigned_compare: unsigned_compare.as_ref(),
@@ -118,12 +124,14 @@ impl BodyLowering<'_> {
             }),
             FirLoopHeader::Iterable {
                 variable,
+                element_ty,
                 variable_ty,
                 kind,
                 iterable,
             } => self.iterable_loop(IterableLoopContract {
                 target,
                 binding: LoopBinding::Variable(*variable),
+                element_ty: *element_ty,
                 variable_ty: *variable_ty,
                 kind,
                 iterable: *iterable,
@@ -189,6 +197,7 @@ impl BodyLowering<'_> {
                 variable: self.value_slot(variable),
                 variable_name: self.body.debug_value_name(variable).map(Into::into),
                 destructuring_container: self.body.is_destructuring_loop_container(variable),
+                variable_ty: lp.variable_ty.get(),
                 counter: lp.counter.ty(),
                 source,
                 unsigned_compare: lp.unsigned_compare.map(runtime_function),
@@ -386,6 +395,7 @@ impl BodyLowering<'_> {
         let IterableLoopContract {
             target,
             binding,
+            element_ty,
             variable_ty,
             kind,
             iterable,
@@ -475,11 +485,12 @@ impl BodyLowering<'_> {
                 let element = self.ir.add_expr(IrExpr::Call {
                     callee: Box::new(Callee::Intrinsic {
                         operation: get_operation,
-                        ret: variable_ty.get(),
+                        ret: element_ty.get(),
                     }),
                     dispatch_receiver: Some(receiver),
                     args: vec![index_read],
                 });
+                self.ir.set_logical_type(element, element_ty.get());
                 (Some(size_declaration), condition, element)
             }
             FirBuiltinIterableKind::CharSequence(indexing) => {

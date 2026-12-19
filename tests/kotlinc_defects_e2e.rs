@@ -286,8 +286,8 @@ const FLOATING_POINT_TEMPLATE_TEXT: &str =
 const INTEGER_DIVISION_BY_ZERO_MESSAGE: &str =
     include_str!("kotlinc_defects/integerDivisionByZeroMessage.kt");
 
-/// `WhileBreakPublishesFalseEdge`: `while (x !is String) break` then `(x as? String)`. The
-/// `do`/`while` form `afterDoBreak` pins that the defect belongs to `while` alone.
+/// `WhileBreakPublishesFalseEdge`: `while (x !is String) break` then `(x as? String)`, and the
+/// `do`/`while` form `afterDoBreak`, which kotlinc-native answers the same way before 2.5.
 const WHILE_BREAK_FALSE_EDGE: &str = "fun afterDoBreak(x: Any): String {\n\
     do { break } while (x !is String)\n\
     return (x as? String) ?: \"kept\"\n\
@@ -909,6 +909,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::NativeEqualityReceiverIsNotChecked => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/nonNullEqualityOfNull.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Signal(libc::SIGSEGV),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::PrimitiveBoundAfterInterfaceBoundCrashes => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: include_str!("kotlinc_defects/primitiveBoundAfterInterfaceBound.kt"),
@@ -958,7 +968,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             source: WHILE_BREAK_FALSE_EDGE,
             java: &[],
             separate_fragments: false,
-            with_defect: Outcome::Answer("1/kept".to_string()),
+            with_defect: Outcome::Answer("1/1".to_string()),
             fixed: Outcome::Answer("kept/kept".to_string()),
             wasm: None,
             otherwise: &[],
@@ -2023,6 +2033,27 @@ fn kotlinc_native_compares_the_contexts_of_a_fused_conversion() {
         .expect("the fused conversion defect has a program");
     if let Some(outcome) = kotlinc_outcome(KotlincPlatform::Native, &case) {
         assert_eq!(outcome, case.fixed, "kotlinc on Native");
+    }
+}
+
+/// A type parameter with a non-nullable bound is as unchecked an `==` operand as a class type; one
+/// that `Any?` bounds keeps the test.
+#[test]
+fn a_bounded_type_parameter_operand_of_equality_is_unchecked_on_native() {
+    let case = Defect {
+        source: include_str!("kotlinc_defects/nonNullBoundEqualityOfNull.kt"),
+        ..defect(Quirk::NativeEqualityReceiverIsNotChecked)
+            .expect("the unchecked equality defect has a program")
+    };
+    if let Some(outcome) = kotlinc_outcome(KotlincPlatform::Native, &case) {
+        assert_eq!(outcome, case.with_defect, "kotlinc on Native");
+    }
+    if let Some(outcome) = krusty_outcome(KotlincPlatform::Native, &case, &[]) {
+        assert_eq!(outcome, case.with_defect, "krusty on Native");
+    }
+    let fix = QuirkKind::Defect.fix_argument().expect("a defect flag");
+    if let Some(outcome) = krusty_outcome(KotlincPlatform::Native, &case, &[fix]) {
+        assert_eq!(outcome, case.fixed, "krusty on Native with the fix");
     }
 }
 

@@ -1092,6 +1092,16 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
+    /// Kotlin/Native compiles `a == b` for a non-nullable `a` as a call of `a.equals(b)` that
+    /// tests nothing, so a `null` an unchecked cast let into that type (an unchecked generic
+    /// result, a type variable inferred as an intersection of incompatible bounds) is read through
+    /// address zero and the program dies of `SIGSEGV`. The JVM compares `null` safely.
+    NativeEqualityReceiverIsNotChecked {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
     /// kotlinc-native fails to compile a call of a function with a type parameter whose first
     /// bound is an interface and whose later bound is a primitive class
     /// (`<X> where X : Comparable<Int>, X : Int`): it erases the parameter through the interface

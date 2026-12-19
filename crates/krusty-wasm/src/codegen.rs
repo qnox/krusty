@@ -1608,4 +1608,293 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn dependency_support_entries_link_across_wasm_support_units() {
+        use krusty::backend::{
+            instance_links::InstanceEntry, Backend, BackendModuleFacts, CheckedBackendClassifiers,
+            CheckedIrFile, CheckedIrUnitKind, TestSupportUnit,
+        };
+        use krusty::fir::OriginStore;
+        use krusty::ir::{
+            Callee, DependencySupportEntry, IrConst, IrEntryPoint, IrExpr, IrFile, IrFunction,
+            IrStatic, IrStaticAccessor, IrStaticAccessors, IrStaticPhases, MainEntryParameters,
+        };
+        use krusty::plugins::registry::NativePlugins;
+        use krusty::types::{Ty, Visibility};
+
+        let module_facts =
+            BackendModuleFacts::from_classifiers(std::iter::empty(), std::iter::empty())
+                .expect("empty facts");
+        let plugins = NativePlugins::default();
+        let origins = OriginStore::default();
+        let stems = vec!["Support".to_owned()];
+
+        for target in WasmTarget::ALL {
+            let stdlib = reference_stdlib(target);
+            let build_units = || {
+                let mut unit1_ir = IrFile::default();
+                let init_val = unit1_ir.add_expr(IrExpr::Const(IrConst::Int(10)));
+                unit1_ir.set_logical_type(init_val, Ty::Int);
+                unit1_ir.statics.push(IrStatic {
+                    name: "counter".to_owned(),
+                    ty: Ty::Int,
+                    init: Some(init_val),
+                    is_var: true,
+                    is_const: false,
+                    is_lateinit: false,
+                    owner: None,
+                    visibility: Visibility::Public,
+                    erased_declared_ty: None,
+                    accessors: IrStaticAccessors {
+                        getter: IrStaticAccessor::Absent,
+                        setter: IrStaticAccessor::Absent,
+                    },
+                    line: 0,
+                    accessor_lines: Default::default(),
+                    source_order: u32::MAX,
+                    property_delegate: false,
+                    deferred: false,
+                    phase: IrStaticPhases::default(),
+                });
+
+                let init_seed = unit1_ir.add_expr(IrExpr::Const(IrConst::Int(11)));
+                unit1_ir.set_logical_type(init_seed, Ty::Int);
+                let init_store = unit1_ir.add_expr(IrExpr::SetStatic {
+                    index: 0,
+                    value: init_seed,
+                });
+                unit1_ir.set_logical_type(init_store, Ty::Unit);
+                let init_body = unit1_ir.add_expr(IrExpr::Block {
+                    stmts: vec![init_store],
+                    value: None,
+                });
+                unit1_ir.callable_scopes.insert(init_body);
+                unit1_ir.set_logical_type(init_body, Ty::Unit);
+                let init_fn = unit1_ir.functions.len() as u32;
+                unit1_ir.functions.push(IrFunction {
+                    name: "initializeFile".to_owned(),
+                    params: Vec::new(),
+                    ret: Ty::Unit,
+                    body: Some(init_body),
+                    is_static: true,
+                    dispatch_receiver: None,
+                    param_checks: Vec::new(),
+                });
+                unit1_ir.dependency_file_initializers.insert(init_fn);
+
+                let read_expr = unit1_ir.add_expr(IrExpr::GetStatic(0));
+                unit1_ir.set_logical_type(read_expr, Ty::Int);
+                let read_ret = unit1_ir.add_expr(IrExpr::Return(Some(read_expr)));
+                unit1_ir.checked_return_depths.insert(read_ret, 0);
+                unit1_ir.set_logical_type(read_ret, Ty::Nothing);
+                let read_body = unit1_ir.add_expr(IrExpr::Block {
+                    stmts: vec![read_ret],
+                    value: None,
+                });
+                unit1_ir.callable_scopes.insert(read_body);
+                unit1_ir.set_logical_type(read_body, Ty::Unit);
+                let read_fn = unit1_ir.functions.len() as u32;
+                unit1_ir.functions.push(IrFunction {
+                    name: "readStaticcounter".to_owned(),
+                    params: Vec::new(),
+                    ret: Ty::Int,
+                    body: Some(read_body),
+                    is_static: true,
+                    dispatch_receiver: None,
+                    param_checks: Vec::new(),
+                });
+
+                let arg = unit1_ir.add_expr(IrExpr::GetValue(0));
+                unit1_ir.set_logical_type(arg, Ty::Int);
+                let set_expr = unit1_ir.add_expr(IrExpr::SetStatic {
+                    index: 0,
+                    value: arg,
+                });
+                unit1_ir.set_logical_type(set_expr, Ty::Unit);
+                let write_body = unit1_ir.add_expr(IrExpr::Block {
+                    stmts: vec![set_expr],
+                    value: None,
+                });
+                unit1_ir.callable_scopes.insert(write_body);
+                unit1_ir.set_logical_type(write_body, Ty::Unit);
+                let write_fn = unit1_ir.functions.len() as u32;
+                unit1_ir.functions.push(IrFunction {
+                    name: "writeStaticcounter".to_owned(),
+                    params: vec![Ty::Int],
+                    ret: Ty::Unit,
+                    body: Some(write_body),
+                    is_static: true,
+                    dispatch_receiver: None,
+                    param_checks: vec![None],
+                });
+
+                let exports = vec![
+                    (
+                        InstanceEntry::DependencySupport(DependencySupportEntry::FileInitializer {
+                            module: "demo".into(),
+                            file: 0,
+                        }),
+                        init_fn,
+                    ),
+                    (
+                        InstanceEntry::DependencySupport(DependencySupportEntry::StaticRead {
+                            module: "demo".into(),
+                            file: 0,
+                            slot: 1,
+                        }),
+                        read_fn,
+                    ),
+                    (
+                        InstanceEntry::DependencySupport(DependencySupportEntry::StaticWrite {
+                            module: "demo".into(),
+                            file: 0,
+                            slot: 1,
+                        }),
+                        write_fn,
+                    ),
+                ];
+
+                let mut unit2_ir = IrFile::default();
+                let call_init = unit2_ir.add_expr(IrExpr::Call {
+                    callee: Box::new(Callee::DependencySupportEntry {
+                        entry: DependencySupportEntry::FileInitializer {
+                            module: "demo".into(),
+                            file: 0,
+                        },
+                        params: Vec::new(),
+                        ret: Ty::Unit,
+                    }),
+                    dispatch_receiver: None,
+                    args: Vec::new(),
+                });
+                unit2_ir.set_logical_type(call_init, Ty::Unit);
+                let val = unit2_ir.add_expr(IrExpr::Const(IrConst::Int(42)));
+                unit2_ir.set_logical_type(val, Ty::Int);
+                let call_write = unit2_ir.add_expr(IrExpr::Call {
+                    callee: Box::new(Callee::DependencySupportEntry {
+                        entry: DependencySupportEntry::StaticWrite {
+                            module: "demo".into(),
+                            file: 0,
+                            slot: 1,
+                        },
+                        params: vec![Ty::Int],
+                        ret: Ty::Unit,
+                    }),
+                    dispatch_receiver: None,
+                    args: vec![val],
+                });
+                unit2_ir.set_logical_type(call_write, Ty::Unit);
+                let call_read = unit2_ir.add_expr(IrExpr::Call {
+                    callee: Box::new(Callee::DependencySupportEntry {
+                        entry: DependencySupportEntry::StaticRead {
+                            module: "demo".into(),
+                            file: 0,
+                            slot: 1,
+                        },
+                        params: Vec::new(),
+                        ret: Ty::Int,
+                    }),
+                    dispatch_receiver: None,
+                    args: Vec::new(),
+                });
+                unit2_ir.set_logical_type(call_read, Ty::Int);
+                let consumer_ret = unit2_ir.add_expr(IrExpr::Return(Some(call_read)));
+                unit2_ir.checked_return_depths.insert(consumer_ret, 0);
+                unit2_ir.set_logical_type(consumer_ret, Ty::Nothing);
+                let consumer_body = unit2_ir.add_expr(IrExpr::Block {
+                    stmts: vec![call_init, call_write, consumer_ret],
+                    value: None,
+                });
+                unit2_ir.callable_scopes.insert(consumer_body);
+                unit2_ir.set_logical_type(consumer_body, Ty::Unit);
+                unit2_ir.functions.push(IrFunction {
+                    name: "consume".to_owned(),
+                    params: Vec::new(),
+                    ret: Ty::Int,
+                    body: Some(consumer_body),
+                    is_static: true,
+                    dispatch_receiver: None,
+                    param_checks: Vec::new(),
+                });
+
+                let unit1 = CheckedIrFile::dependency_support_for_test(
+                    unit1_ir,
+                    CheckedIrUnitKind::DependencySupport,
+                    CheckedBackendClassifiers::new(&module_facts, stdlib.as_ref()),
+                    exports,
+                    TestSupportUnit {
+                        native_plugins: &plugins,
+                        module_name: "demo$klib_body$0$0",
+                        stems: &stems,
+                        origins: &origins,
+                    },
+                );
+                let unit2 = CheckedIrFile::dependency_support_for_test(
+                    unit2_ir,
+                    CheckedIrUnitKind::DependencySupport,
+                    CheckedBackendClassifiers::new(&module_facts, stdlib.as_ref()),
+                    Vec::new(),
+                    TestSupportUnit {
+                        native_plugins: &plugins,
+                        module_name: "demo$klib_body$0$1",
+                        stems: &stems,
+                        origins: &origins,
+                    },
+                );
+                let mut source_ir = IrFile::default();
+                let main_body = source_ir.add_expr(IrExpr::Block {
+                    stmts: Vec::new(),
+                    value: None,
+                });
+                source_ir.callable_scopes.insert(main_body);
+                source_ir.set_logical_type(main_body, Ty::Unit);
+                source_ir.functions.push(IrFunction {
+                    name: "main".to_owned(),
+                    params: Vec::new(),
+                    ret: Ty::Unit,
+                    body: Some(main_body),
+                    is_static: true,
+                    dispatch_receiver: None,
+                    param_checks: Vec::new(),
+                });
+                source_ir.entry_point = Some(IrEntryPoint {
+                    function: 0,
+                    parameters: MainEntryParameters::None,
+                });
+                let source_unit = CheckedIrFile::dependency_support_for_test(
+                    source_ir,
+                    CheckedIrUnitKind::Source,
+                    CheckedBackendClassifiers::new(&module_facts, stdlib.as_ref()),
+                    Vec::new(),
+                    TestSupportUnit {
+                        native_plugins: &plugins,
+                        module_name: "program",
+                        stems: &stems,
+                        origins: &origins,
+                    },
+                );
+                (unit1, unit2, source_unit)
+            };
+            for unit1_first in [true, false] {
+                let (unit1, unit2, source_unit) = build_units();
+                let backend = WasmBackend::new(target);
+                let mut state = Default::default();
+                let mut diags = DiagSink::new();
+                if unit1_first {
+                    backend.lower_ir_file(unit1, &mut state, &mut diags);
+                    backend.lower_ir_file(unit2, &mut state, &mut diags);
+                } else {
+                    backend.lower_ir_file(unit2, &mut state, &mut diags);
+                    backend.lower_ir_file(unit1, &mut state, &mut diags);
+                }
+                backend.lower_ir_file(source_unit, &mut state, &mut diags);
+                assert!(diags.diags.is_empty(), "{:?}", diags.diags);
+                backend.check_module(&state, &mut diags);
+                assert!(diags.diags.is_empty(), "{:?}", diags.diags);
+                let artifacts = backend.finalize(state, "support");
+                assert!(artifacts.iter().any(|(name, _)| name.ends_with(".wasm")));
+            }
+        }
+    }
 }

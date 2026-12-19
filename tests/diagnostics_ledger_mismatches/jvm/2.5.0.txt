@@ -2953,11 +2953,9 @@ compiler/testData/diagnostics/tests/inline/nonPublicMember/kt55179.kt
 compiler/testData/diagnostics/tests/inline/nonPublicMember/localClass2.kt
 compiler/testData/diagnostics/tests/inline/nonPublicMember/localFun.kt
 compiler/testData/diagnostics/tests/inline/nonPublicMember/publishedApi.kt
-compiler/testData/diagnostics/tests/inline/nonVirtualMembersWithInline.kt
 compiler/testData/diagnostics/tests/inline/notExposingPrivateInNoInlineDefault.kt
 compiler/testData/diagnostics/tests/inline/nothingToInline.kt
 compiler/testData/diagnostics/tests/inline/nullableFunction.kt
-compiler/testData/diagnostics/tests/inline/override.kt
 compiler/testData/diagnostics/tests/inline/overrideWithInline.kt
 compiler/testData/diagnostics/tests/inline/parenthesized.kt
 compiler/testData/diagnostics/tests/inline/privateClass.kt
@@ -2966,7 +2964,6 @@ compiler/testData/diagnostics/tests/inline/privateOperatorsInInlineAfterOld.kt
 compiler/testData/diagnostics/tests/inline/property/invoke.kt
 compiler/testData/diagnostics/tests/inline/property/propertyWithBackingField.kt
 compiler/testData/diagnostics/tests/inline/property/unsupportedConstruction.kt
-compiler/testData/diagnostics/tests/inline/property/virtualProperty.kt
 compiler/testData/diagnostics/tests/inline/protectedCallError.kt
 compiler/testData/diagnostics/tests/inline/protectedJavaFieldInInline.kt
 compiler/testData/diagnostics/tests/inline/protectedMembers.kt
@@ -2988,8 +2985,6 @@ compiler/testData/diagnostics/tests/inline/unaryExpressions/mathOperation.kt
 compiler/testData/diagnostics/tests/inline/usageIsNotInlinable.kt
 compiler/testData/diagnostics/tests/inline/valueOfKFunctionTypeAsArgumentOfInlineFunction.kt
 compiler/testData/diagnostics/tests/inline/vararg.kt
-compiler/testData/diagnostics/tests/inline/virtualMemberInEnum.kt
-compiler/testData/diagnostics/tests/inline/virtualValInEnum.kt
 compiler/testData/diagnostics/tests/inline/when.kt
 compiler/testData/diagnostics/tests/inline/wrongUsage.kt
 compiler/testData/diagnostics/tests/inlineClasses/basicInlineClassDeclaration.kt
@@ -3028,7 +3023,6 @@ compiler/testData/diagnostics/tests/inlineClasses/typedEqualsOperatorDeclaration
 compiler/testData/diagnostics/tests/inlineClasses/typedEqualsOperatorModifierInInlineClass.kt
 compiler/testData/diagnostics/tests/inlineClasses/unsignedLiteralsWithoutArtifactOnClasspath.kt
 compiler/testData/diagnostics/tests/inlineClasses/varargsOnParametersOfInlineClassType.kt
-compiler/testData/diagnostics/tests/inlineConstructorParameter_on.kt
 compiler/testData/diagnostics/tests/inlineDeprecationsOnImplicitCalls.kt
 compiler/testData/diagnostics/tests/inlineEnumEntries.kt
 compiler/testData/diagnostics/tests/inlineFunctionContextBug.kt
@@ -5809,7 +5803,6 @@ compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/when/kt36818.
 compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/when/withSubjectNullableBoolean.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/callableReference/callableReferenceOnUnresolvedLHS.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/callableReference/property.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/callableReference/suspendConversionForCallableReferences.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/coroutineContext.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/illegalSuspendCalls.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/illegalSuspendCallsForDelegated.kt
