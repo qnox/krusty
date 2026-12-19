@@ -998,6 +998,12 @@ pub trait SignatureSemantics:
         false
     }
 
+    /// Whether the value read selected at `origin` is a stable member property, so a condition on
+    /// it narrows later reads. A semantics that keeps no selection state proves nothing.
+    fn value_read_is_stable(&self, _origin: OriginId) -> bool {
+        false
+    }
+
     /// The typealias selected while resolving the compact type expression at `origin`. Selection
     /// is recorded by the authoritative type-resolution operation; consumers never repeat lookup
     /// from the source spelling.
@@ -1809,6 +1815,21 @@ impl ResolvedModuleIndex {
             !constant.ty.mentions_pending() && !constant.ty.mentions_error(),
             "a compile-time constant must carry a finalized semantic type"
         );
+        // A folded constant is never `null`, so a property whose type was inferred as a platform
+        // type from a Java field that only now has a value (`const val X = JavaClass.CONST`) is
+        // non-null, as kotlinc types it.
+        if let Some(signature) = self.signatures.get_mut(&declaration) {
+            let result = signature.result.get();
+            if result.is_platform_nullable() {
+                if let Ok(non_null) = ResolvedTy::new(result.non_null()) {
+                    signature.result = non_null;
+                }
+            }
+        }
+        let constant = crate::libraries::LibraryConst {
+            ty: constant.ty.non_null(),
+            ..constant
+        };
         assert!(
             self.compile_time_constants
                 .insert(declaration, constant)

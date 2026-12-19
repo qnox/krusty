@@ -446,6 +446,7 @@ impl BodyFirChecker<'_> {
                         owner: required.owner,
                         field: required.field,
                         ty: binding.ty,
+                        declared_ty: binding.declared_ty,
                         shared_cell: required.shared_cell,
                         enclosing_depth: 0,
                         semantic_receiver_depth: None,
@@ -844,6 +845,7 @@ impl BodyFirChecker<'_> {
             owner,
             field,
             ty,
+            declared_ty: ty,
             shared_cell: false,
             enclosing_depth: 0,
             semantic_receiver_depth: None,
@@ -1258,6 +1260,7 @@ impl BodyFirChecker<'_> {
             // constructor-prefix position, retaining the complete binding's physical role below.
             let capture_identity = Some(logical_identity);
             let mut ty = self.resolved_type(span, capture.ty)?;
+            let mut declared_ty = ty;
             // A captured delegated property is its delegate's variable, named as such.
             let mut name = capture.name.clone();
             let mut instance_owner = None;
@@ -1274,6 +1277,7 @@ impl BodyFirChecker<'_> {
                                     self.failure(Some(span), BodyCheckFailureKind::UnknownLocal)
                                 })?;
                                 ty = storage.ty;
+                                declared_ty = ty;
                                 name = delegate.storage_name.to_string();
                                 let source = match depth {
                                     None => FirLocalClassCaptureSource::Value(storage.value),
@@ -1296,6 +1300,7 @@ impl BodyFirChecker<'_> {
                                         owner: declaration,
                                         field,
                                         ty,
+                                        declared_ty,
                                         shared_cell: false,
                                         enclosing_depth: 0,
                                         semantic_receiver_depth: None,
@@ -1311,12 +1316,15 @@ impl BodyFirChecker<'_> {
                                 source
                             }
                             super::outer_values::OuterBinding::Value(binding) => {
+                                ty = binding.ty;
+                                declared_ty = binding.declared_ty;
                                 context.record_value(
                                     capture.name.clone(),
                                     ClassCaptureBinding {
                                         owner: declaration,
                                         field,
                                         ty,
+                                        declared_ty,
                                         shared_cell: capture.shared_cell,
                                         enclosing_depth: 0,
                                         semantic_receiver_depth: None,
@@ -1348,12 +1356,15 @@ impl BodyFirChecker<'_> {
                         let binding = self.class_capture_binding(identity).ok_or_else(|| {
                             self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget)
                         })?;
+                        ty = binding.ty;
+                        declared_ty = binding.declared_ty;
                         context.record_value(
                             capture.name.clone(),
                             ClassCaptureBinding {
                                 owner: declaration,
                                 field,
                                 ty,
+                                declared_ty,
                                 shared_cell: capture.shared_cell,
                                 enclosing_depth: 0,
                                 semantic_receiver_depth: None,
@@ -1426,6 +1437,12 @@ impl BodyFirChecker<'_> {
                         .hoist_anonymous_super_argument
                         .then_some(capture.semantic_receiver)
                         .flatten();
+                    if hoisted_receiver.is_none() {
+                        if let Some(binding) = source_binding {
+                            ty = binding.ty;
+                            declared_ty = binding.declared_ty;
+                        }
+                    }
                     if hoisted_receiver.is_none()
                         && matches!(
                             source,
@@ -1460,6 +1477,7 @@ impl BodyFirChecker<'_> {
                         owner: declaration,
                         field,
                         ty,
+                        declared_ty,
                         shared_cell: capture.shared_cell,
                         enclosing_depth: 0,
                         semantic_receiver_depth,
@@ -1529,6 +1547,7 @@ impl BodyFirChecker<'_> {
                                         owner: source_owner,
                                         field: source_field,
                                         ty,
+                                        declared_ty,
                                         shared_cell: capture.shared_cell,
                                         enclosing_depth: 0,
                                         semantic_receiver_depth: None,
@@ -1562,6 +1581,7 @@ impl BodyFirChecker<'_> {
                         owner: declaration,
                         field,
                         ty,
+                        declared_ty: ty,
                         shared_cell: false,
                         enclosing_depth: 0,
                         semantic_receiver_depth: Some(semantic_receiver_depth),
@@ -1592,6 +1612,7 @@ impl BodyFirChecker<'_> {
                         owner: declaration,
                         field,
                         ty,
+                        declared_ty: ty,
                         shared_cell: false,
                         enclosing_depth: 0,
                         semantic_receiver_depth: Some(semantic_receiver_depth),
@@ -2035,6 +2056,7 @@ impl BodyFirChecker<'_> {
             owner: classifier.declaration,
             field: u32::try_from(field).expect("too many local-class captures"),
             ty: selected_ty,
+            declared_ty: selected_ty,
             shared_cell: false,
             enclosing_depth: 0,
             semantic_receiver_depth: Some(selected_depth),

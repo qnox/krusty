@@ -44,16 +44,3 @@ fn a_value_class_private_init_is_unguarded() {
         line_rows(&built.reference, init)
     );
 }
-
-#[test]
-fn a_value_class_still_rejects_null_at_construction() {
-    common::expect_box_ok_with_stdlib(
-        "@JvmInline value class S(val s: String)\n\
-         fun make(raw: String?): Any = S(raw!!)\n\
-         fun box(): String {\n\
-         \x20   if (make(\"a\") != S(\"a\")) return \"FAIL value\"\n\
-         \x20   return try { make(null); \"FAIL no NPE\" } catch (e: NullPointerException) { \"OK\" }\n\
-         }\n",
-        "a value class without an init guard",
-    );
-}

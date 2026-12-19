@@ -1475,3 +1475,142 @@ fn mutually_recursive_classifier_bounds_stop_at_the_incorporation_depth() {
         Some(&vec![Ty::obj_args("test/Nest", &[list(Ty::String)])])
     );
 }
+
+#[test]
+fn return_inference_binds_caller_same_name_type_parameter_through_shared_path() {
+    let any = Ty::obj("kotlin/Any");
+    let any_nullable = Ty::nullable(any);
+    let callee_t = Ty::ty_param("T", any);
+    let source = crate::libraries::EmptySymbolSource;
+
+    let direct_sig = GenericSig {
+        formals: vec!["T".into()],
+        formal_bounds: vec![vec![any]],
+        receiver: None,
+        params: Vec::new(),
+        ret: callee_t,
+        return_policy: crate::libraries::GenericReturnPolicy::Exact,
+    };
+
+    let caller_nonnull_t = Ty::ty_param("T", any);
+    let direct = infer_generic_return_bindings_from_symbols(
+        &source,
+        &direct_sig,
+        caller_nonnull_t,
+        |actual, bound| crate::symbol_resolver::resolution_subtype(&source, actual, bound),
+    );
+    assert_eq!(
+        direct.and_then(|binds| binds.get("T").copied()),
+        Some(caller_nonnull_t),
+    );
+
+    let caller_nullable_t = Ty::ty_param("T", any_nullable);
+    let dnn = caller_nullable_t.contributed_through_nullable_formal();
+    let from_dnn =
+        infer_generic_return_bindings_from_symbols(&source, &direct_sig, dnn, |actual, bound| {
+            crate::symbol_resolver::resolution_subtype(&source, actual, bound)
+        });
+    assert_eq!(
+        from_dnn.and_then(|binds| binds.get("T").copied()),
+        Some(dnn)
+    );
+
+    let bound_mismatch_sig = GenericSig {
+        formals: vec!["T".into()],
+        formal_bounds: vec![vec![Ty::obj_args("kotlin/Comparable", &[callee_t])]],
+        receiver: None,
+        params: Vec::new(),
+        ret: callee_t,
+        return_policy: crate::libraries::GenericReturnPolicy::Exact,
+    };
+    let rejected_nullable = infer_generic_return_bindings_from_symbols(
+        &source,
+        &bound_mismatch_sig,
+        caller_nullable_t,
+        |actual, bound| crate::symbol_resolver::resolution_subtype(&source, actual, bound),
+    );
+    assert_eq!(rejected_nullable, None);
+
+    let open_var = Ty::type_variable("T".into(), any);
+    let skipped_open_var = infer_generic_return_bindings_from_symbols(
+        &source,
+        &direct_sig,
+        open_var,
+        |actual, bound| crate::symbol_resolver::resolution_subtype(&source, actual, bound),
+    );
+    assert_eq!(skipped_open_var, None);
+
+    let nullable_ret_sig = GenericSig {
+        formals: vec!["T".into()],
+        formal_bounds: vec![vec![any_nullable]],
+        receiver: None,
+        params: Vec::new(),
+        ret: Ty::nullable(Ty::ty_param("T", any_nullable)),
+        return_policy: crate::libraries::GenericReturnPolicy::Exact,
+    };
+    let nullable_preserved = infer_generic_return_bindings_from_symbols(
+        &source,
+        &nullable_ret_sig,
+        Ty::nullable(caller_nullable_t),
+        |actual, bound| crate::symbol_resolver::resolution_subtype(&source, actual, bound),
+    );
+    assert_eq!(
+        nullable_preserved.and_then(|binds| binds.get("T").copied()),
+        Some(caller_nullable_t.contributed_through_nullable_formal()),
+    );
+
+    let boxed_sig = GenericSig {
+        formals: vec!["T".into()],
+        formal_bounds: vec![vec![any]],
+        receiver: None,
+        params: Vec::new(),
+        ret: Ty::obj_args("demo/Box", &[callee_t]),
+        return_policy: crate::libraries::GenericReturnPolicy::Exact,
+    };
+    let boxed = infer_generic_return_bindings_from_symbols(
+        &source,
+        &boxed_sig,
+        Ty::obj_args("demo/Box", &[caller_nonnull_t]),
+        |actual, bound| crate::symbol_resolver::resolution_subtype(&source, actual, bound),
+    );
+    assert_eq!(
+        boxed.and_then(|binds| binds.get("T").copied()),
+        Some(caller_nonnull_t),
+    );
+}
+
+#[test]
+fn return_inference_keeps_same_name_type_param_when_returned_by_lambda_parameter() {
+    let any = Ty::obj("kotlin/Any");
+    let callee_t = Ty::ty_param("T", any);
+    let caller_t = Ty::ty_param("T", any);
+    let source = crate::libraries::EmptySymbolSource;
+
+    let sig = GenericSig {
+        formals: vec!["T".into()],
+        formal_bounds: vec![vec![any]],
+        receiver: None,
+        params: vec![Ty::fun(Vec::new(), callee_t)],
+        ret: Ty::obj_args("demo/Box", &[callee_t]),
+        return_policy: crate::libraries::GenericReturnPolicy::Exact,
+    };
+
+    let retained = infer_generic_return_bindings_from_symbols(
+        &source,
+        &sig,
+        Ty::obj_args("demo/Box", &[caller_t]),
+        |actual, bound| crate::symbol_resolver::resolution_subtype(&source, actual, bound),
+    );
+    assert_eq!(
+        retained.and_then(|binds| binds.get("T").copied()),
+        Some(caller_t),
+    );
+
+    let star_projected = infer_generic_return_bindings_from_symbols(
+        &source,
+        &sig,
+        Ty::obj_args("demo/Box", &[Ty::star_projection(any)]),
+        |actual, bound| crate::symbol_resolver::resolution_subtype(&source, actual, bound),
+    );
+    assert_eq!(star_projected, None);
+}

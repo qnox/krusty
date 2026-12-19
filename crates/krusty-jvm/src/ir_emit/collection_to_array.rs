@@ -4,7 +4,7 @@
 //! kotlinc builds them without a source offset. They follow every other member the lowering
 //! pipeline adds before `<clinit>`, the generic one first.
 
-use super::{finish_code_sig, ClassWriter, CodeBuilder, EmitEnv};
+use super::{ClassWriter, CodeBuilder, EmitEnv};
 use krusty::ir::IrClass;
 
 const COLLECTION: &str = "java/util/Collection";
@@ -41,7 +41,14 @@ pub(super) fn emit(class: &IrClass, cw: &mut ClassWriter, env: &EmitEnv<'_>) {
         );
         code.invokestatic(to_array, 2, 1);
         code.areturn();
-        finish_code_sig::<0x0001>(cw, "toArray", &descriptor, &mut code, 2, Some(signature));
+        env.run.finish_code_sig::<0x0001>(
+            cw,
+            "toArray",
+            &descriptor,
+            &mut code,
+            2,
+            Some(signature),
+        );
         let locals = [
             this.clone(),
             (String::from("array"), OBJECTS.to_string(), 1),
@@ -58,7 +65,8 @@ pub(super) fn emit(class: &IrClass, cw: &mut ClassWriter, env: &EmitEnv<'_>) {
         let to_array = cw.methodref(TO_ARRAY, "toArray", &format!("(L{COLLECTION};){OBJECTS}"));
         code.invokestatic(to_array, 1, 1);
         code.areturn();
-        finish_code_sig::<0x0001>(cw, "toArray", &descriptor, &mut code, 1, None);
+        env.run
+            .finish_code_sig::<0x0001>(cw, "toArray", &descriptor, &mut code, 1, None);
         cw.set_method_debug("toArray", &descriptor, None, &[this]);
     }
 }
