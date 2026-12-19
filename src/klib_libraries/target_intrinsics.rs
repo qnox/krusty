@@ -19,11 +19,16 @@ use crate::metadata::semantic::{
 };
 use crate::types::{type_name, Ty, TypeName};
 
-use super::declaration_signatures::SignedFunction;
+pub(super) use package_facts::LoadedIntrinsics;
+
+use super::declaration_signatures::LoadedFunction;
 
 mod atomic_array_elements;
 mod char_array_text;
 mod ir_annotation_arguments;
+mod native_memory_access;
+pub(crate) use native_memory_access::is_native_memory_access_ir;
+mod package_facts;
 mod runtime_bindings;
 pub(crate) use runtime_bindings::{
     is_runtime_entry_ir, runtime_entry_symbol, runtime_export_symbol,
@@ -90,8 +95,13 @@ impl KlibIntrinsicCallable {
 }
 
 /// Authenticated intrinsic declarations keyed only by exact KLIB module plus serialized identity.
+///
+/// The serialized IR authenticates some of them when the libraries open. The metadata of a package
+/// authenticates the others, and is consulted only when an identity of that package is asked for.
 #[derive(Clone, Debug, Default)]
 pub struct KlibIntrinsicFacts {
+    /// Authenticated from the metadata of the package each identity names.
+    loaded: Option<package_facts::LoadedIntrinsicsHandle>,
     callables: HashMap<KlibDependencyCallable, KlibIntrinsicCallable>,
     /// Native's atomic accesses through a property reference to a backing field. The reference is
     /// not a value, so these never become ordinary calls: body lowering realizes the field access.
@@ -110,8 +120,8 @@ impl KlibIntrinsicFacts {
         EMPTY.get_or_init(Self::default)
     }
 
-    pub(super) fn insert(&mut self, signed: &SignedFunction) {
-        let (Some(module), Some(shape)) = (&signed.module, &signed.target_intrinsic) else {
+    pub(super) fn insert(&mut self, loaded: &LoadedFunction) {
+        let (Some(module), Some(shape)) = (&loaded.module, &loaded.target_intrinsic) else {
             return;
         };
         // `GCUnsafeCall` predicates are exact Native realizations, not operations shared by KLIB
@@ -130,7 +140,7 @@ impl KlibIntrinsicFacts {
         }
         let identity = KlibDependencyCallable {
             module: module.clone(),
-            declaration: KlibDeclarationSignature::Public(signed.signature.clone()),
+            declaration: KlibDeclarationSignature::Public(loaded.signature.clone()),
         };
         self.callables.insert(
             identity.clone(),
@@ -210,7 +220,9 @@ impl KlibIntrinsicFacts {
     }
 
     pub(crate) fn get(&self, identity: &KlibDependencyCallable) -> Option<&KlibIntrinsicCallable> {
-        self.callables.get(identity)
+        self.callables
+            .get(identity)
+            .or_else(|| self.published_callable(identity))
     }
 
     #[cfg(test)]
@@ -254,15 +266,17 @@ impl KlibIntrinsicFacts {
 
     #[cfg(test)]
     pub(crate) fn all_callables(&self) -> impl Iterator<Item = &KlibIntrinsicCallable> {
-        self.callables.values()
+        self.every_callable().into_iter()
     }
 
+    /// How many declarations are authenticated. Loads every package.
     pub fn len(&self) -> usize {
-        self.callables.len()
+        self.every_callable().len()
     }
 
+    /// Whether none is authenticated. Loads every package.
     pub fn is_empty(&self) -> bool {
-        self.callables.is_empty()
+        self.every_callable().is_empty()
     }
 }
 

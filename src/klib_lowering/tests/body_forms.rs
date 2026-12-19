@@ -856,14 +856,14 @@ fn an_equality_the_checker_would_classify_otherwise_declines() {
 #[test]
 fn a_not_in_of_a_membership_call_negates_the_call() {
     const SHAPES: [Shape; 2] = [("has", &[T::Int], T::Boolean), ("f", &[T::Int], T::Boolean)];
-    let lowered = |origin: Option<&'static str>| {
+    let lowered = |outer_origin: Option<&'static str>, inner_origin: Option<&'static str>| {
         let demo = demo(&SHAPES, move |name, body| {
             let a = body.param(0);
             let value = match name {
                 "f" => {
                     let signature = body.signatures["has"].clone();
-                    let has = body.call_signature(signature, vec![a], origin, T::Boolean);
-                    body.builtin(not(), vec![has], origin)
+                    let has = body.call_signature(signature, vec![a], inner_origin, T::Boolean);
+                    body.builtin(not(), vec![has], outer_origin)
                 }
                 _ => body.boolean(true),
             };
@@ -875,9 +875,11 @@ fn a_not_in_of_a_membership_call_negates_the_call() {
         lowered_body(&unit, f)
     };
     // `x !in c` is `!c.contains(x)`, as the bare negation of the same call lowers.
-    assert_eq!(lowered(Some("NOT_IN")), lowered(None));
+    let plain_negation = lowered(None, None);
+    assert_eq!(lowered(Some("NOT_IN"), Some("NOT_IN")), plain_negation);
+    assert_eq!(lowered(Some("NOT_IN"), Some("IN")), plain_negation);
     assert_eq!(
-        lowered(Some("NOT_IN")),
+        plain_negation,
         "scope {scope {return@Some(0) negation Eq(call has(v0!: Int): Boolean, \
          Boolean(false)): Boolean: Nothing}: Nothing}"
     );
