@@ -196,6 +196,15 @@ impl BodyFirChecker<'_> {
             let external = selected.member.external_identity.ok_or_else(|| {
                 self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget)
             })?;
+            let (declared_parameters, inline_modifiers) =
+                super::calls::ExternalParameterSignature::from_selected(
+                    selected.member.declared_params.as_deref(),
+                    selected.member.inline,
+                    &selected.member.call_sig.inline_modifiers,
+                    super::calls::ExternalReceiverParameter::None,
+                )
+                .map_err(|kind| self.failure(Some(span), kind))?
+                .resolve(resolved)?;
             FirCallTarget::External {
                 declaration: external,
                 singleton_dispatch: selected
@@ -215,6 +224,8 @@ impl BodyFirChecker<'_> {
                     .map(resolved)
                     .collect::<Result<Vec<_>, _>>()?
                     .into_boxed_slice(),
+                declared_parameters,
+                inline_modifiers,
                 result: resolved(selected.ret)?,
                 declared_result: selected.member.declared_ret.map(resolved).transpose()?,
                 overridden_results: selected

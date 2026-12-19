@@ -17,7 +17,6 @@ annotations/instances/varargInAnnotationParameterInstantiation.kt
 annotations/recursiveAnnotationWithVarargAndDefaultValue.kt
 annotations/recursiveAnnotationWithVarargAndWithoutDefaultValue.kt
 annotations/selfReferentialAnnotation.kt
-argumentOrder/argumentOrderInObjectSuperCall.kt
 argumentOrder/arguments.kt
 argumentOrder/captured.kt
 argumentOrder/capturedInExtension.kt
@@ -58,8 +57,6 @@ bce/delegatedProperty.kt
 bce/forEachIndexedTest.kt
 bce/inheritance.kt
 binaryOp/overflowChar.kt
-boxing/boxing5.kt
-boxing/boxing8.kt
 boxingOptimization/checkcastAndInstanceOf.kt
 boxingOptimization/checkcastAndInstanceOf2.kt
 boxingOptimization/fold.kt
@@ -338,7 +335,6 @@ coroutines/inlineClasses/direct/covariantOverrideSuspendFunWithNullableInlineCla
 coroutines/inlineClasses/direct/genericOverrideSuspendFun_Any_NullableInlineClassUpperBound.kt
 coroutines/inlineClasses/direct/genericOverrideSuspendFun_NullableInt_null.kt
 coroutines/inlineClasses/genericParameterResult.kt
-coroutines/inlineClasses/kt47129.kt
 coroutines/inlineClasses/resume/boxReturnValueOfSuspendFunctionReference.kt
 coroutines/inlineClasses/resume/covariantOverrideSuspendFunSameJvmType.kt
 coroutines/inlineClasses/resume/covariantOverrideSuspendFunWithNullableInlineClassSameJvmType.kt
@@ -440,7 +436,6 @@ coroutines/varSpilling/fakeInlinerVariables.kt
 coroutines/varSpilling/kt38925.kt
 coroutines/varSpilling/kt83372.kt
 coroutines/varSpilling/kt85203_2.kt
-coroutines/varSpilling/nullSpilling.kt
 coroutines/varSpilling/refinedIntTypesAnalysis.kt
 coroutines/varargCallFromSuspend.kt
 cycles/cycle_for.kt
@@ -1070,7 +1065,6 @@ regressions/kt1779.kt
 regressions/kt2470.kt
 regressions/kt344.kt
 regressions/kt47279.kt
-regressions/lambdaTailSmartCastPublishedType.kt
 regressions/libraryClassInheritedDefaults.kt
 regressions/libraryObjectValues.kt
 regressions/librarySamLambdaComparator.kt
@@ -1143,7 +1137,6 @@ reified/catchParameter/tryCatchReifiedType.kt
 reified/copyToArray.kt
 reified/kt16445.kt
 reified/kt36237.kt
-reified/lambdaNameClash.kt
 reified/recursiveNewArray.kt
 reified/reifiedIntersectionType.kt
 reified/reifiedIntersectionTypeArgument.kt

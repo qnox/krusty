@@ -1691,6 +1691,8 @@ pub enum ResolvedCall {
         name: String,
         params: Vec<Ty>,
         physical_params: Vec<Ty>,
+        declared_params: Box<[Ty]>,
+        inline_modifiers: Box<[crate::types::InlineParameterModifier]>,
         /// Per leading context parameter: `Some` from scope, `None` an explicitly named argument.
         context_args: Vec<Option<ResolvedContextArgument>>,
         ret: Ty,
