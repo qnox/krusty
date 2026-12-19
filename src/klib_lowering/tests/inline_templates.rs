@@ -929,3 +929,101 @@ fn a_member_of_a_generic_class_is_a_template_over_its_class_type_parameters() {
     assert!(function.body.is_some());
     validated(&ir);
 }
+
+/// kotlinx.serialization's `Json.encodeToString(value)` is an inline member that forwards to the
+/// generic member `encodeToString(serializer, value)` of its own class: the template calls a
+/// member that declares a type parameter of its own, which each call binds from its arguments.
+#[test]
+fn an_inline_member_calls_a_generic_member_of_its_own_class() {
+    let Some(root) = distribution_root() else {
+        return;
+    };
+    let json = match crate::toolchain::klib_libraries_for(
+        "// WITH_SERIALIZATION",
+        crate::compilation_target::CompilationTarget::Native,
+    ) {
+        Ok(libraries) if !libraries.is_empty() => libraries,
+        Ok(_) => panic!("the serialization directive selects its runtime KLIBs"),
+        Err(reason) => {
+            if std::env::var_os("KRUSTY_REQUIRE_KLIB").is_some() {
+                panic!("{reason}");
+            }
+            return;
+        }
+    };
+    let mut inputs = vec![crate::klib_libraries::KlibLibraryInput::platform_stdlib(
+        root.join("klib/common/stdlib"),
+        crate::klib_libraries::KlibStdlibSemantics::Native,
+    )];
+    inputs.extend(
+        json.into_iter()
+            .map(crate::klib_libraries::KlibLibraryInput::dependency),
+    );
+    let libraries = KlibLibraries::open(&inputs).unwrap_or_else(|error| panic!("{error}"));
+    let class = libraries
+        .symbols(
+            SymbolNamespace::Package(type_name("kotlinx/serialization/json")),
+            "Json",
+        )
+        .classifier
+        .clone()
+        .expect("`kotlinx.serialization.json.Json` is declared");
+    let (functions, _) = class
+        .declared_callables
+        .get("encodeToString")
+        .expect("`Json` declares `encodeToString`")
+        .clone()
+        .into_parts();
+    let [function] = functions
+        .overloads
+        .iter()
+        .filter(|function| function.callable.params.len() == 1)
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("expected one `Json.encodeToString(value)`");
+    };
+    let selected = libraries
+        .external_callable(
+            function
+                .callable
+                .external_identity
+                .expect("a KLIB member carries its provider identity"),
+        )
+        .expect("the provider realizes its own identity");
+    let mut ir = IrFile::default();
+    let template = template(&mut ir, &libraries, &selected)
+        .unwrap_or_else(|decline| panic!("`Json.encodeToString`: {decline}"));
+    assert_eq!(template.type_parameters.len(), 1);
+    let calls = ir
+        .exprs
+        .iter()
+        .filter_map(|expression| match expression {
+            IrExpr::Call {
+                callee,
+                dispatch_receiver: Some(_),
+                ..
+            } => match callee.as_ref() {
+                Callee::External { target, params, .. } => Some((*target, params.len())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .filter(|(_, arity)| *arity == 2)
+        .collect::<Vec<_>>();
+    let [(target, _)] = &calls[..] else {
+        panic!("the template calls one two-parameter member, called {calls:?}");
+    };
+    let member = libraries
+        .external_callable(*target)
+        .expect("the provider realizes the member identity");
+    assert_eq!(member.callable.name, "encodeToString");
+    assert_eq!(
+        member
+            .callable
+            .generic_sig
+            .as_ref()
+            .map(|signature| signature.formals.len()),
+        Some(1)
+    );
+    validated(&ir);
+}
