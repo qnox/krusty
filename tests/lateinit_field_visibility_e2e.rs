@@ -8,49 +8,7 @@ use super::common;
 /// subclass and an inner class that assign and read them. (`internal … protected set` is not
 /// Kotlin, since a setter may not be more visible than its property, and an object takes no
 /// `protected` member.)
-const LATEINIT: &str = "open class Holder {\n\
-    lateinit var open: String\n\
-    internal lateinit var module: String\n\
-    protected lateinit var family: String\n\
-    private lateinit var hidden: String\n\
-    lateinit var guarded: String\n\
-        private set\n\
-    lateinit var exposed: String\n\
-        protected set\n\
-    internal lateinit var shared: String\n\
-        private set\n\
-    protected var calculated: String = \"\"\n\
-        get() = field\n\
-        set(value) { field = value }\n\
-    var plain: String = \"\"\n\
-    fun fill() { guarded = \"g\"; hidden = \"h\"; family = \"f\"; shared = \"s\" }\n\
-    fun hiddenValue(): String = hidden\n\
-    inner class Probe : Holder() {\n\
-        fun read(): String {\n\
-            open = \"o\"; module = \"m\"; exposed = \"x\"; calculated = \"c\"; fill()\n\
-            return open + module + family + guarded + hiddenValue() + exposed + shared + calculated\n\
-        }\n\
-    }\n\
-}\n\
-object Registry {\n\
-    lateinit var entry: String\n\
-    lateinit var locked: String\n\
-        private set\n\
-    internal lateinit var kept: String\n\
-        private set\n\
-    fun lock() { locked = \"l\"; kept = \"k\" }\n\
-}\n\
-fun box(): String {\n\
-    Registry.entry = \"e\"\n\
-    Registry.lock()\n\
-    val read = Holder().Probe().read() + Registry.entry + Registry.locked + Registry.kept\n\
-    return if (read == \"omfghxscelk\") \"OK\" else \"fail: \" + read\n\
-}\n";
-
-#[test]
-fn lateinit_fields_run() {
-    common::expect_box_ok_with_stdlib(LATEINIT, "Lateinit");
-}
+const LATEINIT: &str = include_str!("box_regressions/lateinitFieldsRun.kt");
 
 #[test]
 fn lateinit_fields_take_their_setters_visibility_like_kotlinc() {

@@ -193,20 +193,24 @@ impl Checker<'_> {
         actual
     }
 
-    /// Check the operand of a cast (`as` / `as?`). When the operand is a call returning a bare
-    /// unbound type parameter (`fun <T> f(): T` in `f() as Int?` or `f() as? Int`), propagate
-    /// the cast target as the operand's expected type so its unbound formal binds cleanly.
+    /// Check the operand of a cast (`as` / `as?`) and resolve the cast target it is checked against.
+    /// When the operand is a generic call whose result is a bare type parameter its arguments
+    /// cannot bind (`fun <T> f(): T` in `f() as Int?`), the cast target is the operand's expected
+    /// type, so the formal binds to it as it does for an assignment to that type.
     pub(super) fn type_cast_operand(
         &mut self,
         scope: &CheckerScope<'_>,
         operand: ExprId,
-        target_ty: Option<Ty>,
+        target_ref: &crate::ast::TypeRef,
         safe: bool,
-    ) -> Ty {
+    ) -> (Ty, Ty) {
         let mut actual = self.type_operator_operand(scope, operand, safe);
-        let Some(target) = target_ty.filter(|target| !target.contains_error()) else {
-            return actual;
-        };
+        let target = self.with_unchecked_outermost_bounds(target_ref, |checker| {
+            checker.runtime_type_ref_ty(scope, target_ref)
+        });
+        if target.contains_error() {
+            return (actual, target);
+        }
         if actual.non_null().is_ty_param()
             && self
                 .selected_generic_calls
@@ -224,7 +228,7 @@ impl Checker<'_> {
                 );
             }
         }
-        actual
+        (actual, target)
     }
 
     /// Records the type the value read `read` has where it is used before its smart cast, or that
@@ -479,15 +483,11 @@ fun ok3(a: Any?): Int? = take(a) as? Int
         let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
         let info = info.expect("checked TypeInfo");
         assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-        let calls = file
+        let operands = file
             .expr_arena
             .iter()
-            .enumerate()
-            .filter_map(|(index, expr)| {
-                let Expr::As {
-                    operand, nullable, ..
-                } = expr
-                else {
+            .filter_map(|expr| {
+                let Expr::As { operand, .. } = expr else {
                     return None;
                 };
                 matches!(
@@ -495,13 +495,13 @@ fun ok3(a: Any?): Int? = take(a) as? Int
                     Expr::Call { callee, .. }
                         if matches!(file.expr(*callee), Expr::Name(name) if name == "take")
                 )
-                .then_some((*operand, *nullable, ExprId(index as u32)))
+                .then_some(*operand)
             })
-            .collect::<Vec<_>>();
-        assert_eq!(calls.len(), 3);
-        let committed = calls
+            .collect::<Vec<ExprId>>();
+        assert_eq!(operands.len(), 3);
+        let committed = operands
             .iter()
-            .map(|(operand, _, _)| {
+            .map(|operand| {
                 info.selected_generic_calls
                     .get(operand)
                     .map(|selected| selected.arguments().to_vec())
@@ -540,11 +540,11 @@ fun bad(): Box<String> = mk() as Box<String>
                 .then_some(ExprId(index as u32))
             })
             .expect("mk call");
-        assert_ne!(
+        assert_eq!(
             info.selected_generic_calls
                 .get(&mk_call)
-                .map(|selected| selected.arguments()),
-            Some([Some(Ty::String)].as_slice())
+                .map(|selected| selected.arguments().to_vec()),
+            Some(vec![None])
         );
         assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     }

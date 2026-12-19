@@ -1368,8 +1368,8 @@ impl BodyFirChecker<'_> {
                 stable_declaration,
                 getter,
                 dispatch_receiver,
-                ty,
                 context_args,
+                type_arguments,
                 ..
             }) => {
                 let cause = self.expression_origin(expression)?;
@@ -1381,34 +1381,19 @@ impl BodyFirChecker<'_> {
                 else {
                     return Ok(None);
                 };
-                let (extension_receiver, selected_receiver) = match receiver {
-                    Some(receiver) => (
-                        FirReceiver {
-                            value: self.expression(receiver)?,
-                            conversion: None,
-                        },
-                        self.info.semantic_ty(receiver),
-                    ),
+                let extension_receiver = match receiver {
+                    Some(receiver) => FirReceiver {
+                        value: self.expression(receiver)?,
+                        conversion: None,
+                    },
                     None => {
                         let Some(receiver) = self.implicit_receiver(expression)? else {
                             return Ok(None);
                         };
-                        let selected = self
-                            .info
-                            .implicit_receiver_selections
-                            .get(&expression)
-                            .map(|selected| selected.ty)
-                            .or_else(|| self.body.expr(receiver.value).map(|expr| expr.ty.get()))
-                            .ok_or_else(|| {
-                                self.failure(
-                                    self.file.expr_span(expression),
-                                    BodyCheckFailureKind::MissingStableCallTarget,
-                                )
-                            })?;
-                        (receiver, selected)
+                        receiver
                     }
                 };
-                let external = getter.as_deref().and_then(|getter| {
+                let external = getter.and_then(|getter| {
                     getter
                         .external_property_identity
                         .map(|property| ExternalPropertyTarget {
@@ -1425,13 +1410,10 @@ impl BodyFirChecker<'_> {
                             semantic_role: getter.semantic_role,
                         })
                 });
-                let substitutions = self.member_extension_property_substitutions(
+                let substitutions = self.member_extension_substitutions(
                     expression,
                     stable_declaration,
-                    getter.as_deref(),
-                    selected_receiver,
-                    ty,
-                    false,
+                    type_arguments.as_deref(),
                 )?;
                 (
                     stable_declaration,
@@ -1590,6 +1572,148 @@ impl BodyFirChecker<'_> {
     /// retains the declaration templates; matching those shapes only serializes the resolver's
     /// decision into stable FIR and performs no new candidate selection. A dependency property has
     /// no module `declaration`; its accessor's provider identity names its formals instead.
+    fn selected_property_substitutions(
+        &self,
+        expression: ExprId,
+        declaration: Option<DeclarationId>,
+        selected: &crate::libraries::PropertyInfo,
+        setter: bool,
+    ) -> Result<Box<[FirTypeSubstitution]>, BodyCheckFailure> {
+        let accessor = if setter {
+            let Some(setter) = selected.setter.as_ref() else {
+                return Ok(Box::new([]));
+            };
+            setter
+        } else {
+            &selected.getter
+        };
+        self.selected_accessor_substitutions(
+            expression,
+            declaration,
+            accessor,
+            selected.receiver,
+            selected.ty,
+            setter,
+        )
+    }
+
+    /// Type arguments of a selected getter, recovered from its generic signature and the receiver
+    /// and result the reference or read already specialized. A callable reference has no selected
+    /// generic-call record, so this reconstructs the same substitutions a property read publishes.
+    pub(super) fn selected_getter_substitutions(
+        &self,
+        expression: ExprId,
+        declaration: DeclarationId,
+        getter: &crate::libraries::LibraryCallable,
+        selected_receiver: Option<Ty>,
+        selected_type: Ty,
+    ) -> Result<Box<[FirTypeSubstitution]>, BodyCheckFailure> {
+        self.selected_accessor_substitutions(
+            expression,
+            Some(declaration),
+            getter,
+            selected_receiver,
+            selected_type,
+            false,
+        )
+    }
+
+    pub(super) fn selected_accessor_substitutions(
+        &self,
+        expression: ExprId,
+        declaration: Option<DeclarationId>,
+        accessor: &crate::libraries::LibraryCallable,
+        selected_receiver: Option<Ty>,
+        selected_type: Ty,
+        setter: bool,
+    ) -> Result<Box<[FirTypeSubstitution]>, BodyCheckFailure> {
+        let Some(generic) = accessor.generic_sig.as_deref() else {
+            return Ok(Box::new([]));
+        };
+        // Kotlin admits a reified formal only on an inline accessor, and no provider records which
+        // formals of an inline dependency accessor are reified; its read binds none here.
+        if declaration.is_none() && accessor.inline.can_inline() {
+            return Ok(Box::new([]));
+        }
+        let mut bindings = crate::symbol_resolver::GSigBinds::default();
+        if let (Some(declared), Some(actual)) = (generic.receiver, selected_receiver) {
+            crate::symbol_resolver::unify_inferred_ty(declared, actual, &mut bindings);
+        }
+        let specialized = if setter {
+            generic.params.last().copied()
+        } else {
+            Some(generic.ret)
+        };
+        let Some(specialized) = specialized else {
+            return Err(self.failure(
+                self.file.expr_span(expression),
+                BodyCheckFailureKind::MissingStablePropertyTarget,
+            ));
+        };
+        crate::symbol_resolver::unify_inferred_ty(specialized, selected_type, &mut bindings);
+        generic
+            .formals
+            .iter()
+            .enumerate()
+            .filter_map(|(ordinal, formal)| {
+                bindings
+                    .get(formal.as_str())
+                    .copied()
+                    .map(|value| (ordinal, value))
+            })
+            .map(|(ordinal, value)| {
+                let ordinal = u32::try_from(ordinal).map_err(|_| {
+                    self.failure(
+                        self.file.expr_span(expression),
+                        BodyCheckFailureKind::UnsupportedCallShape,
+                    )
+                })?;
+                let missing_target = || {
+                    self.failure(
+                        self.file.expr_span(expression),
+                        BodyCheckFailureKind::MissingStablePropertyTarget,
+                    )
+                };
+                let external = accessor.external_identity.map(|callable| {
+                    crate::fir::FirTypeParameterRef::External { callable, ordinal }
+                });
+                let (parameter, reified) = match declaration {
+                    Some(declaration) => {
+                        let parameter = self
+                            .index
+                            .type_parameter(declaration, ordinal)
+                            .ok_or_else(missing_target)?;
+                        let header = self
+                            .index
+                            .type_parameter_header(parameter)
+                            .ok_or_else(missing_target)?;
+                        (
+                            external.unwrap_or_else(|| parameter.into()),
+                            header.flags.is_reified(),
+                        )
+                    }
+                    // A non-inline dependency accessor: its provider identity names the formal,
+                    // which cannot be reified.
+                    None => (external.ok_or_else(missing_target)?, false),
+                };
+                let value = self.resolved_type(
+                    self.file.expr_span(expression).ok_or_else(|| {
+                        self.failure(None, BodyCheckFailureKind::MissingSourceSpan)
+                    })?,
+                    value,
+                )?;
+                Ok(FirTypeSubstitution {
+                    parameter,
+                    reified,
+                    value,
+                    reified_runtime: self.reified_substitution_runtime(reified, value, None),
+                    additional_bounds: Box::new([]),
+                })
+            })
+            .collect::<Result<Vec<_>, BodyCheckFailure>>()
+            .map(Vec::into_boxed_slice)
+    }
+
     /// Record an inline accessor and the names of its already-checked type arguments.
     /// Expansion reads this record and does not ask the index whether the accessor is inline.
     pub(super) fn inline_accessor_splice(
@@ -2370,7 +2494,7 @@ impl BodyFirChecker<'_> {
         // is what `selected_property_substitutions` unifies; arms that only have a declaration
         // identity leave this empty and publish no arguments.
         let mut selected_property = None;
-        let mut member_extension_write = None;
+        let mut member_extension_type_arguments = None;
         let (declaration, external, dispatch_receiver, mut extension_receiver, context_args) =
             match selected {
                 Some(StmtLowering::TopLevelPropertySet(access)) => {
@@ -2617,8 +2741,8 @@ impl BodyFirChecker<'_> {
                     stable_declaration,
                     setter,
                     dispatch_receiver,
-                    ty,
                     context_args,
+                    type_arguments,
                     ..
                 }) => {
                     let Some(receiver) = receiver else {
@@ -2629,7 +2753,7 @@ impl BodyFirChecker<'_> {
                     else {
                         return Ok(None);
                     };
-                    let external = setter.as_deref().and_then(|setter| {
+                    let external = setter.and_then(|setter| {
                         setter
                             .external_property_identity
                             .map(|property| ExternalPropertyTarget {
@@ -2646,7 +2770,7 @@ impl BodyFirChecker<'_> {
                                 semantic_role: None,
                             })
                     });
-                    member_extension_write = Some((setter, self.info.semantic_ty(receiver), ty));
+                    member_extension_type_arguments = type_arguments;
                     (
                         stable_declaration,
                         external,
@@ -2740,20 +2864,15 @@ impl BodyFirChecker<'_> {
         let checked_value = self.expression(value)?;
         let conversion =
             self.selected_value_conversion(value, checked_value, value_target, cause)?;
-        let substitutions = match (selected_property.as_ref(), member_extension_write) {
-            (Some(property), _) => {
+        let substitutions = match selected_property.as_ref() {
+            Some(property) => {
                 self.selected_property_substitutions(value, declaration, property, true)?
             }
-            (None, Some((setter, selected_receiver, ty))) => self
-                .member_extension_property_substitutions(
-                    value,
-                    declaration,
-                    setter.as_deref(),
-                    selected_receiver,
-                    ty,
-                    true,
-                )?,
-            (None, None) => Box::new([]),
+            None => self.member_extension_substitutions(
+                value,
+                declaration,
+                member_extension_type_arguments.as_deref(),
+            )?,
         };
         let target = self.property_target(value, declaration, external, true, &substitutions)?;
         Ok(Some(FirExprKind::PropertyWrite {

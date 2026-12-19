@@ -11,11 +11,11 @@ use crate::fir::ExternalCallableId;
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::inline_expansion::{InlineBodySplice, InlineOperand, SplicedResult};
-use crate::ir::{Callee, ExprId, FunId, IrExpr, IrFile};
+use crate::ir::{Callee, ExprId, FunId, IrExpr, IrFile, IrTypeOp};
 use crate::libraries::{KlibBodyCallable, KlibDependencyCallable};
 use crate::metadata::id_signature::KlibDeclarationSignature;
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrFunction};
-use crate::types::{stored_value_ty, InlineExpansionMode, Ty, TypeName};
+use crate::types::{stored_value_ty, InlineExpansionMode, Ty, TyKind, TypeName};
 
 use super::super::decline::KlibBodyDeclineReason;
 use super::super::function_lowering::{function_header, prepared_inline_header, FunctionHeader};
@@ -157,6 +157,7 @@ impl<'a, 's> Candidate<'a, 's> {
         ir: &mut IrFile,
         root: Option<KlibBodyCallable<'_>>,
         identity: &KlibDependencyCallable,
+        is_interface: &mut dyn FnMut(TypeName) -> Result<bool, KlibBodyDeclineReason>,
     ) -> Result<(), KlibBodyDeclineReason> {
         let root = root.is_some_and(|root| root.identity() == identity);
         // A reified type parameter has no value outside an expansion: the header admits it only
@@ -181,7 +182,7 @@ impl<'a, 's> Candidate<'a, 's> {
             header,
             selected,
         } = *self;
-        declare(ir, declared, function, header, selected)
+        declare(ir, declared, function, header, selected, is_interface)
     }
 }
 
@@ -195,6 +196,7 @@ pub(super) fn declare(
     declaration: &KlibIrFunction,
     header: &FunctionHeader,
     selected: Option<KlibBodyCallable<'_>>,
+    is_interface: &mut dyn FnMut(TypeName) -> Result<bool, KlibBodyDeclineReason>,
 ) -> Result<(), KlibBodyDeclineReason> {
     let receiver = header.extension_receiver_index();
     let modifiers = match selected {
@@ -216,8 +218,109 @@ pub(super) fn declare(
         .expect("a declared function publishes its parameters");
     info.inline_modifiers = modifiers_with_receiver(&modifiers, receiver);
     info.expansion_modes = modes;
+    if !declaration.type_parameters.is_empty() {
+        sign_type_parameters(
+            ir,
+            function,
+            declaration,
+            header.type_parameters(),
+            selected,
+            is_interface,
+        )?;
+    }
     ir.inline_fns.insert(function);
     ir.inline_only_fns.insert(function);
+    Ok(())
+}
+
+/// Record the type parameters of the generic inline `function`, as checked FIR records a source
+/// declaration's: the identities a call binds and the reified ones a target patches.
+pub(super) fn sign_type_parameters(
+    ir: &mut IrFile,
+    function: FunId,
+    declaration: &KlibIrFunction,
+    types: &super::super::klib_types::KlibTypeParameters,
+    selected: Option<KlibBodyCallable<'_>>,
+    is_interface: &mut dyn FnMut(TypeName) -> Result<bool, KlibBodyDeclineReason>,
+) -> Result<(), KlibBodyDeclineReason> {
+    // A declaration no provider records, a private one, binds the formals its own header mints
+    // and writes which of them are reified in its own serialized type parameters.
+    let (formals, reified) = match selected {
+        Some(selected) => (
+            selected.type_parameters().to_vec(),
+            selected.reified_type_parameter_ordinals().to_vec(),
+        ),
+        None => {
+            let mut formals = Vec::with_capacity(declaration.type_parameters.len());
+            for serialized in &declaration.type_parameters {
+                formals.push(types.bound(&serialized.base.symbol).ok_or_else(|| {
+                    KlibBodyDeclineReason::SignatureMismatch(
+                        "the inline function's header binds no formal for a type parameter"
+                            .to_owned(),
+                    )
+                })?);
+            }
+            let reified = (0..)
+                .zip(&declaration.type_parameters)
+                .filter(|(_, serialized)| serialized.is_reified())
+                .map(|(ordinal, _)| ordinal)
+                .collect();
+            (formals, reified)
+        }
+    };
+    if formals.len() != declaration.type_parameters.len()
+        || reified
+            .iter()
+            .any(|&ordinal| ordinal as usize >= formals.len())
+    {
+        return Err(KlibBodyDeclineReason::SignatureMismatch(
+            "the inline function's type parameters are not parallel to its selected formals"
+                .to_owned(),
+        ));
+    }
+    let mut type_params = Vec::with_capacity(formals.len());
+    for (index, (formal, serialized)) in
+        formals.iter().zip(&declaration.type_parameters).enumerate()
+    {
+        let TyKind::TyParam(semantic, _) = formal.kind() else {
+            return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
+                "the type parameter `{}` is selected as {formal:?}",
+                serialized.name
+            )));
+        };
+        let mut bounds = Vec::new();
+        for &bound in types.declared_bounds(semantic.as_str()).unwrap_or_default() {
+            // The implicit `Any?` bound is no declared constraint.
+            if bound == Ty::nullable(Ty::obj("kotlin/Any")) {
+                continue;
+            }
+            // A bound naming another type parameter names no classifier.
+            let interface = match bound.non_null().kotlin_class_internal() {
+                Some(classifier) => is_interface(classifier)?,
+                None => false,
+            };
+            bounds.push((bound, interface));
+        }
+        let erased_upper_bound = crate::ir::erased_upper_bound(&bounds);
+        type_params.push(crate::ir::IrTypeParameter {
+            name: serialized.name.clone(),
+            semantic_name: semantic.as_str().to_owned(),
+            bounds,
+            // Kotlin declares no variance on a function's type parameter.
+            variance: crate::types::TypeVariance::Invariant,
+            reified: reified.contains(&(index as u32)),
+            captured_from_enclosing: false,
+            erased_upper_bound,
+        });
+    }
+    let declared = &ir.functions[function as usize];
+    let signature = crate::ir::IrGenericSig {
+        type_params,
+        params: declared.params.clone(),
+        ret: Some(declared.ret),
+        supers: Vec::new(),
+    };
+    ir.signatures.insert(function, signature);
     Ok(())
 }
 
@@ -279,7 +382,7 @@ fn inline_callee(ir: &IrFile, site: ExprId) -> Result<Option<FunId>, KlibBodyDec
         return Ok(None);
     };
     match **callee {
-        Callee::Local { function, .. } | Callee::LocalWithDefaults { function, .. } => {
+        Callee::Local(function) | Callee::LocalWithDefaults { function, .. } => {
             Ok(ir.inline_only_fns.contains(&function).then_some(function))
         }
         _ => Ok(None),
@@ -476,6 +579,21 @@ impl Expansion {
         argument: ExprId,
         statements: &mut Vec<ExprId>,
     ) -> Result<Option<u32>, KlibBodyDeclineReason> {
+        // A lambda coerced to another function type, as binding a generic callee's type arguments
+        // coerces it, is the same lambda: function types share one representation.
+        let mut argument = argument;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = ir.expr(argument)
+        {
+            if !matches!(type_operand.kind(), TyKind::Fun(_)) {
+                break;
+            }
+            argument = *arg;
+        }
         let lambda = match ir.expr(argument).clone() {
             // A parameter of an enclosing expansion passed on keeps standing in its lambda.
             IrExpr::GetValue(slot)
@@ -827,6 +945,27 @@ fn used_as_value(ir: &IrFile, body: ExprId, slot: u32) -> bool {
         match ir.expr(expression) {
             IrExpr::InvokeFunction { func, args, .. } if expected(*func) => {
                 pending.extend(args.iter().copied());
+                continue;
+            }
+            // A parameter passed on to another inline function's inlined parameter stays in
+            // place: that call expands it, and declines when the callee needs it as a value.
+            IrExpr::Call {
+                dispatch_receiver,
+                args,
+                ..
+            } if matches!(inline_callee(ir, expression), Ok(Some(_))) => {
+                let Ok(Some(callee)) = inline_callee(ir, expression) else {
+                    unreachable!("the callee was just proved inline")
+                };
+                let modes = ir.inline_expansion_modes(callee).unwrap_or_default();
+                pending.extend(dispatch_receiver.iter().copied());
+                for (position, argument) in args.iter().enumerate() {
+                    let passed_on = modes.get(position) == Some(&InlineExpansionMode::Splice)
+                        && expected(*argument);
+                    if !passed_on {
+                        pending.push(*argument);
+                    }
+                }
                 continue;
             }
             IrExpr::Lambda { captures, .. } => {

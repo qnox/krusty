@@ -117,219 +117,143 @@ pub(super) fn bound_local_type_arguments(
         .into_boxed_slice()
 }
 
-impl Checker<'_> {
-    /// Specialize a directly called lexical/member local function and return its bound own type
-    /// arguments in declaration-formal order.
-    pub(super) fn specialize_direct_local_call(
+/// The syntactic call a lexical callable is being specialized for.
+pub(super) struct LexicalCallArguments<'a> {
+    pub(super) args: &'a [ExprId],
+    pub(super) names: Option<&'a [Option<String>]>,
+    pub(super) candidate_tys: Option<&'a Vec<Ty>>,
+    pub(super) callee: &'a str,
+    pub(super) origin: super::LexicalCallableOrigin,
+}
+
+impl<'a> Checker<'a> {
+    /// Specializes a generic lexical callable for one call and returns the selected type
+    /// arguments, in formal order, when the callable is generic.
+    pub(super) fn specialize_lexical_generic_callable(
         &mut self,
         scope: &CheckerScope<'_>,
         call: ExprId,
-        args: &[ExprId],
-        candidate_arg_tys: &Option<Vec<Ty>>,
-        fname: &str,
         sig: &mut Signature,
-    ) -> Box<[Ty]> {
-        let Some(generic) = sig.generic_sig.clone() else {
-            return Box::default();
-        };
-        let actuals = candidate_arg_tys.clone().unwrap_or_else(|| {
-            args.iter()
-                .map(|&argument| {
-                    if let Expr::Lambda { params, body } = self.file.expr(argument).clone() {
-                        self.expr_inner_lambda(scope, argument, None, params, body, Some(fname))
-                    } else {
-                        self.expr(scope, argument)
-                    }
-                })
-                .collect()
-        });
-        let call_sig = sig.call_sig();
-        let parameters = call_argument_parameter_indices(
-            args.len(),
-            generic.params.len(),
-            self.file.call_arg_names.get(&call.0).map(Vec::as_slice),
-            self.file.call_has_trailing_lambda.contains(&call.0),
-            &call_sig,
-        )
-        .unwrap_or_else(|| (0..actuals.len()).collect());
-        let explicit = self.resolved_explicit_type_args(scope, call);
-        let mut bindings = crate::symbol_resolver::seeded_gsig_binds(&generic, &explicit);
-        let inferred = crate::symbol_resolver::infer_generic_call_bindings(
-            &generic,
-            parameters
-                .iter()
-                .copied()
-                .zip(actuals.iter().copied())
-                // A constructed symbolic type is useful evidence (`Context<T>` can bind a
-                // helper's `U`); concrete arguments take precedence before bare type-parameter
-                // inputs are consulted below.
-                .filter(|(_, actual)| !actual.is_ty_param())
-                .map(|(parameter, actual)| (parameter, actual, false)),
-            sig.vararg_index,
-        );
-        for (formal, actual) in inferred {
-            bindings.entry(formal).or_insert(actual);
-        }
-        if generic
-            .formals
-            .iter()
-            .any(|formal| !bindings.contains_key(formal.as_str()))
-        {
-            let symbolic = crate::symbol_resolver::infer_generic_call_bindings(
+        arguments: LexicalCallArguments<'_>,
+    ) -> (
+        Option<Vec<Option<Ty>>>,
+        Option<Vec<super::context_argument_selection::ResolvedContextArgument>>,
+    ) {
+        let mut inferred_type_arguments = None;
+        let context_sources;
+        // Lexical member callables (notably methods on an enum-entry subclass) own the
+        // same generic specialization step as local functions. The origin changes only
+        // receiver realization; it must not leave `T` unsubstituted before argument
+        // checking merely because the callable dispatches through an entry receiver.
+        if let Some(generic) = sig.generic_sig.clone() {
+            let actuals = arguments.candidate_tys.cloned().unwrap_or_else(|| {
+                arguments
+                    .args
+                    .iter()
+                    .map(|&argument| {
+                        if let Expr::Lambda { params, body } = self.file.expr(argument).clone() {
+                            self.expr_inner_lambda(
+                                scope,
+                                argument,
+                                None,
+                                params,
+                                body,
+                                Some(arguments.callee),
+                            )
+                        } else {
+                            self.expr(scope, argument)
+                        }
+                    })
+                    .collect()
+            });
+            let call_sig = sig.call_sig();
+            let parameters = call_argument_parameter_indices(
+                arguments.args.len(),
+                generic.params.len(),
+                arguments.names,
+                self.file.call_has_trailing_lambda.contains(&call.0),
+                &call_sig,
+            )
+            .unwrap_or_else(|| (0..actuals.len()).collect());
+            let explicit = self.resolved_explicit_type_args(scope, call);
+            let mut bindings = crate::symbol_resolver::seeded_gsig_binds(&generic, &explicit);
+            let inferred = crate::symbol_resolver::infer_generic_call_bindings(
                 &generic,
                 parameters
                     .iter()
                     .copied()
                     .zip(actuals.iter().copied())
-                    .filter(|(_, actual)| actual.is_ty_param())
+                    // A constructed symbolic type is useful evidence (`Context<T>` can
+                    // bind a helper's `U`); only a bare foreign type variable is wholly
+                    // postponed. Declaration identity keeps same-spelled formals apart.
+                    .filter(|(_, actual)| !actual.is_ty_param())
                     .map(|(parameter, actual)| (parameter, actual, false)),
                 sig.vararg_index,
             );
-            for (formal, actual) in symbolic {
+            for (formal, actual) in inferred {
                 bindings.entry(formal).or_insert(actual);
             }
+            let substitute = |ty: Ty, bindings: &crate::symbol_resolver::GSigBinds| {
+                crate::symbol_resolver::ty_subst_keep_unbound(ty, bindings)
+            };
+            let wanted: Vec<Ty> = generic
+                .params
+                .iter()
+                .take(self.lexical_context_count(arguments.origin))
+                .map(|&parameter| substitute(parameter, &bindings))
+                .collect();
+            context_sources = self.context_arguments_for_lexical_call(
+                scope,
+                &wanted,
+                Some((&generic, &mut bindings)),
+                sig,
+            );
+            sig.params = generic
+                .params
+                .iter()
+                .map(|&parameter| substitute(parameter, &bindings))
+                .collect();
+            sig.ret = substitute(generic.ret, &bindings);
+            inferred_type_arguments = Some(
+                generic
+                    .formals
+                    .iter()
+                    .map(|formal| bindings.get(formal.as_str()).copied())
+                    .collect::<Vec<_>>(),
+            );
+        } else {
+            let wanted = &sig.params[..self
+                .lexical_context_count(arguments.origin)
+                .min(sig.params.len())];
+            context_sources = self.context_arguments_for_lexical_call(scope, wanted, None, sig);
         }
-        apply_local_call_bindings(sig, &generic, &bindings)
+        (inferred_type_arguments, context_sources)
     }
 
-    /// Commit generic substitutions and resolved member metadata for a lexical member local call.
-    pub(super) fn record_lexical_member_call(
+    /// A lexical member is a selected generic call like any other module member: its checked
+    /// type arguments are committed once, here.
+    pub(super) fn commit_lexical_member_call(
         &mut self,
         scope: &CheckerScope<'_>,
         call: ExprId,
-        (args, candidate_arg_tys): (&[ExprId], Option<Vec<Ty>>),
-        (receiver, owner, name, callee_receivers): (Ty, TypeName, &str, &[ImplicitReceiver]),
-        (sig, type_arguments): (&Signature, &[Ty]),
+        sig: &Signature,
+        inferred_arguments: Option<Vec<Option<Ty>>>,
+        arg_tys: &[Ty],
     ) -> Ty {
-        let arg_tys = candidate_arg_tys.unwrap_or_else(|| self.arg_tys(scope, args));
-        self.expect_call_args_at(scope, &sig.params, sig.vararg_index, args, &arg_tys);
-        if let Some(dispatch_receiver) = callee_receivers
-            .iter()
-            .find(|candidate| candidate.ty == receiver)
-            .copied()
-        {
-            self.mark_implicit_receiver_selection(call, dispatch_receiver);
-        }
         let call_sig = sig.call_sig();
-        let inferred_arguments = sig
-            .generic_sig
-            .as_ref()
-            .filter(|generic| type_arguments.len() == generic.formals.len())
-            .map(|_| type_arguments.iter().copied().map(Some).collect());
         let explicit_type_args = self.resolved_explicit_type_args(scope, call);
-        let ret = self.commit_module_member_generic_call(
+        self.commit_module_member_generic_call(
             call,
-            super::intersection_inference::ModuleMemberGenericCall {
+            intersection_inference::ModuleMemberGenericCall {
                 signature: sig.generic_sig.as_ref(),
                 inferred_arguments,
                 explicit_type_args: &explicit_type_args,
-                logical_arg_tys: &arg_tys,
+                logical_arg_tys: arg_tys,
                 call_sig: &call_sig,
             },
             sig.ret,
-        );
-        self.resolved_calls.insert(
-            call,
-            ResolvedCall::Member(crate::symbol_resolver::ResolvedMember::from_member(
-                receiver,
-                crate::module_symbols::member_from_signature(name, sig, owner, false),
-                ret,
-                sig.projected_return_hazard,
-                Origin::Module { facade: owner },
-            )),
-        );
-        ret
+        )
     }
-
-    /// Resolve a local call's leading context parameters and bind any open generic formals
-    /// after value-argument specialization (`context(c: C) fun <C : Slot<X>> read(): X`).
-    pub(super) fn resolve_local_call_context_arguments(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        call: ExprId,
-        ctx_count: usize,
-        sig: &mut Signature,
-        type_arguments: &mut Box<[Ty]>,
-    ) -> Option<Vec<ResolvedContextArgument>> {
-        let matched = self
-            .select_context_arguments_with_types(scope, &sig.params[..ctx_count])
-            .ok()?;
-        let (sources, context_actual_types): (Vec<_>, Vec<_>) = matched.into_iter().unzip();
-        *type_arguments = self.specialize_local_call_context_arguments(
-            scope,
-            call,
-            &context_actual_types,
-            sig,
-            std::mem::take(type_arguments),
-        );
-        Some(sources)
-    }
-
-    /// Bind any generic formals left open after value-argument specialization using the selected
-    /// implicit context arguments.
-    fn specialize_local_call_context_arguments(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        call: ExprId,
-        context_actual_types: &[Ty],
-        sig: &mut Signature,
-        current_type_arguments: Box<[Ty]>,
-    ) -> Box<[Ty]> {
-        let Some(generic) = sig.generic_sig.clone() else {
-            return current_type_arguments;
-        };
-        if current_type_arguments.len() == generic.formals.len() {
-            return current_type_arguments;
-        }
-        let explicit = self.resolved_explicit_type_args(scope, call);
-        let mut bindings = crate::symbol_resolver::seeded_gsig_binds(&generic, &explicit);
-        let mut existing = crate::symbol_resolver::GSigBinds::default();
-        for (declared, actual) in generic
-            .params
-            .iter()
-            .copied()
-            .zip(sig.params.iter().copied())
-            .chain(std::iter::once((generic.ret, sig.ret)))
-        {
-            crate::symbol_resolver::unify_ty(declared, actual, &mut existing);
-        }
-        for (formal, actual) in existing {
-            if !matches!(
-                actual.non_null().kind(),
-                crate::types::TyKind::TyParam(name, _) if name == formal
-            ) {
-                bindings.entry(formal).or_insert(actual);
-            }
-        }
-        let inferred = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
-            &self.fed_source(),
-            &generic,
-            context_actual_types
-                .iter()
-                .copied()
-                .enumerate()
-                .map(|(parameter, actual)| (parameter, actual, true)),
-            None,
-        );
-        for (formal, actual) in inferred {
-            bindings.entry(formal).or_insert(actual);
-        }
-        apply_local_call_bindings(sig, &generic, &bindings)
-    }
-}
-
-fn apply_local_call_bindings(
-    sig: &mut Signature,
-    generic: &crate::libraries::GenericSig,
-    bindings: &crate::symbol_resolver::GSigBinds,
-) -> Box<[Ty]> {
-    sig.params = generic
-        .params
-        .iter()
-        .map(|parameter| crate::symbol_resolver::ty_subst_keep_unbound(*parameter, bindings))
-        .collect();
-    sig.ret = crate::symbol_resolver::ty_subst_keep_unbound(generic.ret, bindings);
-    bound_local_type_arguments(sig, bindings)
 }
 
 #[cfg(test)]

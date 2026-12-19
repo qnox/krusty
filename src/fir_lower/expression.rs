@@ -911,7 +911,35 @@ impl BodyLowering<'_> {
                 suspend,
                 owner,
             } => {
-                let callee = self.expression(*callee)?;
+                // `receiver.(callable)(arguments)` invokes the extension function value with the
+                // receiver as its leading operand, as kotlinc does; the bound wrapper exists only
+                // where the binding itself is a value.
+                let binding = match self.body.expr(*callee).map(|callee| &callee.kind) {
+                    Some(FirExprKind::ExtensionFunctionBinding {
+                        receiver,
+                        callable,
+                        target_parameters,
+                        receiver_parameter,
+                        ..
+                    }) => Some((
+                        *receiver,
+                        *callable,
+                        target_parameters.clone(),
+                        *receiver_parameter,
+                    )),
+                    _ => None,
+                };
+                let direct = match &binding {
+                    Some((_, callable, ..)) => *callable,
+                    None => *callee,
+                };
+                let callee = self.expression(direct)?;
+                let bound_receiver = match &binding {
+                    Some((receiver, ..)) => {
+                        Some(self.expression_with_conversion(receiver.value, receiver.conversion)?)
+                    }
+                    None => None,
+                };
                 let mut values = context_arguments
                     .iter()
                     .map(|receiver| {
@@ -919,22 +947,31 @@ impl BodyLowering<'_> {
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 values.extend(self.call_argument_values(arguments)?);
+                let mut parameters = parameter_types
+                    .iter()
+                    .map(|parameter| parameter.get())
+                    .collect::<Vec<_>>();
+                if let (Some(receiver), Some((_, _, target, position))) = (bound_receiver, &binding)
+                {
+                    let position = usize::try_from(*position)
+                        .map_err(|_| FirLoweringFailure::MissingExpression(direct))?;
+                    if position > values.len() {
+                        return Err(FirLoweringFailure::MissingExpression(direct));
+                    }
+                    values.insert(position, receiver);
+                    parameters = target.iter().map(|parameter| parameter.get()).collect();
+                }
                 let invoke = self.ir.add_expr(IrExpr::InvokeFunction {
                     func: callee,
                     args: values,
-                    params: parameter_types
-                        .iter()
-                        .map(|parameter| parameter.get())
-                        .collect(),
+                    params: parameters,
                     ret: expression.ty.get(),
                     owner: *owner,
                 });
                 if *suspend {
                     self.ir.suspend_calls.insert(invoke, result.get());
-                } else {
-                    immediate_splice =
-                        super::inlining::splice_immediate_lambda(self, invoke, origin)?;
                 }
+                immediate_splice = super::inlining::splice_immediate_lambda(self, invoke, origin)?;
                 invoke
             }
             FirExprKind::ExtensionFunctionBinding {
@@ -1454,7 +1491,11 @@ impl BodyLowering<'_> {
             }
         }
         if immediate_splice {
+            let empty_unit_block = self.ir.is_unit_only_scaffolding(lowered);
             self.ir.clear_position(lowered);
+            if empty_unit_block && debug.source != 0 {
+                self.ir.set_source_line(lowered, debug.source);
+            }
             if debug.end != 0 {
                 self.ir.set_end_line(lowered, debug.end);
             }
@@ -1818,6 +1859,7 @@ impl BodyLowering<'_> {
             FirConversionKind::SmartCast {
                 to,
                 same_erased_upper_bound,
+                upcast,
             } => self.ir.add_expr(
                 IrExpr::type_op(
                     // A flow-selected view of a reified type parameter is an implicit cast: only
@@ -1830,7 +1872,8 @@ impl BodyLowering<'_> {
                     expression,
                     to.get(),
                 )
-                .with_same_erased_upper_bound(same_erased_upper_bound),
+                .with_same_erased_upper_bound(same_erased_upper_bound)
+                .with_upcast(upcast),
             ),
             FirConversionKind::PlatformNarrowing { narrowing, to } => {
                 let check = self

@@ -5,22 +5,7 @@
 
 use super::common;
 
-const SRC: &str = "@JvmInline value class Meters(val amount: Int) { fun plusOne(): Int = amount + 1 }\n\
-    @JvmInline value class Label(val text: String) { fun shout(): String = text + \"!\" }\n\
-    fun safeCall(values: java.util.ArrayList<Meters?>): Int? = values[0]?.plusOne()\n\
-    fun elvis(values: java.util.ArrayList<Meters?>): Int = values[0]?.amount ?: 7\n\
-    fun stored(values: java.util.ArrayList<Meters?>): Meters? { val first = values[0]; return first }\n\
-    fun label(values: java.util.ArrayList<Label?>): String? = values.get(0)?.shout()\n\
-    fun box(): String {\n\
-    \x20   val missing = java.util.ArrayList<Meters?>().also { it.add(null) }\n\
-    \x20   if (safeCall(missing) != null || elvis(missing) != 7 || stored(missing) != null) return \"null\"\n\
-    \x20   val present = java.util.ArrayList<Meters?>().also { it.add(Meters(2)) }\n\
-    \x20   if (safeCall(present) != 3 || elvis(present) != 2 || stored(present) != Meters(2)) return \"value\"\n\
-    \x20   val labels = java.util.ArrayList<Label?>().also { it.add(null) }\n\
-    \x20   if (label(labels) != null) return \"label\"\n\
-    \x20   labels[0] = Label(\"hi\")\n\
-    \x20   return if (label(labels) == \"hi!\") \"OK\" else \"label value\"\n\
-    }\n";
+const SRC: &str = include_str!("box_regressions/aNullJavaElementOfAValueClassRuns.kt");
 
 const NULLABLE: &str = "fun read(values: java.util.ArrayList<String?>): Int = values[0].length\n\
     fun call(values: java.util.ArrayList<String?>): Int = values.get(0).length\n\
@@ -30,7 +15,7 @@ const NULLABLE: &str = "fun read(values: java.util.ArrayList<String?>): Int = va
 fn a_nullable_java_element_keeps_its_value_class_box_and_null_test() {
     let built = common::compare_with_kotlinc_plugin_jdk(
         "ValueClassJavaNullableElement",
-        SRC,
+        &common::portable_sources::for_jvm(SRC),
         "ValueClassJavaNullableElementKt",
         "25",
         &[],
@@ -50,11 +35,6 @@ fn a_nullable_java_element_keeps_its_value_class_box_and_null_test() {
             "{method}"
         );
     }
-}
-
-#[test]
-fn a_null_java_element_of_a_value_class_runs() {
-    common::expect_box_same_as_kotlinc(SRC, "ValueClassJavaNullableElement");
 }
 
 #[test]

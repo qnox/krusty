@@ -296,11 +296,14 @@ pub(crate) fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
             None => Ty::ty_param(parameter.as_str(), ty(bound, names)),
         },
         TyKind::DefinitelyNotNull(inner) => Ty::from(TyKind::DefinitelyNotNull(ty(inner, names))),
-        TyKind::Intersection(parts) => Ty::intersection(
+        TyKind::Intersection(parts) => Ty::intersection_approximated_to(
             &parts
                 .iter()
                 .map(|part| ty(*part, names))
                 .collect::<Vec<_>>(),
+            parts
+                .approximation()
+                .map(|approximation| ty(approximation, names)),
         ),
         TyKind::Captured(..) => value,
         TyKind::Unit
@@ -564,11 +567,13 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
             return;
         }
         IrCheckedOperation::RangeLoop {
+            variable_ty,
             counter,
             source,
             unsigned_compare,
             ..
         } => {
+            *variable_ty = ty(*variable_ty, names);
             *counter = ty(*counter, names);
             progression_source(source, names);
             if let Some(compare) = unsigned_compare {
@@ -672,7 +677,7 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
             tys(params, names);
             *ret = ty(*ret, names);
         }
-        Callee::Module { params, ret, .. } => {
+        Callee::Module { params, ret, .. } | Callee::DependencySupportEntry { params, ret, .. } => {
             tys(params, names);
             *ret = ty(*ret, names);
         }
@@ -2381,6 +2386,7 @@ mod tests {
             variable: 0,
             variable_name: None,
             destructuring_container: false,
+            variable_ty: source_ty,
             counter: source_ty,
             source: IrProgressionSource::Step {
                 nested: Box::new(IrProgressionSource::Literal {

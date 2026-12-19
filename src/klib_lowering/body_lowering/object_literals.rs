@@ -109,6 +109,8 @@ pub(super) struct ObjectMember {
     owner: TypeName,
     params: Vec<Ty>,
     ret: Ty,
+    /// The property this member is the getter of, recorded from its declaration.
+    property: Option<Box<str>>,
 }
 
 impl ObjectMember {
@@ -125,6 +127,7 @@ impl ObjectMember {
             type_parameter_bounds: Some(Vec::new()),
             class_type_parameters: Vec::new(),
             parameter_defaults: Vec::new(),
+            vararg: None,
             edge: super::super::CallEdge::default(),
         }
     }
@@ -143,6 +146,22 @@ struct Capture {
 }
 
 impl<'a> BodyLowering<'a> {
+    /// The read-only property of an object literal being lowered whose getter is `getter`, which
+    /// a delegate reference to it names.
+    pub(super) fn object_property(
+        &self,
+        getter: &crate::metadata::klib_ir::KlibIrSignature,
+    ) -> Option<super::EmittedProperty> {
+        let member = self.object_members.get(getter)?;
+        let name = member.property.clone()?;
+        Some(super::EmittedProperty {
+            name,
+            getter: member.fun,
+            owner: Ty::obj_name(member.owner),
+            ret: member.ret,
+        })
+    }
+
     pub(super) fn object_literal(&mut self, statements: &[KlibIrStatement]) -> Lowered<ExprId> {
         if let [KlibIrStatement::Expression(composite), KlibIrStatement::Expression(construction)] =
             statements
@@ -1037,8 +1056,8 @@ impl<'a> BodyLowering<'a> {
         // Every member is declared before any body is lowered, so a body calls the members the
         // object declares, its properties' accessors included, as it calls any function.
         let mut declared = HashMap::default();
-        for member in &class.members {
-            let functions: Vec<_> = match member {
+        for member_kind in &class.members {
+            let functions: Vec<_> = match member_kind {
                 KlibIrMember::Function(id) if !self.arena.function(*id).constructor => vec![*id],
                 KlibIrMember::Property(property) => property
                     .getter
@@ -1050,7 +1069,12 @@ impl<'a> BodyLowering<'a> {
             };
             for id in functions {
                 let function = self.arena.function(id);
-                let member = self.declare_member(function, owner)?;
+                let mut member = self.declare_member(function, owner)?;
+                if let KlibIrMember::Property(property) = member_kind {
+                    if property.getter == Some(id) {
+                        member.property = Some(property.name.as_str().into());
+                    }
+                }
                 self.object_members
                     .insert(function.base.symbol.signature.clone(), member.clone());
                 declared.insert(id, member);
@@ -1160,6 +1184,7 @@ impl<'a> BodyLowering<'a> {
             owner,
             params,
             ret,
+            property: None,
         })
     }
 
@@ -1229,6 +1254,7 @@ impl<'a> BodyLowering<'a> {
             returnable_targets: std::mem::take(&mut self.returnable_targets),
             returnable_frames: std::mem::take(&mut self.returnable_frames),
             null_proven: std::mem::take(&mut self.null_proven),
+            frame_values_recorded: std::mem::take(&mut self.frame_values_recorded),
         })
     }
 
@@ -1279,6 +1305,7 @@ impl<'a> BodyLowering<'a> {
             returnable_targets: std::mem::take(&mut self.returnable_targets),
             returnable_frames: std::mem::take(&mut self.returnable_frames),
             null_proven: std::mem::take(&mut self.null_proven),
+            frame_values_recorded: std::mem::take(&mut self.frame_values_recorded),
         })
     }
 
@@ -1342,6 +1369,7 @@ impl<'a> BodyLowering<'a> {
         self.returnable_targets = frame.returnable_targets;
         self.returnable_frames = frame.returnable_frames;
         self.null_proven = frame.null_proven;
+        self.frame_values_recorded = frame.frame_values_recorded;
     }
 
     fn record_function_override(
@@ -1501,6 +1529,7 @@ struct MemberFrame<'a> {
     returnable_targets: Vec<KlibIrSymbol>,
     returnable_frames: Vec<super::compiler_blocks::ReturnableFrame>,
     null_proven: HashSet<super::safe_calls::NullProvenRead>,
+    frame_values_recorded: bool,
 }
 
 /// An object literal property, with the modality its serialized declaration flags state: only an

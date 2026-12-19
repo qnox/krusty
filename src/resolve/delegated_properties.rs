@@ -1639,15 +1639,51 @@ impl Checker<'_> {
                 return DelegateGetValueAttempt::Complete(property_type.filter(|_| unannotated));
             }
         };
+        // `setValue` fixes the delegate's type arguments through its value parameter, against the
+        // property's type, as `getValue` does through its result. Both constrain the one delegate
+        // type, so the refinement below reads both rather than `setValue` refining it again.
+        let set_value = match (site.is_var, expected_property) {
+            (true, Some(property)) if property != Ty::Error => {
+                match self.select_delegate_operator(
+                    scope,
+                    delegate,
+                    get_value_receiver,
+                    "setValue",
+                    &[this_ref, kproperty, property],
+                    None,
+                ) {
+                    DelegateOperatorSelection::Selected(set_value) => Some((set_value, property)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let set_value_stored = set_value
+            .as_ref()
+            .and_then(|(set_value, property)| set_value.receiver_constrained_by_value(*property))
+            .filter(|stored| !stored.mentions_error());
         if let Some((unbound, expected)) = provide_unbound {
             if let Some(provide) = provide_target.as_mut() {
                 let source = self.fed_source();
-                let inferred = provide.infer_unbound_against_expected(
+                let mut inferred = provide.infer_unbound_against_expected(
                     &source,
                     &unbound,
                     target.ret(),
                     expected,
                 );
+                // A type parameter `getValue`'s result leaves open is fixed by `setValue`'s
+                // stored type.
+                if let Some(stored) = set_value_stored {
+                    let preserved_ret = provide.preserved_unbound_ret(&source);
+                    for (name, ty) in provide.infer_unbound_against_expected(
+                        &source,
+                        &unbound,
+                        preserved_ret,
+                        stored,
+                    ) {
+                        inferred.entry(name).or_insert(ty);
+                    }
+                }
                 let resolved_unbound =
                     provide.resolved_unbound_bindings(&source, &unbound, &inferred);
                 provide.apply_inferred_bindings(&source, &inferred);
@@ -1678,6 +1714,22 @@ impl Checker<'_> {
             })
         {
             if refined != delegate_ty && receiver_expectation != Some(refined) {
+                return DelegateGetValueAttempt::RetryWithReceiver(refined);
+            }
+        }
+        if provide_target.is_none() {
+            let refined = set_value.as_ref().and_then(|(set_value, _)| {
+                refinable_applied_receiver(delegate_ty, set_value.applied_receiver())
+            });
+            let refined = refined.or_else(|| {
+                self.unbound_call_result_signature(delegate)
+                    .is_some()
+                    .then_some(set_value_stored)
+                    .flatten()
+                    .filter(|stored| *stored != delegate_ty)
+            });
+            if let Some(refined) = refined.filter(|refined| receiver_expectation != Some(*refined))
+            {
                 return DelegateGetValueAttempt::RetryWithReceiver(refined);
             }
         }
@@ -1803,7 +1855,7 @@ impl Checker<'_> {
     ) -> Option<()> {
         let mut site = site;
         self.note_failed_property_syntax(scope, &mut site, property_ty.mentions_error());
-        let mut delegate_ty = self.expr_types[delegate.0 as usize];
+        let delegate_ty = self.expr_types[delegate.0 as usize];
         crate::trace_compiler!(
             "fir",
             "resolve delegate setValue delegate={delegate:?} receiver={delegate_ty:?} this_ref={this_ref:?} property={property_ty:?}",
@@ -1819,12 +1871,11 @@ impl Checker<'_> {
             );
             return None;
         };
-        let has_provide = self.delegate_provide_targets.contains_key(&delegate);
         let stored_ty = match self.delegate_provide_targets.get(&delegate) {
             Some(target) => target.ret(),
             None => delegate_ty,
         };
-        let mut target = match self.select_delegate_operator(
+        let target = match self.select_delegate_operator(
             scope,
             delegate,
             stored_ty,
@@ -1859,88 +1910,6 @@ impl Checker<'_> {
                 return None;
             }
         };
-        if has_provide {
-            if let Some(expected_stored) = target
-                .receiver_constrained_by_value(property_ty)
-                .filter(|ty| !ty.mentions_error())
-            {
-                let inferred = {
-                    let source = self.fed_source();
-                    self.delegate_provide_targets
-                        .get(&delegate)
-                        .and_then(|provide| {
-                            let unbound = provide.unbound_own_type_parameters();
-                            if unbound.is_empty() {
-                                return None;
-                            }
-                            let preserved_ret = provide.preserved_unbound_ret(&source);
-                            let inferred = provide.infer_unbound_against_expected(
-                                &source,
-                                &unbound,
-                                preserved_ret,
-                                expected_stored,
-                            );
-                            (!inferred.is_empty()).then_some(inferred)
-                        })
-                };
-                if let Some(inferred) = inferred {
-                    let mut provide = self
-                        .delegate_provide_targets
-                        .get(&delegate)
-                        .cloned()
-                        .expect("provideDelegate target checked above");
-                    let mut get_value = self.delegate_getvalue_targets.get(&delegate).cloned();
-                    {
-                        let source = self.fed_source();
-                        provide.apply_inferred_bindings(&source, &inferred);
-                        if let Some(gv) = get_value.as_mut() {
-                            gv.substitute_receiver_bindings(&source, &inferred);
-                        }
-                    }
-                    let refined_stored_ty = provide.ret();
-                    self.delegate_provide_targets.insert(delegate, provide);
-                    if let Some(gv) = get_value {
-                        self.delegate_getvalue_targets.insert(delegate, gv);
-                    }
-                    if let DelegateOperatorSelection::Selected(reselected) = self
-                        .select_delegate_operator(
-                            scope,
-                            delegate,
-                            refined_stored_ty,
-                            "setValue",
-                            &[this_ref, kproperty, property_ty],
-                            None,
-                        )
-                    {
-                        target = reselected;
-                    }
-                }
-            }
-        } else {
-            let refined = refinable_applied_receiver(delegate_ty, target.applied_receiver())
-                .or_else(|| {
-                    self.unbound_call_result_signature(delegate)
-                        .is_some()
-                        .then(|| target.receiver_constrained_by_value(property_ty))
-                        .flatten()
-                        .filter(|expected| !expected.mentions_error() && *expected != delegate_ty)
-                });
-            if let Some(applied) = refined {
-                delegate_ty = self.expr_expected(scope, delegate, applied);
-                if let DelegateOperatorSelection::Selected(reselected) = self
-                    .select_delegate_operator(
-                        scope,
-                        delegate,
-                        delegate_ty,
-                        "setValue",
-                        &[this_ref, kproperty, property_ty],
-                        None,
-                    )
-                {
-                    target = reselected;
-                }
-            }
-        }
         crate::trace_compiler!("fir", "selected delegate setValue target={target:?}");
         self.mark_delegate_dispatch_used(scope, delegate, &target);
         self.delegate_setvalue_targets.insert(delegate, *target);

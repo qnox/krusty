@@ -31,6 +31,7 @@ use krusty::types::{stored_value_ty, Ty, TyKind, TypeName, TypeVariance};
 
 mod access_bridges;
 mod accessor_emission_order;
+use accessor_emission_order::has_ctor_marker_accessor;
 mod annotation_impl;
 mod annotation_interface;
 mod array_elements;
@@ -90,7 +91,7 @@ mod discarding;
 use discarding::discard;
 mod diverging_value_type;
 mod emit_options;
-use krusty::jvm::emission_readiness;
+use crate::inherited_default_realization as inherited;
 pub use krusty::jvm::emission_readiness::jvm_can_emit;
 pub(super) mod enclosure;
 mod enum_entry_construction;
@@ -145,6 +146,7 @@ mod loop_emission;
 mod member_dispatch;
 mod member_schedule;
 mod metadata_policy;
+mod method_registration;
 pub(crate) use lambda_class_lookup::{ClassLambdaMethods, LambdaClassLookup};
 mod method_access;
 pub(crate) use method_access::is_reifiable;
@@ -281,15 +283,6 @@ use storage_kind::{
     companion_of_interface, declared_jvm_interface, field_in_static_storage, is_jvm_interface,
     object_static_storage, static_storage,
 };
-
-fn has_ctor_marker_accessor(ir: &IrFile, class: &IrClass) -> bool {
-    // An INTERFACE's companion self-constructs in its own `<clinit>` (no cross-class construction),
-    // so kotlinc emits no marker ctor for it.
-    class.has_primary_ctor
-        && (class.is_sealed
-            || (class.is_companion && !companion_of_interface(ir, class))
-            || ir.has_value_param_ctor(&class.fq_name()))
-}
 
 /// Whether the primary's marker accessor follows the members as a companion's or a hidden
 /// value-class primary's does. A sealed class's accessors are `constructor_accessors`' to emit.
@@ -814,8 +807,11 @@ fn emit_jvm_interface_companion_surface(
         clinit.ret_void();
         clinit.ensure_locals(emitter.frame.max());
         clinit.link();
-        emitter.cw.add_method(0x0008, "<clinit>", "()V", &clinit);
-        if !clinit_lines.is_empty() {
+        if env
+            .run
+            .add_method(emitter.cw, 0x0008, "<clinit>", "()V", &clinit)
+            && !clinit_lines.is_empty()
+        {
             emitter
                 .cw
                 .set_method_lines("<clinit>", "()V", &clinit_lines);
@@ -1048,7 +1044,7 @@ fn emit_pass(
     env.run.machine_classes.borrow_mut().clear();
     env.run.regenerated_object_names.clear();
     env.run.entries_mappings.borrow_mut().clear();
-    if let Some(reason) = emission_readiness::decline_reason(ir) {
+    if let Some(reason) = inherited::decline_reason(ir, env.dependency_callables) {
         env.run.set_emit_error(reason);
         return None;
     }
@@ -1357,6 +1353,10 @@ fn build_lambda_class(plan: &LambdaClassPlan, opts: &EmitOptions) -> (String, Ve
 /// Take the lambda classes recorded while emitting the class just finished, and write them.
 /// Draining per class keeps a synthetic next to its enclosing class in the output order.
 fn drain_lambda_classes(env: &EmitEnv, opts: &EmitOptions) -> Vec<(String, Vec<u8>)> {
+    if env.run.emission_failed() {
+        env.run.lambda_classes.borrow_mut().clear();
+        return Vec::new();
+    }
     let plans: Vec<LambdaClassPlan> = env.run.lambda_classes.borrow_mut().drain(..).collect();
     let mut written = env.run.lambda_classes_written.borrow_mut();
     let mut out = Vec::new();
@@ -2270,39 +2270,43 @@ fn emit_class(
         if byte_parity {
             seed_plain_constructor_locals(pool_seed(), &ctor, &mut cw);
         }
-        cw.add_method_sig(
+        if env.run.add_method_sig(
+            &mut cw,
             ctor_access,
             "<init>",
             &ctor_desc,
             &ctor,
             ctor_signature.as_deref(),
-        );
-        cw.set_method_parameters("<init>", &ctor_desc, &ctor_parameters);
-        if byte_parity {
-            seed_plain_constructor_tail(pool_seed(), &mut cw);
-        }
-        // A continuation's constructor table is attached HERE, not in the trailing debug pass:
-        // kotlinc interns a method's `LocalVariableTable` names with that method, before it visits
-        // the next one, so batching every table at the end reordered the pool from `<init>` onward.
-        if continuation_metadata.is_some() {
-            let mut ctor_locals: Vec<(String, String, u16)> =
-                vec![("this".to_string(), format!("L{fq_name};"), 0)];
-            let identities = crate::parameter_names::constructor_identities(&c.ctor_args);
-            assert_eq!(
-                identities.len(),
-                c.ctor_args.len(),
-                "a continuation constructor's local identities must match its parameters"
-            );
-            for (slot, (argument, identity)) in (1u16..).zip(c.ctor_args.iter().zip(&identities)) {
-                let name = crate::parameter_names::local_variable(identity, "<init>")
-                    .expect("a continuation constructor parameter has a JVM local name");
-                ctor_locals.push((name, local_variable_desc(argument.ty), slot));
+        ) {
+            cw.set_method_parameters("<init>", &ctor_desc, &ctor_parameters);
+            if byte_parity {
+                seed_plain_constructor_tail(pool_seed(), &mut cw);
             }
-            cw.set_method_debug("<init>", &ctor_desc, None, &ctor_locals);
+            // A continuation's constructor table is attached HERE, not in the trailing debug pass:
+            // kotlinc interns a method's `LocalVariableTable` names with that method, before it visits
+            // the next one, so batching every table at the end reordered the pool from `<init>` onward.
+            if continuation_metadata.is_some() {
+                let mut ctor_locals: Vec<(String, String, u16)> =
+                    vec![("this".to_string(), format!("L{fq_name};"), 0)];
+                let identities = crate::parameter_names::constructor_identities(&c.ctor_args);
+                assert_eq!(
+                    identities.len(),
+                    c.ctor_args.len(),
+                    "a continuation constructor's local identities must match its parameters"
+                );
+                for (slot, (argument, identity)) in
+                    (1u16..).zip(c.ctor_args.iter().zip(&identities))
+                {
+                    let name = crate::parameter_names::local_variable(identity, "<init>")
+                        .expect("a continuation constructor parameter has a JVM local name");
+                    ctor_locals.push((name, local_variable_desc(argument.ty), slot));
+                }
+                cw.set_method_debug("<init>", &ctor_desc, None, &ctor_locals);
+            }
+            // Declared PRIMARY-constructor annotations (`class C @Mark constructor(…)`), with the same
+            // `Deprecated` / `ACC_SYNTHETIC` companions a secondary constructor's carry.
+            constructor_accessors::emit_primary_declared_annotations(&mut cw, ir, c, &param_tys);
         }
-        // Declared PRIMARY-constructor annotations (`class C @Mark constructor(…)`), with the same
-        // `Deprecated` / `ACC_SYNTHETIC` companions a secondary constructor's carry.
-        constructor_accessors::emit_primary_declared_annotations(&mut cw, ir, c, &param_tys);
         // A default on any primary-ctor parameter → kotlinc's synthetic
         // `<init>(params…, int mask, DefaultConstructorMarker)` overload (fills the masked slots from the
         // defaults, then `invokespecial` the real `<init>`).
@@ -2553,40 +2557,6 @@ fn verif_for_jvm_free(cw: &mut ClassWriter, t: Ty) -> VerifType {
 /// `Ref$ObjectRef` whose `element` is `Object`).
 fn ref_class(elem: &Ty) -> (&'static str, &'static str) {
     crate::shared_captures::holder_class(elem)
-}
-
-fn throw_assertion_error(cw: &mut ClassWriter, code: &mut CodeBuilder) {
-    let ae = cw.class_ref("java/lang/AssertionError");
-    code.new_obj(ae);
-    code.dup();
-    let init = cw.methodref("java/lang/AssertionError", "<init>", "()V");
-    code.invokespecial(init, 0, 0);
-    code.athrow();
-}
-
-fn finish_code<const ACCESS: u16>(
-    cw: &mut ClassWriter,
-    name: &str,
-    desc: &str,
-    code: &mut CodeBuilder,
-    locals: u16,
-) {
-    finish_code_sig::<ACCESS>(cw, name, desc, code, locals, None);
-}
-
-/// [`finish_code`] for a method that carries a generic `Signature` (a facade accessor for a
-/// parameterized property type — the descriptor erases its type arguments).
-pub(super) fn finish_code_sig<const ACCESS: u16>(
-    cw: &mut ClassWriter,
-    name: &str,
-    desc: &str,
-    code: &mut CodeBuilder,
-    locals: u16,
-    signature: Option<&str>,
-) {
-    code.ensure_locals(locals);
-    code.link();
-    cw.add_method_sig(ACCESS, name, desc, code, signature);
 }
 
 /// Emit an `interface`: `ACC_PUBLIC|ACC_INTERFACE|ACC_ABSTRACT`, extends `java/lang/Object`. A method
@@ -3178,7 +3148,8 @@ fn emit_enum_class(
     let arr_cls = cw.class_ref(&arr_desc);
     vals.checkcast(arr_cls);
     vals.areturn();
-    finish_code::<0x0009>(&mut cw, "values", &format!("(){arr_desc}"), &mut vals, 0);
+    env.run
+        .finish_code::<0x0009>(&mut cw, "values", &format!("(){arr_desc}"), &mut vals, 0);
 
     // valueOf(String): `Enum.valueOf(E.class, name)` cast to E.
     let mut vof = CodeBuilder::new(1);
@@ -3193,8 +3164,12 @@ fn emit_enum_class(
     let cc = cw.class_ref(&fq);
     vof.checkcast(cc);
     vof.areturn();
-    finish_code::<0x0009>(&mut cw, "valueOf", &value_of_desc, &mut vof, 1);
-    cw.set_method_parameters("valueOf", &value_of_desc, &value_of_parameters);
+    if env
+        .run
+        .finish_code::<0x0009>(&mut cw, "valueOf", &value_of_desc, &mut vof, 1)
+    {
+        cw.set_method_parameters("valueOf", &value_of_desc, &value_of_parameters);
+    }
 
     // getEntries(): the `entries` property accessor → `return $ENTRIES`. Carries the generic
     // `Signature` `()Lkotlin/enums/EnumEntries<LSelf;>;` kotlinc emits.
@@ -3355,7 +3330,9 @@ fn emit_enum_class(
     };
 
     // <clinit> is added LAST (built earlier), matching kotlinc's member order.
-    cw.add_method(0x0008, "<clinit>", "()V", &clinit);
+    let clinit_emitted = env
+        .run
+        .add_method(&mut cw, 0x0008, "<clinit>", "()V", &clinit);
 
     // An enum is a VIEW of the same `IrClass` — compute its `@Metadata` (and hence debug tables /
     // annotations) through the shared path, exactly like `emit_class` and `emit_interface_class`.
@@ -3394,7 +3371,7 @@ fn emit_enum_class(
             Some("Lorg/jetbrains/annotations/NotNull;"),
             &[],
         );
-        if !clinit_lines.is_empty() {
+        if clinit_emitted && !clinit_lines.is_empty() {
             cw.set_method_lines("<clinit>", "()V", &clinit_lines);
         }
     }
@@ -3549,6 +3526,7 @@ fn emit_placed_method(
     // A body kept for inlining stays as codegen wrote it, its suspension markers included.
     let marked = placement.is_for_inline_copy()
         || crate::suspend_inline_functions::keeps_marked_body(ir, fid);
+    e.keeps_marked_body = marked;
     e.record_locals = function_debug::body_records_locals(ir, fid, transformed.is_some());
     if instance {
         let receiver = e.frame.enter(FrameKey::Receiver, Ty::obj(owner));
@@ -3989,13 +3967,19 @@ fn emit_placed_method(
     let desc = reserved_desc;
     // A method whose emission failed can stop with an incomplete operand stack; the pass is
     // discarded, so its frames are never computed.
-    if env.run.emission_failed() {
-        return;
-    }
     if marked {
         code.keep_for_inlining();
     }
-    e.cw.add_method_sig(access, &method_name, &desc, &code, reserved_sig.as_deref());
+    if !env.run.add_method_sig(
+        e.cw,
+        access,
+        &method_name,
+        &desc,
+        &code,
+        reserved_sig.as_deref(),
+    ) {
+        return;
+    }
     if let Some((machine, slot)) = transformed.filter(|_| !marked) {
         let method = (method_name.as_ref(), desc.as_str());
         transformed_suspensions::request_transform(ir, e.cw, fid, method, machine, slot);
@@ -4126,6 +4110,9 @@ struct Emitter<'a> {
     /// This method is `inline`, so each copy of a `finally` is bracketed by
     /// `InlineMarker.finallyStart`/`finallyEnd`.
     finally_markers: bool,
+    /// The body is kept for inlining with its suspension markers, so kotlinc's optimizer never
+    /// folds its temporaries and each one stays a written `store`/`load` pair.
+    keeps_marked_body: bool,
     /// How many `finally` bodies are currently being emitted. The marker argument is one more
     /// than the bodies already open, so the outermost copy is `1`.
     finally_marker_depth: u32,
@@ -4353,6 +4340,7 @@ impl<'a> Emitter<'a> {
             export_private_calls: false,
             method_exports_private_access: false,
             finally_markers: false,
+            keeps_marked_body: false,
             finally_marker_depth: 0,
             classifiers: env.signature_symbols,
             dispatch_classifiers: env.dispatch_classifiers.clone(),
@@ -5916,7 +5904,7 @@ fn emit_return(t: Ty, code: &mut CodeBuilder) {
         Ty::Double => code.dreturn(),
         Ty::Float => code.freturn(),
         t if is_jvm_int_category(t) => code.ireturn(),
-        Ty::Unit | Ty::Nothing => code.ret_void(),
+        Ty::Unit => code.ret_void(),
         _ => code.areturn(),
     }
 }

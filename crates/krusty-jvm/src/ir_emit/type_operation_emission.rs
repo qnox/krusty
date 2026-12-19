@@ -13,7 +13,7 @@ use krusty::jvm::type_intrinsics::{
 use krusty::types::{stored_value_ty, Ty};
 
 use super::{
-    box_prim_free, emit_num_conv, implicit_reference_coercion, ir_ty_to_jvm,
+    box_prim_free, emit_num_conv, implicit_reference_coercion, ir_ty_to_jvm, load,
     semantic_scalar_adapter, unbox_prim_from, unbox_prim_from_descriptor, Emitter,
 };
 
@@ -533,7 +533,14 @@ impl Emitter<'_> {
         let check = self.non_null_cast_check(arg, physical_arg);
         if check != NonNullCastCheck::Unchecked {
             let reread = check == NonNullCastCheck::Reread;
-            if !reread {
+            // kotlinc binds the operand to a temporary that the check and the cast both read, and
+            // its optimizer folds that into a `dup`, except in a body kept for inlining with its
+            // suspension markers, which keeps the written `store`/`load` pair.
+            let kept_temporary = (check == NonNullCastCheck::Temporary && self.keeps_marked_body)
+                .then(|| self.spill_operand(arg, physical_arg, code));
+            if let Some((slot, ty, _)) = kept_temporary {
+                load(ty, slot, code);
+            } else if !reread {
                 code.dup();
             }
             code.push_string(
@@ -554,6 +561,10 @@ impl Emitter<'_> {
             code.invokestatic(check, 2, 0);
             if reread {
                 self.emit_type_op_operand(arg, code);
+            }
+            if let Some((slot, ty, lease)) = kept_temporary {
+                load(ty, slot, code);
+                self.release_temporary(lease);
             }
         }
         // kotlinc writes a `checkcast` for every cast and then deletes the ones whose operand
@@ -918,10 +929,26 @@ impl Emitter<'_> {
         .then_some(arg)
     }
 
+    /// Whether `type_operand` is a type parameter that a value of a determined class type is read
+    /// as: a smart cast, as `value is R` makes of `value`.
+    fn narrows_class_to_type_parameter(&self, type_operand: Ty, arg: ExprId) -> bool {
+        type_operand.non_null().is_ty_param()
+            && self
+                .ir
+                .logical_type(arg)
+                .unwrap_or_else(|| self.value_ty(arg))
+                .non_null()
+                .obj_internal()
+                .is_some()
+    }
+
     /// The operand of `expression` when it is a compiler-inserted reference narrowing of a
     /// reference (a smart cast): kotlinc's `IMPLICIT_CAST`, which its codegen emits as the operand
     /// itself (`ExpressionCodegen.visitTypeOperator`), leaving the consumer to materialize it at its
     /// own type. A written `as` is not one.
+    ///
+    /// A reference narrowed to a type parameter (`value` read as `R` once `value is R`) is the same
+    /// smart cast.
     ///
     /// A non-null reference widened to a nullable type is the same: kotlinc inserts no cast for an
     /// upcast, so its consumer materializes the value itself (`S` passed where a generic `T` is
@@ -942,7 +969,8 @@ impl Emitter<'_> {
             IrTypeOp::ImplicitCoercion => {
                 // An erased call result keeps its widening: that boundary reads the callee's
                 // `Object` result straight into the consumer.
-                type_operand.is_nullable()
+                (type_operand.is_nullable()
+                    || self.narrows_class_to_type_parameter(type_operand, arg))
                     && !self.ir.jvm_storage_coercions.contains(&expression)
                     && !self.ir.declaration_result_coercions.contains(&expression)
                     && self.erased_reference_result(arg).is_none()

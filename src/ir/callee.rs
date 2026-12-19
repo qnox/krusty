@@ -133,6 +133,13 @@ pub enum Callee {
         params: Vec<Ty>,
         ret: Ty,
     },
+    /// A compiler-generated entry published by another dependency support unit, linked through
+    /// `crate::backend::instance_links::InstanceEntry::DependencySupport`.
+    DependencySupportEntry {
+        entry: DependencySupportEntry,
+        params: Vec<Ty>,
+        ret: Ty,
+    },
     /// A dependency callable selected by the frontend. The opaque declaration identity is realized
     /// by the target provider after common lowering; semantic parameters/results remain available to
     /// backend-neutral passes without exposing an owner or descriptor.
@@ -267,6 +274,26 @@ pub enum ValueClassAdapter {
     Box,
     /// The value class's box to its carrier.
     Unbox,
+}
+
+/// A compiler-generated entry published by another dependency support unit (a file initializer
+/// or a read/write accessor for a dependency top-level property's backing field).
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum DependencySupportEntry {
+    FileInitializer {
+        module: Box<str>,
+        file: u32,
+    },
+    StaticRead {
+        module: Box<str>,
+        file: u32,
+        slot: u32,
+    },
+    StaticWrite {
+        module: Box<str>,
+        file: u32,
+        slot: u32,
+    },
 }
 
 /// Source-level member operation selected for a semantic `super` dispatch. This common-IR identity

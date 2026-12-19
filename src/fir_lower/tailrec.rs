@@ -1484,8 +1484,10 @@ fn forget_lines(ir: &mut IrFile, root: ExprId) {
     }
 }
 
-/// A constant, possibly widened to a reference type without changing its representation: the
-/// initializer kotlinc's `JvmOptimizationLowering` inlines into a temporary's reads.
+/// A constant, possibly widened to a reference type: the initializer kotlinc's
+/// `JvmOptimizationLowering` inlines into a temporary's reads. In kotlinc's IR a boxed
+/// primitive or unsigned constant is still an `IrConst`, so every constant under an implicit
+/// reference coercion is inlined alike.
 fn is_constant(ir: &IrFile, expression: ExprId) -> bool {
     match ir.expr(expression) {
         IrExpr::Const(_) => true,
@@ -1494,13 +1496,7 @@ fn is_constant(ir: &IrFile, expression: ExprId) -> bool {
             arg,
             type_operand,
             ..
-        } => {
-            type_operand.is_reference()
-                && matches!(
-                    ir.expr(*arg),
-                    IrExpr::Const(IrConst::String(_) | IrConst::Null)
-                )
-        }
+        } => type_operand.is_reference() && is_constant(ir, *arg),
         _ => false,
     }
 }

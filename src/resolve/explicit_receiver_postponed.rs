@@ -68,9 +68,7 @@ impl<'a> ExplicitReceiverPostponed<'a> {
         let signature = &shape.signature;
         let parameter = *shape.parameter_indices.get(index)?;
         let declared = *shape.postponed.argument_parameters.get(index)?;
-        if !declared.non_null().is_fun() {
-            return None;
-        }
+        checker.functional_parameter_shape(declared)?;
         let source = checker.fed_source();
         let fixed = context
             .expected_result
@@ -93,7 +91,9 @@ impl<'a> ExplicitReceiverPostponed<'a> {
             &fixed,
         );
         let expect = shape.parameter_type(index, &bindings)?;
-        let expected = expect.non_null();
+        let expected = checker
+            .functional_parameter_shape(expect)
+            .unwrap_or_else(|| expect.non_null());
         let open = signature
             .formals
             .iter()
@@ -106,7 +106,12 @@ impl<'a> ExplicitReceiverPostponed<'a> {
                 return None;
             }
             checker.record_reference_type_variable_inputs(argument, declared);
-            return Some(checker.expr_expected(scope, argument, expect));
+            let target = if expect.non_null().is_fun() {
+                expect
+            } else {
+                expected
+            };
+            return Some(checker.expr_expected(scope, argument, target));
         }
         checker.record_reference_type_variable_inputs(argument, declared);
         let (nominal, function) = checker.check_postponed_reference_argument(

@@ -120,7 +120,8 @@ fn validate_callee(callee: &Callee) -> Result<(), UndeterminedIrType> {
         }
         Callee::CrossFile { params, ret, .. }
         | Callee::Module { params, ret, .. }
-        | Callee::Super { params, ret, .. } => {
+        | Callee::Super { params, ret, .. }
+        | Callee::DependencySupportEntry { params, ret, .. } => {
             reject_all("callee parameter", params.iter().copied())?;
             reject("callee result", *ret)
         }
@@ -284,7 +285,14 @@ fn validate_checked_operation(operation: &IrCheckedOperation) -> Result<(), Unde
             reject("range end", *end_type)?;
             reject("range result", *result)
         }
-        IrCheckedOperation::RangeLoop { counter, .. } => reject("range counter", *counter),
+        IrCheckedOperation::RangeLoop {
+            variable_ty,
+            counter,
+            ..
+        } => {
+            reject("range variable", *variable_ty)?;
+            reject("range counter", *counter)
+        }
         IrCheckedOperation::AtomicField { .. }
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }

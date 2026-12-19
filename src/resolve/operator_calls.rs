@@ -303,6 +303,7 @@ impl<'a> Checker<'a> {
     ) -> Option<Ty> {
         let key = SyntheticOperatorCall::from_name(name)
             .expect("a binary operator expression names a synthetic operator");
+        let (operand_ty, operand_expression) = (operand.ty, operand.expression);
         self.binary_operator_reported = false;
         let Some((ret, call)) = self.operator_expression_call_ret(
             scope,
@@ -321,10 +322,36 @@ impl<'a> Checker<'a> {
         {
             self.narrow_operator_receiver(*receiver, &call);
         }
+        if crate::fir::is_string_plus_call(&call) {
+            self.record_concatenation_operand_smart_cast(scope, operand_expression, operand_ty);
+        }
         let selection = self.committed_operator_call(expression, call);
         self.resolved_operator_calls
             .insert((expression, key), selection);
         Some(ret)
+    }
+
+    /// A concatenation appends a flow-narrowed stable read at its narrowed type, though
+    /// `String.plus` takes `Any?`: record that narrowing as the operand's selected smart cast
+    /// where its checked type differs from the read's declared type, for checked FIR to carry.
+    fn record_concatenation_operand_smart_cast(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        operand: ExprId,
+        narrowed: Ty,
+    ) {
+        let Some(path) = self.flow_read_path(operand) else {
+            return;
+        };
+        let declared = StablePathRead::new(self).declared_ty(scope, &path);
+        if declared.is_some_and(|declared| {
+            declared != narrowed
+                && !declared.mentions_error()
+                && !narrowed.mentions_error()
+                && self.receiver_is_assignable(narrowed, declared)
+        }) {
+            self.selected_value_smartcasts.insert(operand, narrowed);
+        }
     }
 
     /// Select the `compareTo` convention a comparison expression (`a < b`) denotes. Only a

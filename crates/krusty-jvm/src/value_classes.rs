@@ -2197,6 +2197,10 @@ pub(crate) fn lower_value_classes(
             Some(Rw::Ctor(e)) => Some(e),
             Some(Rw::BoxedValue { expr, owner }) => {
                 ir.set_physical_type(id, Ty::obj_name(owner));
+                // kotlinc's inline-class lowering builds this `box-impl` call without source
+                // offsets: a dispatch on line 0 marks no line, not even the one an inlined
+                // operand left forgotten.
+                ir.mark_dispatch_line(id, 0);
                 Some(expr)
             }
             Some(Rw::ValueConstruction {

@@ -3265,12 +3265,11 @@ impl JvmLibraries {
                     }
                     let (params, ret) = parse_method_desc(&method.descriptor)?;
                     // A dispatched member's base descriptor excludes its receiver while its static
-                    // `$default` bridge prepends one. A direct interface-holder or value-class
-                    // realization already carries that receiver in the base descriptor.
+                    // `$default` bridge prepends one. A direct static realization already matches
+                    // its `$default` bridge's receiver shape (either carrying the receiver in both,
+                    // or omitting it in both for an object's `@JvmStatic` member).
                     let prefix = match member.realization {
-                        crate::libraries::MemberRealization::Direct {
-                            pass_receiver: true,
-                        } => params.as_slice(),
+                        crate::libraries::MemberRealization::Direct { .. } => params.as_slice(),
                         _ => params.get(1..).unwrap_or_default(),
                     };
                     if !prefix.starts_with(&base_params) {
@@ -4847,7 +4846,7 @@ mod tests {
         );
         assert_eq!(
             libs.canonical_source_type_name(type_name("java/lang/String")),
-            type_name("kotlin/String")
+            type_name("java/lang/String")
         );
         assert_eq!(
             libs.canonical_source_type_name(type_name("java/lang/Void")),

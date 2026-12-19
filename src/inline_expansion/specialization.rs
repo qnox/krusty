@@ -235,11 +235,19 @@ fn specialize_recorded_facts(
     bindings: &HashMap<String, Ty>,
     runtime: &HashMap<String, Ty>,
 ) {
+    // A value typed by an ordinary type parameter stays erased in the copy, as in kotlinc's
+    // inlined bytecode: only a reified parameter is fixed at run time. A scalar, `Unit` or `Nothing`
+    // argument changes how a value is held, so only a reference argument keeps the erasure.
+    let specialize_value_ty = |ty: &mut Ty| {
+        if !keeps_erased_type_parameter(*ty, bindings, runtime) {
+            specialize_ty(ty, bindings);
+        }
+    };
     if let Some(ty) = ir.logical_type_mut(expression) {
-        specialize_ty(ty, bindings);
+        specialize_value_ty(ty);
     }
     if let Some(ty) = ir.physical_type_mut(expression) {
-        specialize_ty(ty, bindings);
+        specialize_value_ty(ty);
     }
     for ty in [
         ir.whens.exhaustive.get_mut(&expression),
@@ -410,7 +418,8 @@ fn specialize_callee(
         }
         Callee::CrossFile { params, ret, .. }
         | Callee::Module { params, ret, .. }
-        | Callee::Super { params, ret, .. } => {
+        | Callee::Super { params, ret, .. }
+        | Callee::DependencySupportEntry { params, ret, .. } => {
             specialize_tys(params, bindings);
             specialize_ty(ret, bindings);
         }
@@ -687,7 +696,14 @@ fn specialize_checked_operation(
             specialize_ty(end_type, bindings);
             specialize_ty(result, bindings);
         }
-        IrCheckedOperation::RangeLoop { counter, .. } => specialize_ty(counter, bindings),
+        IrCheckedOperation::RangeLoop {
+            variable_ty,
+            counter,
+            ..
+        } => {
+            specialize_ty(variable_ty, bindings);
+            specialize_ty(counter, bindings);
+        }
         IrCheckedOperation::AtomicField { .. }
         // A designated field's storage type is its class's, which no inline binding names.
         | IrCheckedOperation::FieldDesignation { .. }
@@ -713,6 +729,24 @@ fn specialize_checked_operation(
         | IrCheckedOperation::BackingFieldRead { .. }
         | IrCheckedOperation::BackingFieldWrite { .. } => {}
     }
+}
+
+/// Whether `ty` is itself an ordinary type parameter bound to a reference type narrower than its
+/// own bound: substituting that type would give the value a representation its erasure lacks.
+fn keeps_erased_type_parameter(
+    ty: Ty,
+    bindings: &HashMap<String, Ty>,
+    runtime: &HashMap<String, Ty>,
+) -> bool {
+    let TyKind::TyParam(name, upper) = ty.non_null().kind() else {
+        return false;
+    };
+    !runtime.contains_key(name.as_str())
+        && bindings.get(name.as_str()).is_some_and(|bound| {
+            bound.is_reference()
+                && !matches!(bound.non_null(), Ty::Unit | Ty::Nothing)
+                && bound.non_null() != upper.non_null()
+        })
 }
 
 #[cfg(test)]
