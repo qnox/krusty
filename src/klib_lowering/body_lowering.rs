@@ -113,6 +113,8 @@ pub(super) enum LinkedReferenceTarget {
         name: Box<str>,
         function: FunId,
     },
+    /// A top-level function private to its file, which the unit emits as `function`.
+    PrivateFunction { name: Box<str>, function: FunId },
 }
 
 impl LinkedCallableReference {
@@ -342,6 +344,14 @@ pub(super) trait CallLinker {
         self.link(ir, callee)
     }
 
+    fn link_super_accessor(
+        &mut self,
+        ir: &mut IrFile,
+        callee: &KlibAccessorIdSignature,
+    ) -> Lowered<LinkedAccessorCall> {
+        self.link_accessor(ir, callee)
+    }
+
     /// Whether `callee`, a member no library serializes, is the invocation at `arity` of a
     /// builtin function classifier its class inherits: `ComposableLambda.invoke` inherits the
     /// invocation of the `Function2` its class declares. Common lowering realizes it as a
@@ -463,6 +473,12 @@ pub(super) trait CallLinker {
         _callee: &crate::metadata::klib_ir::KlibIrSignature,
     ) -> Lowered<LinkedCallee> {
         unsupported("a call of a file-private declaration")
+    }
+
+    /// Declare the formals of the generic function `function`, which `link_local_function` linked
+    /// and a callable reference to it reflects.
+    fn reflect_local_formals(&mut self, _ir: &mut IrFile, _function: FunId) -> Lowered<()> {
+        unsupported("a reference to a file-private declaration")
     }
 
     /// What a call of the property accessor `callee` reaches: the dependency property it reads or
@@ -689,11 +705,23 @@ pub(super) fn constant_value(constant: &KlibIrConstant, ty: Ty) -> Lowered<(IrCo
     Ok((value, ty))
 }
 
+/// Where a dependency top-level property's backing field lives.
+#[derive(Clone)]
+pub(super) enum StaticStorage {
+    /// Stored in `ir.statics[index]` of this unit.
+    Local(u32),
+    /// Materialized in an earlier dependency support unit and reached through its published entry.
+    External {
+        module: Box<str>,
+        file: u32,
+        slot: u32,
+    },
+}
+
 /// The static storage a top-level property's backing field is realized as in a unit.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct StaticField {
-    /// The property's entry in the unit's `IrFile::statics`.
-    pub(super) index: u32,
+    pub(super) storage: StaticStorage,
     pub(super) ty: Ty,
     /// Whether a body may store to it: the field is not final.
     pub(super) writable: bool,
@@ -776,14 +804,14 @@ pub(super) struct BodyLowering<'a> {
     enclosing_returns: Vec<(KlibIrSymbol, Ty)>,
     /// The values the closures and local declarations nested in this body mention.
     nested_reads: HashSet<&'a KlibIrSymbol>,
+    /// `nested_reads` was computed for this body's statements, so a local absent from it is known
+    /// to be captured by no nested declaration.
+    frame_values_recorded: bool,
     /// The values this body and the declarations nested in it assign.
     assigned: HashSet<&'a KlibIrSymbol>,
     /// The closure parameters its function type proves non-null, which hold that proof while
     /// the body assigns none of them.
     proven_parameters: Vec<KlibIrSymbol>,
-    /// `nested_reads` was computed for this body's statements, so a local absent from it is known
-    /// to be captured by no nested declaration.
-    frame_values_recorded: bool,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -822,9 +850,9 @@ impl<'a> BodyLowering<'a> {
             local_classes: HashMap::default(),
             local_functions: HashMap::default(),
             nested_reads: HashSet::default(),
+            frame_values_recorded: false,
             assigned: HashSet::default(),
             proven_parameters: Vec::new(),
-            frame_values_recorded: false,
         })
     }
 

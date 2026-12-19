@@ -65,7 +65,6 @@ invokedynamic/streamApi.kt
 isArrayOf.kt
 javaFields.kt
 javaStatics.kt
-kt10259_3.kt
 kt82651_before.kt
 localInitializationLVT/inlineClass.kt
 localInitializationLVT/inlineClassVar.kt

@@ -734,7 +734,7 @@ impl BodyLowering<'_> {
         self.typed(block, Ty::Boolean)
     }
 
-    /// `!` on a `Boolean`, which a KLIB serializes with the `EXCL` origin or none. A KLIB serializes a source `!=` or `!==` as the negation of the
+    /// `!` on a `Boolean`. A KLIB serializes a source `!=` or `!==` as the negation of the
     /// equality, marked with the source operator's origin; checked FIR lowering keeps that source
     /// operator as one negated equality, so it lowers as one.
     fn negation(&mut self, access: &KlibIrMemberAccess, ty: Ty) -> Lowered<ExprId> {
@@ -777,13 +777,12 @@ impl BodyLowering<'_> {
             }
             Some("NOT_IN") => {
                 let expression = self.arena.expr(operand);
-                // A `!in` negates the `contains` call the membership is.
+                // A `!in` negates the `contains` call the membership is. Earlier producers mark that nested
+                // call `IN`, with `NOT_IN` on the outer negation.
                 // A prepared body has an inline `contains` already inlined: the membership is then
                 // the value of the inline-arguments block that holds the inlined call.
                 let negates_membership = match &expression.kind {
-                    KlibIrExprKind::Call { access, .. } => {
-                        access.origin.as_deref() == Some("NOT_IN")
-                    }
+                    KlibIrExprKind::Call { access, .. } => is_membership_call(access),
                     KlibIrExprKind::Block {
                         origin, statements, ..
                     } => {
@@ -802,6 +801,9 @@ impl BodyLowering<'_> {
         }
     }
 
+    /// `f.invoke(arguments)` of a function value `f`, lowered as checked FIR lowers the source
+    /// `f(arguments)`: an invocation of the value with the parameter types its function type
+    /// declares, typed with the call's result.
     /// The function type a class implements at `arity`, as the class applies it: `ComposableLambda`
     /// is a `Function2<Composer, Int, Any?>`. `None` when `actual` is no function value at `arity`.
     pub(super) fn implemented_function_type(&self, actual: Ty, arity: usize) -> Option<Ty> {
@@ -843,9 +845,6 @@ impl BodyLowering<'_> {
         Ok((converted, function))
     }
 
-    /// `f.invoke(arguments)` of a function value `f`, lowered as checked FIR lowers the source
-    /// `f(arguments)`: an invocation of the value with the parameter types its function type
-    /// declares, typed with the call's result.
     pub(super) fn function_invocation(
         &mut self,
         access: &KlibIrMemberAccess,
@@ -965,7 +964,7 @@ impl BodyLowering<'_> {
             KlibIrSignature::Accessor(accessor) => {
                 qualifier_declares(member_owner(accessor.property())?)?;
                 let LinkedAccessorCall::Function(linked) =
-                    self.linker.link_accessor(self.ir, accessor)?
+                    self.linker.link_super_accessor(self.ir, accessor)?
                 else {
                     return unsupported(
                         "a `super` call of an accessor this unit does not implement",
@@ -1168,6 +1167,41 @@ impl BodyLowering<'_> {
         self.linked_call_with_operands(linked, operands, dispatch, Some(access))
     }
 
+    /// Check that a reference's explicit type arguments satisfy the complete declared bounds of
+    /// the generic declaration `linked` it forwards to.
+    pub(super) fn check_declared_bounds(
+        &self,
+        linked: &LinkedCallee,
+        access: &KlibIrMemberAccess,
+    ) -> Lowered<()> {
+        let formals = &linked.type_parameters;
+        let Some(bounds) = linked.type_parameter_bounds.as_ref().filter(|bounds| {
+            bounds.len() == formals.len() && formals.len() == access.type_arguments.len()
+        }) else {
+            return Err(mismatch(
+                "a reference has no complete declaration type application",
+            ));
+        };
+        let bindings = self
+            .bind_type_arguments(formals, access, &crate::fx_hash::HashMap::default(), None)?
+            .bindings;
+        for (formal, bounds) in formals.iter().zip(bounds) {
+            for bound in bounds {
+                let expected = crate::types::ty_subst_formals(*bound, formals, &bindings);
+                if !self.linker.constructor_bound(
+                    self.header.type_parameters(),
+                    bindings[formal],
+                    expected,
+                ) {
+                    return Err(mismatch(
+                        "a reference's type argument violates its declaration bound",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A call of `linked` with the operands its call site supplies, dispatched as `dispatch`.
     /// `access` is the serialized call whose type arguments an expanded inline callee binds; a
     /// call the lowering synthesizes has none.
@@ -1189,10 +1223,7 @@ impl BodyLowering<'_> {
             (*params, *ret) = (operands.params, operands.ret);
             // The `contains` call an `in` or `!in` wrote keeps its serialized operator origin, as
             // checked FIR lowering gives the source's.
-            if matches!(
-                access.and_then(|access| access.origin.as_deref()),
-                Some("IN" | "NOT_IN")
-            ) {
+            if access.is_some_and(is_membership_call) {
                 *operator = Some(crate::ir::IrCallOperator::In);
             }
         }
@@ -2460,6 +2491,10 @@ pub(super) fn arguments(access: &KlibIrMemberAccess) -> Vec<Option<KlibIrExprId>
             .chain(values.iter().copied())
             .collect(),
     }
+}
+
+fn is_membership_call(access: &KlibIrMemberAccess) -> bool {
+    matches!(access.origin.as_deref(), Some("IN" | "NOT_IN"))
 }
 
 /// The two operands of a built-in binary operator answering `ty`, which must be `Boolean`.

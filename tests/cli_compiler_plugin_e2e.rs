@@ -645,6 +645,14 @@ fn the_compose_pass_rejects_what_it_does_not_cover() {
         1,
     );
     assert_compose_rejects(
+        "compose-composable-function-returning-function-type",
+        "@Composable fun unavailable(): @Composable () -> Unit = error(\"unavailable\")\n",
+        &[],
+        "1:1: error: krusty's Compose compiler plugin does not support the composable function \
+         type in `unavailable` yet",
+        1,
+    );
+    assert_compose_rejects(
         "compose-ten-argument-function-type",
         "fun keep(content: @Composable (Int, Int, Int, Int, Int, Int, Int, Int, Int, Int) -> Unit) {}\n",
         &[],

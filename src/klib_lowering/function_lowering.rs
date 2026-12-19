@@ -798,11 +798,10 @@ fn header(
     };
     let private_member_class = match purpose {
         HeaderPurpose::PrivateClassMember(class, class_visibility) => {
-            let visibility = crate::metadata::semantic::declaration_visibility(function.base.flags);
-            let unpublished = matches!(
-                visibility,
-                crate::types::Visibility::Private | crate::types::Visibility::Internal
-            ) || class_visibility == crate::types::Visibility::Internal;
+            let unpublished = super::class_headers::is_unpublished(
+                crate::metadata::semantic::declaration_visibility(function.base.flags),
+                class_visibility,
+            );
             if selected.is_some() || !unpublished {
                 return Err(mismatch(
                     "a class member without a provider record is neither private nor internal"
@@ -1418,11 +1417,22 @@ fn mismatch(detail: String) -> KlibBodyDeclineReason {
 /// The frame of a function the compiler adds to run part of a file's initialization: no receiver
 /// or parameters, and a `Unit` result.
 pub(super) fn initialization_header(name: &str) -> FunctionHeader {
+    support_entry_header(name, Vec::new(), Vec::new(), Ty::Unit)
+}
+
+/// The frame of a compiler-generated support entry exported for cross-unit static access or file
+/// initialization.
+pub(super) fn support_entry_header(
+    name: &str,
+    params: Vec<Ty>,
+    identities: Vec<IrParameterIdentity>,
+    ret: Ty,
+) -> FunctionHeader {
     FunctionHeader {
         name: name.to_owned(),
-        params: Vec::new(),
-        ret: Ty::Unit,
-        identities: Vec::new(),
+        params,
+        ret,
+        identities,
         context_count: 0,
         extension_receiver: false,
         suspend: false,

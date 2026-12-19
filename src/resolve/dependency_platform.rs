@@ -376,6 +376,10 @@ impl SymbolSource for DependencyPlatform {
         self.platform.klib_body_class_contract(classifier)
     }
 
+    fn publishes_klib_class(&self, classifier: TypeName) -> bool {
+        self.platform.publishes_klib_class(classifier)
+    }
+
     fn external_callable_by_dependency(
         &self,
         identity: &crate::libraries::KlibDependencyCallable,

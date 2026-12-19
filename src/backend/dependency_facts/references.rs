@@ -286,6 +286,7 @@ impl ReferencedDependencies {
             | Callee::Module { .. }
             | Callee::ModuleDefaultEntry { .. }
             | Callee::ModuleConstructorDefaultEntry { .. }
+            | Callee::DependencySupportEntry { .. }
             | Callee::Static { .. }
             | Callee::Virtual { .. }
             | Callee::Super { .. }

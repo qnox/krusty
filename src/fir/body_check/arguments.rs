@@ -1421,6 +1421,26 @@ impl BodyFirChecker<'_> {
         }
     }
 
+    /// Whether `actual` is a subtype of `target` as the hierarchy-free check proves it, or as any
+    /// bound the declaration of a type parameter lists for it does (a `where` bound included).
+    fn is_declared_upcast(&self, actual: Ty, target: Ty) -> bool {
+        use crate::assignable::{is_subtype, NullOracle, TyCtx};
+        if is_subtype(&TyCtx::new(), &NullOracle, actual, target) {
+            return true;
+        }
+        let crate::types::TyKind::TyParam(name, _) = actual.non_null().kind() else {
+            return false;
+        };
+        self.index
+            .type_parameter_by_semantic_name(name.as_str())
+            .and_then(|parameter| self.index.type_parameter_header(parameter))
+            .is_some_and(|header| {
+                header.bounds.iter().any(|bound| {
+                    bound.ty.get() != actual && self.is_declared_upcast(bound.ty.get(), target)
+                })
+            })
+    }
+
     pub(super) fn selected_type_conversion(
         &self,
         actual: ResolvedTy,
@@ -1434,8 +1454,21 @@ impl BodyFirChecker<'_> {
             // Resolution has selected the declaration on one exact constituent of a semantic
             // intersection. Preserve the source value and publish the selected dispatch view as
             // an explicit checked conversion; lowering must not rediscover the member owner.
-            ValueConversion::IntersectionView | ValueConversion::ReferenceNarrowing => {
-                checked_smart_cast(actual, target)
+            ValueConversion::IntersectionView => checked_smart_cast(actual, target),
+            ValueConversion::ReferenceNarrowing => {
+                let upcast = self.is_declared_upcast(actual.get(), target.get());
+                match checked_smart_cast(actual, target) {
+                    FirConversionKind::SmartCast {
+                        to,
+                        same_erased_upper_bound,
+                        ..
+                    } => FirConversionKind::SmartCast {
+                        to,
+                        same_erased_upper_bound,
+                        upcast,
+                    },
+                    other => other,
+                }
             }
             ValueConversion::NullabilityWidening => {
                 FirConversionKind::NullabilityWidening { to: target }
@@ -1891,5 +1924,6 @@ pub(super) fn checked_smart_cast(actual: ResolvedTy, to: ResolvedTy) -> FirConve
             actual.get(),
             to.get(),
         ),
+        upcast: false,
     }
 }

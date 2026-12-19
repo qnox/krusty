@@ -168,7 +168,7 @@ pub(super) fn authenticate(
             Some(parameters) => {
                 parameters[index] == KlibIrSignatureType::read(header.arena, parameter.ty)
             }
-            None => ty == selected.params()[index],
+            None => parameter_agrees(selected.params()[index], ty),
         };
         if parameter.base.symbol.kind != KlibIrSymbolKind::ValueParameter
             || !symbols.insert(&parameter.base.symbol)
