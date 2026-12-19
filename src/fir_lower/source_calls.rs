@@ -1608,6 +1608,7 @@ impl BodyLowering<'_> {
             }
             FirAnnotationDefaultValue::Annotation {
                 classifier,
+                constructor,
                 members,
                 values,
                 defaults,
@@ -1628,10 +1629,10 @@ impl BodyLowering<'_> {
                 for ((ordinal, value), default) in values.iter().enumerate().zip(&lowered_defaults)
                 {
                     let parameter = u32::try_from(ordinal).ok()?;
-                    if arguments.omits(parameter) && default.is_some() {
-                        omitted.push(parameter);
-                    } else {
-                        args.push(self.lower_annotation_default(value)?);
+                    match value {
+                        Some(value) => args.push(self.lower_annotation_default(value)?),
+                        None if default.is_some() => omitted.push(parameter),
+                        None => return None,
                     }
                 }
                 let ctor_params = members.iter().map(|(_, ty)| *ty).collect();
@@ -1645,6 +1646,12 @@ impl BodyLowering<'_> {
                     defaults: omitted.into_boxed_slice(),
                     default_prefix_count: 0,
                 });
+                if let Some(constructor) = constructor {
+                    self.ir
+                        .module_constructions
+                        .selected
+                        .insert(construction, *constructor);
+                }
                 self.ir.annotation_constructions.insert(
                     construction,
                     crate::ir::IrAnnotationConstruction {

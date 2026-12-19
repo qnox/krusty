@@ -58,6 +58,7 @@ fn sparse_provider_membership_survives_runtime_default_filling() {
         value,
         DefaultValue::Annotation {
             classifier: type_name("Inner"),
+            constructor: None,
             members: vec![
                 ("fallback".into(), Ty::Int),
                 ("first".into(), Ty::Int),
@@ -65,13 +66,13 @@ fn sparse_provider_membership_survives_runtime_default_filling() {
                 ("rest".into(), Ty::array(Ty::Int)),
             ],
             values: vec![
-                DefaultValue::Int(9),
-                DefaultValue::Int(1),
-                DefaultValue::Int(2),
-                DefaultValue::Array {
+                None,
+                Some(DefaultValue::Int(1)),
+                Some(DefaultValue::Int(2)),
+                Some(DefaultValue::Array {
                     array_type: Ty::array(Ty::Int),
                     elements: Vec::new()
-                },
+                }),
             ],
             defaults: vec![Some(DefaultValue::Int(9)), None, None, None],
             arguments: AnnotationArgumentProvenance::checked(4, None, vec![0]).unwrap(),

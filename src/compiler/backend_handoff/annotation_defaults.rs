@@ -8,7 +8,6 @@ use crate::fir::{
 use crate::fx_hash::HashMap;
 use crate::ir::IrFile;
 
-#[derive(Clone)]
 struct DefaultOffset {
     parameter: usize,
     source: SourceFileId,
@@ -17,7 +16,6 @@ struct DefaultOffset {
 
 pub(in crate::compiler) struct SourceAnnotationDefaults {
     values: HashMap<DeclarationId, Box<[DefaultOffset]>>,
-    by_interface: HashMap<crate::types::TypeName, Box<[DefaultOffset]>>,
 }
 
 impl SourceAnnotationDefaults {
@@ -48,7 +46,6 @@ impl SourceAnnotationDefaults {
             body.place_copied_debug_lines(&mut line_at);
         }
         let mut values = HashMap::default();
-        let mut by_interface = HashMap::default();
         for callable in index.annotation_constructor_callables() {
             let Some(declaration) = index.callable(callable).map(|header| header.declaration)
             else {
@@ -80,19 +77,9 @@ impl SourceAnnotationDefaults {
             if offsets.is_empty() {
                 continue;
             }
-            if let Some(interface) = index
-                .declaration_anchor(declaration)
-                .and_then(|anchor| anchor.owner)
-                .and_then(|owner| index.classifier_identity(owner))
-            {
-                by_interface.insert(interface, offsets.clone());
-            }
             values.insert(declaration, offsets);
         }
-        Self {
-            values,
-            by_interface,
-        }
+        Self { values }
     }
 
     pub(super) fn place_copied_defaults(&self, ir: &mut IrFile, source: SourceFileId, text: &str) {
@@ -103,7 +90,6 @@ impl SourceAnnotationDefaults {
                 .selected
                 .get(expression)
                 .and_then(|declaration| self.values.get(declaration))
-                .or_else(|| self.by_interface.get(&annotation.interface))
             else {
                 continue;
             };

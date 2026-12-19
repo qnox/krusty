@@ -190,13 +190,16 @@ fn element_default(
                 .zip(&declared_defaults)
                 .map(|((member, ty), declared)| {
                     match values.iter().find(|(name, _)| name == member) {
-                        Some((_, value)) => element_default(libraries, value, *ty),
-                        None => declared.clone(),
+                        Some((_, value)) => element_default(libraries, value, *ty).map(Some),
+                        // An omitted member takes the declaration's default, if it has one.
+                        None => declared.is_some().then_some(None),
                     }
                 })
                 .collect::<Option<Vec<_>>>()?;
             Some(DefaultValue::Annotation {
                 classifier: *internal,
+                // A classpath annotation has no declaration in this module.
+                constructor: None,
                 members,
                 values,
                 defaults: declared_defaults,

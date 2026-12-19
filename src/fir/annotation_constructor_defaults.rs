@@ -211,7 +211,7 @@ impl Folder<'_> {
         if defaults.len() != plan.members.len() {
             return None;
         }
-        let mut values = defaults.clone();
+        let mut values = vec![None; defaults.len()];
         for argument in call.arguments.iter() {
             match argument {
                 FirCallArgument::Default { .. } => {}
@@ -251,7 +251,14 @@ impl Folder<'_> {
                 }
             }
         }
-        let values = values.into_iter().collect::<Option<Vec<_>>>()?;
+        // An omitted member takes the declaration's default, which a member without one cannot.
+        if values
+            .iter()
+            .zip(&defaults)
+            .any(|(value, default)| value.is_none() && default.is_none())
+        {
+            return None;
+        }
         let members = plan
             .members
             .iter()
@@ -259,6 +266,10 @@ impl Folder<'_> {
             .collect();
         Some(DefaultValue::Annotation {
             classifier,
+            constructor: self
+                .index
+                .callable(*declaration)
+                .map(|header| header.declaration),
             members,
             values,
             defaults,
