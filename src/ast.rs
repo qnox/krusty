@@ -418,6 +418,9 @@ pub enum Stmt {
     /// `for (name in start <op> end (step s)?) body` over an integer range.
     For {
         name: String,
+        /// Span of the variable's name, where a mismatch with its declared type is reported.
+        name_span: Span,
+        ty: Option<TypeRef>,
         range: ForRange,
         body: ExprId,
         label: Option<String>,
@@ -425,6 +428,9 @@ pub enum Stmt {
     /// `for (name in iterable) body` over an array (element iteration).
     ForEach {
         name: String,
+        /// Span of the variable's name, where a mismatch with its declared type is reported.
+        name_span: Span,
+        ty: Option<TypeRef>,
         iterable: ExprId,
         body: ExprId,
         label: Option<String>,
