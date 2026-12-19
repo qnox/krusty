@@ -65,6 +65,7 @@ pub(crate) struct ParsedTypeNode<'a> {
     pub(crate) nullable: bool,
     pub(crate) definitely_non_null: bool,
     pub(crate) suspend: bool,
+    pub(crate) flexible_type_capabilities_id: Option<u64>,
     pub(crate) flexible_upper_bound: Option<&'a [u8]>,
     pub(crate) flexible_upper_bound_id: Option<u64>,
     /// An inner classifier's applied enclosing type. Its arguments are declaration-owned semantic
@@ -100,6 +101,7 @@ pub(crate) fn parse_type_node(body: &[u8]) -> Option<ParsedTypeNode<'_>> {
         nullable: false,
         definitely_non_null: false,
         suspend: false,
+        flexible_type_capabilities_id: None,
         flexible_upper_bound: None,
         flexible_upper_bound_id: None,
         outer_type: None,
@@ -116,6 +118,7 @@ pub(crate) fn parse_type_node(body: &[u8]) -> Option<ParsedTypeNode<'_>> {
                 node.definitely_non_null = flags & 0x2 != 0;
             }
             (3, 0) => node.nullable = protobuf.varint()? != 0,
+            (4, 0) => node.flexible_type_capabilities_id = Some(protobuf.varint()?),
             (5, 2) => {
                 let length = protobuf.varint()? as usize;
                 node.flexible_upper_bound = Some(protobuf.bytes(length)?);

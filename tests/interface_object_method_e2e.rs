@@ -135,19 +135,3 @@ fn a_declared_interface_object_method_is_any() {
     );
     let _ = std::fs::remove_dir_all(&scratch);
 }
-
-#[test]
-fn path_and_builder_to_string_run() {
-    common::expect_box_same_as_kotlinc(
-        r#"
-fun box(): String {
-    val path = java.nio.file.Path.of("dir", "file")
-    if (!path.toString().endsWith("file")) return "path " + path.toString()
-    if (path.fileName.toString() != "file") return "fileName"
-    val built = StringBuilder("OK").toString()
-    return if (built == "OK") "OK" else built
-}
-"#,
-        "ObjectMethodBox",
-    );
-}

@@ -13,11 +13,17 @@ class C {
 
     inline fun later(): Int = 40
 
+    inline fun withBlock(a: Int, block: () -> Int = { 3 }): Int = a + block()
+
+    inline fun withNoinlineBlock(a: Int, noinline block: () -> Int = { 4 }): Int = a + block()
+
     fun skip(step: Long): Long = take(step)
 
     fun give(step: Long): Long = take(step, 3L)
 
     fun both(value: Int): Int = twice(value) + twice(value, 3)
+
+    fun blocks(): Int = withBlock(1) + withBlock(1) { 10 } + withNoinlineBlock(1) + withNoinlineBlock(1) { 20 }
 }
 
 fun box(): String {
@@ -26,5 +32,6 @@ fun box(): String {
     if (c.give(2L) != 11L) return "FAIL give"
     if (c.both(4) != 20) return "FAIL both"
     if (c.withLaterDefault() != 41) return "FAIL later"
+    if (c.blocks() != 4 + 11 + 5 + 21) return "FAIL blocks"
     return "OK"
 }

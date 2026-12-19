@@ -928,7 +928,7 @@ pub(crate) fn same_declaration_shape(left: Ty, right: Ty) -> bool {
     )
 }
 
-struct NullOracle;
+pub(crate) struct NullOracle;
 
 impl TypeOracle for NullOracle {
     fn direct_supertypes(&self, _ty: Ty) -> Vec<Ty> {

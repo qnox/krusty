@@ -12,9 +12,27 @@ impl Checker<'_> {
         checked: Ty,
     ) {
         if property.is_const && !checked.mentions_error() {
-            let _ = self.evaluate_property_constant(initializer, declared.unwrap_or(checked));
+            let ty = declared.unwrap_or(checked);
+            self.report_const_property_type(property, ty);
+            let _ = self.evaluate_property_constant(initializer, ty);
         }
         self.finish_executable_root(initializer);
+    }
+
+    /// kotlinc's `TYPE_CANT_BE_USED_FOR_CONST_VAL`: a `const val` is a primitive, an unsigned
+    /// integer or `String`, never nullable, reported at its `const` modifier.
+    fn report_const_property_type(&mut self, property: &PropDecl, ty: Ty) {
+        if ty.can_be_used_for_const_val() {
+            return;
+        }
+        let rendered = self.diagnostic_type_name(ty, &[ty]);
+        self.diags.error_named(
+            property.const_span.unwrap_or(property.span),
+            crate::diag::names::TYPE_CANT_BE_USED_FOR_CONST_VAL,
+            format!(
+                "Const 'val' has type '{rendered}'. Only primitive types and 'String' are allowed."
+            ),
+        );
     }
 
     pub(super) fn check_property(&mut self, scope: &CheckerScope<'_>, p: &PropDecl, d: DeclId) {
@@ -502,6 +520,7 @@ impl Checker<'_> {
             // convention for a builtin operation. The payload is also attached to this root
             // expression so checked FIR emits a literal rather than a runtime `<clinit>` program.
             if p.is_const && !resolved_property_ty.mentions_error() {
+                self.report_const_property_type(p, resolved_property_ty);
                 if let Some(folded) = self.evaluate_property_constant(init, resolved_property_ty) {
                     self.resolved_constants.insert(init, folded);
                 } else if checked_integer_constant(self.checked_constant_context(), init)

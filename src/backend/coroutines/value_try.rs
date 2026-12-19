@@ -8,6 +8,7 @@ use crate::fx_hash::HashSet;
 use crate::ir::{Callee, ExprId, IrExpr, IrFile};
 use crate::types::Ty;
 
+use super::block_splicing::splice_return_blocks;
 use super::control_flow::stmt_diverges;
 use super::suspension_points::expr_calls_suspend;
 use super::value_namespace::{max_value_index, temporary_initializer};
@@ -21,7 +22,8 @@ pub(super) struct ValueTryParts {
     body: ExprId,
     catches: Vec<crate::ir::IrCatch>,
     finally: Option<ExprId>,
-    branch_wrap: Option<ValueBranchWrap>,
+    /// The wrappers around the `try`, outermost first.
+    branch_wraps: Vec<ValueBranchWrap>,
 }
 
 #[derive(Clone)]
@@ -66,24 +68,11 @@ pub(super) fn suspending_value_try(
     suspend_set: &HashSet<u32>,
 ) -> Option<ValueTryParts> {
     // An expression body whose value coerces to its declared return type wraps the `Try` in a
-    // `TypeOp`. Move that operation onto each selected branch, like `desugar_value_when`.
-    let (try_expr, branch_wrap) = match ir.exprs[expression as usize].clone() {
-        operation @ IrExpr::TypeOp { arg, .. }
-            if matches!(ir.exprs[arg as usize], IrExpr::Try { .. }) =>
-        {
-            (arg, Some(ValueBranchWrap::TypeOp(operation)))
-        }
-        IrExpr::Call {
-            callee,
-            dispatch_receiver: None,
-            args,
-        } if matches!(&*callee, Callee::Static { name, .. } if name == "box-impl")
-            && matches!(args.as_slice(), [arg] if matches!(ir.exprs[*arg as usize], IrExpr::Try { .. })) =>
-        {
-            (args[0], Some(ValueBranchWrap::ValueClassBox(*callee)))
-        }
-        _ => (expression, None),
-    };
+    // `TypeOp`, and an inlined body's result can wrap it in several. Move each operation onto every
+    // selected branch, like `desugar_value_when`.
+    let (try_expr, branch_wraps) = peel_value_wrappers(ir, expression, |expression| {
+        matches!(expression, IrExpr::Try { .. })
+    })?;
     if !expr_calls_suspend(ir, try_expr, suspend_set) {
         return None;
     }
@@ -100,8 +89,43 @@ pub(super) fn suspending_value_try(
         body,
         catches,
         finally,
-        branch_wrap,
+        branch_wraps,
     })
+}
+
+/// The expression a chain of result wrappers (`TypeOp` coercions and value-class `box-impl` calls)
+/// surrounds, and the wrappers themselves, outermost first. `is_target` recognizes the wrapped
+/// conditional; a chain that does not end at one has no such value.
+pub(super) fn peel_value_wrappers(
+    ir: &IrFile,
+    expression: ExprId,
+    is_target: impl Fn(&IrExpr) -> bool,
+) -> Option<(ExprId, Vec<ValueBranchWrap>)> {
+    let mut wraps = Vec::new();
+    let mut current = expression;
+    loop {
+        let node = ir.exprs[current as usize].clone();
+        if is_target(&node) {
+            return Some((current, wraps));
+        }
+        match node {
+            IrExpr::TypeOp { arg, .. } => {
+                wraps.push(ValueBranchWrap::TypeOp(node));
+                current = arg;
+            }
+            IrExpr::Call {
+                callee,
+                dispatch_receiver: None,
+                args,
+            } if matches!(&*callee, Callee::Static { name, .. } if name == "box-impl")
+                && args.len() == 1 =>
+            {
+                wraps.push(ValueBranchWrap::ValueClassBox(*callee));
+                current = args[0];
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// Turn the recognized value-`try` into a statement-position `try` assigning every value-producing
@@ -122,7 +146,7 @@ pub(super) fn bind_value_try_to_local(
         target,
         ty,
         suspend_set,
-        parts.branch_wrap.clone(),
+        &parts.branch_wraps,
     );
     let new_catches: Vec<crate::ir::IrCatch> = parts
         .catches
@@ -139,7 +163,7 @@ pub(super) fn bind_value_try_to_local(
                 target,
                 ty,
                 suspend_set,
-                parts.branch_wrap.clone(),
+                &parts.branch_wraps,
             ),
         })
         .collect();
@@ -164,12 +188,13 @@ pub(super) fn assign_branch_to_tmp(
     tmp: u32,
     ty: &Ty,
     suspend_set: &HashSet<u32>,
-    wrap: Option<ValueBranchWrap>,
+    wraps: &[ValueBranchWrap],
 ) -> ExprId {
     let (mut stmts, value) = match ir.exprs[branch as usize].clone() {
         IrExpr::Block { stmts, value } => (stmts, value),
         _ => (Vec::new(), Some(branch)),
     };
+    let mut bound_suspending_value = false;
     if let Some(mut v) = value {
         if stmt_diverges(ir, v) {
             // A divergent branch VALUE (`else -> throw …`, `-> return …`, or a nested all-arms-divergent
@@ -178,11 +203,13 @@ pub(super) fn assign_branch_to_tmp(
             // `stmt_diverges` on this same value suppresses that trailing goto.
             stmts.push(v);
         } else {
-            if let Some(wrap) = wrap {
+            for wrap in wraps.iter().rev() {
                 v = match wrap {
-                    ValueBranchWrap::TypeOp(operation) => ir.add_expr(operation.with_arg(v)),
+                    ValueBranchWrap::TypeOp(operation) => {
+                        ir.add_expr(operation.clone().with_arg(v))
+                    }
                     ValueBranchWrap::ValueClassBox(callee) => ir.add_expr(IrExpr::Call {
-                        callee: Box::new(callee),
+                        callee: Box::new(callee.clone()),
                         dispatch_receiver: None,
                         args: vec![v],
                     }),
@@ -195,6 +222,7 @@ pub(super) fn assign_branch_to_tmp(
                 stmts.push(value_try);
                 stmts.push(ir.add_expr(IrExpr::SetValue { var: tmp, value }));
             } else if expr_calls_suspend(ir, v, suspend_set) {
+                bound_suspending_value = true;
                 let fresh = max_value_index(ir) + 1;
                 let var = ir.add_expr(IrExpr::Variable {
                     index: fresh,
@@ -215,7 +243,13 @@ pub(super) fn assign_branch_to_tmp(
             }
         }
     }
-    ir.add_expr(IrExpr::Block { stmts, value: None })
+    let block = ir.add_expr(IrExpr::Block { stmts, value: None });
+    if bound_suspending_value {
+        // This arm was built after the body's initial splicing pass. Expose blocks in its
+        // new value consumer inside the arm, so label re-entry can see the suspension.
+        splice_return_blocks(ir, block);
+    }
+    block
 }
 /// Desugar a VALUE-position `try` whose body suspends into a STATEMENT-position one binding a temp, so the
 /// flattener (which models a `try` STATEMENT) can handle it: `return try { … } catch { … }` becomes

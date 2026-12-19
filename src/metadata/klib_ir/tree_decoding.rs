@@ -1,8 +1,8 @@
 //! Decoding whole declaration trees, bodies included, from a KLIB's serialized IR.
 //!
-//! [`read_declaration_trees`] reads every top-level declaration of every file and turns it into a
+//! [`decode_declaration`] turns one top-level declaration of a file into a
 //! [`KlibIrDeclarationTree`]: the declaration, its members and every body below them, in one
-//! arena. Decoding is total over the IR protobuf schema of Kotlin 2.4 and the pre-2.4 member-access
+//! arena. [`super::module_trees`] decides which declarations are decoded, and when. Decoding is total over the IR protobuf schema of Kotlin 2.4 and the pre-2.4 member-access
 //! and operation layouts, so a library compiled by an older Kotlin decodes too. A field the schema
 //! requires and the bytes lack, a reference to an absent table entry, or an unknown operation is
 //! an error naming where it was found; nothing is skipped to make a body decode.
@@ -14,9 +14,7 @@ use crate::fx_hash::HashMap;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use crate::klib::KlibArchive;
-
-use super::symbols::{string, KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind, SignatureTable};
+use super::symbols::{string, KlibIrSignature, KlibIrSymbol, SignatureTable};
 use super::tree::{
     KlibIrAnnotation, KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrBranch, KlibIrCatch,
     KlibIrClass, KlibIrClassId, KlibIrDeclarationBase, KlibIrEnumEntry, KlibIrExpr, KlibIrExprId,
@@ -28,10 +26,10 @@ use super::tree::{
     KlibIrVarargElement, KlibIrVariable, KlibIrVariableId, KlibIrVariance,
 };
 use super::wire::{
-    current_operation, declaration_index, entries, int32, lattice, message, packed_values,
-    read_declaration_tree_tables, unique_bytes, unique_varint, WireField,
+    current_operation, int32, lattice, message, packed_values, unique_bytes, unique_varint,
+    EntryTable, WireField,
 };
-use super::{decode_literal, file_strings, KlibIrDecodeError};
+use super::{decode_literal, KlibIrDecodeError};
 
 const BODIES: &str = "bodies.knb";
 const DECLARATIONS: &str = "irDeclarations.knd";
@@ -50,659 +48,31 @@ pub struct KlibIrDeclarationTree {
     pub declaration: KlibIrMember,
 }
 
-/// Every declaration tree of one KLIB, with its functions indexed by their linkable identity.
-#[derive(Debug, Default)]
-pub struct KlibIrModuleTrees {
-    trees: Vec<KlibIrDeclarationTree>,
-    /// The serialized file each tree of [`Self::trees`] is a top-level declaration of, by tree
-    /// index: the file a file-local signature of that file names.
-    files: Vec<u32>,
-    /// The package each serialized file declares, by file index.
-    packages: Vec<Vec<String>>,
-    /// The ordinary file entry of each serialized file, by file index.
-    source_files: Vec<Option<Arc<KlibIrFileEntry>>>,
-    file_annotations: Vec<Vec<KlibIrSymbol>>,
-    functions: HashMap<KlibIrSignature, (usize, KlibIrFunctionId)>,
-    /// File-local functions, meaningful only inside this library.
-    local_functions: HashMap<KlibIrSignature, (usize, KlibIrFunctionId)>,
-    /// File-local classes, meaningful only inside this library.
-    local_classes: HashMap<KlibIrSignature, (usize, KlibIrClassId)>,
-    /// The container and id each file-local signature of this library serializes.
-    file_local_origins: HashMap<KlibIrSignature, super::symbols::KlibFileLocalOrigin>,
-    /// The public or accessor identity each file-private signature scopes to its file.
-    file_private_identities:
-        HashMap<KlibIrSignature, crate::metadata::id_signature::KlibDeclarationSignature>,
-    classes: super::class_index::KlibIrClassIndex,
-}
-
-impl KlibIrModuleTrees {
-    /// The decoded trees themselves, to rebuild a module from rewritten copies.
-    #[cfg(test)]
-    pub(crate) fn into_trees(self) -> Vec<KlibIrDeclarationTree> {
-        self.trees
-    }
-
-    pub fn trees(&self) -> &[KlibIrDeclarationTree] {
-        &self.trees
-    }
-
-    /// The function another module links to under `signature`, with the arena that owns it.
-    /// Only public and public-accessor identities are indexed: a file-local identity has no
-    /// meaning in another library, and is answered by [`Self::local_function`] for its own.
-    pub fn function(&self, signature: &KlibIrSignature) -> Option<(&KlibIrArena, &KlibIrFunction)> {
-        let (tree, function) = *self.functions.get(signature)?;
-        let arena = &self.trees[tree].arena;
-        Some((arena, arena.function(function)))
-    }
-
-    /// Annotation constructors of the ordinary serialized file owning this function.
-    pub(crate) fn function_file_annotations(
-        &self,
-        signature: &KlibIrSignature,
-    ) -> Option<&[KlibIrSymbol]> {
-        let (tree, _) = *self.functions.get(signature)?;
-        self.file_annotations
-            .get(self.files[tree] as usize)
-            .map(Vec::as_slice)
-    }
-
-    /// The original source file of a function indexed under `signature`, including a prepared
-    /// function whose body lives in the prepared component's synthetic file.
-    pub fn function_source_file(&self, signature: &KlibIrSignature) -> Option<&KlibIrFileEntry> {
-        let (tree, function) = *self
-            .functions
-            .get(signature)
-            .or_else(|| self.local_functions.get(signature))?;
-        let function = self.trees[tree].arena.function(function);
-        function
-            .prepared_inline_file
-            .as_deref()
-            .or_else(|| self.source_files.get(self.files[tree] as usize)?.as_deref())
-    }
-
-    /// The file-local function this library serializes under `signature`.
-    pub(crate) fn local_function(
-        &self,
-        signature: &KlibIrSignature,
-    ) -> Option<(&KlibIrArena, &KlibIrFunction)> {
-        let (tree, function) = *self.local_functions.get(signature)?;
-        let arena = &self.trees[tree].arena;
-        Some((arena, arena.function(function)))
-    }
-
-    /// The top-level function private to its file that a body of this module calls under the
-    /// file-local `signature`: the declaration of its own tree, or an accessor of the top-level
-    /// property its tree declares, not a member or a local function.
-    pub fn file_private_function(
-        &self,
-        signature: &KlibIrSignature,
-    ) -> Option<(&KlibIrArena, &KlibIrFunction)> {
-        let (tree, function) = *self.local_functions.get(signature)?;
-        let tree = &self.trees[tree];
-        tree.declaration
-            .declares_top_level(function)
-            .then(|| (&tree.arena, tree.arena.function(function)))
-    }
-
-    /// The serialized file whose top-level declaration, or top-level property accessor, is the
-    /// function this module serializes under `signature`. `None` for a member, a local function
-    /// or a signature the module does not serialize.
-    pub(crate) fn top_level_file(&self, signature: &KlibIrSignature) -> Option<u32> {
-        let functions = match signature {
-            KlibIrSignature::FileLocal { .. } => &self.local_functions,
-            KlibIrSignature::Public(_)
-            | KlibIrSignature::Accessor(_)
-            | KlibIrSignature::TypeParameter { .. } => &self.functions,
-        };
-        let (tree, function) = *functions.get(signature)?;
-        self.trees[tree]
-            .declaration
-            .declares_top_level(function)
-            .then(|| self.files[tree])
-    }
-
-    /// The package segments of the serialized file `file` (`IrFile.fq_name`).
-    pub(crate) fn file_package(&self, file: u32) -> Option<&[String]> {
-        self.packages.get(file as usize).map(Vec::as_slice)
-    }
-
-    /// Every tree with the serialized file it is a top-level declaration of, in serialized order.
-    pub(crate) fn trees_with_files(
-        &self,
-    ) -> impl Iterator<Item = (u32, &KlibIrDeclarationTree)> + '_ {
-        self.files.iter().copied().zip(&self.trees)
-    }
-
-    /// The file-local class this library serializes under `signature`.
-    pub(crate) fn local_class(
-        &self,
-        signature: &KlibIrSignature,
-    ) -> Option<(&KlibIrArena, &super::tree::KlibIrClass)> {
-        let (tree, class) = *self.local_classes.get(signature)?;
-        let arena = &self.trees[tree].arena;
-        Some((arena, arena.class(class)))
-    }
-
-    /// What the serialized file-local `signature` records beside its table slot.
-    pub(crate) fn file_local_origin(
-        &self,
-        signature: &KlibIrSignature,
-    ) -> Option<&super::symbols::KlibFileLocalOrigin> {
-        self.file_local_origins.get(signature)
-    }
-
-    /// The package of the class private to its file that this library serializes under the
-    /// file-local `signature`, the names of the classes it is nested in, outermost first, and
-    /// the class itself. A top-level class has no enclosing names. A class local to a body is
-    /// not one.
-    pub(crate) fn file_private_class(
-        &self,
-        signature: &KlibIrSignature,
-    ) -> Option<(&[String], Vec<&str>, &super::tree::KlibIrClass)> {
-        let KlibIrSignature::FileLocal { file, .. } = signature else {
-            return None;
-        };
-        let (tree, class) = *self.local_classes.get(signature)?;
-        let tree = &self.trees[tree];
-        let KlibIrMember::Class(top) = tree.declaration else {
-            return None;
-        };
-        let mut enclosing = Vec::new();
-        if !nested_class_path(&tree.arena, top, class, &mut enclosing) {
-            return None;
-        }
-        let package = self.file_package(*file)?;
-        Some((package, enclosing, tree.arena.class(class)))
-    }
-
-    /// The file-local signature of the one function this library serializes whose identity is
-    /// `identity`: the declaration a fake override of that identity inherits. `None` when no
-    /// function, or several, have it.
-    pub(crate) fn file_private_function_signature(
-        &self,
-        identity: &crate::metadata::id_signature::KlibDeclarationSignature,
-    ) -> Option<&KlibIrSignature> {
-        let mut found = None;
-        for (signature, scoped) in &self.file_private_identities {
-            if scoped == identity
-                && self.local_functions.contains_key(signature)
-                && found.replace(signature).is_some()
-            {
-                return None;
-            }
-        }
-        found
-    }
-
-    /// The identity the file-private `signature` (`Composite(File, Public)` or
-    /// `Composite(File, Accessor)`) scopes to its file: the identity of a declaration private to
-    /// its file, or of a member or property accessor of a class private to its file, including a
-    /// fake override no declaration defines.
-    pub(crate) fn file_private_identity(
-        &self,
-        signature: &KlibIrSignature,
-    ) -> Option<&crate::metadata::id_signature::KlibDeclarationSignature> {
-        self.file_private_identities.get(signature)
-    }
-
-    /// The class private to the serialized file `file` whose file-private identity has the paths
-    /// `path`. `None` unless exactly one class has them.
-    pub(crate) fn file_private_class_at(
-        &self,
-        file: u32,
-        path: &crate::metadata::id_signature::KlibDeclarationPath,
-    ) -> Option<(&KlibIrArena, &super::tree::KlibIrClass)> {
-        let mut found = None;
-        for (signature, &(tree, class)) in &self.local_classes {
-            if !matches!(signature, KlibIrSignature::FileLocal { file: owner, .. } if *owner == file)
-                || self
-                    .file_private_identities
-                    .get(signature)
-                    .is_none_or(|identity| {
-                        !matches!(
-                            identity,
-                            crate::metadata::id_signature::KlibDeclarationSignature::Public(class)
-                                if class.declaration_path() == *path
-                        )
-                    })
-            {
-                continue;
-            }
-            let arena = &self.trees[tree].arena;
-            if found.replace((arena, arena.class(class))).is_some() {
-                return None;
-            }
-        }
-        found
-    }
-
-    /// Every file-local class this library serializes, with the arena that owns it.
-    pub(crate) fn local_classes(
-        &self,
-    ) -> impl Iterator<Item = (&KlibIrArena, &super::tree::KlibIrClass)> {
-        self.local_classes.values().map(|&(tree, class)| {
-            let arena = &self.trees[tree].arena;
-            (arena, arena.class(class))
-        })
-    }
-
-    /// Every class serialized under `signature`, including enum-entry classes and the classes
-    /// nested in them.
-    pub(crate) fn classes_with_signature(
-        &self,
-        signature: &KlibIrSignature,
-    ) -> impl Iterator<Item = (&KlibIrArena, &KlibIrClass)> {
-        self.classes
-            .with_signature(signature)
-            .iter()
-            .map(|at| self.class_at(*at))
-    }
-
-    /// Every class that directly declares a function, constructor or property accessor under
-    /// `signature`, with that function.
-    pub(crate) fn classes_declaring_function(
-        &self,
-        signature: &KlibIrSignature,
-    ) -> impl Iterator<Item = (&KlibIrArena, &KlibIrClass, &KlibIrFunction)> {
-        self.classes
-            .declaring_function(signature)
-            .iter()
-            .map(|&(at, function)| {
-                let (arena, class) = self.class_at(at);
-                (arena, class, arena.function(function))
-            })
-    }
-
-    /// Every class that directly declares the enum entry `signature`.
-    pub(crate) fn classes_declaring_enum_entry(
-        &self,
-        signature: &KlibIrSignature,
-    ) -> impl Iterator<Item = (&KlibIrArena, &KlibIrClass)> {
-        self.classes
-            .declaring_enum_entry(signature)
-            .iter()
-            .map(|at| self.class_at(*at))
-    }
-
-    /// Every public class, outside enum entries, whose paths are `member`'s owner path
-    /// ([`KlibPublicIdSignature::owner_path`]).
-    pub(crate) fn classes_owning_member(
-        &self,
-        member: &crate::metadata::id_signature::KlibPublicIdSignature,
-    ) -> impl Iterator<Item = (&KlibIrArena, &KlibIrClass)> {
-        self.classes
-            .owning_member(member)
-            .iter()
-            .map(|at| self.class_at(*at))
-    }
-
-    /// Every public class, outside enum entries, serialized under `class`'s package and
-    /// declaration paths. The caller checks the rest of the identity.
-    pub(crate) fn classes_at_path(
-        &self,
-        class: &crate::metadata::id_signature::KlibPublicIdSignature,
-    ) -> impl Iterator<Item = (&KlibIrArena, &KlibIrClass)> {
-        self.classes
-            .at_path(class)
-            .iter()
-            .map(|at| self.class_at(*at))
-    }
-
-    fn class_at(&self, at: super::class_index::ClassAt) -> (&KlibIrArena, &KlibIrClass) {
-        let arena = &self.trees[at.tree].arena;
-        (arena, arena.class(at.class))
-    }
-
-    pub fn function_count(&self) -> usize {
-        self.functions.len()
-    }
-
-    /// The linkable identity of every function [`Self::function`] answers for.
-    pub fn function_signatures(&self) -> impl Iterator<Item = &KlibIrSignature> {
-        self.functions.keys()
-    }
-
-    /// Every function declaration together with the arena that owns its types and annotations.
-    ///
-    /// Unlike [`Self::function`], this includes file-local declarations. Consumers must retain the
-    /// declaration's serialized signature rather than attempting to publish it by source name.
-    pub(crate) fn all_functions(&self) -> impl Iterator<Item = (&KlibIrArena, &KlibIrFunction)> {
-        self.trees.iter().flat_map(|tree| {
-            tree.arena
-                .functions
-                .iter()
-                .map(move |function| (&tree.arena, function))
-        })
-    }
-
-    /// The function declarations of each serialized declaration tree, a top-level declaration with
-    /// every function nested in it, together with the arena that owns them.
-    pub(crate) fn functions_by_tree(
-        &self,
-    ) -> impl Iterator<Item = (&KlibIrArena, &[KlibIrFunction])> {
-        self.trees
-            .iter()
-            .map(|tree| (&tree.arena, tree.arena.functions.as_slice()))
-    }
-
-    /// Index trees built by hand, as decoding indexes the trees it reads.
-    #[cfg(test)]
-    pub(crate) fn from_trees(trees: Vec<KlibIrDeclarationTree>) -> Result<Self, KlibIrDecodeError> {
-        let mut module = Self {
-            files: vec![0; trees.len()],
-            trees,
-            ..Self::default()
-        };
-        module.index()?;
-        module.classes = super::class_index::KlibIrClassIndex::of(&module.trees);
-        Ok(module)
-    }
-
-    fn index(&mut self) -> Result<(), KlibIrDecodeError> {
-        for (tree_index, tree) in self.trees.iter().enumerate() {
-            for (function_index, function) in tree.arena.functions.iter().enumerate() {
-                let id = KlibIrFunctionId(u32::try_from(function_index).expect("arena fits u32"));
-                let functions = if matches!(
-                    function.base.symbol.signature,
-                    KlibIrSignature::FileLocal { .. }
-                ) {
-                    &mut self.local_functions
-                } else {
-                    &mut self.functions
-                };
-                if let Some((previous, _)) =
-                    functions.insert(function.base.symbol.signature.clone(), (tree_index, id))
-                {
-                    return Err(KlibIrDecodeError::malformed(
-                        DECLARATIONS,
-                        0,
-                        format!(
-                            "declaration trees {previous} and {tree_index} both define {:?}",
-                            function.base.symbol.signature
-                        ),
-                    ));
-                }
-            }
-            for (class_index, class) in tree.arena.classes.iter().enumerate() {
-                if class.base.symbol.kind != KlibIrSymbolKind::Class
-                    || !matches!(
-                        class.base.symbol.signature,
-                        KlibIrSignature::FileLocal { .. }
-                    )
-                {
-                    continue;
-                }
-                let id = KlibIrClassId(u32::try_from(class_index).expect("arena fits u32"));
-                if let Some((previous, _)) = self
-                    .local_classes
-                    .insert(class.base.symbol.signature.clone(), (tree_index, id))
-                {
-                    return Err(KlibIrDecodeError::malformed(
-                        DECLARATIONS,
-                        0,
-                        format!(
-                            "declaration trees {previous} and {tree_index} both define {:?}",
-                            class.base.symbol.signature
-                        ),
-                    ));
-                }
-            }
-        }
-        self.index_private_classes()
-    }
-
-    /// A class nested in a private class, or private itself, is linkable only by the bodies of
-    /// the library that declares it, as a file-local class is: no consumer names it, and no
-    /// provider publishes it. It is indexed with the file-local declarations, together with its
-    /// constructors and members, under the public signatures it serializes.
-    fn index_private_classes(&mut self) -> Result<(), KlibIrDecodeError> {
-        let mut classes = Vec::new();
-        let mut functions = Vec::new();
-        for (tree_index, tree) in self.trees.iter().enumerate() {
-            let mut pending = vec![(&tree.declaration, false)];
-            while let Some((member, enclosing_private)) = pending.pop() {
-                let KlibIrMember::Class(id) = member else {
-                    continue;
-                };
-                let class = tree.arena.class(*id);
-                let private = enclosing_private
-                    || crate::metadata::semantic::declaration_visibility(class.base.flags)
-                        == crate::types::Visibility::Private;
-                pending.extend(class.members.iter().map(|member| (member, private)));
-                if !private
-                    || class.base.symbol.kind != KlibIrSymbolKind::Class
-                    || !matches!(class.base.symbol.signature, KlibIrSignature::Public(_))
-                {
-                    continue;
-                }
-                classes.push((class.base.symbol.signature.clone(), (tree_index, *id)));
-                for member in &class.members {
-                    let ids = match member {
-                        KlibIrMember::Function(id) => vec![*id],
-                        KlibIrMember::Property(property) => {
-                            property.getter.into_iter().chain(property.setter).collect()
-                        }
-                        _ => Vec::new(),
-                    };
-                    for id in ids {
-                        let signature = &tree.arena.function(id).base.symbol.signature;
-                        // A file-local member is already indexed by its own signature.
-                        if !matches!(signature, KlibIrSignature::FileLocal { .. }) {
-                            functions.push((signature.clone(), (tree_index, id)));
-                        }
-                    }
-                }
-            }
-        }
-        for (signature, entry) in classes {
-            if let Some((previous, _)) = self.local_classes.insert(signature.clone(), entry) {
-                return Err(duplicate(previous, entry.0, &signature));
-            }
-        }
-        for (signature, entry) in functions {
-            if let Some((previous, _)) = self.local_functions.insert(signature.clone(), entry) {
-                return Err(duplicate(previous, entry.0, &signature));
-            }
-        }
-        Ok(())
-    }
-
-    fn remap_prepared_root(
-        &mut self,
-        tree: usize,
-        function: KlibIrFunctionId,
-        identity: KlibIrSignature,
-    ) -> Result<(), KlibIrDecodeError> {
-        let serialized = self.trees[tree]
-            .arena
-            .function(function)
-            .base
-            .symbol
-            .signature
-            .clone();
-        if self.functions.get(&serialized) == Some(&(tree, function)) {
-            self.functions.remove(&serialized);
-        }
-        if let Some((previous, _)) = self.functions.insert(identity.clone(), (tree, function)) {
-            return Err(KlibIrDecodeError::malformed(
-                DECLARATIONS,
-                0,
-                format!("declaration trees {previous} and {tree} both define {identity:?}"),
-            ));
-        }
-        Ok(())
-    }
-}
-
-fn duplicate(previous: usize, tree: usize, signature: &KlibIrSignature) -> KlibIrDecodeError {
-    KlibIrDecodeError::malformed(
-        DECLARATIONS,
-        0,
-        format!("declaration trees {previous} and {tree} both define {signature:?}"),
-    )
-}
-
-/// Decode every top-level declaration tree a KLIB serializes.
-pub fn read_declaration_trees(
-    archive: &KlibArchive,
-) -> Result<KlibIrModuleTrees, KlibIrDecodeError> {
-    read_declaration_trees_where(archive, |_| true)
-}
-
-/// Decode Kotlin 2.4's standard prepared-inline-function component.
-pub fn read_inlinable_declaration_trees(
-    archive: &KlibArchive,
-) -> Result<KlibIrModuleTrees, KlibIrDecodeError> {
-    read_declaration_trees_from(archive, true, |_| true)
-}
-
-/// Decode only the prepared inline declarations whose exact identity `keep` accepts. Rejected
-/// declarations cost only reading their top-level identity; their types, members and bodies are
-/// never decoded.
-pub fn read_inlinable_declaration_trees_where(
-    archive: &KlibArchive,
-    mut keep: impl FnMut(&KlibIrSignature) -> bool,
-) -> Result<KlibIrModuleTrees, KlibIrDecodeError> {
-    read_declaration_trees_from(archive, true, &mut keep)
-}
-
-/// Decode the top-level declaration trees whose own identity `keep` accepts. A declaration that is
-/// left out costs only reading its identity; its members and bodies are never decoded.
-pub fn read_declaration_trees_where(
-    archive: &KlibArchive,
-    mut keep: impl FnMut(&KlibIrSignature) -> bool,
-) -> Result<KlibIrModuleTrees, KlibIrDecodeError> {
-    read_declaration_trees_from(archive, false, &mut keep)
-}
-
-fn read_declaration_trees_from(
-    archive: &KlibArchive,
-    inlinable: bool,
-    keep: impl FnMut(&KlibIrSignature) -> bool,
-) -> Result<KlibIrModuleTrees, KlibIrDecodeError> {
-    crate::wide_stack::on_wide_stack(|| decode_declaration_trees(archive, inlinable, keep))
-}
-
-fn decode_declaration_trees(
-    archive: &KlibArchive,
-    inlinable: bool,
-    mut keep: impl FnMut(&KlibIrSignature) -> bool,
-) -> Result<KlibIrModuleTrees, KlibIrDecodeError> {
-    let super::wire::DeclarationTreeTables {
-        files,
-        strings,
-        signatures,
-        declarations,
-        bodies,
-        types,
-        file_entries,
-    } = read_declaration_tree_tables(archive, inlinable)?;
-    let expected = files.len();
-
-    let mut module = KlibIrModuleTrees::default();
-    let mut prepared_roots = Vec::new();
-    for index in 0..expected {
-        let strings = file_strings(&strings[index])?;
-        let signature_entries = entries(&signatures[index], "signatures.knt")?;
-        let signatures = if inlinable {
-            SignatureTable::prepared_inline(
-                u32::try_from(index).expect("file count fits u32"),
-                &signature_entries,
-                &strings,
-            )
-        } else {
-            SignatureTable::new(
-                u32::try_from(index).expect("file count fits u32"),
-                &signature_entries,
-                &strings,
-            )
-        };
-        let mut file = FileTables {
-            strings: &strings,
-            signatures,
-            types: entries(&types[index], TYPES)?,
-            bodies: entries(&bodies[index], BODIES)?,
-            file_entries: FileEntryTable {
-                encoded: file_entries
-                    .as_ref()
-                    .map(|tables| entries(&tables[index], FILE_ENTRIES))
-                    .transpose()?,
-                ..FileEntryTable::default()
-            },
-        };
-        let ir_file = ir_file_header(&mut file, &files[index])?;
-        module.packages.push(ir_file.package);
-        module.file_annotations.push(ir_file.annotations);
-        module
-            .source_files
-            .push(if inlinable { None } else { ir_file.source });
-        let declarations = declaration_index(&declarations[index])?;
-        for id in ir_file.declarations {
-            let bytes = declarations.get(&id).ok_or_else(|| {
-                KlibIrDecodeError::malformed(
-                    FILES,
-                    0,
-                    format!("references absent declaration id {id}"),
-                )
-            })?;
-            let msg = Msg::parse(bytes, 0, DECLARATIONS)?;
-            // A prepared declaration table is keyed by the original public identity, while the
-            // copied function's own symbol is a private Composite(File, Public) identity. The
-            // table key is therefore both the filter input and the provider's external join key.
-            let table_identity = inlinable
-                .then(|| file.signatures.declaration_identity(id))
-                .transpose()?;
-            let identity = match &table_identity {
-                Some(identity) => identity.clone(),
-                None => top_level_signature(&mut file, &msg)?,
-            };
-            if !keep(&identity) {
-                continue;
-            }
-            let mut decoder = TreeDecoder::new(&mut file);
-            let declaration = decoder.member(&msg)?;
-            let tree = module.trees.len();
-            if let (Some(identity), KlibIrMember::Function(function)) =
-                (table_identity, &declaration)
-            {
-                prepared_roots.push((tree, *function, identity));
-            }
-            module.trees.push(KlibIrDeclarationTree {
-                arena: decoder.into_arena(),
-                declaration,
-            });
-            module
-                .files
-                .push(u32::try_from(index).expect("file count fits u32"));
-        }
-        module
-            .file_local_origins
-            .extend(file.signatures.take_origins());
-        module
-            .file_private_identities
-            .extend(file.signatures.take_file_private_identities());
-    }
-    module.index()?;
-    for (tree, function, identity) in prepared_roots {
-        module.remap_prepared_root(tree, function, identity)?;
-    }
-    module.classes = super::class_index::KlibIrClassIndex::of(&module.trees);
-    module.trees.shrink_to_fit();
-    module.files.shrink_to_fit();
-    Ok(module)
+/// Decode the top-level declaration `bytes` of one file into a fresh arena.
+pub(super) fn decode_declaration(
+    file: &mut FileTables<'_>,
+    bytes: &[u8],
+) -> Result<KlibIrDeclarationTree, KlibIrDecodeError> {
+    let msg = Msg::parse(bytes, 0, DECLARATIONS)?;
+    let mut decoder = TreeDecoder::new(file);
+    let declaration = decoder.member(&msg)?;
+    Ok(KlibIrDeclarationTree {
+        arena: decoder.into_arena(),
+        declaration,
+    })
 }
 
 #[derive(Debug)]
-struct IrFileHeader {
-    declarations: Vec<u64>,
-    package: Vec<String>,
-    source: Option<Arc<KlibIrFileEntry>>,
-    annotations: Vec<KlibIrSymbol>,
+pub(super) struct IrFileHeader {
+    pub(super) declarations: Vec<u64>,
+    pub(super) package: Vec<String>,
+    pub(super) source: Option<Arc<KlibIrFileEntry>>,
+    pub(super) annotations: Vec<KlibIrSymbol>,
 }
 
 /// The declaration ids, package and provenance of an `IrFile`. Older inputs can omit the source
 /// entry, but an entry id must resolve in this file's `fileEntries.knf` table.
-fn ir_file_header(
+pub(super) fn ir_file_header(
     file: &mut FileTables<'_>,
     bytes: &[u8],
 ) -> Result<IrFileHeader, KlibIrDecodeError> {
@@ -728,7 +98,7 @@ fn ir_file_header(
 }
 
 /// The identity of the declaration `msg` serializes, read from its base without decoding the rest.
-fn top_level_signature(
+pub(super) fn top_level_signature(
     file: &mut FileTables<'_>,
     msg: &Msg<'_>,
 ) -> Result<KlibIrSignature, KlibIrDecodeError> {
@@ -745,31 +115,31 @@ fn top_level_signature(
     Ok(file.signatures.symbol(code)?.signature)
 }
 
-struct FileTables<'a> {
-    strings: &'a [String],
-    signatures: SignatureTable<'a>,
-    types: Vec<&'a [u8]>,
-    bodies: Vec<&'a [u8]>,
-    file_entries: FileEntryTable<'a>,
+pub(super) struct FileTables<'a> {
+    pub(super) strings: &'a [String],
+    pub(super) signatures: SignatureTable<'a>,
+    pub(super) types: EntryTable<'a>,
+    pub(super) bodies: EntryTable<'a>,
+    pub(super) file_entries: FileEntryTable<'a>,
 }
 
 #[derive(Default)]
-struct FileEntryTable<'a> {
+pub(super) struct FileEntryTable<'a> {
     /// Present for prepared inline IR and for ordinary IR that records file-entry provenance.
-    encoded: Option<Vec<&'a [u8]>>,
+    pub(super) encoded: Option<EntryTable<'a>>,
     /// A file entry can be referenced by many inlined blocks in the same file.
-    decoded: HashMap<u32, Arc<KlibIrFileEntry>>,
+    pub(super) decoded: HashMap<u32, Arc<KlibIrFileEntry>>,
 }
 
 /// One decoded protobuf message and where it sits, for exact error offsets.
-struct Msg<'a> {
+pub(super) struct Msg<'a> {
     fields: Vec<WireField<'a>>,
     offset: usize,
     entry: &'static str,
 }
 
 impl<'a> Msg<'a> {
-    fn parse(
+    pub(super) fn parse(
         bytes: &'a [u8],
         offset: usize,
         entry: &'static str,
@@ -781,22 +151,34 @@ impl<'a> Msg<'a> {
         })
     }
 
-    fn error(&self, detail: impl Into<String>) -> KlibIrDecodeError {
+    pub(super) fn error(&self, detail: impl Into<String>) -> KlibIrDecodeError {
         KlibIrDecodeError::malformed(self.entry, self.offset, detail)
     }
 
-    fn message(&self, number: u64, context: &str) -> Result<Option<Msg<'a>>, KlibIrDecodeError> {
+    pub(super) fn message(
+        &self,
+        number: u64,
+        context: &str,
+    ) -> Result<Option<Msg<'a>>, KlibIrDecodeError> {
         unique_bytes(&self.fields, number, context, self.entry)?
             .map(|field| Msg::parse(field.value, field.value_offset, self.entry))
             .transpose()
     }
 
-    fn required(&self, number: u64, context: &str) -> Result<Msg<'a>, KlibIrDecodeError> {
+    pub(super) fn required(
+        &self,
+        number: u64,
+        context: &str,
+    ) -> Result<Msg<'a>, KlibIrDecodeError> {
         self.message(number, context)?
             .ok_or_else(|| self.error(format!("missing {context}")))
     }
 
-    fn messages(&self, number: u64, context: &str) -> Result<Vec<Msg<'a>>, KlibIrDecodeError> {
+    pub(super) fn messages(
+        &self,
+        number: u64,
+        context: &str,
+    ) -> Result<Vec<Msg<'a>>, KlibIrDecodeError> {
         self.fields
             .iter()
             .filter(|field| field.number == number)
@@ -810,21 +192,29 @@ impl<'a> Msg<'a> {
             .collect()
     }
 
-    fn varint(&self, number: u64, context: &str) -> Result<Option<u64>, KlibIrDecodeError> {
+    pub(super) fn varint(
+        &self,
+        number: u64,
+        context: &str,
+    ) -> Result<Option<u64>, KlibIrDecodeError> {
         unique_varint(&self.fields, number, context, self.entry)
     }
 
-    fn required_varint(&self, number: u64, context: &str) -> Result<u64, KlibIrDecodeError> {
+    pub(super) fn required_varint(
+        &self,
+        number: u64,
+        context: &str,
+    ) -> Result<u64, KlibIrDecodeError> {
         self.varint(number, context)?
             .ok_or_else(|| self.error(format!("missing {context}")))
     }
 
-    fn packed(&self, number: u64, context: &str) -> Result<Vec<u64>, KlibIrDecodeError> {
+    pub(super) fn packed(&self, number: u64, context: &str) -> Result<Vec<u64>, KlibIrDecodeError> {
         packed_values(&self.fields, number, self.entry, context)
     }
 
     /// The one field of a `oneof` whose numbers are `numbers`, as a message.
-    fn oneof(
+    pub(super) fn oneof(
         &self,
         numbers: RangeInclusive<u64>,
         context: &str,
@@ -959,7 +349,14 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
             }
             None => {}
         }
-        let msg = Msg::parse(self.file.types[index], 0, TYPES)?;
+        let msg = Msg::parse(
+            self.file
+                .types
+                .get(index)
+                .expect("the index was range-checked"),
+            0,
+            TYPES,
+        )?;
         self.types.insert(index, None);
         let ty = self.nested(&msg, |decoder| decoder.decode_type(&msg));
         let ty = match ty {
@@ -2103,7 +1500,7 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
 
 /// Whether `class` is `outer` or a class nested in it through class members, pushing onto
 /// `enclosing` the names of the classes that contain it, outermost first.
-fn nested_class_path<'a>(
+pub(super) fn nested_class_path<'a>(
     arena: &'a KlibIrArena,
     outer: KlibIrClassId,
     class: KlibIrClassId,
@@ -2201,8 +1598,8 @@ mod tests {
         let mut file = FileTables {
             strings: &strings,
             signatures: SignatureTable::new(3, &signatures, &strings),
-            types: Vec::new(),
-            bodies: Vec::new(),
+            types: Vec::<&[u8]>::new().into(),
+            bodies: Vec::<&[u8]>::new().into(),
             file_entries: FileEntryTable::default(),
         };
         let mut decoder = TreeDecoder::new(&mut file);
@@ -2308,8 +1705,8 @@ mod tests {
         let mut file = FileTables {
             strings: &strings,
             signatures: SignatureTable::new(0, &signatures, &strings),
-            types: Vec::new(),
-            bodies: Vec::new(),
+            types: Vec::<&[u8]>::new().into(),
+            bodies: Vec::<&[u8]>::new().into(),
             file_entries: FileEntryTable::default(),
         };
         let error = TreeDecoder::new(&mut file)
@@ -2354,8 +1751,8 @@ mod tests {
         let mut file = FileTables {
             strings: &strings,
             signatures: SignatureTable::new(0, &signatures, &strings),
-            types: deep.iter().map(Vec::as_slice).collect(),
-            bodies: Vec::new(),
+            types: deep.iter().map(Vec::as_slice).collect::<Vec<_>>().into(),
+            bodies: Vec::<&[u8]>::new().into(),
             file_entries: FileEntryTable::default(),
         };
         let mut decoder = TreeDecoder::new(&mut file);
@@ -2388,8 +1785,8 @@ mod tests {
                 let mut file = FileTables {
                     strings: &strings,
                     signatures: SignatureTable::new(0, &signatures, &strings),
-                    types: types.iter().map(Vec::as_slice).collect(),
-                    bodies: Vec::new(),
+                    types: types.iter().map(Vec::as_slice).collect::<Vec<_>>().into(),
+                    bodies: Vec::<&[u8]>::new().into(),
                     file_entries: FileEntryTable::default(),
                 };
                 let mut decoder = TreeDecoder::new(&mut file);
@@ -2448,8 +1845,8 @@ mod tests {
         let mut file = FileTables {
             strings: &strings,
             signatures: SignatureTable::new(0, &signatures, &strings),
-            types: types.iter().map(Vec::as_slice).collect(),
-            bodies: Vec::new(),
+            types: types.iter().map(Vec::as_slice).collect::<Vec<_>>().into(),
+            bodies: Vec::<&[u8]>::new().into(),
             file_entries: FileEntryTable::default(),
         };
         let mut decoder = TreeDecoder::new(&mut file);
@@ -2469,10 +1866,10 @@ mod tests {
         let mut file = FileTables {
             strings: &strings,
             signatures: SignatureTable::new(0, &signatures, &strings),
-            types: Vec::new(),
-            bodies: Vec::new(),
+            types: Vec::<&[u8]>::new().into(),
+            bodies: Vec::<&[u8]>::new().into(),
             file_entries: FileEntryTable {
-                encoded: Some(vec![&entry]),
+                encoded: Some(vec![entry.as_slice()].into()),
                 ..FileEntryTable::default()
             },
         };
@@ -2513,8 +1910,8 @@ mod tests {
         let mut file = FileTables {
             strings: &strings,
             signatures: SignatureTable::new(0, &signatures, &strings),
-            types: Vec::new(),
-            bodies: Vec::new(),
+            types: Vec::<&[u8]>::new().into(),
+            bodies: Vec::<&[u8]>::new().into(),
             file_entries: FileEntryTable::default(),
         };
         let mut declaration_ids = Vec::new();
@@ -2556,10 +1953,10 @@ mod tests {
         let mut file = FileTables {
             strings: &strings,
             signatures: SignatureTable::new(0, &signatures, &strings),
-            types: types.iter().map(Vec::as_slice).collect(),
-            bodies: Vec::new(),
+            types: types.iter().map(Vec::as_slice).collect::<Vec<_>>().into(),
+            bodies: Vec::<&[u8]>::new().into(),
             file_entries: FileEntryTable {
-                encoded: Some(vec![&entry]),
+                encoded: Some(vec![entry.as_slice()].into()),
                 ..FileEntryTable::default()
             },
         };
@@ -2687,8 +2084,8 @@ mod tests {
         let mut file = FileTables {
             strings: &strings,
             signatures: SignatureTable::new(0, &signatures, &strings),
-            types: types.iter().map(Vec::as_slice).collect(),
-            bodies: Vec::new(),
+            types: types.iter().map(Vec::as_slice).collect::<Vec<_>>().into(),
+            bodies: Vec::<&[u8]>::new().into(),
             file_entries: FileEntryTable::default(),
         };
         TreeDecoder::new(&mut file)

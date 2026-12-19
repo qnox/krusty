@@ -324,6 +324,10 @@ pub(super) fn place(ir: &mut IrFile, operands: Vec<DelegatedOperand>) -> Delegat
             name: arrays.field_name(operand.owner).to_string(),
             descriptor: DESCRIPTOR.to_string(),
         });
+        if let Some(line) = ir.source_line(operand.operand) {
+            ir.set_source_line(array, line);
+            ir.copy_inline_copy_mark(operand.operand, array);
+        }
         let slot = ir.add_expr(IrExpr::Const(IrConst::Int(slot as i32)));
         ir.exprs[operand.operand as usize] = IrExpr::Call {
             callee: Box::new(Callee::Intrinsic {

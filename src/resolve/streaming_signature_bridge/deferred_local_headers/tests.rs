@@ -579,3 +579,113 @@ annotation class Retention(val value: AnnotationRetention)
     );
     assert_eq!(idle_spellings.param(0).annotations.len(), 1);
 }
+
+#[test]
+fn inferred_local_members_in_contextual_lambda_defer_selected_spellings_until_pass_two() {
+    let source = r#"
+package sample
+
+@Target(AnnotationTarget.TYPE)
+annotation class Tag
+typealias TaggedInt = @Tag Int
+open class Task { open fun run(x: TaggedInt): Int = 0 }
+fun create(f: ((TaggedInt) -> Int) -> Task): Task = f { it }
+fun createBg() = create { cb ->
+    object : Task() {
+        override fun run(x: TaggedInt) = cb(x)
+        fun Int.scale() = cb(this)
+        val Int.doubled get() = cb(1)
+    }
+}
+"#;
+    let annotation_builtins = "// ALLOW_KOTLIN_PACKAGE\npackage kotlin.annotation\nenum class AnnotationTarget { TYPE }\nannotation class Target(vararg val allowedTargets: AnnotationTarget)\n";
+    let inputs = [
+        SourceInput::kotlin(source).with_file_stem("InferredLocalSpellings"),
+        SourceInput::kotlin(annotation_builtins).with_file_stem("AnnotationBuiltins"),
+    ];
+    let mut diagnostics = DiagSink::new();
+    let mut analysis = crate::frontend::analyze_source_set_in(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        &Session::default(),
+        &mut diagnostics,
+    );
+    assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);
+
+    let source_id = crate::fir::SourceFileId::from_raw(0);
+    let parser_obj = analysis.files[0]
+        .anonymous_object_classes
+        .values()
+        .copied()
+        .next()
+        .expect("anonymous object class");
+    let (mut index, _, _, _) = analysis
+        .streamed
+        .take()
+        .expect("Pass-1 module")
+        .module
+        .into_parts();
+    let active = crate::fir::ActiveSourceDeclarations::bind_complete_source(
+        &analysis.files[0],
+        source_id,
+        &index,
+    )
+    .expect("stable local declaration inventory");
+    let member = |m| {
+        active
+            .source_member_declaration(&analysis.files[0], &index, m)
+            .expect("stable local member")
+    };
+    let run_decl = member(crate::libraries::SourceMember::Class {
+        file: 0,
+        owner: parser_obj.0,
+        method: 0,
+    });
+    let scale_decl = member(crate::libraries::SourceMember::Class {
+        file: 0,
+        owner: parser_obj.0,
+        method: 1,
+    });
+    let doubled_decl = member(crate::libraries::SourceMember::ClassProperty {
+        file: 0,
+        owner: parser_obj.0,
+        property: 0,
+    });
+
+    let checked = analysis.types[0].as_ref().expect("Pass-2 checked body");
+    for decl in [run_decl, scale_decl, doubled_decl] {
+        assert!(!index.declaration_semantic_header_complete(decl));
+        assert!(index.declaration_spellings_deferred(decl));
+        assert!(index.declaration_spellings(decl).is_none());
+        assert!(!checked.failed_local_declaration_bindings.contains(&decl));
+    }
+
+    crate::resolve::publish_checked_local_signatures(
+        &analysis.files[0],
+        source_id,
+        &analysis.symbols,
+        checked,
+        &mut index,
+    )
+    .expect("inferred local members publish cleanly in Pass 2");
+
+    for decl in [run_decl, scale_decl, doubled_decl] {
+        assert!(index.declaration_semantic_header_complete(decl));
+        assert!(!index.declaration_spellings_deferred(decl));
+    }
+    let param = index
+        .declaration_spellings(run_decl)
+        .expect("run spelling")
+        .param(0);
+    assert_eq!(
+        param.alias,
+        Some(crate::types::type_name("sample/TaggedInt"))
+    );
+    assert_eq!(
+        param
+            .expansion_annotations
+            .first()
+            .map(|a| a.checked().annotation),
+        Some(crate::types::type_name("sample/Tag")),
+    );
+}
