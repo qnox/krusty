@@ -192,8 +192,10 @@ impl<'a> BodyLowering<'a> {
             class,
             secondary,
             member.outer.is_some(),
-            &[],
-            arguments,
+            DelegationOperands {
+                temporaries: &[],
+                arguments,
+            },
             None,
             statements,
         )
@@ -210,8 +212,10 @@ impl<'a> BodyLowering<'a> {
                 fields.class,
                 secondary.index,
                 fields.outer.is_some(),
-                secondary.temporaries,
-                &secondary.arguments,
+                DelegationOperands {
+                    temporaries: secondary.temporaries,
+                    arguments: &secondary.arguments,
+                },
                 None,
                 statements,
             );
@@ -232,8 +236,10 @@ impl<'a> BodyLowering<'a> {
             fields.class,
             secondary.index,
             fields.outer.is_some(),
-            secondary.temporaries,
-            &secondary.arguments,
+            DelegationOperands {
+                temporaries: secondary.temporaries,
+                arguments: &secondary.arguments,
+            },
             Some(initialization),
             statements,
         )
@@ -244,11 +250,14 @@ impl<'a> BodyLowering<'a> {
         class: ClassId,
         secondary: usize,
         inner: bool,
-        temporaries: &[KlibIrStatement],
-        arguments: &[Option<crate::metadata::klib_ir::tree::KlibIrExprId>],
+        operands: DelegationOperands<'_>,
         initialization: Option<&super::super::same_library_class::LocalInstanceInitialization<'a>>,
         statements: &'a [KlibIrStatement],
     ) -> Lowered<ExprId> {
+        let DelegationOperands {
+            temporaries,
+            arguments,
+        } = operands;
         let (target, prefix) =
             match &self.ir.classes[class as usize].secondary_ctors[secondary].delegate {
                 // The target's parameters follow the constructor prefix, the outer instance an inner
@@ -467,4 +476,11 @@ impl<'a> BodyLowering<'a> {
         }
         self
     }
+}
+
+/// What a delegation to another constructor of the class evaluates: the temporaries that hold a
+/// reordered delegation's arguments, then the arguments themselves.
+struct DelegationOperands<'s> {
+    temporaries: &'s [KlibIrStatement],
+    arguments: &'s [Option<crate::metadata::klib_ir::tree::KlibIrExprId>],
 }
