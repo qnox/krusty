@@ -32,6 +32,8 @@ const ANNOTATION_SCALAR_ARGUMENTS: &str =
 
 const ACTUALIZED_ENUM_ANNOTATION_ENTRIES: &str =
     include_str!("box_regressions/multimodule/actualizedEnumAnnotationEntries.kt");
+const PARAMETER_ANNOTATIONS: &str =
+    include_str!("box_regressions/multimodule/libraryParameterAnnotations.kt");
 const ENUM_ENTRY_READS: &str = include_str!("box_regressions/multimodule/libraryEnumEntryReads.kt");
 const LOOPS: &str = include_str!("box_regressions/multimodule/libraryLoopBodies.kt");
 const TRIES: &str = include_str!("box_regressions/multimodule/libraryTryBodies.kt");
@@ -883,6 +885,16 @@ fn kotlinc_native_runs_a_program_against_krusty_written_constant_member_properti
 #[test]
 fn kotlinc_reads_krusty_written_annotation_classes_as_it_writes_them() {
     assert_kotlinc_dump(ANNOTATION_CLASSES, "krusty-annotation-classes-dump");
+}
+
+#[test]
+fn kotlinc_reads_krusty_written_parameter_annotations_as_it_writes_them() {
+    assert_kotlinc_dump(PARAMETER_ANNOTATIONS, "krusty-parameter-annotations-dump");
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_parameter_annotations() {
+    kotlinc_native_runs(PARAMETER_ANNOTATIONS, "parameter-annotations");
 }
 
 #[test]

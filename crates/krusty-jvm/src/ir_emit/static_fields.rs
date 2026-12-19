@@ -226,8 +226,11 @@ pub(super) fn emit_statics(ir: &IrFile, facade: &str, cw: &mut ClassWriter, env:
         .iter()
         .map(|&(pc, line)| (pc, u32::from(line)))
         .collect();
-    finish_code::<0x0008>(e.cw, "<clinit>", "()V", &mut code, e.frame.max());
-    if !clinit_lines.is_empty() {
+    if env
+        .run
+        .finish_code::<0x0008>(e.cw, "<clinit>", "()V", &mut code, e.frame.max())
+        && !clinit_lines.is_empty()
+    {
         e.cw.set_method_lines("<clinit>", "()V", &clinit_lines);
     }
 }
@@ -1140,8 +1143,11 @@ pub(super) fn emit_class_static_initializer(
         clinit.ret_void();
         clinit.ensure_locals(e.frame.max());
         clinit.link();
-        e.cw.add_method(0x0008, "<clinit>", "()V", &clinit);
-        if byte_parity && !canonical_delegated_array && !clinit_lines.is_empty() {
+        if env.run.add_method(e.cw, 0x0008, "<clinit>", "()V", &clinit)
+            && byte_parity
+            && !canonical_delegated_array
+            && !clinit_lines.is_empty()
+        {
             e.cw.set_method_lines("<clinit>", "()V", &clinit_lines);
         }
     }

@@ -1397,11 +1397,22 @@ fn mismatch(detail: String) -> KlibBodyDeclineReason {
 /// The frame of a function the compiler adds to run part of a file's initialization: no receiver
 /// or parameters, and a `Unit` result.
 pub(super) fn initialization_header(name: &str) -> FunctionHeader {
+    support_entry_header(name, Vec::new(), Vec::new(), Ty::Unit)
+}
+
+/// The frame of a compiler-generated support entry exported for cross-unit static access or file
+/// initialization.
+pub(super) fn support_entry_header(
+    name: &str,
+    params: Vec<Ty>,
+    identities: Vec<IrParameterIdentity>,
+    ret: Ty,
+) -> FunctionHeader {
     FunctionHeader {
         name: name.to_owned(),
-        params: Vec::new(),
-        ret: Ty::Unit,
-        identities: Vec::new(),
+        params,
+        ret,
+        identities,
         context_count: 0,
         extension_receiver: false,
         suspend: false,
