@@ -2007,6 +2007,36 @@ impl KlibDeclarationBodies {
         )
     }
 
+    /// The library objects the expressions `roots` of `arena`, a class's arena in `module`, read,
+    /// including those the members of each local class they construct or read read in turn.
+    pub(crate) fn emitted_roots_objects(
+        &self,
+        module: &str,
+        arena: &KlibIrArena,
+        roots: Vec<crate::metadata::klib_ir::tree::KlibIrExprId>,
+        forms: crate::metadata::klib_ir::tree::EmittedCallForms,
+    ) -> Vec<KlibPublicIdSignature> {
+        let Some(&library) = self.modules.get(module) else {
+            return Vec::new();
+        };
+        let trees = &self.libraries[library];
+        let seeds = LocalClassSeeds {
+            symbols: arena.emitted_callable_symbols_from(roots.clone(), forms),
+            objects: arena.emitted_object_symbols_from(roots.clone(), forms),
+            sams: arena.emitted_sam_classifiers_from(roots.clone(), forms),
+            entries: arena.emitted_enum_entry_symbols_from(roots.clone(), forms),
+            supers: arena.emitted_super_call_symbols_from(roots, forms),
+        };
+        self.inventory_with_local_classes(module, trees, seeds, forms)
+            .objects
+            .into_iter()
+            .filter_map(|symbol| match &symbol.signature {
+                KlibIrSignature::Public(signature) => Some(signature.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// What the callable edges reached from `roots`, expressions of `arena`, a class's arena in
     /// `module`, include once each local class they construct or read is materialized.
     pub(crate) fn emitted_roots_callables(
