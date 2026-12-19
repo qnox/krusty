@@ -986,7 +986,9 @@ impl<'a> BodyLowering<'a> {
                     let lowered = self.callable_reference(reference, ty)?;
                     return Ok(self.typed(lowered, ty));
                 }
-                if !super::closure_forms::unbound_rich_reference(&expression.kind) {
+                if !super::closure_forms::unbound_rich_reference(&expression.kind)
+                    && !super::closure_forms::adapted_rich_reference(self.arena, expression)
+                {
                     return unsupported("a bound or reflective rich function reference");
                 }
                 let ty = self.ty(expression, "closure")?;
@@ -1001,7 +1003,7 @@ impl<'a> BodyLowering<'a> {
                         *invoke,
                         overridden,
                         ty,
-                        origin.as_deref(),
+                        super::closure_forms::closure_origin(self.arena, expression, origin),
                     );
                 };
                 // A suspend lambda overrides `SuspendFunctionN.invoke`, any other `FunctionN.invoke`.
@@ -1023,7 +1025,8 @@ impl<'a> BodyLowering<'a> {
                         "a rich closure does not override its function invocation",
                     ));
                 }
-                (self.closure(*invoke, ty, origin.as_deref())?, ty)
+                let form = super::closure_forms::closure_origin(self.arena, expression, origin);
+                (self.closure(*invoke, ty, form)?, ty)
             }
             // A reference to a property of this member's class designates its field for the
             // atomic access that consumes it, directly or as a lambda's result; the class's

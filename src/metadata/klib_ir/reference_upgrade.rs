@@ -10,7 +10,9 @@
 //! Only a plain reference is upgraded: one without an adaptation origin, whose type is a
 //! non-suspend reflective function type (`KFunctionN`) with every type argument given, and which
 //! binds at most one receiver and no regular argument. A constructor also requires an exact
-//! reflection symbol and one unbound slot per invocation parameter. Other references keep their
+//! reflection symbol and one unbound slot per invocation parameter. An adapted reference of a
+//! producer older than Kotlin 2.3 is a block of its adapter function and a plain reference to it;
+//! it upgrades to the rich reference that invokes the adapter. Other references keep their
 //! serialized form.
 
 use crate::libraries::function_classifiers;
@@ -22,6 +24,9 @@ use super::tree::{
     KlibIrExprKind, KlibIrFunction, KlibIrFunctionId, KlibIrMemberAccess, KlibIrNullability,
     KlibIrParameter, KlibIrStatement, KlibIrType, KlibIrTypeArgument, KlibIrTypeId,
 };
+
+/// The origin kotlinc gives an adapted function reference and the block that declares its adapter.
+const ADAPTED_ORIGIN: &str = "ADAPTED_FUNCTION_REFERENCE";
 
 /// The origin kotlinc gives the `invoke` function of a rich reference.
 const INVOKE_ORIGIN: &str = "LOCAL_FUNCTION_FOR_LAMBDA";
@@ -78,6 +83,94 @@ pub(super) fn upgrade(
         invoke,
         flags: 0,
         origin: None,
+    })
+}
+
+/// The rich form of the adapted reference a producer older than Kotlin 2.3 serialized as a block:
+/// the local adapter function that converts the invocation, then a plain reference to that adapter
+/// which reflects the declaration it adapts. The adapter becomes the rich reference's `invoke`.
+/// Only a reference that binds nothing, of a non-suspend function type with every type argument
+/// given, is upgraded.
+pub(super) fn upgrade_adapted_block(
+    arena: &KlibIrArena,
+    ty: Option<KlibIrTypeId>,
+    kind: &KlibIrExprKind,
+) -> Option<KlibIrExprKind> {
+    let KlibIrExprKind::Block {
+        statements,
+        origin: Some(origin),
+    } = kind
+    else {
+        return None;
+    };
+    let [KlibIrStatement::Function(adapter), KlibIrStatement::Expression(reference)] =
+        statements.as_slice()
+    else {
+        return None;
+    };
+    let reference = arena.expr(*reference);
+    let KlibIrExprKind::FunctionReference {
+        access,
+        reflection_target: Some(reflection_target),
+    } = &reference.kind
+    else {
+        return None;
+    };
+    if origin != ADAPTED_ORIGIN
+        || access.origin.as_deref() != Some(ADAPTED_ORIGIN)
+        || access.symbol != arena.function(*adapter).base.symbol
+        || !bound_values(&access.arguments)?.is_empty()
+    {
+        return None;
+    }
+    Some(KlibIrExprKind::RichFunctionReference {
+        bound_values: Vec::new(),
+        reflection_target: Some(reflection_target.clone()),
+        overridden: function_invocation(arena, ty?)?,
+        invoke: *adapter,
+        flags: 0,
+        origin: Some(ADAPTED_ORIGIN.to_owned()),
+    })
+}
+
+/// The `invoke` member of the non-suspend function type `ty`, which every type argument gives.
+fn function_invocation(arena: &KlibIrArena, ty: KlibIrTypeId) -> Option<KlibIrSymbol> {
+    let KlibIrType::Simple {
+        classifier,
+        nullability,
+        arguments,
+        ..
+    } = arena.ty(ty)
+    else {
+        return None;
+    };
+    let KlibIrSignature::Public(class) = &classifier.signature else {
+        return None;
+    };
+    if classifier.kind != KlibIrSymbolKind::Class
+        || *nullability == KlibIrNullability::MarkedNullable
+    {
+        return None;
+    }
+    let family = function_classifiers::classifier(classifier_name(class).ok()?)?;
+    if family.is_reflective()
+        || family.is_suspend()
+        || arguments.len() != family.arity() + 1
+        || arguments
+            .iter()
+            .any(|argument| matches!(argument, KlibIrTypeArgument::Star))
+    {
+        return None;
+    }
+    let operands = (0..family.arity())
+        .map(|index| format!("1:{index}"))
+        .collect::<Vec<_>>()
+        .join(";");
+    Some(KlibIrSymbol {
+        kind: KlibIrSymbolKind::Function,
+        signature: KlibIrSignature::Public(
+            class.member_function("invoke", &format!("invoke({operands}){{}}")),
+        ),
     })
 }
 
