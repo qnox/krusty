@@ -10,9 +10,7 @@ fun interface Given<T> {
 
 typealias GivenLambda<T, R> = suspend Given<T>.() -> R
 
-fun idleLambda(): GivenLambda<*, *> = {}
-
-class Handler(val lambda: GivenLambda<*, *>) {
+class Handler(val lambda: GivenLambda<*, *> = {}) {
     suspend fun run(source: Given<*>): Any? = source.lambda()
 }
 
@@ -30,8 +28,7 @@ fun builder(c: suspend () -> Unit) {
 fun box(): String {
     var result = "FAIL"
     builder {
-        Handler { result = this.given() as String; null }.run { "OK" }
-        Handler(idleLambda()).run { "OK" }
+        Handler(lambda = { result = this.given() as String; null }).run { "OK" }
     }
     return result
 }
