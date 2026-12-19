@@ -12,13 +12,13 @@
 //! classes may hold collections of each other — so the cache cannot be built while the loop that
 //! creates those classes is still running.
 use super::{
-    class_ty, declare_runtime_call,
+    class_ty,
     element_serializer::{
         child_cache_element_plan, contextual_property_plan, emit_cached_element_serializer,
         ElementSerializerPlan, UnderivableChildCacheElement,
     },
-    kserializer_of, type_name, Callee, ClassId, ExprId, InlineKind, IrConst, IrExpr, IrFile,
-    IrFunction, IrTypeOp, PluginContext, Ty, TypeName,
+    kserializer_of, type_name, Callee, ClassId, ExprId, IrConst, IrExpr, IrFile, IrFunction,
+    IrTypeOp, PluginContext, Ty, TypeName,
 };
 
 /// One slot of the `Lazy[]` cache: a `Lazy<KSerializer<Any>>`, nullable because a property whose
@@ -58,6 +58,9 @@ pub(super) fn load_cache_statement(
         dispatch_receiver: None,
         args: vec![],
     });
+    // The accessor's result is the cache array: say so, so a backend that asks for the type of
+    // this call (Native, Wasm) is not left to rebuild it from the callee.
+    ir.set_logical_type(read, lazy_cache_ty());
     ir.add_expr(IrExpr::Variable {
         index: local,
         ty: lazy_cache_ty(),
@@ -132,15 +135,17 @@ fn read_cached_slot(ir: &mut IrFile, cache_local: u32, k: usize) -> ExprId {
         dispatch_receiver: Some(cache),
         args: vec![index],
     });
-    ir.add_expr(IrExpr::Call {
-        callee: Box::new(super::virtual_iface(
-            "kotlin/Lazy",
-            "getValue",
-            "()Ljava/lang/Object;",
-        )),
-        dispatch_receiver: Some(slot),
-        args: vec![],
-    })
+    ir.set_logical_type(slot, lazy_cache_element_ty());
+    let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
+    let value = super::runtime_bindings::SerializationRuntime::call(
+        ir,
+        &runtime.lazy_value,
+        Some(slot),
+        Vec::new(),
+    );
+    ir.dispatch_classes
+        .insert(value, type_name(super::runtime_bindings::LAZY));
+    value
 }
 
 /// What one class's `$childSerializers` cache IS, published by the pass that builds it.
@@ -355,31 +360,7 @@ pub(super) fn add_child_serializer_cache(
                 Some("$childSerializers"),
                 Ty::obj_args(super::KSERIALIZER_FQ, &[element_arg]),
             );
-            let mode = ir.add_expr(IrExpr::ExternalStaticField {
-                owner: type_name("kotlin/LazyThreadSafetyMode"),
-                name: "PUBLICATION".to_string(),
-                descriptor: "Lkotlin/LazyThreadSafetyMode;".to_string(),
-            });
-            let lazy = ir.add_expr(IrExpr::Call {
-                callee: Box::new(Callee::Static {
-                    owner: type_name("kotlin/LazyKt"),
-                    name: "lazy".to_string(),
-                    descriptor:
-                        "(Lkotlin/LazyThreadSafetyMode;Lkotlin/jvm/functions/Function0;)Lkotlin/Lazy;"
-                            .to_string(),
-                    inline: InlineKind::None,
-                }),
-                dispatch_receiver: None,
-                args: vec![mode, supplier],
-            });
-            declare_runtime_call(
-                ir,
-                lazy,
-                &[
-                    class_ty("kotlin/LazyThreadSafetyMode"),
-                    class_ty("kotlin/jvm/functions/Function0"),
-                ],
-            );
+            let lazy = super::cached_serializer::lazy_publication(ir, supplier);
             elems.push(lazy);
         }
         let arr = ir.add_expr(IrExpr::Vararg {
@@ -639,6 +620,7 @@ mod tests {
     fn an_underivable_cached_slot_refuses_the_file() {
         let element = Ty::obj_args("kotlin/collections/List", &[class_ty("demo/Unknown")]);
         let (mut ir, class_id, fields) = holder(element);
+        crate::plugins::serialization::runtime_bindings::record_for_test(&mut ir);
         let serialized = ir.classes[class_id as usize].fq_name_id();
 
         add_child_serializer_cache(
@@ -670,11 +652,36 @@ mod tests {
         );
     }
 
+    /// The accessor read that loads the cache states its result type. A backend that asks for the
+    /// type of a call (Native, Wasm) must find the cache array there, not rebuild it from the callee.
+    #[test]
+    fn the_cache_accessor_read_carries_the_cache_type() {
+        let element = Ty::obj_args("kotlin/collections/List", &[Ty::String]);
+        let (mut ir, class_id, _) = holder(element);
+        let serialized = ir.classes[class_id as usize].fq_name_id();
+        let plan = super::ChildSerializerCachePlan {
+            static_index: 0,
+            accessor: Some(0),
+            cached: vec![true],
+        };
+
+        let declaration = super::load_cache_statement(&mut ir, &plan, 1, serialized);
+
+        let IrExpr::Variable {
+            init: Some(read), ..
+        } = ir.expr(declaration).clone()
+        else {
+            panic!("the cache load declares its local with the accessor read as initializer");
+        };
+        assert_eq!(ir.checked_type(read), Some(super::lazy_cache_ty()));
+    }
+
     /// The companion case: every cached slot derives, so the cache is built and the file emits.
     #[test]
     fn a_derivable_cached_slot_builds_the_cache() {
         let element = Ty::obj_args("kotlin/collections/List", &[Ty::String]);
         let (mut ir, class_id, fields) = holder(element);
+        crate::plugins::serialization::runtime_bindings::record_for_test(&mut ir);
         let serialized = ir.classes[class_id as usize].fq_name_id();
         let serializer = ir.add_class(synthetic_class("demo/Holder$$serializer"));
         ir.record_generated_class(
@@ -717,6 +724,7 @@ mod tests {
     fn a_cache_without_a_serializer_has_no_accessor() {
         let element = Ty::obj_args("kotlin/collections/List", &[Ty::String]);
         let (mut ir, class_id, fields) = holder(element);
+        crate::plugins::serialization::runtime_bindings::record_for_test(&mut ir);
         let serialized = ir.classes[class_id as usize].fq_name_id();
 
         add_child_serializer_cache(

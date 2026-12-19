@@ -445,6 +445,25 @@ pub(super) fn runtime_function(signature: FunctionSignature<'_>) -> Option<Strin
     if signature.owner.package_matches("kotlin/text/regex") {
         return regex_decomposition::runtime_function(signature);
     }
+    if signature.owner.package_matches("kotlin/native/internal") {
+        return match (
+            signature.name,
+            signature.params,
+            signature.ret.canonical_semantic(),
+        ) {
+            ("parseDoubleImpl", [digits, Ty::Int], Ty::Double)
+                if classifier_is(*digits, "kotlin/String") =>
+            {
+                Some("kt_parse_double_impl".to_string())
+            }
+            ("parseFloatImpl", [digits, Ty::Int], Ty::Float)
+                if classifier_is(*digits, "kotlin/String") =>
+            {
+                Some("kt_parse_float_impl".to_string())
+            }
+            _ => None,
+        };
+    }
     if signature.owner.package_matches("kotlin/math") {
         return match (
             signature.name,
@@ -2692,6 +2711,37 @@ mod tests {
             copy(&[Ty::String, chars, Ty::Int, Ty::Int, Ty::Int], Ty::String),
             None
         );
+    }
+
+    #[test]
+    fn floating_point_parser_seams_match_by_whole_declaration() {
+        let parse_double = |params: &[Ty], ret| {
+            runtime_function(function(
+                package("kotlin/native/internal"),
+                "parseDoubleImpl",
+                params,
+                ret,
+            ))
+        };
+        let parse_float = |params: &[Ty], ret| {
+            runtime_function(function(
+                package("kotlin/native/internal"),
+                "parseFloatImpl",
+                params,
+                ret,
+            ))
+        };
+        assert_eq!(
+            parse_double(&[Ty::String, Ty::Int], Ty::Double).as_deref(),
+            Some("kt_parse_double_impl")
+        );
+        assert_eq!(
+            parse_float(&[Ty::String, Ty::Int], Ty::Float).as_deref(),
+            Some("kt_parse_float_impl")
+        );
+        assert_eq!(parse_double(&[Ty::Int, Ty::Int], Ty::Double), None);
+        assert_eq!(parse_double(&[Ty::String, Ty::Int], Ty::Float), None);
+        assert_eq!(parse_float(&[Ty::String, Ty::Int], Ty::Double), None);
     }
 
     #[test]

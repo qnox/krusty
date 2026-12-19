@@ -250,13 +250,14 @@ pub(super) fn emit_constructor_default_stub(
     } else {
         access
     };
-    e.cw.add_method(access, "<init>", &desc, &code);
-    // `add_method` curates an `<init>`'s tables from its class's declarations. The stub's are its
-    // own: the marks its default expressions recorded (an empty table when the generated owner has
-    // no declaration line), and the frames their inline calls opened.
-    e.cw.keep_method_debug("<init>", &desc, &code);
-    if deprecated {
-        e.cw.mark_method_deprecated("<init>", &desc);
+    if env.run.add_method(e.cw, access, "<init>", &desc, &code) {
+        // `add_method` curates an `<init>`'s tables from its class's declarations. The stub's are its
+        // own: the marks its default expressions recorded (an empty table when the generated owner has
+        // no declaration line), and the frames their inline calls opened.
+        e.cw.keep_method_debug("<init>", &desc, &code);
+        if deprecated {
+            e.cw.mark_method_deprecated("<init>", &desc);
+        }
     }
 }
 

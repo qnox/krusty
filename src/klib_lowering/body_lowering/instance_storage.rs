@@ -450,8 +450,8 @@ impl<'a> BodyLowering<'a> {
         value: Option<KlibIrExprId>,
         ty: Ty,
     ) -> Lowered<ExprId> {
-        let lowered = match value {
-            Some(value) => {
+        let lowered = match (field.storage, value) {
+            (super::StaticStorage::Local(index), Some(value)) => {
                 if ty != Ty::Unit {
                     return Err(mismatch("a field store is not typed Unit"));
                 }
@@ -459,18 +459,53 @@ impl<'a> BodyLowering<'a> {
                     return Err(mismatch("a body writes a final static field"));
                 }
                 let value = self.operand(value, field.ty)?;
-                self.ir.add_expr(IrExpr::SetStatic {
-                    index: field.index,
-                    value,
-                })
+                self.ir.add_expr(IrExpr::SetStatic { index, value })
             }
-            None => {
+            (super::StaticStorage::Local(index), None) => {
                 if ty != field.ty {
                     return Err(mismatch(
                         "a field read disagrees with its declared storage type",
                     ));
                 }
-                self.ir.add_expr(IrExpr::GetStatic(field.index))
+                self.ir.add_expr(IrExpr::GetStatic(index))
+            }
+            (super::StaticStorage::External { module, file, slot }, Some(value)) => {
+                if ty != Ty::Unit {
+                    return Err(mismatch("a field store is not typed Unit"));
+                }
+                if !field.writable {
+                    return Err(mismatch("a body writes a final static field"));
+                }
+                let value = self.operand(value, field.ty)?;
+                self.ir.add_expr(IrExpr::Call {
+                    callee: Box::new(crate::ir::Callee::DependencySupportEntry {
+                        entry: crate::ir::DependencySupportEntry::StaticWrite {
+                            module,
+                            file,
+                            slot,
+                        },
+                        params: vec![field.ty],
+                        ret: Ty::Unit,
+                    }),
+                    dispatch_receiver: None,
+                    args: vec![value],
+                })
+            }
+            (super::StaticStorage::External { module, file, slot }, None) => {
+                if ty != field.ty {
+                    return Err(mismatch(
+                        "a field read disagrees with its declared storage type",
+                    ));
+                }
+                self.ir.add_expr(IrExpr::Call {
+                    callee: Box::new(crate::ir::Callee::DependencySupportEntry {
+                        entry: crate::ir::DependencySupportEntry::StaticRead { module, file, slot },
+                        params: Vec::new(),
+                        ret: field.ty,
+                    }),
+                    dispatch_receiver: None,
+                    args: Vec::new(),
+                })
             }
         };
         Ok(self.typed(lowered, ty))
@@ -484,10 +519,26 @@ impl<'a> BodyLowering<'a> {
         initializer: KlibIrExprId,
     ) -> Lowered<ExprId> {
         let value = self.operand(initializer, field.ty)?;
-        let store = self.ir.add_expr(IrExpr::SetStatic {
-            index: field.index,
-            value,
-        });
+        let store = match field.storage {
+            super::StaticStorage::Local(index) => {
+                self.ir.add_expr(IrExpr::SetStatic { index, value })
+            }
+            super::StaticStorage::External { module, file, slot } => {
+                self.ir.add_expr(IrExpr::Call {
+                    callee: Box::new(crate::ir::Callee::DependencySupportEntry {
+                        entry: crate::ir::DependencySupportEntry::StaticWrite {
+                            module,
+                            file,
+                            slot,
+                        },
+                        params: vec![field.ty],
+                        ret: Ty::Unit,
+                    }),
+                    dispatch_receiver: None,
+                    args: vec![value],
+                })
+            }
+        };
         self.ir.set_logical_type(store, Ty::Unit);
         let body = self.ir.add_expr(IrExpr::Block {
             stmts: vec![store],
