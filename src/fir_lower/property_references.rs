@@ -5,11 +5,12 @@ use crate::fir::{
     FirReferenceAdaptation, FirTypeSubstitution,
 };
 use crate::ir::{
-    ExprId, IrCallableReference, IrCallableReferenceTarget, IrCheckedOperation, IrExpr, IrFunction,
+    ExprId, IrCallableReference, IrCallableReferenceTarget, IrCheckedOperation, IrExpr,
     IrPropertyFunctionReference, IrTypeOp,
 };
 use crate::types::{Ty, TyKind};
 
+use super::callable_reference_adapters::CallableReferenceAdapterSpec;
 use super::{BodyLowering, FirLoweringFailure};
 
 /// The checked facts of a source property reference that lowering carries together: the selected
@@ -277,23 +278,14 @@ impl BodyLowering<'_> {
         let body =
             self.ir
                 .callable_reference_adapter_body(read, property_type.get(), reference.ret);
-        let mut parameters = capture_types;
-        parameters.extend(reference.params.iter().copied());
-        let function = self.ir.add_fun(IrFunction {
-            name: format!(
-                "$fir_property_ref_{}_{}",
-                self.body.owner().raw(),
-                self.ir.functions.len()
-            ),
-            params: parameters,
-            ret: crate::types::stored_value_ty(reference.ret),
-            body: Some(body),
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
-        });
-        self.ir
-            .set_method_visibility(function, crate::types::Visibility::Private);
+        let function = self
+            .add_callable_reference_adapter(CallableReferenceAdapterSpec::from_signature(
+                "$fir_property_ref",
+                capture_types,
+                reference,
+                body,
+            ))
+            .function;
         self.ir.lambda_own_params_from.insert(function, own_start);
         self.attach_generated_static_to_lexical_class(function);
         let declaration_parameters = target_is_extension

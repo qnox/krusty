@@ -5,6 +5,7 @@ use crate::{Arch, Os};
 
 const X86_64: NativeTarget = NativeTarget::new(Arch::X86_64, Os::Linux);
 const AARCH64: NativeTarget = NativeTarget::new(Arch::Aarch64, Os::Linux);
+const RISCV64: NativeTarget = NativeTarget::new(Arch::Riscv64, Os::Linux);
 
 fn try_parse(target: NativeTarget, source: &str) -> Result<Header, ParseError> {
     let mut preprocessor = preprocessor_for(target, Vec::new(), Vec::new()).expect("predefines");
@@ -123,6 +124,9 @@ fn typedefs_read_gnu_mode_extension_and_typeof() {
          typedef __builtin_va_list va;\n\
          typedef float v4 __attribute__ ((vector_size (16)));\n\
          typedef _Complex double cd;\n\
+         typedef __float128 f128;\n\
+         typedef _Complex float c128 __attribute__ ((__mode__ (__TC__)));\n\
+         typedef float f64 __attribute__ ((__mode__ (__DF__)));\n\
          typedef quad quad;\n",
     );
     assert_eq!(
@@ -141,6 +145,9 @@ fn typedefs_read_gnu_mode_extension_and_typeof() {
             "va = __builtin_va_list",
             "v4 = float __attribute__((vector_size(16)))",
             "cd = _Complex double",
+            "f128 = __float128",
+            "c128 = _Complex __float128",
+            "f64 = double",
         ]
     );
 }
@@ -456,6 +463,35 @@ fn a_floating_builtin_call_is_an_expression_of_its_result_type() {
             "NAND = expression: double",
         ]
     );
+}
+
+#[test]
+fn the_function_name_variables_are_char_pointer_expressions() {
+    let source = "#define PRETTY __PRETTY_FUNCTION__\n\
+                  #define FUNC __func__\n\
+                  #define FUNCTION __FUNCTION__\n\
+                  #define OTHER __function__\n";
+    assert_eq!(
+        macro_values(X86_64, source),
+        [
+            "PRETTY = expression: char [1]",
+            "FUNC = expression: char [1]",
+            "FUNCTION = expression: char [1]",
+        ]
+    );
+}
+
+#[test]
+fn every_target_is_optimized_with_exceptions_as_kotlin_natives_cinterop_is() {
+    let source = "#ifdef __OPTIMIZE__\n#define OPTIMIZED __OPTIMIZE__\n#endif\n\
+                  #ifdef __EXCEPTIONS\n#define EXCEPTIONS __EXCEPTIONS\n#endif\n\
+                  #ifdef __NO_INLINE__\n#define NO_INLINE 1\n#endif\n";
+    for target in [X86_64, AARCH64, RISCV64] {
+        assert_eq!(
+            macro_values(target, source),
+            ["OPTIMIZED = 1: int", "EXCEPTIONS = 1: int"]
+        );
+    }
 }
 
 #[test]

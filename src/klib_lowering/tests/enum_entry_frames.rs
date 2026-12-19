@@ -377,3 +377,295 @@ fn an_enum_constant_s_arguments_are_lowered_in_the_enum_s_initialization_frame()
         .iter()
         .any(|expression| matches!(expression, IrExpr::EnumEntry { .. })));
 }
+
+#[test]
+fn an_enum_constant_omitting_a_defaulted_parameter_lowers_and_realizes_defaults() {
+    let flag_name = type_name("demo/Flag");
+    let flag_ctor_sig = operator(
+        &["demo"],
+        Some("Flag"),
+        "<init>",
+        &[T::Int.kotlin(), T::Int.kotlin()],
+    )
+    .0;
+    let flag_entry_sig =
+        |name: &str| KlibPublicIdSignature::classifier(type_name(&format!("demo/Flag.{name}")));
+
+    let mut arena = KlibIrArena::default();
+    let own = class_type(&mut arena, flag_name, Vec::new());
+    let int = arena.push_type(T::Int.klib());
+    let unit = arena.push_type(T::Unit.klib());
+    let applied_enum = class_type(&mut arena, crate::types::wk::kotlin_enum(), vec![own]);
+    let class_symbol = public_symbol(
+        KlibIrSymbolKind::Class,
+        KlibPublicIdSignature::classifier(flag_name),
+    );
+    let mut value = parameter(4, "value", int);
+    let read_value = arena.push_expr(
+        Some(int),
+        KlibIrExprKind::GetValue {
+            symbol: value.base.symbol.clone(),
+            origin: None,
+        },
+    );
+    let mut mask = parameter(5, "mask", int);
+    mask.default_value = Some(read_value);
+    value.default_value = None;
+
+    let delegate = arena.push_expr(
+        Some(unit),
+        KlibIrExprKind::EnumConstructorCall(KlibIrMemberAccess {
+            symbol: public_symbol(KlibIrSymbolKind::Constructor, kotlin_enum_constructor()),
+            arguments: KlibIrArguments::Flat(vec![None, None]),
+            type_arguments: vec![Some(own)],
+            origin: None,
+        }),
+    );
+    let initialize = arena.push_expr(
+        Some(unit),
+        KlibIrExprKind::InstanceInitializerCall(class_symbol.clone()),
+    );
+    let primary = arena.push_function(constructor(
+        public_symbol(KlibIrSymbolKind::Constructor, flag_ctor_sig.clone()),
+        PRIVATE,
+        vec![value, mask],
+        own,
+        Some(vec![
+            KlibIrStatement::Expression(delegate),
+            KlibIrStatement::Expression(initialize),
+        ]),
+    ));
+    let one = arena.push_expr(Some(int), KlibIrExprKind::Const(KlibIrConstant::Int(1)));
+    let two = arena.push_expr(Some(int), KlibIrExprKind::Const(KlibIrConstant::Int(2)));
+    let six = arena.push_expr(Some(int), KlibIrExprKind::Const(KlibIrConstant::Int(6)));
+    let entry = |arena: &mut KlibIrArena, name: &str, args: Vec<Option<KlibIrExprId>>| {
+        let call = arena.push_expr(
+            Some(own),
+            KlibIrExprKind::EnumConstructorCall(KlibIrMemberAccess {
+                symbol: public_symbol(KlibIrSymbolKind::Constructor, flag_ctor_sig.clone()),
+                arguments: KlibIrArguments::Flat(args),
+                type_arguments: Vec::new(),
+                origin: None,
+            }),
+        );
+        KlibIrMember::EnumEntry(KlibIrEnumEntry {
+            base: base(public_symbol(
+                KlibIrSymbolKind::EnumEntry,
+                flag_entry_sig(name),
+            )),
+            name: name.into(),
+            initializer: Some(call),
+            class: None,
+        })
+    };
+    let first = entry(&mut arena, "FIRST", vec![Some(one), None]);
+    let second = entry(&mut arena, "SECOND", vec![Some(two), Some(six)]);
+    let class = arena.push_class(KlibIrClass {
+        base: crate::metadata::klib_ir::tree::KlibIrDeclarationBase {
+            flags: ENUM_CLASS,
+            ..base(class_symbol)
+        },
+        name: "Flag".into(),
+        this_receiver: Some(parameter(6, "<this>", own)),
+        type_parameters: Vec::new(),
+        supertypes: vec![applied_enum],
+        members: vec![KlibIrMember::Function(primary), first, second],
+        value_class_representation: None,
+        sealed_subclasses: Vec::new(),
+    });
+    let flag_tree = KlibIrDeclarationTree {
+        arena,
+        declaration: KlibIrMember::Class(class),
+    };
+    let flag_contract = KlibBodyClassContract {
+        module: "demo".into(),
+        signature: KlibPublicIdSignature::classifier(flag_name),
+        classifier: flag_name,
+        parameters: KlibBodyClassParameters {
+            formals: Box::default(),
+            bounds: Box::default(),
+            variances: Box::default(),
+            own_count: 0,
+        },
+        kind: TypeKind::Enum,
+        modality: KotlinModality::Final,
+        is_value: false,
+        is_inner: false,
+        is_expect: false,
+        is_external: false,
+        primary_constructor: Some(flag_ctor_sig),
+    };
+
+    let demo = demo_with(
+        &[("touch", &[], T::Unit)],
+        vec![kotlin_enum(), flag_tree],
+        |_, body| {
+            let own = class_type(&mut body.arena, flag_name, Vec::new());
+            let read = body.arena.push_expr(
+                Some(own),
+                KlibIrExprKind::GetEnumValue(public_symbol(
+                    KlibIrSymbolKind::EnumEntry,
+                    flag_entry_sig("FIRST"),
+                )),
+            );
+            Some(vec![KlibIrStatement::Expression(body.coerced(read))])
+        },
+    );
+    let facts = demo
+        .callees(&[])
+        .with_target_classifiers(&represents)
+        .with_read_classes(vec![flag_contract]);
+    let mut unit = DependencyBodyUnit::default();
+    unit.lower_function(demo.callable("touch"), &demo.bodies, &facts)
+        .unwrap_or_else(|decline| panic!("touch: {decline}"));
+    let ir = unit.ir();
+    let class = &ir.classes[ir.class_id_by_name(flag_name).expect("materialized") as usize];
+    assert_eq!(class.enum_entries[0].args.len(), 1);
+    assert_eq!(class.enum_entries[0].default_parameters, [1]);
+    assert_eq!(class.enum_entries[1].args.len(), 2);
+    assert!(class.enum_entries[1].default_parameters.is_empty());
+
+    let mut realized = unit.into_ir();
+    let mut callables = crate::backend::CheckedBackendCallables::default();
+    crate::backend::enums::realize(
+        &mut realized,
+        crate::backend::enums::Contract::KotlinNative,
+        None,
+        &mut crate::backend::DependencyExportSignatures::default(),
+    )
+    .expect("enum realization");
+    crate::backend::default_arguments::realize(
+        &mut realized,
+        &mut callables,
+        |_| false,
+        |_| false,
+        &[],
+    );
+    let class = &realized.classes[realized.class_id_by_name(flag_name).expect("class") as usize];
+    assert!(class.enum_entries[0].default_parameters.is_empty());
+    assert_eq!(class.enum_entries[0].args.len(), 3);
+    assert!(matches!(
+        realized.expr(class.enum_entries[0].args[1]),
+        IrExpr::AbsentArgument { ty: Ty::Int }
+    ));
+}
+
+#[test]
+fn an_enum_constant_omitting_a_parameter_without_default_is_rejected() {
+    let flag_name = type_name("demo/Strict");
+    let flag_ctor_sig = operator(&["demo"], Some("Strict"), "<init>", &[T::Int.kotlin()]).0;
+    let flag_entry_sig = KlibPublicIdSignature::classifier(type_name("demo/Strict.ONLY"));
+
+    let mut arena = KlibIrArena::default();
+    let own = class_type(&mut arena, flag_name, Vec::new());
+    let int = arena.push_type(T::Int.klib());
+    let unit = arena.push_type(T::Unit.klib());
+    let applied_enum = class_type(&mut arena, crate::types::wk::kotlin_enum(), vec![own]);
+    let class_symbol = public_symbol(
+        KlibIrSymbolKind::Class,
+        KlibPublicIdSignature::classifier(flag_name),
+    );
+    let delegate = arena.push_expr(
+        Some(unit),
+        KlibIrExprKind::EnumConstructorCall(KlibIrMemberAccess {
+            symbol: public_symbol(KlibIrSymbolKind::Constructor, kotlin_enum_constructor()),
+            arguments: KlibIrArguments::Flat(vec![None, None]),
+            type_arguments: vec![Some(own)],
+            origin: None,
+        }),
+    );
+    let initialize = arena.push_expr(
+        Some(unit),
+        KlibIrExprKind::InstanceInitializerCall(class_symbol.clone()),
+    );
+    let primary = arena.push_function(constructor(
+        public_symbol(KlibIrSymbolKind::Constructor, flag_ctor_sig.clone()),
+        PRIVATE,
+        vec![parameter(4, "code", int)],
+        own,
+        Some(vec![
+            KlibIrStatement::Expression(delegate),
+            KlibIrStatement::Expression(initialize),
+        ]),
+    ));
+    let call = arena.push_expr(
+        Some(own),
+        KlibIrExprKind::EnumConstructorCall(KlibIrMemberAccess {
+            symbol: public_symbol(KlibIrSymbolKind::Constructor, flag_ctor_sig.clone()),
+            arguments: KlibIrArguments::Flat(vec![None]),
+            type_arguments: Vec::new(),
+            origin: None,
+        }),
+    );
+    let entry = KlibIrMember::EnumEntry(KlibIrEnumEntry {
+        base: base(public_symbol(
+            KlibIrSymbolKind::EnumEntry,
+            flag_entry_sig.clone(),
+        )),
+        name: "ONLY".into(),
+        initializer: Some(call),
+        class: None,
+    });
+    let class = arena.push_class(KlibIrClass {
+        base: crate::metadata::klib_ir::tree::KlibIrDeclarationBase {
+            flags: ENUM_CLASS,
+            ..base(class_symbol)
+        },
+        name: "Strict".into(),
+        this_receiver: Some(parameter(5, "<this>", own)),
+        type_parameters: Vec::new(),
+        supertypes: vec![applied_enum],
+        members: vec![KlibIrMember::Function(primary), entry],
+        value_class_representation: None,
+        sealed_subclasses: Vec::new(),
+    });
+    let tree = KlibIrDeclarationTree {
+        arena,
+        declaration: KlibIrMember::Class(class),
+    };
+    let contract = KlibBodyClassContract {
+        module: "demo".into(),
+        signature: KlibPublicIdSignature::classifier(flag_name),
+        classifier: flag_name,
+        parameters: KlibBodyClassParameters {
+            formals: Box::default(),
+            bounds: Box::default(),
+            variances: Box::default(),
+            own_count: 0,
+        },
+        kind: TypeKind::Enum,
+        modality: KotlinModality::Final,
+        is_value: false,
+        is_inner: false,
+        is_expect: false,
+        is_external: false,
+        primary_constructor: Some(flag_ctor_sig),
+    };
+    let demo = demo_with(
+        &[("touch", &[], T::Unit)],
+        vec![kotlin_enum(), tree],
+        |_, body| {
+            let own = class_type(&mut body.arena, flag_name, Vec::new());
+            let read = body.arena.push_expr(
+                Some(own),
+                KlibIrExprKind::GetEnumValue(public_symbol(
+                    KlibIrSymbolKind::EnumEntry,
+                    flag_entry_sig.clone(),
+                )),
+            );
+            Some(vec![KlibIrStatement::Expression(body.coerced(read))])
+        },
+    );
+    let facts = demo
+        .callees(&[])
+        .with_target_classifiers(&represents)
+        .with_read_classes(vec![contract]);
+    let mut unit = DependencyBodyUnit::default();
+    let Err(decline) = unit.lower_function(demo.callable("touch"), &demo.bodies, &facts) else {
+        panic!("missing non-defaulted enum constructor argument must be rejected");
+    };
+    assert!(matches!(
+        decline.reason(),
+        crate::klib_lowering::decline::KlibBodyDeclineReason::SignatureMismatch(_)
+    ));
+}

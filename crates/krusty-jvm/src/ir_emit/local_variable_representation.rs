@@ -381,6 +381,12 @@ impl Emitter<'_> {
             };
             if inside_condition {
                 self.in_condition(|emitter| materialize(emitter, code));
+            } else if over_safe_call && self.ir.elvis_temporaries.contains_key(&declaration) {
+                let outer = self
+                    .inside_folded_elvis_safe_call
+                    .replace(super::slot_words(slot_ty));
+                materialize(self, code);
+                self.inside_folded_elvis_safe_call = outer;
             } else {
                 materialize(self, code);
             }

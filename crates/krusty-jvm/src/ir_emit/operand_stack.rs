@@ -98,12 +98,14 @@ impl Emitter<'_> {
 
     /// Whether an operand held on the stack below `e` must be spilled to a temporary.
     ///
-    /// A `try` clears the operand stack on handler entry, a transfer to a loop outside the subtree
-    /// cannot see a value left on the stack, and a suspension cannot carry an unrecorded prefix.
-    /// An ordinary inline branch is not such a boundary. A closure's template is not in this
-    /// subtree either: it runs in the closure method, so a `use` spliced there does not spill the
-    /// receiver of the call that creates the closure. An inline call that splices the template
-    /// does, because the handler is then in this method.
+    /// A transfer to a loop outside the subtree cannot see a value left on the stack, and a
+    /// suspension cannot carry an unrecorded prefix. `try`/`catch` is not pre-spilled here:
+    /// `emit_try` brackets its live entry stack with `saveStackBeforeTry`/`restoreStackInTryCatch`
+    /// so FixStack saves and reloads it into the body and typed handlers. An ordinary inline
+    /// branch is not such a boundary. A closure's template is not in this subtree either: it runs
+    /// in the closure method, so a `use` spliced there does not spill the receiver of the call
+    /// that creates the closure. An inline call that splices the template does, because the handler
+    /// is then in this method.
     pub(super) fn must_spill_across(&self, e: u32) -> bool {
         let mut visited_finalizers = HashSet::default();
         self.must_spill_across_with(e, &mut visited_finalizers)
@@ -114,7 +116,6 @@ impl Emitter<'_> {
             return true;
         }
         match self.ir.expr(e) {
-            IrExpr::Try { .. } => true,
             IrExpr::Break { label } | IrExpr::Continue { label } => {
                 self.loop_transfer_must_spill(label, visited_finalizers)
             }
@@ -536,10 +537,10 @@ impl Emitter<'_> {
         self.emit_reference_comparison_operands(&[lhs, rhs], code);
     }
 
-    /// Preserve a completed left operand across a branchy right operand. This is safe when
-    /// the right side has no exception handler, suspension, or transfer to an enclosing loop.
-    /// Ordinary inline splice branches preserve the prefix through final-body dataflow. This avoids
-    /// artificial locals for JVM integer/long bit operations.
+    /// Preserve a completed left operand across a branchy right operand. This is safe when the
+    /// right side does not suspend or transfer to an enclosing loop (`must_spill_across`).
+    /// Ordinary inline branches and `try`/`catch` stack markers preserve the prefix through
+    /// FixStack and final-body dataflow, avoiding artificial pre-spill locals.
     pub(super) fn emit_binary_operands_with_live_prefix(
         &mut self,
         lhs: u32,

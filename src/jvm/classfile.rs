@@ -1990,6 +1990,8 @@ pub struct CodeBuilder {
     /// are FOUR bytes and are measured from the OPCODE rather than from the operand, so they cannot
     /// share the two-byte `fixups` list.
     switch_fixups: Vec<(usize, usize, Label)>,
+    /// Targets of dead jumps omitted while `dead_line.kept` is set, resolved in `finished_node`.
+    pub(crate) dead_jump_targets: Vec<Label>,
     /// Exception-table entries by label: `(start, end, handler, catch_type)`, resolved in `link()`.
     exceptions: Vec<(Label, Label, Label, u16)>,
     /// `LineNumberTable` marks recorded during emission: `(start_pc, line)`. See [`Self::mark_line`].
@@ -2065,6 +2067,9 @@ pub struct CodeBuilder {
     /// of the code that follows, so the line never describes an instruction a rewrite inserts
     /// right after the label.
     marker_ends: Vec<usize>,
+    /// Whether each open `beforeInlineCall`/`beforeInlineCallWithReservedLocals` was emitted while
+    /// live, so a diverging body still emits its balancing closing `afterInlineCall`.
+    inline_bracket_live: Vec<bool>,
 }
 
 impl CodeBuilder {
@@ -2079,6 +2084,7 @@ impl CodeBuilder {
             labels: Vec::new(),
             fixups: Vec::new(),
             switch_fixups: Vec::new(),
+            dead_jump_targets: Vec::new(),
             exceptions: Vec::new(),
             line_marks: Vec::new(),
             inlined_line_marks: Vec::new(),
@@ -2099,6 +2105,7 @@ impl CodeBuilder {
             dead_line: Default::default(),
             inlined_bytecode: false,
             marker_ends: Vec::new(),
+            inline_bracket_live: Vec::new(),
         }
     }
 

@@ -4,7 +4,9 @@
 //! fields and methods, `<clinit>`, synthetic non-bridge methods, method `Code` attributes,
 //! `BootstrapMethods`, and local or anonymous classes (along with their `InnerClasses` and
 //! `NestMembers` references). Constant pool indices in kept structures remain unchanged so kept
-//! member attributes (`Signature`, annotations, and type annotations) stay byte-for-byte valid.
+//! member attributes (`Signature`, annotations, and type annotations) stay byte-for-byte valid,
+//! while `CONSTANT_Dynamic` (tag 17) and `CONSTANT_InvokeDynamic` (tag 18) entries are neutralized
+//! in place as `CONSTANT_Integer(0)` so JVMS §4.7.23 holds after `BootstrapMethods` removal.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
@@ -14,6 +16,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 const CLASS_MAGIC: u32 = 0xCAFE_BABE;
+const CONSTANT_INTEGER: u8 = 3;
 const ACC_PRIVATE: u16 = 0x0002;
 const ACC_BRIDGE: u16 = 0x0040;
 const ACC_SYNTHETIC: u16 = 0x1000;
@@ -67,6 +70,13 @@ pub fn filter_class(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
 
     let mut out = Vec::with_capacity(bytes.len());
     out.extend_from_slice(&bytes[..header_end]);
+    for offset in cp.dynamic_entry_offsets {
+        // JVMS §4.7.23 requires BootstrapMethods whenever CONSTANT_Dynamic (17) or
+        // CONSTANT_InvokeDynamic (18) appears in the constant pool. Both are 5-byte single-slot
+        // entries referenced only by Code and BootstrapMethods (both stripped), so overwriting
+        // them with CONSTANT_Integer(0) keeps all constant-pool indices intact.
+        out[offset..offset + 5].copy_from_slice(&[CONSTANT_INTEGER, 0, 0, 0, 0]);
+    }
     push_u16(&mut out, u16_len(kept_fields.len(), "fields")?);
     for field in kept_fields {
         out.extend_from_slice(field);
@@ -200,6 +210,7 @@ impl<'a> ClassBytes<'a> {
 struct ConstantPool<'a> {
     utf8: Vec<Option<&'a [u8]>>,
     classes: Vec<Option<u16>>,
+    dynamic_entry_offsets: Vec<usize>,
 }
 
 impl<'a> ConstantPool<'a> {
@@ -224,15 +235,21 @@ fn parse_constant_pool<'a>(reader: &mut ClassBytes<'a>) -> Result<ConstantPool<'
     }
     let mut utf8 = vec![None; cp_count];
     let mut classes = vec![None; cp_count];
+    let mut dynamic_entry_offsets = Vec::new();
     let mut index = 1usize;
     while index < cp_count {
+        let entry_start = reader.offset;
         let tag = reader.read_u8()?;
         match tag {
             1 => {
                 let len = usize::from(reader.read_u16()?);
                 utf8[index] = Some(reader.take(len)?);
             }
-            3 | 4 | 9 | 10 | 11 | 12 | 17 | 18 => reader.skip(4)?,
+            3 | 4 | 9 | 10 | 11 | 12 => reader.skip(4)?,
+            17 | 18 => {
+                reader.skip(4)?;
+                dynamic_entry_offsets.push(entry_start);
+            }
             5 | 6 => {
                 reader.skip(8)?;
                 index += 1;
@@ -244,7 +261,11 @@ fn parse_constant_pool<'a>(reader: &mut ClassBytes<'a>) -> Result<ConstantPool<'
         }
         index += 1;
     }
-    Ok(ConstantPool { utf8, classes })
+    Ok(ConstantPool {
+        utf8,
+        classes,
+        dynamic_entry_offsets,
+    })
 }
 
 struct RawAttribute<'a> {
@@ -531,6 +552,33 @@ mod tests {
             index
         }
 
+        fn name_and_type(&mut self, name: u16, desc: u16) -> u16 {
+            let index = self.cp_count;
+            self.cp_count += 1;
+            self.cp.push(12);
+            push_u16(&mut self.cp, name);
+            push_u16(&mut self.cp, desc);
+            index
+        }
+
+        fn dynamic(&mut self, bsm_index: u16, nat: u16) -> u16 {
+            let index = self.cp_count;
+            self.cp_count += 1;
+            self.cp.push(17);
+            push_u16(&mut self.cp, bsm_index);
+            push_u16(&mut self.cp, nat);
+            index
+        }
+
+        fn invoke_dynamic(&mut self, bsm_index: u16, nat: u16) -> u16 {
+            let index = self.cp_count;
+            self.cp_count += 1;
+            self.cp.push(18);
+            push_u16(&mut self.cp, bsm_index);
+            push_u16(&mut self.cp, nat);
+            index
+        }
+
         fn finish(
             &self,
             this_class: u16,
@@ -590,6 +638,10 @@ mod tests {
         reader.read_u16().unwrap();
         reader.read_u16().unwrap();
         let cp = parse_constant_pool(&mut reader).unwrap();
+        assert!(
+            cp.dynamic_entry_offsets.is_empty(),
+            "ABI class must not retain Dynamic or InvokeDynamic constant-pool entries"
+        );
         reader.skip(6).unwrap();
         let ifaces = usize::from(reader.read_u16().unwrap());
         reader.skip(ifaces * 2).unwrap();
@@ -745,6 +797,102 @@ mod tests {
         push_u16(&mut deep_inners, 0);
         let deep_raw = b.finish(deeper, obj, &[], &[], &[(inner_attr, deep_inners)]);
         assert_eq!(filter_class(&deep_raw).unwrap(), None);
+    }
+
+    #[test]
+    fn neutralizes_dynamic_and_invokedynamic_when_stripping_bootstrap_methods() {
+        let mut b = TestClassBuilder::new();
+        let this = b.class("p/DynHost");
+        let obj = b.class("java/lang/Object");
+        let priv_f = b.utf8("secret");
+        let pub_f = b.utf8("visible");
+        let int_desc = b.utf8("I");
+        let void_desc = b.utf8("()V");
+        let dyn_nat = b.name_and_type(pub_f, int_desc);
+        let dyn_cp = b.dynamic(0, dyn_nat);
+        let indy_nat = b.name_and_type(pub_f, void_desc);
+        let indy_cp = b.invoke_dynamic(0, indy_nat);
+        let priv_m = b.utf8("helper");
+        let pub_m = b.utf8("use");
+        let code_attr = b.utf8("Code");
+        let sig_attr = b.utf8("Signature");
+        let sig_utf8 = b.utf8("()Ljava/lang/Object;");
+        let bsm_attr = b.utf8("BootstrapMethods");
+
+        let mut sig_payload = Vec::new();
+        push_u16(&mut sig_payload, sig_utf8);
+
+        let raw = b.finish(
+            this,
+            obj,
+            &[(ACC_PRIVATE, priv_f, int_desc), (0x0001, pub_f, int_desc)],
+            &[
+                (
+                    ACC_PRIVATE,
+                    priv_m,
+                    void_desc,
+                    vec![(code_attr, vec![0; 12])],
+                ),
+                (
+                    0x0001,
+                    pub_m,
+                    void_desc,
+                    vec![(code_attr, vec![0; 12]), (sig_attr, sig_payload)],
+                ),
+            ],
+            &[(bsm_attr, vec![0, 0])],
+        );
+
+        let filtered = filter_class(&raw).unwrap().expect("class is kept");
+        let summary = abi_summary(&filtered);
+        assert_eq!(summary.fields, vec![b"visible".to_vec()]);
+        assert_eq!(summary.methods, vec![b"use".to_vec()]);
+        assert!(summary.attrs.is_empty());
+
+        // Inspect raw constant pool: same count, tag 17 & 18 slots overwritten with
+        // CONSTANT_Integer(0), and later CP indices remain intact.
+        assert_eq!(&raw[8..10], &filtered[8..10]);
+        let mut reader = ClassBytes::new(&filtered);
+        reader.skip(8).unwrap();
+        let cp_count = usize::from(reader.read_u16().unwrap());
+        let mut tags = vec![0u8; cp_count];
+        let mut index = 1usize;
+        while index < cp_count {
+            let tag = reader.read_u8().unwrap();
+            tags[index] = tag;
+            match tag {
+                1 => {
+                    let len = usize::from(reader.read_u16().unwrap());
+                    reader.skip(len).unwrap();
+                }
+                3 | 4 | 9 | 10 | 11 | 12 => {
+                    if index == usize::from(dyn_cp) || index == usize::from(indy_cp) {
+                        assert_eq!(tag, CONSTANT_INTEGER);
+                        assert_eq!(reader.take(4).unwrap(), &[0, 0, 0, 0]);
+                    } else {
+                        reader.skip(4).unwrap();
+                    }
+                }
+                5 | 6 => {
+                    reader.skip(8).unwrap();
+                    index += 1;
+                }
+                7 | 8 | 16 | 19 | 20 => reader.skip(2).unwrap(),
+                15 => reader.skip(3).unwrap(),
+                other => panic!("unexpected CP tag {other} at index {index}"),
+            }
+            index += 1;
+        }
+        assert_eq!(tags[usize::from(dyn_cp)], CONSTANT_INTEGER);
+        assert_eq!(tags[usize::from(indy_cp)], CONSTANT_INTEGER);
+
+        let mut cp_reader = ClassBytes::new(&filtered);
+        cp_reader.skip(8).unwrap();
+        let parsed_cp = parse_constant_pool(&mut cp_reader).unwrap();
+        assert_eq!(
+            parsed_cp.utf8(sig_utf8),
+            Some(b"()Ljava/lang/Object;".as_slice())
+        );
     }
 
     #[test]
