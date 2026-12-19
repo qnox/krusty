@@ -48,6 +48,7 @@ pub(super) fn realize(
     let mut type_parameters = machine_type_parameters(ir, function);
     adopt_value_type_parameters(
         ir,
+        function,
         &mut type_parameters,
         &source_parameters,
         function_result,
@@ -64,6 +65,7 @@ pub(super) fn realize(
     let source_values = super::value_namespace::function_value_types(ir, function, body);
     adopt_value_type_parameters(
         ir,
+        function,
         &mut type_parameters,
         &source_parameters,
         function_result,
@@ -524,41 +526,46 @@ fn body_contains_unplanned_shared_cell(ir: &IrFile, body: ExprId) -> bool {
     })
 }
 
+/// The type parameters the frame of `function` is declared under: its dispatch class's, its own
+/// signature's, the ones its lambda declares, and the ones its lambda's closure captured from the
+/// callables around it. The captured parameters' declarations are published with the lambda.
+fn frame_declared_type_parameters(ir: &IrFile, function: u32) -> Vec<&IrTypeParameter> {
+    let mut declared = Vec::new();
+    if let Some(owner) = ir
+        .functions
+        .get(function as usize)
+        .and_then(|function| function.dispatch_receiver)
+    {
+        if let Some(signature) = ir.class_signature_name(owner) {
+            declared.extend(signature.type_params.iter());
+        }
+    }
+    if let Some(signature) = ir.signatures.get(&function) {
+        declared.extend(signature.type_params.iter());
+    }
+    declared.extend(ir.recorded_lambda_type_parameters(function).into_iter().flatten());
+    // A parameter only the lambda's captured values name is still the frame's to declare.
+    declared.extend(
+        ir.recorded_lambda_closure_type_parameters(function)
+            .into_iter()
+            .flatten(),
+    );
+    declared
+}
+
 /// Type parameters a generated machine must carry to keep its spilled fields exact. A local
 /// continuation class is its own generic declaration, so parameters captured from the source
 /// callable or enclosing class become parameters of this generated class while keeping their
 /// original semantic names and bounds.
 pub(super) fn machine_type_parameters(ir: &IrFile, function: u32) -> Vec<IrTypeParameter> {
-    let mut candidates = Vec::new();
-    if let Some(owner) = ir.functions[function as usize].dispatch_receiver {
-        if let Some(signature) = ir.class_signature_name(owner) {
-            candidates.extend(signature.type_params.iter().cloned());
-        }
-    }
-    if let Some(signature) = ir.signatures.get(&function) {
-        candidates.extend(signature.type_params.iter().cloned());
-    }
-    candidates.extend(
-        ir.recorded_lambda_type_parameters(function)
-            .into_iter()
-            .flatten()
-            .cloned(),
-    );
-    // A parameter only the lambda's captured values name is still the frame's to declare.
-    candidates.extend(
-        ir.recorded_lambda_closure_type_parameters(function)
-            .into_iter()
-            .flatten()
-            .cloned(),
-    );
-
     let mut names = HashSet::default();
-    candidates
+    frame_declared_type_parameters(ir, function)
         .into_iter()
-        .filter_map(|mut parameter| {
+        .filter_map(|parameter| {
             if !names.insert(parameter.semantic_name.clone()) {
                 return None;
             }
+            let mut parameter = parameter.clone();
             parameter.captured_from_enclosing = false;
             Some(parameter)
         })
@@ -567,6 +574,7 @@ pub(super) fn machine_type_parameters(ir: &IrFile, function: u32) -> Vec<IrTypeP
 
 fn adopt_value_type_parameters(
     ir: &IrFile,
+    function: u32,
     type_parameters: &mut Vec<IrTypeParameter>,
     source_parameters: &[Ty],
     function_result: Ty,
@@ -579,6 +587,7 @@ fn adopt_value_type_parameters(
     slots.sort_by_key(|&(slot, _)| slot);
     adopt_captured_type_parameters(
         ir,
+        function,
         type_parameters,
         source_parameters
             .iter()
@@ -595,6 +604,7 @@ fn adopt_value_type_parameters(
 /// too.
 fn adopt_captured_type_parameters(
     ir: &IrFile,
+    function: u32,
     type_parameters: &mut Vec<IrTypeParameter>,
     values: impl Iterator<Item = Ty>,
 ) {
@@ -616,11 +626,14 @@ fn adopt_captured_type_parameters(
             continue;
         }
         declared.push(name.to_string());
-        let mut authoritative = ir
-            .declared_type_parameter(name)
+        let mut authoritative = frame_declared_type_parameters(ir, function)
+            .into_iter()
+            .find(|parameter| parameter.semantic_name == name)
             .cloned()
             .unwrap_or_else(|| {
-                panic!("a captured type parameter `{name}` is published by no declaration")
+                panic!(
+                    "a type parameter `{name}` captured by function {function} is published by none of its declarations"
+                )
             });
         authoritative.captured_from_enclosing = false;
         for &(bound, _) in &authoritative.bounds {

@@ -119,7 +119,7 @@ fn adopt_captured_type_parameters_preserves_authoritative_multi_bounds_and_trans
 
     let mut adopted = Vec::new();
     let shallow_t = Ty::ty_param("fn:T", Ty::nullable(Ty::obj_name(wk::any())));
-    adopt_captured_type_parameters(&ir, &mut adopted, std::iter::once(shallow_t));
+    adopt_captured_type_parameters(&ir, 99, &mut adopted, std::iter::once(shallow_t));
 
     assert_eq!(adopted.len(), 2);
     assert_eq!(adopted[0].semantic_name, "fn:T");
@@ -185,7 +185,7 @@ fn adopt_captured_type_parameters_copies_declared_bounds_and_keeps_later_bound()
 
     let shallow_w = Ty::ty_param("ext:W", Ty::nullable(Ty::obj_name(wk::any())));
     let mut adopted = Vec::new();
-    adopt_captured_type_parameters(&ir, &mut adopted, std::iter::once(shallow_w));
+    adopt_captured_type_parameters(&ir, 99, &mut adopted, std::iter::once(shallow_w));
 
     assert_eq!(adopted.len(), 2);
     assert_eq!(adopted[0].semantic_name, "ext:W");
@@ -230,6 +230,7 @@ fn adopted_captured_type_parameters_deduplicate_by_identity_and_keep_source_name
     let mut type_parameters = Vec::new();
     adopt_captured_type_parameters(
         &ir,
+        99,
         &mut type_parameters,
         [bounded_param, definitely_non_null, shallow_param].into_iter(),
     );
