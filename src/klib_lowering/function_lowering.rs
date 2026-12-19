@@ -27,6 +27,7 @@ mod class_initializers;
 mod closure_headers;
 pub(super) use class_initializers::{
     constructor_template_header, initializer_header, local_initializer_header, local_member_header,
+    LocalInitializerInstance,
 };
 mod declared_type_parameters;
 pub(super) use closure_headers::{closure_header, local_function_header, CaptureParameter};
@@ -592,7 +593,7 @@ pub(super) enum HeaderPurpose {
     /// private member is called only from its class, so the calling member's authenticated class
     /// is its class ([`super::class_headers::authenticate_private_member`] proves the raw header
     /// against it first), and it is emitted as that class's other members are.
-    PrivateClassMember(TypeName),
+    PrivateClassMember(TypeName, crate::types::Visibility),
 }
 
 pub(super) fn raw_function_header(
@@ -739,16 +740,18 @@ fn header(
     vararg_parameters::reject_dispatch_marker(function.dispatch_receiver.as_ref())?;
     let emitted_singleton_dispatch = match purpose {
         HeaderPurpose::Body(singleton) => singleton,
-        HeaderPurpose::External | HeaderPurpose::PrivateClassMember(_) => None,
+        HeaderPurpose::External | HeaderPurpose::PrivateClassMember(..) => None,
     };
     let private_member_class = match purpose {
-        HeaderPurpose::PrivateClassMember(class) => {
-            if selected.is_some()
-                || crate::metadata::semantic::declaration_visibility(function.base.flags)
-                    != crate::types::Visibility::Private
-            {
+        HeaderPurpose::PrivateClassMember(class, class_visibility) => {
+            let unpublished = super::class_headers::is_unpublished(
+                crate::metadata::semantic::declaration_visibility(function.base.flags),
+                class_visibility,
+            );
+            if selected.is_some() || !unpublished {
                 return Err(mismatch(
-                    "a class member without a provider record is not private".to_owned(),
+                    "a class member without a provider record is neither private nor internal"
+                        .to_owned(),
                 ));
             }
             Some(class)
