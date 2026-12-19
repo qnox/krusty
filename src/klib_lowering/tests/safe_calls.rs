@@ -5,7 +5,7 @@ use super::demo_package::{demo, eqeq, not, source_body_with_stdlib, Body, Demo, 
 use super::{lowered_body, public_symbol, validated};
 use crate::metadata::klib_ir::tree::{
     KlibIrArguments, KlibIrBranch, KlibIrExprId, KlibIrExprKind, KlibIrMemberAccess,
-    KlibIrStatement, KlibIrTypeOperator,
+    KlibIrStatement, KlibIrType, KlibIrTypeOperator,
 };
 use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSymbolKind};
 
@@ -470,4 +470,64 @@ fn an_outer_mutable_guard_cannot_prove_reads_on_a_nested_back_edge() {
         demo.declined("f", &[]),
         "the KLIB body of `demo.f` (it converts a value implicitly)"
     );
+}
+
+/// A compiler plugin's `a?.g()` as a discarded statement: the block and its conditional are typed
+/// `Unit`, and the conditional answers the `Unit` object, not `null`, for an absent receiver.
+fn discarded_unit_safe_call() -> Demo {
+    demo(
+        &[
+            ("f", &[T::NullableBoolean], T::Unit),
+            ("g", &[T::Boolean], T::Unit),
+        ],
+        move |_, body| {
+            let value = body.param(0);
+            let (temporary, symbol) =
+                body.variable_with(T::NullableBoolean, Some(value), 0, "IR_TEMPORARY_VARIABLE");
+            let read = body.get(&symbol, T::NullableBoolean);
+            let condition = null_test(body, read);
+            let KlibIrType::Simple { classifier, .. } = T::Unit.klib() else {
+                panic!("`Unit` is a simple class type")
+            };
+            let absent = body.expr(T::Unit, KlibIrExprKind::GetObject(classifier));
+            let receiver = body.get(&symbol, T::NullableBoolean);
+            let receiver =
+                body.type_operator(KlibIrTypeOperator::ImplicitCast, receiver, T::Boolean);
+            let selector = body.call("g", vec![receiver], T::Unit);
+            let otherwise = body.boolean(true);
+            let conditional = body.expr(
+                T::Unit,
+                KlibIrExprKind::When {
+                    branches: vec![
+                        KlibIrBranch {
+                            condition,
+                            result: absent,
+                        },
+                        KlibIrBranch {
+                            condition: otherwise,
+                            result: selector,
+                        },
+                    ],
+                    origin: None,
+                },
+            );
+            let block = body.expr(
+                T::Unit,
+                KlibIrExprKind::Block {
+                    statements: vec![temporary, KlibIrStatement::Expression(conditional)],
+                    origin: Some("SAFE_CALL".to_owned()),
+                },
+            );
+            Some(vec![KlibIrStatement::Expression(block)])
+        },
+    )
+}
+
+#[test]
+fn a_discarded_unit_safe_call_answering_the_unit_object_lowers_as_a_safe_call() {
+    let demo = discarded_unit_safe_call();
+    let mut unit = DependencyBodyUnit::default();
+    let function = demo.lower(&mut unit, "f", &["g"]).unwrap();
+    validated(unit.ir());
+    assert_eq!(lowered_body(&unit, function), "scope {scope { => ImplicitCoercion<Unit>({temp v1: Boolean? = v0!: Boolean? => exhaustive:Unit? when[Eq(v1, Null) -> Null, else -> ImplicitCoercion<Unit?>(call g(ImplicitCoercion<Boolean>(v1)): Unit)]: Unit?}: Unit?)}: Unit}");
 }
