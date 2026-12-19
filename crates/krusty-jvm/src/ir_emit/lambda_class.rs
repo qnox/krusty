@@ -253,7 +253,7 @@ pub(super) fn emit_lambda_class(
     }
     cw.reserve_method_lvt(&locals);
     if lambda.public_inline {
-        finish_code_sig::<0x0001>(
+        env.run.finish_code_sig::<0x0001>(
             &mut cw,
             "<init>",
             &constructor,
@@ -262,7 +262,7 @@ pub(super) fn emit_lambda_class(
             constructor_signature.as_deref(),
         );
     } else {
-        finish_code_sig::<0x0000>(
+        env.run.finish_code_sig::<0x0000>(
             &mut cw,
             "<init>",
             &constructor,
@@ -350,15 +350,18 @@ pub(super) fn emit_lambda_class(
         );
     }
     match &lambda.sam {
-        Some(target) => emit_sam_bridges(ir, &mut cw, &class, lambda, target),
+        Some(target) => emit_sam_bridges(ir, env.run, &mut cw, &class, lambda, target),
         None => function_reference_invoke::emit_reference_invoke_bridge(
             ir,
+            env.run,
             &mut cw,
             &class,
-            &lambda.bridge,
-            false,
-            lambda.invoke,
-            arity,
+            function_reference_invoke::InvokeBridgeTarget {
+                bridge: &lambda.bridge,
+                suspend: false,
+                invoke: lambda.invoke,
+                arity,
+            },
         ),
     }
     // A transferred inline capture preserves per-expansion closure identity even when transfer
@@ -478,7 +481,8 @@ fn emit_initialization(
     }
     code.ret_void();
     let locals = emitter.frame.max();
-    finish_code::<0x0008>(emitter.cw, "<clinit>", "()V", &mut code, locals);
+    env.run
+        .finish_code::<0x0008>(emitter.cw, "<clinit>", "()V", &mut code, locals);
 }
 
 /// The generic `Signature` of a captured value's field or constructor parameter: a parameterized
@@ -596,6 +600,7 @@ fn erased_sam_slots(ir: &IrFile, impl_fn: u32, target: &krusty::ir::IrSamTarget)
 /// method already is the interface slot.
 fn emit_sam_bridges(
     ir: &IrFile,
+    run: &EmitRun,
     cw: &mut ClassWriter,
     class: &str,
     lambda: &krusty::ir::IrLambdaClass,
@@ -624,6 +629,7 @@ fn emit_sam_bridges(
         }
         emit_sam_bridge(
             ir,
+            run,
             cw,
             class,
             lambda,
@@ -637,6 +643,7 @@ fn emit_sam_bridges(
 /// One bridge of [`emit_sam_bridges`], at the erased slots `erased_parameters`/`erased_result`.
 fn emit_sam_bridge(
     ir: &IrFile,
+    run: &EmitRun,
     cw: &mut ClassWriter,
     class: &str,
     lambda: &krusty::ir::IrLambdaClass,
@@ -746,7 +753,7 @@ fn emit_sam_bridge(
         slot += slot_words(slot_ty);
     }
     cw.reserve_method_lvt(&locals);
-    finish_code::<0x1041>(cw, &target.method, &erased, &mut code, 1 + erased_words);
+    run.finish_code::<0x1041>(cw, &target.method, &erased, &mut code, 1 + erased_words);
     let line = ir
         .function_position(invoke)
         .decl_line

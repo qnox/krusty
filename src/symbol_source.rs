@@ -473,6 +473,13 @@ pub trait SymbolSource {
         None
     }
 
+    /// Whether this provider's library metadata declares the class `classifier`. A class only a
+    /// library's serialized IR declares (one a compiler plugin added) is not published by any
+    /// provider, so its serialized declaration is its one contract.
+    fn publishes_klib_class(&self, _classifier: TypeName) -> bool {
+        false
+    }
+
     /// Normalize the declaration named by one exact module-qualified KLIB identity.
     ///
     /// Dependency support lowering uses this only after its producer graph resolved a serialized
@@ -741,6 +748,12 @@ impl SymbolSource for CompositeSource<'_> {
         self.children
             .iter()
             .find_map(|child| child.klib_body_class_contract(classifier))
+    }
+
+    fn publishes_klib_class(&self, classifier: TypeName) -> bool {
+        self.children
+            .iter()
+            .any(|child| child.publishes_klib_class(classifier))
     }
 
     fn external_callable_by_dependency(
@@ -1043,6 +1056,10 @@ impl SymbolSource for CachedCompositeSource<'_> {
         classifier: TypeName,
     ) -> Option<crate::libraries::KlibBodyClassContract> {
         self.source.klib_body_class_contract(classifier)
+    }
+
+    fn publishes_klib_class(&self, classifier: TypeName) -> bool {
+        self.source.publishes_klib_class(classifier)
     }
 
     fn external_property(

@@ -642,23 +642,6 @@ pub(super) fn emitted_roots(ir: &IrFile, every_emitted_root: bool) -> Vec<ExprId
     roots
 }
 
-/// Whether the body declares a lambda whose independently emitted implementation cannot move with
-/// this class. Lifted local declarations are adopted by [`realize_class`] through their stable
-/// lifting identities.
-fn nests_unrealized_lambda(ir: &IrFile, body: ExprId, allow_nested_lambdas: bool) -> bool {
-    krusty::ir::value_namespace_expressions(ir, body)
-        .iter()
-        .any(|&expression| match &ir.exprs[expression as usize] {
-            // A specialized escaping implementation remains an independently emitted class whose
-            // JVM plan delegates to its already-owned implementation method. It does not have to
-            // move into the surrounding lambda class with ordinary lifted declarations.
-            IrExpr::Lambda { impl_fn, .. } => {
-                !allow_nested_lambdas && !ir.specialized_functions.contains_key(impl_fn)
-            }
-            _ => false,
-        })
-}
-
 /// The `inline` function whose default argument `fid` implements, when it is one.
 ///
 /// The `$default` stub is not an inline call, so it has to materialize the lambda. kotlinc writes
@@ -695,10 +678,10 @@ fn default_expression_lambda(ir: &IrFile, expression: ExprId) -> Option<FunId> {
 /// Whether `node` is an argument of a call to an inline declaration, whose splice consumes the
 /// lambda's body in place of its value.
 fn inline_call_argument(ir: &IrFile, node: ExprId) -> bool {
-    let parameter_is_inline =
-        |call, parameter| crate::inline_parameters::is_inline_parameter(ir, call, parameter);
     ir.compiled_inline_calls().any(|(call, _)| {
-        let takes_body = |parameter| parameter_is_inline(call, parameter) == Some(true);
+        let takes_body = |parameter| {
+            crate::inline_parameters::is_inline_parameter(ir, call, parameter) == Some(true)
+        };
         match ir.exprs.get(call as usize) {
             Some(IrExpr::Call { args, .. }) => args
                 .iter()
@@ -722,12 +705,20 @@ fn inline_call_argument(ir: &IrFile, node: ExprId) -> bool {
         .copied()
         .filter(|&call| ir.compiled_inline_call(call).is_none())
         .any(|call| {
-            let Some(IrExpr::Call { args, .. }) = ir.exprs.get(call as usize) else {
+            let Some(IrExpr::Call {
+                dispatch_receiver,
+                args,
+                ..
+            }) = ir.exprs.get(call as usize)
+            else {
                 return false;
             };
             args.iter().enumerate().any(|(parameter, &argument)| {
-                argument == node && parameter_is_inline(call, parameter) != Some(false)
-            })
+                argument == node
+                    && crate::inline_parameters::is_inline_parameter(ir, call, parameter)
+                        != Some(false)
+            }) || (*dispatch_receiver == Some(node)
+                && crate::inline_parameters::is_inline_extension_receiver(ir, call))
         })
 }
 
@@ -782,7 +773,7 @@ pub(super) fn realize(
     let class_lambdas = modes.lambdas == crate::ir_emit::LambdaMode::Class;
     let adapt_factory = !class_lambdas;
     let methods = LambdaMethods::collect(ir);
-    let mut kotlin_lambda_sites = Vec::new();
+    let mut realized_lambda_sites = Vec::new();
     let mut lambdas = ir
         .exprs
         .iter()
@@ -908,26 +899,28 @@ pub(super) fn realize(
                 fid,
                 every_emitted_root,
                 inline_scope.map(|scope| scope.node),
-                true,
                 None,
             ) {
-                Ok((site, body, captures)) => realize_class(
-                    ir,
-                    fid,
-                    body,
-                    &site,
-                    &signature,
-                    &captures,
-                    ClassRole {
-                        // Explicit class mode carries source reflection metadata. An indy
-                        // factory-conflict class keeps kotlinc's metadata-free realization.
-                        lambda_origin,
-                        sam_reference,
-                        sam: Some(target),
-                        scope: inline_scope,
-                        ..ClassRole::default()
-                    },
-                ),
+                Ok((site, body, captures)) => {
+                    realized_lambda_sites.push((site.class, site.node));
+                    realize_class(
+                        ir,
+                        fid,
+                        body,
+                        &site,
+                        &signature,
+                        &captures,
+                        ClassRole {
+                            // Explicit class mode carries source reflection metadata. An indy
+                            // factory-conflict class keeps kotlinc's metadata-free realization.
+                            lambda_origin,
+                            sam_reference,
+                            sam: Some(target),
+                            scope: inline_scope,
+                            ..ClassRole::default()
+                        },
+                    );
+                }
                 Err(shape) => {
                     krusty::trace_compiler!(
                         "value_classes",
@@ -1022,9 +1015,7 @@ pub(super) fn realize(
             }
             let body = ir.functions[fid as usize].body.ok_or(())?;
             let captures = captures(ir, fid, body, &sites[0]).ok_or(())?;
-            if nests_unrealized_lambda(ir, body, runtime_reified) {
-                return Err(());
-            }
+            realized_lambda_sites.push((sites[0].class, sites[0].node));
             realize_class(
                 ir,
                 fid,
@@ -1080,17 +1071,10 @@ pub(super) fn realize(
             fid,
             every_emitted_root,
             inline_scope.map(|scope| scope.node),
-            runtime_reified
-                || inline_default.is_some()
-                || inline_scoped
-                || source_class_lambda
-                || in_crossinline_literal,
             class_name,
         ) {
             Ok((site, body, captures)) => {
-                if source_class_lambda {
-                    kotlin_lambda_sites.push((site.class, site.node));
-                }
+                realized_lambda_sites.push((site.class, site.node));
                 realize_class(
                     ir,
                     fid,
@@ -1117,7 +1101,7 @@ pub(super) fn realize(
             }
         }
     }
-    enclose_in_lambda_classes(ir, &kotlin_lambda_sites);
+    enclose_in_lambda_classes(ir, &realized_lambda_sites);
     attach_function_delegates(ir, fun_interface_delegates);
     Ok(methods)
 }
@@ -1163,7 +1147,7 @@ pub(crate) fn realize_synthesized_lambdas(
             continue;
         };
         reachable.invalidate();
-        match class_shape(ir, fid, true, None, false, None) {
+        match class_shape(ir, fid, true, None, None) {
             Ok((site, body, captures)) => realize_class(
                 ir,
                 fid,
@@ -1187,7 +1171,7 @@ pub(crate) fn realize_synthesized_lambdas(
     }
 }
 
-/// A `-Xlambdas=class` lambda is a declaration scope: a lambda class built in another lambda's body
+/// A realized lambda class is a declaration scope: a lambda class built in another lambda's body
 /// is enclosed by that lambda's class `invoke`, where an implementation method would leave it to
 /// the scope the outer lambda is written in.
 fn enclose_in_lambda_classes(ir: &mut IrFile, sites: &[(TypeName, ExprId)]) {
@@ -1251,15 +1235,11 @@ fn class_shape(
     fid: FunId,
     every_emitted_root: bool,
     inline_declaration: Option<ExprId>,
-    allow_nested_lambdas: bool,
     class_name: Option<TypeName>,
 ) -> Result<(Site, ExprId, Vec<Capture>), &'static str> {
     let site = site_in_roots(ir, fid, every_emitted_root, inline_declaration, class_name)
         .ok_or("no single named value outside an inline call")?;
     let body = ir.functions[fid as usize].body.ok_or("no body")?;
-    if nests_unrealized_lambda(ir, body, allow_nested_lambdas) {
-        return Err("its body declares an unrealized lambda");
-    }
     let captures = captures(ir, fid, body, &site).ok_or("a capture has no field identity")?;
     Ok((site, body, captures))
 }
