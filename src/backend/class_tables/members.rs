@@ -5,38 +5,15 @@ use crate::fx_hash::HashMap;
 
 use crate::fir::{ResolvedFunctionOverrideTarget, ResolvedPropertyOverrideTarget};
 use crate::ir::{ClassId, FunId, IrClass, IrFile};
-use crate::types::Ty;
+use crate::types::{any_member::AnyMember, Ty};
 
 use super::module_interfaces::ModuleInterfaces;
 use super::{SlotKey, Unsupported};
 
-/// The fixed `kotlin.Any` slot named by one exact checked override edge.
-pub(crate) fn any_slot(role: Option<crate::types::SemanticCallRole>) -> Option<u32> {
-    match role {
-        Some(crate::types::SemanticCallRole::KotlinAnyEquals) => Some(0),
-        Some(crate::types::SemanticCallRole::KotlinAnyHashCode) => Some(1),
-        Some(crate::types::SemanticCallRole::KotlinAnyToString) => Some(2),
-        Some(
-            crate::types::SemanticCallRole::KotlinArrayAllocation
-            | crate::types::SemanticCallRole::KotlinFunctionInvoke
-            | crate::types::SemanticCallRole::KotlinCallableReferenceName
-            | crate::types::SemanticCallRole::KotlinStringLength
-            | crate::types::SemanticCallRole::KotlinStringCompareTo
-            | crate::types::SemanticCallRole::KotlinUnsignedCompareTo
-            | crate::types::SemanticCallRole::KotlinEnumName
-            | crate::types::SemanticCallRole::KotlinEnumValues
-            | crate::types::SemanticCallRole::KotlinEnumValueOf
-            | crate::types::SemanticCallRole::KotlinEnumEntries
-            | crate::types::SemanticCallRole::KotlinPropertyReferenceGet(_)
-            | crate::types::SemanticCallRole::KotlinPropertyReferenceSet(_)
-            | crate::types::SemanticCallRole::KotlinCharSequenceIterator
-            | crate::types::SemanticCallRole::DataClassCopy
-            | crate::types::SemanticCallRole::IntrinsicConstNumeric(_)
-            | crate::types::SemanticCallRole::IntrinsicConstString(_)
-            | crate::types::SemanticCallRole::KotlinSuspendCoroutine,
-        ) => None,
-        None => None,
-    }
+/// The fixed `kotlin.Any` slot an override edge's overridden declaration occupies, read from
+/// the declaration's own signature rather than from a role copied onto the edge.
+pub(crate) fn any_slot(name: &str, parameters: &[Ty], result: Ty) -> Option<u32> {
+    AnyMember::declared_by_any(name, None, parameters, result).map(AnyMember::slot)
 }
 
 pub(crate) fn property_name(ir: &IrFile, target: ResolvedPropertyOverrideTarget) -> String {
