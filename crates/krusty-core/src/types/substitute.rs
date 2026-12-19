@@ -558,6 +558,26 @@ pub fn ty_replace_formals_along(
     }
 }
 
+/// The type parameters `ty` names outside the supplied declaration scope, each as the type that
+/// names it (its bound included), in first-occurrence order and without repeating the same name.
+pub fn undeclared_type_parameters<F: TyParamKey>(ty: Ty, names: &[F], out: &mut Vec<Ty>) {
+    let found = std::cell::RefCell::new(Vec::new());
+    ty.mentions_marker(&|occurrence| {
+        if let TyKind::TyParam(name, _) = occurrence.kind() {
+            if !declares_formal(names, &name) {
+                found.borrow_mut().push(occurrence.non_null());
+            }
+        }
+        false
+    });
+    for parameter in found.into_inner() {
+        let name = parameter.ty_param_name();
+        if !out.iter().any(|existing| existing.ty_param_name() == name) {
+            out.push(parameter);
+        }
+    }
+}
+
 /// Canonicalize declaration-owned type-parameter identities by their ordinal. This is used for
 /// declaration-shape equality: two independently declared `<T>` parameters have different semantic
 /// identities during inference, but occupy the same slot when comparing callable signatures.

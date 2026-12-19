@@ -33,6 +33,9 @@ fn drop_rebox_round_trips(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
     let uses = expression_use_counts(ir);
     let mut candidates = HashMap::<ExprId, Vec<(ExprId, BoxOp, BoxOp)>>::default();
     for &(coercion, op) in ops.iter() {
+        if !uses.contains_key(&coercion) {
+            continue;
+        }
         let (BoxOp::Box(value_class) | BoxOp::BoxNull(value_class)) = op else {
             continue;
         };
@@ -86,8 +89,8 @@ fn drop_rebox_round_trips(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
 /// one shared operand's operation when another coercion still consumes it would also remove the
 /// retained conversion. The same physical operation can serve multiple discarded coercions.
 fn drop_discarded_unboxes(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
-    let discarded = discarded_coercions(ir);
     let uses = expression_use_counts(ir);
+    let discarded = discarded_coercions(ir, &uses);
     let removable_operands: HashSet<ExprId> = discarded
         .iter()
         .filter_map(|(&operand, coercions)| {
@@ -113,9 +116,8 @@ fn drop_discarded_unboxes(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
     }
 }
 
-/// Count references to each expression. The representation pass attaches operations to nodes, so
-/// a conversion may be removed only when all direct consumers of its operand are discarded
-/// coercions.
+/// Count references from declaration roots and reachable parents. Replacing an expression can
+/// leave its old coercion in the arena without an emitted use of the operand.
 fn expression_use_counts(ir: &IrFile) -> HashMap<ExprId, usize> {
     let mut uses = HashMap::default();
     // Bodies are roots held outside the expression graph. Count all target-emitted declaration
@@ -176,9 +178,14 @@ fn expression_use_counts(ir: &IrFile) -> HashMap<ExprId, usize> {
             }
         }
     }
-    for parent in 0..ir.exprs.len() as ExprId {
+    let mut pending: Vec<_> = uses.keys().copied().collect();
+    while let Some(parent) = pending.pop() {
         krusty::ir::for_each_child(&ir.exprs, parent, &mut |child| {
-            *uses.entry(child).or_default() += 1;
+            let count = uses.entry(child).or_default();
+            if *count == 0 {
+                pending.push(child);
+            }
+            *count += 1;
         });
     }
     uses
@@ -186,15 +193,14 @@ fn expression_use_counts(ir: &IrFile) -> HashMap<ExprId, usize> {
 
 /// The implicit coercions whose result is discarded, indexed by operand. A vector is required:
 /// distinct coercion nodes can share one operand and all of them must be rewritten.
-fn discarded_coercions(ir: &IrFile) -> HashMap<ExprId, Vec<ExprId>> {
-    let uses = expression_use_counts(ir);
+fn discarded_coercions(ir: &IrFile, uses: &HashMap<ExprId, usize>) -> HashMap<ExprId, Vec<ExprId>> {
     let mut discarded_uses = HashMap::<ExprId, usize>::default();
 
     // A block's statements are discarded expressions. If one of those expressions is itself a
     // block, its value is discarded too. Resolve that relation to a fixed point so a shared
     // coercion is considered discarded only when every reference to that coercion is discarded.
-    for expression in &ir.exprs {
-        if let IrExpr::Block { stmts, .. } = expression {
+    for &parent in uses.keys() {
+        if let IrExpr::Block { stmts, .. } = ir.expr(parent) {
             for &statement in stmts {
                 *discarded_uses.entry(statement).or_default() += 1;
             }
@@ -202,11 +208,11 @@ fn discarded_coercions(ir: &IrFile) -> HashMap<ExprId, Vec<ExprId>> {
     }
     let mut fully_discarded = HashSet::default();
     loop {
-        let newly_discarded: Vec<_> = (0..ir.exprs.len() as ExprId)
-            .filter(|id| !fully_discarded.contains(id))
-            .filter(|id| {
-                let total = uses.get(id).copied().unwrap_or_default();
-                total != 0 && discarded_uses.get(id).copied().unwrap_or_default() == total
+        let newly_discarded: Vec<_> = uses
+            .iter()
+            .filter_map(|(&id, &total)| {
+                (!fully_discarded.contains(&id) && discarded_uses.get(&id) == Some(&total))
+                    .then_some(id)
             })
             .collect();
         if newly_discarded.is_empty() {
@@ -246,6 +252,18 @@ mod tests {
     use super::*;
     use krusty::types::{type_name, Ty};
 
+    fn add_function_body(ir: &mut IrFile, body: ExprId, ret: Ty) {
+        ir.functions.push(krusty::ir::IrFunction {
+            name: format!("f{}", ir.functions.len()),
+            params: vec![Ty::nullable(Ty::obj("kotlin/Any"))],
+            ret,
+            body: Some(body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+    }
+
     fn coercion(ir: &mut IrFile) -> (ExprId, ExprId) {
         let argument = ir.add_expr(IrExpr::GetValue(0));
         let coercion = ir.add_expr(IrExpr::type_op(
@@ -260,6 +278,7 @@ mod tests {
     fn nullable_unbox_is_not_cancelled_by_a_non_null_box() {
         let mut ir = IrFile::default();
         let (argument, coercion) = coercion(&mut ir);
+        add_function_body(&mut ir, coercion, Ty::nullable(Ty::obj("kotlin/Any")));
         let value_class = type_name("fixture/Value");
         let mut operations = vec![
             (argument, BoxOp::UnboxNull(value_class)),
@@ -283,6 +302,7 @@ mod tests {
     fn nullable_unbox_and_nullable_box_cancel_as_one_identity() {
         let mut ir = IrFile::default();
         let (argument, coercion) = coercion(&mut ir);
+        add_function_body(&mut ir, coercion, Ty::nullable(Ty::obj("kotlin/Any")));
         let value_class = type_name("fixture/Value");
         let mut operations = vec![
             (argument, BoxOp::UnboxNull(value_class)),
@@ -315,6 +335,8 @@ mod tests {
             argument,
             Ty::obj("fixture/OtherValue"),
         ));
+        add_function_body(&mut ir, round_trip, Ty::obj("fixture/Value"));
+        add_function_body(&mut ir, retained, Ty::obj("fixture/OtherValue"));
         let value_class = type_name("fixture/Value");
         let box_op = BoxOp::Box(value_class);
         let unbox_op = BoxOp::Unbox(value_class);
@@ -353,10 +375,11 @@ mod tests {
             stmts: vec![],
             value: Some(first),
         });
-        ir.add_expr(IrExpr::Block {
+        let body = ir.add_expr(IrExpr::Block {
             stmts: vec![nested_block, second],
             value: None,
         });
+        add_function_body(&mut ir, body, Ty::Unit);
         let value_class = type_name("fixture/Value");
         let mut operations = vec![(argument, BoxOp::Unbox(value_class))];
 
@@ -383,10 +406,11 @@ mod tests {
             call,
             Ty::obj("kotlin/String"),
         ));
-        ir.add_expr(IrExpr::Block {
+        let body = ir.add_expr(IrExpr::Block {
             stmts: vec![coercion],
             value: None,
         });
+        add_function_body(&mut ir, body, Ty::Unit);
         ir.value_class_suspend_calls.insert(
             call,
             krusty::ir::IrValueClassSuspendResult::Carrier {
@@ -409,6 +433,90 @@ mod tests {
     }
 
     #[test]
+    fn an_orphaned_read_does_not_keep_an_unbox_before_reboxing() {
+        let mut ir = IrFile::default();
+        let (argument, round_trip) = coercion(&mut ir);
+        ir.add_expr(ir.expr(round_trip).clone());
+        add_function_body(&mut ir, round_trip, Ty::nullable(Ty::obj("kotlin/Any")));
+        let value_class = type_name("fixture/Value");
+        let mut operations = vec![
+            (argument, BoxOp::UnboxNull(value_class)),
+            (round_trip, BoxOp::BoxNull(value_class)),
+        ];
+
+        drop_rebox_round_trips(&mut operations, &mut ir);
+
+        assert!(operations.is_empty());
+    }
+
+    #[test]
+    fn an_orphaned_coercion_does_not_keep_a_discarded_operands_unbox() {
+        let mut ir = IrFile::default();
+        let producer = ir.add_expr(IrExpr::GetValue(0));
+        let assertion = IrExpr::NotNullAssert {
+            operand: producer,
+            check: krusty::ir::NullCheck::Source,
+        };
+        let argument = ir.add_expr(assertion);
+        let discarded = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            argument,
+            Ty::obj("fixture/Value"),
+        ));
+        // A replaced coercion can still point at the same assertion from outside every body.
+        ir.add_expr(ir.expr(discarded).clone());
+        let body = ir.add_expr(IrExpr::Block {
+            stmts: vec![discarded],
+            value: None,
+        });
+        add_function_body(&mut ir, body, Ty::Unit);
+        let mut operations = vec![(argument, BoxOp::UnboxNull(type_name("fixture/Value")))];
+
+        drop_discarded_unboxes(&mut operations, &mut ir);
+
+        assert!(operations.is_empty());
+        assert!(matches!(
+            ir.expr(argument),
+            IrExpr::NotNullAssert {
+                operand,
+                check: krusty::ir::NullCheck::Source,
+            } if *operand == producer
+        ));
+        assert!(matches!(
+            ir.expr(discarded),
+            IrExpr::Block {
+                stmts,
+                value: Some(value)
+            } if stmts.is_empty() && *value == argument
+        ));
+    }
+
+    #[test]
+    fn an_orphaned_statement_does_not_discard_a_returned_coercion() {
+        let mut ir = IrFile::default();
+        let (argument, coercion) = coercion(&mut ir);
+        ir.add_expr(IrExpr::Block {
+            stmts: vec![coercion],
+            value: None,
+        });
+        add_function_body(&mut ir, coercion, Ty::nullable(Ty::obj("kotlin/Any")));
+        let unbox = BoxOp::UnboxNull(type_name("fixture/Value"));
+        let mut operations = vec![(argument, unbox)];
+
+        drop_discarded_unboxes(&mut operations, &mut ir);
+
+        assert_eq!(operations, vec![(argument, unbox)]);
+        assert!(matches!(
+            ir.expr(coercion),
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } if *arg == argument
+        ));
+    }
+
+    #[test]
     fn retained_coercion_use_keeps_a_shared_operands_unbox() {
         let mut ir = IrFile::default();
         let argument = ir.add_expr(IrExpr::GetValue(0));
@@ -422,10 +530,11 @@ mod tests {
             argument,
             Ty::obj("fixture/Value"),
         ));
-        ir.add_expr(IrExpr::Block {
+        let body = ir.add_expr(IrExpr::Block {
             stmts: vec![discarded],
             value: Some(retained),
         });
+        add_function_body(&mut ir, body, Ty::obj("fixture/Value"));
         let value_class = type_name("fixture/Value");
         let mut operations = vec![(argument, BoxOp::Unbox(value_class))];
 
@@ -453,14 +562,16 @@ mod tests {
             argument,
             Ty::obj("fixture/Value"),
         ));
-        ir.add_expr(IrExpr::Block {
+        let body = ir.add_expr(IrExpr::Block {
             stmts: vec![coercion],
             value: None,
         });
-        ir.add_expr(IrExpr::Block {
+        let retained_body = ir.add_expr(IrExpr::Block {
             stmts: vec![],
             value: Some(coercion),
         });
+        add_function_body(&mut ir, body, Ty::Unit);
+        add_function_body(&mut ir, retained_body, Ty::obj("fixture/Value"));
         let value_class = type_name("fixture/Value");
         let mut operations = vec![(argument, BoxOp::Unbox(value_class))];
 
@@ -490,10 +601,11 @@ mod tests {
             nested,
             Ty::obj("fixture/Value"),
         ));
-        ir.add_expr(IrExpr::Block {
+        let body = ir.add_expr(IrExpr::Block {
             stmts: vec![nested, coercion],
             value: None,
         });
+        add_function_body(&mut ir, body, Ty::Unit);
         let mut class = krusty::ir::test_support::blank_class("fixture/Owner");
         class.has_primary_ctor = true;
         class.init_body = Some(nested);
@@ -527,10 +639,11 @@ mod tests {
             nested,
             Ty::obj("fixture/Value"),
         ));
-        ir.add_expr(IrExpr::Block {
+        let body = ir.add_expr(IrExpr::Block {
             stmts: vec![nested, coercion],
             value: None,
         });
+        add_function_body(&mut ir, body, Ty::Unit);
         let mut class = krusty::ir::test_support::blank_class("fixture/Owner");
         class.init_body = Some(nested);
         ir.add_class(class);
@@ -571,10 +684,11 @@ mod tests {
             argument,
             Ty::obj("fixture/Value"),
         ));
-        ir.add_expr(IrExpr::Block {
+        let body = ir.add_expr(IrExpr::Block {
             stmts: vec![coercion],
             value: None,
         });
+        add_function_body(&mut ir, body, Ty::Unit);
         let mut class = krusty::ir::test_support::blank_class("fixture/Enum");
         class.is_enum = true;
         class.enum_entries.push(krusty::ir::IrEnumEntry {

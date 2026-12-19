@@ -57,8 +57,12 @@ impl Checker<'_> {
                     .unwrap_or(it);
                 let target = self
                     .select_property_member(property_receiver, property_name)
-                    .map(ResolvedCall::Member)
-                    .map(Box::new);
+                    .map(|member| {
+                        Box::new(ResolvedOperatorCall::new(
+                            ResolvedCall::Member(member),
+                            None,
+                        ))
+                    });
                 match target {
                     Some(target) => {
                         let component = target.ret();

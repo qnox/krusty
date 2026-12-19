@@ -179,6 +179,7 @@ fn shift_value_indices_shifts_lambda_captures_not_inline_body() {
     let range = f.add_expr(IrExpr::Checked(Box::new(IrCheckedOperation::RangeLoop {
         variable: 1,
         variable_name: Some("item".into()),
+        destructuring_container: false,
         counter: Ty::Int,
         source: crate::ir::IrProgressionSource::Literal {
             operation: crate::fir::FirRangeOperation::Through,
@@ -401,6 +402,7 @@ fn toplevel_default_stub_safe_accepts_an_invoked_lambda_and_rejects_a_spilled_ca
         args: vec![],
         params: vec![],
         ret: Ty::Int,
+        owner: None,
     });
     f.facts_mut(fid).params = Some(FnParamInfo::source_defaults(Vec::new(), vec![Some(invoke)]));
     assert!(toplevel_default_stub_safe(&f, fid));
@@ -421,6 +423,7 @@ fn toplevel_default_stub_safe_accepts_an_invoked_lambda_and_rejects_a_spilled_ca
         args: vec![],
         params: vec![],
         ret: Ty::Int,
+        owner: None,
     });
     g.facts_mut(gid).params = Some(FnParamInfo::source_defaults(
         Vec::new(),
@@ -596,6 +599,7 @@ fn a_checked_range_declaration_reserves_its_value_slot() {
     ir.add_expr(IrExpr::Checked(Box::new(IrCheckedOperation::RangeLoop {
         variable: 7,
         variable_name: None,
+        destructuring_container: false,
         counter: crate::types::Ty::UInt,
         source: IrProgressionSource::Literal {
             operation: crate::fir::FirRangeOperation::Through,

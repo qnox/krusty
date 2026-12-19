@@ -368,6 +368,7 @@ mod tests {
                 bounds: Box::new([(Ty::UInt, false)]),
                 variance: TypeVariance::Invariant,
                 reified: false,
+                captured_from_enclosing: false,
             },
             IrCallableTypeParameter {
                 name: "T".into(),
@@ -375,6 +376,7 @@ mod tests {
                 bounds: Box::new([(Ty::obj("kotlin/Any"), false)]),
                 variance: TypeVariance::Invariant,
                 reified: false,
+                captured_from_enclosing: false,
             },
         ];
 

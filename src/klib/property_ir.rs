@@ -190,6 +190,7 @@ pub(super) fn default_property(
                 ty,
                 default: None,
                 vararg_element: None,
+                inline_modifier: crate::types::InlineParameterModifier::None,
                 annotations: Vec::new(),
             }],
             Ty::Unit,
@@ -275,6 +276,11 @@ impl PreparedProperty {
             Some(FieldInitializer::Parameter(_)) | None => true,
         };
         initializer
+            && super::annotation_ir::all_link(&self.annotations, module)
+            && self
+                .field
+                .as_ref()
+                .is_none_or(|field| super::annotation_ir::all_link(&field.annotations, module))
             && self.getter.links(module)
             && self
                 .setter

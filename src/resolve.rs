@@ -40,6 +40,7 @@ mod class_names;
 mod common_supertype;
 use class_capture_discovery::*;
 mod argument_mapping_site;
+mod constructor_callable_references;
 mod constructor_delegation_failure;
 mod constructor_rung_failure;
 mod declaration_type_inference;
@@ -135,7 +136,8 @@ pub(crate) use actualization_names::actualization_type_bindings;
 #[cfg(test)]
 pub(crate) use actualization_names::resolve_actualization_classifier_for_test;
 pub(crate) use builtin_implementation::{
-    published_override_facts, record_override_edges, RepresentedOverrides,
+    published_override_facts, record_default_provider as record_builtin_default_provider,
+    record_member as record_builtin_member, record_override_edges, RepresentedOverrides,
 };
 pub(crate) use checked_annotation_publication::publish_checked_declaration_annotations;
 pub(crate) use checked_constant_publication::publish_checked_compile_time_constants;
@@ -185,6 +187,8 @@ mod capture_storage;
 mod cast_erasure;
 mod cast_narrowing;
 mod catch_flow;
+mod checked_symbol_publication;
+pub(crate) use checked_symbol_publication::CheckedSource;
 mod checker_module_symbols;
 mod checker_symbol_environment;
 mod scope_type_parameter_bounds;
@@ -194,6 +198,7 @@ mod checker_symbol_queries;
 mod class_body_bindings;
 mod classifier_associated;
 mod classifier_binding;
+mod classifier_callable_references;
 mod classifier_capture_types;
 mod collection_literals;
 mod common_classifier_views;
@@ -298,6 +303,7 @@ mod integer_constants;
 mod interface_delegate_calls;
 mod interface_delegation;
 mod intersection_inference;
+pub(crate) use intersection_inference::SelectedGenericCall;
 mod intersection_receiver_selection;
 mod invoke_selection;
 mod lexical_value_invoke;
@@ -348,6 +354,7 @@ mod missing_dependency_supertypes;
 mod name_read_demand;
 mod named_class_constructors;
 pub(crate) mod operator_calls;
+pub use operator_calls::{CompoundAssignmentTarget, ResolvedOperatorCall};
 mod operator_declarations;
 mod operator_of_declarations;
 mod opt_in_usage;
@@ -441,16 +448,16 @@ use source_type_resolution::{
     associated_companion_receiver_ty, associated_companion_receiver_ty_from_spelling,
     class_internal_resolver, classifier_over_default, definitely_non_null_binding,
     function_type_ref_shape, projected_classifier_argument_bindings, projected_typeref_argument,
-    ty_of_ref, ty_of_ref_with, type_argument_of_ref, typeref_classifier, typeref_leaf,
-    FunctionTypeRefShape,
+    ty_of_ref, ty_of_ref_with, typeref_classifier, typeref_leaf, FunctionTypeRefShape,
 };
 mod scope;
 mod selected_argument_commitment;
 mod selected_result_aliases;
 mod selected_result_publication;
+pub(crate) use selected_argument_commitment::SelectedArgumentCommitment;
 use selected_argument_commitment::{
     indexed_operator_argument_parameters, indexed_operator_argument_slots, SelectedArgumentBinding,
-    SelectedArgumentCommitment, SelectedParameters,
+    SelectedParameters,
 };
 mod erased_overload_keys;
 mod signature_collection;
@@ -500,6 +507,7 @@ mod type_parameter_owners;
 use type_parameter_owners::ty_param_names_into;
 mod checked_source_results;
 mod cyclic_upper_bounds;
+mod equality_operand;
 mod resolved_bound_view;
 mod type_argument_arity;
 mod uninferred_call_results;
@@ -528,8 +536,8 @@ use capture_storage::{
 };
 use class_literal_receiver::class_literal_type;
 use collection_literals::{default_factory, standard_factory};
+use constant_evaluation::source_literal_constant;
 pub(crate) use constant_evaluation::{checked_constant_expression, CheckedConstantExpression};
-use constant_evaluation::{reference_name_reads, source_literal_constant};
 pub(crate) use context_capture::{selected_context_values, SelectedContextSources};
 use context_sensitive_resolution::expected_nested_classifier;
 use delegated_properties::{
@@ -581,8 +589,8 @@ use streaming_signature_bridge::*;
 pub(crate) use streaming_signature_bridge::{
     extract_source_contract_candidates, finalize_streamed_top_level_conflicts,
     finalized_streamed_signature_index, install_streamed_anonymous_capture_declarations,
-    install_streamed_plugin_declarations, publish_checked_default_local_signatures,
-    publish_checked_inline_local_signatures, publish_checked_local_signatures_in_pass_two_root,
+    publish_checked_default_local_signatures, publish_checked_inline_local_signatures,
+    publish_checked_local_signatures_in_pass_two_root,
 };
 #[cfg(test)]
 pub(crate) use streaming_signature_bridge::{
@@ -1359,6 +1367,9 @@ pub struct TypeInfo {
     /// Pass 2. `SourceMember` embeds parser-arena coordinates, so a reparsed unit must never use it
     /// to join against a candidate collected in Pass 1.
     pub(crate) checked_declaration_results: HashMap<crate::fir::DeclarationId, Ty>,
+    /// What a check that only read the module's symbols found for them, until the module
+    /// publishes it.
+    unpublished_symbols: Option<checked_symbol_publication::CheckedSymbolPublication>,
     /// Provider-normalized metadata facts for inferred declaration results, keyed by their stable
     /// identities. The metadata handoff consumes this contract without reopening source bodies.
     inferred_declaration_publications: declaration_publication::InferredDeclarationPublications,
@@ -1433,10 +1444,11 @@ pub struct TypeInfo {
     /// a call node for every desugared operation. Example: reference `x in a..b` resolves both
     /// `a.rangeTo(b)` and `<range>.contains(x)` from one `Expr::InRange`; lowering reads these selections
     /// instead of re-running operator/member resolution.
-    pub resolved_operator_calls: HashMap<(ExprId, SyntheticOperatorCall), ResolvedCall>,
+    pub resolved_operator_calls: HashMap<(ExprId, SyntheticOperatorCall), ResolvedOperatorCall>,
     /// Statement-level synthetic operator calls selected while checking, e.g. `a[i] = v` resolving to
     /// `a.set(i, v)` or `a.put(i, v)`. Lowering reads this table instead of selecting the setter again.
-    pub resolved_stmt_operator_calls: HashMap<(StmtId, SyntheticOperatorCall), ResolvedCall>,
+    pub resolved_stmt_operator_calls:
+        HashMap<(StmtId, SyntheticOperatorCall), ResolvedOperatorCall>,
     /// Checker-selected source-argument slots for statement-level synthetic operators. Unmapped
     /// source arguments contribute to the recorded target's vararg slot.
     pub resolved_stmt_operator_arg_slots:
@@ -1985,13 +1997,13 @@ struct LibraryConstructorOptions<'a> {
     selected: ConstructorPreselection<'a>,
 }
 
-pub type DestructureComponentTarget = Box<ResolvedCall>;
+pub type DestructureComponentTarget = Box<ResolvedOperatorCall>;
 
 #[derive(Clone, Debug)]
 pub struct IteratorProtocolTarget {
-    pub iterator: Box<ResolvedCall>,
-    pub has_next: Box<ResolvedCall>,
-    pub next: Box<ResolvedCall>,
+    pub iterator: Box<ResolvedOperatorCall>,
+    pub has_next: Box<ResolvedOperatorCall>,
+    pub next: Box<ResolvedOperatorCall>,
     pub iter_ty: Ty,
     pub elem_ty: Ty,
     /// Where the `iterator()` and `next()` results carry `EnhancedNullability` for this iterable.
@@ -2004,7 +2016,7 @@ pub struct IteratorProtocolTarget {
 /// once, and checked FIR consumes both decisions.
 #[derive(Clone, Debug)]
 pub struct ForRangeIteratorTarget {
-    pub range: Box<ResolvedCall>,
+    pub range: Box<ResolvedOperatorCall>,
     pub protocol: IteratorProtocolTarget,
 }
 
@@ -2409,21 +2421,47 @@ impl TypeInfo {
     }
     /// The resolved target for a synthetic operator selected while checking expression `e`.
     pub fn resolved_operator_call(&self, e: ExprId, name: &str) -> Option<&ResolvedCall> {
+        self.resolved_operator_selection(e, name)
+            .map(|target| target.call.as_ref())
+    }
+
+    pub(crate) fn resolved_operator_selection(
+        &self,
+        expression: ExprId,
+        name: &str,
+    ) -> Option<&ResolvedOperatorCall> {
         self.resolved_operator_calls
-            .get(&(e, SyntheticOperatorCall::from_name(name)?))
+            .get(&(expression, SyntheticOperatorCall::from_name(name)?))
     }
     /// The resolved target for a synthetic operator selected while checking statement `s`.
     pub fn resolved_stmt_operator_call(&self, s: StmtId, name: &str) -> Option<&ResolvedCall> {
+        self.resolved_stmt_operator_selection(s, name)
+            .map(|target| target.call.as_ref())
+    }
+
+    pub(crate) fn resolved_stmt_operator_selection(
+        &self,
+        statement: StmtId,
+        name: &str,
+    ) -> Option<&ResolvedOperatorCall> {
         self.resolved_stmt_operator_calls
-            .get(&(s, SyntheticOperatorCall::from_name(name)?))
+            .get(&(statement, SyntheticOperatorCall::from_name(name)?))
     }
     pub fn resolved_stmt_operator_arg_slots(
         &self,
         s: StmtId,
         name: &str,
     ) -> Option<&[Option<ExprId>]> {
+        let key = (s, SyntheticOperatorCall::from_name(name)?);
+        if let Some(arguments) = self
+            .resolved_stmt_operator_calls
+            .get(&key)
+            .and_then(|target| target.arguments.as_deref())
+        {
+            return Some(&arguments.slots);
+        }
         self.resolved_stmt_operator_arg_slots
-            .get(&(s, SyntheticOperatorCall::from_name(name)?))
+            .get(&key)
             .map(Vec::as_slice)
     }
     pub fn resolved_operator_call_is_extension(&self, e: ExprId, name: &str) -> bool {
@@ -3177,34 +3215,6 @@ pub enum ImplicitPropertyWriteTarget {
     },
 }
 
-#[derive(Clone, Debug)]
-pub struct CompoundAssignmentTarget {
-    /// The exact operator selected by the checker. Provider origin remains linkage metadata on the
-    /// target; statement lowering must not translate it into a second source/classpath hierarchy.
-    pub call: Box<ResolvedCall>,
-}
-
-impl CompoundAssignmentTarget {
-    pub fn is_extension(&self) -> bool {
-        self.call.is_extension()
-    }
-
-    pub fn origin(&self) -> Option<&Origin> {
-        match self.call.as_ref() {
-            ResolvedCall::Member(member) => Some(&member.origin),
-            ResolvedCall::Extension(extension) => Some(&extension.callable.origin),
-            _ => None,
-        }
-    }
-
-    /// Whether the operator this compound assignment desugars to is a `suspend` function — i.e.
-    /// whether the statement is a SUSPENSION POINT. A compound assignment never appears as an
-    /// `Expr::Call`, so a call-shaped scan cannot see this; the coroutine classification asks here.
-    pub(crate) fn suspends(&self) -> bool {
-        self.call.suspends()
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LambdaInfo {
     pub receiver: Option<Ty>,
@@ -3316,7 +3326,7 @@ impl TypeInfo {
             || SyntheticOperatorCall::ALL.iter().any(|&key| {
                 self.resolved_operator_calls
                     .get(&(expr_id, key))
-                    .is_some_and(&predicate)
+                    .is_some_and(|target| predicate(target))
             })
     }
 
@@ -3332,7 +3342,7 @@ impl TypeInfo {
         SyntheticOperatorCall::ALL.iter().any(|&key| {
             self.resolved_stmt_operator_calls
                 .get(&(stmt_id, key))
-                .is_some_and(&predicate)
+                .is_some_and(|target| predicate(target))
         }) || self
             .compound_assignment_target(stmt_id)
             .is_some_and(compound_predicate)
@@ -3557,16 +3567,11 @@ struct ExtensionMember<'a> {
     name: &'a str,
 }
 
-/// The name and kind of one operator candidate family.
-struct OperatorCallableKind<'a> {
-    name: &'a str,
-    kind: crate::libraries::FnKind,
-}
-
 struct SelectedLocalExtension {
     statement: StmtId,
     signature: Signature,
     context_args: Vec<ResolvedContextArgument>,
+    bindings: crate::symbol_resolver::GSigBinds,
 }
 
 enum LocalExtensionSelection {
@@ -4749,6 +4754,11 @@ impl<'a> Checker<'a> {
                 }
                 return Ty::Error;
             }
+            if report_diagnostics
+                && self.report_declined_member_read(scope, declined_receiver, name)
+            {
+                return Ty::Error;
+            }
             if self.member_read_exists_on_non_null(scope, rt, name)
                 || narrowed_base
                     .is_some_and(|base| self.member_read_exists_on_non_null(scope, base, name))
@@ -5013,11 +5023,7 @@ impl<'a> Checker<'a> {
                     args,
                     arg_tys: &argument_types,
                 },
-                SelectedParameters {
-                    applied: &shape.params,
-                    declared: &shape.params,
-                    call_site: site_params.as_deref(),
-                },
+                SelectedParameters::new(&shape.params, &shape.params, site_params.as_deref()),
                 &shape.call_sig,
                 None,
             ) {
@@ -5879,10 +5885,8 @@ impl<'a> Checker<'a> {
         let generic = member.as_ref().and_then(|member| {
             self.plan_generic_member(
                 member_receiver,
-                name,
+                member,
                 GenericMemberQuery {
-                    owner: member.owner,
-                    params: Some(&member.params),
                     partial_args: Some(partial_arg_tys),
                     partial_arg_names: argument_names.as_deref(),
                     explicit_type_args: &explicit_type_args,
@@ -6128,7 +6132,6 @@ impl<'a> Checker<'a> {
         // split. Keying by the call receiver here is wrong for `Derived().baseMethod()`: the checked
         // result belongs to the base declaration, not to `Derived`.
         self.apply_checked_source_callable_result(rt, &mut fi);
-        let physical_params = fi.params.clone();
         let receiver_bindings = self.member_receiver_type_bindings(rt, &fi);
         let expected_bindings = fi.generic_sig.as_ref().and_then(|signature| {
             // The generic signature can mention the declaring class's type parameters without
@@ -6208,11 +6211,7 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys,
             },
-            SelectedParameters {
-                applied: &params,
-                declared: &params,
-                call_site: None,
-            },
+            SelectedParameters::new(&params, &params, None),
             &cs,
             None,
         ) {
@@ -6299,37 +6298,12 @@ impl<'a> Checker<'a> {
                 crate::symbol_resolver::ty_subst_keep_unbound(result, &bindings)
             }
             None => {
-                if let Some(plan) = &self.plan_generic_member(
-                    rt,
-                    name,
-                    GenericMemberQuery {
-                        owner: fi.owner,
-                        params: Some(&physical_params),
-                        partial_args: None,
-                        partial_arg_names: None,
-                        explicit_type_args: &type_arguments,
-                        expected_result: expected,
-                    },
-                ) {
-                    let inferred = self.generic_member_ret(
-                        &plan.method,
-                        &plan.class_bindings,
-                        &logical_arg_tys,
-                    );
-                    crate::trace_compiler!(
-                        "resolve",
-                        "generic member return {name} args={logical_arg_tys:?} shape={:?} -> {inferred:?}",
-                        plan.method.signature.ret,
-                    );
-                    inferred
+                if self.has_finalized_signature(fi.stable_declaration) {
+                    fi.ret
                 } else {
-                    if self.has_finalized_signature(fi.stable_declaration) {
-                        fi.ret
-                    } else {
-                        declaration_result
-                            .or_else(|| self.inferred_member_ret(rt, name, &params))
-                            .unwrap_or(fi.ret)
-                    }
+                    declaration_result
+                        .or_else(|| self.inferred_member_ret(rt, name, &params))
+                        .unwrap_or(fi.ret)
                 }
             }
         };
@@ -6917,11 +6891,7 @@ impl<'a> Checker<'a> {
                         args,
                         arg_tys: &argument_types,
                     },
-                    SelectedParameters {
-                        applied: &shape.params,
-                        declared: &shape.params,
-                        call_site: site_params.as_deref(),
-                    },
+                    SelectedParameters::new(&shape.params, &shape.params, site_params.as_deref()),
                     &shape.call_sig,
                     None,
                 ) {
@@ -7671,7 +7641,13 @@ impl<'a> Checker<'a> {
                     // the same `ResolvedConstructor::Source` the lowerer's default-filling
                     // consumes — exactly like an unqualified `Inner(args)` construction.
                     let declaration = self.source_class_decl_by_internal(cls.internal_name());
-                    let mut arg_tys = self.arg_tys(scope, args);
+                    let mut arg_tys = self.qualified_source_constructor_arg_types(
+                        scope,
+                        call,
+                        cls.internal_name(),
+                        args,
+                        arg_names.as_deref(),
+                    );
                     for (index, actual) in self.contextualize_constructor_arrays(
                         scope,
                         call,
@@ -7936,11 +7912,7 @@ impl<'a> Checker<'a> {
                                         args,
                                         arg_tys: &arg_tys,
                                     },
-                                    SelectedParameters {
-                                        applied: &m.params,
-                                        declared: &m.params,
-                                        call_site: None,
-                                    },
+                                    SelectedParameters::new(&m.params, &m.params, None),
                                     &m.call_sig,
                                     None,
                                 ) {
@@ -8016,11 +7988,7 @@ impl<'a> Checker<'a> {
                                     args,
                                     arg_tys: &arg_tys,
                                 },
-                                SelectedParameters {
-                                    applied: &member.params,
-                                    declared: &member.params,
-                                    call_site: None,
-                                },
+                                SelectedParameters::new(&member.params, &member.params, None),
                                 &member.call_sig,
                                 None,
                             ) {
@@ -8215,11 +8183,11 @@ impl<'a> Checker<'a> {
                                 args,
                                 arg_tys: &arg_tys,
                             },
-                            SelectedParameters {
-                                applied: &shape.params,
-                                declared: &shape.params,
-                                call_site: None,
-                            },
+                            SelectedParameters::new(
+                                &shape.params,
+                                &shape.declared_params(&selected.semantic_signature().params),
+                                None,
+                            ),
                             &shape.call_sig,
                             None,
                         ) {
@@ -8420,7 +8388,9 @@ impl<'a> Checker<'a> {
                         {
                             None
                         } else {
-                            Some(self.expr(scope, *argument))
+                            self.check_call_argument_or_postpone_context_sensitive_name(
+                                scope, *argument,
+                            )
                         }
                     })
                     .collect::<Vec<_>>();
@@ -8495,7 +8465,11 @@ impl<'a> Checker<'a> {
                 let shaping = self.call_lambda_shaping(
                     scope,
                     call,
-                    (rt, &name),
+                    (
+                        rt,
+                        &name,
+                        lambda_call_shapes::ValueMemberFamilyScope::ExplicitReceiver,
+                    ),
                     UntypedLambdaCall {
                         args,
                         partial: &generic_member_partial,
@@ -8510,6 +8484,7 @@ impl<'a> Checker<'a> {
                         .map(|member| (member, generic_member.as_ref())),
                 );
                 let CallLambdaShaping {
+                    references: member_reference_shape,
                     module: module_lambda_shape,
                     extension: ext_lambda_shape,
                     provider: provider_member_lambda_pts,
@@ -8571,6 +8546,7 @@ impl<'a> Checker<'a> {
                             .as_ref()
                             .and_then(|module| module.postponed.as_ref())
                             .or(argument_lambda_shape),
+                        member_reference_shape.as_ref(),
                         call_fn_name.as_deref(),
                     );
                 let mut arg_tys: Vec<Ty> = self.with_lambda_mutation(allow_lambda_mutation, |c| {
@@ -8589,6 +8565,17 @@ impl<'a> Checker<'a> {
                                 c.argument_lambda_inlining.insert(a, inlined);
                             }
                             if matches!(c.file.expr(a), Expr::CallableRef { .. }) {
+                                if let Some(checked) = explicit_receiver.check_member_reference(
+                                    c,
+                                    scope,
+                                    (a, i),
+                                    explicit_receiver_postponed::MemberReferenceContext {
+                                        explicit_type_args: &member_extension_type_args,
+                                        expected_result: expected,
+                                    },
+                                ) {
+                                    return checked;
+                                }
                                 let expected = module_lambda_shape
                                     .as_ref()
                                     .and_then(|shape| shape.expected_types.get(i))
@@ -9175,29 +9162,36 @@ impl<'a> Checker<'a> {
                     // whose declared receiver accepts it (`s.trim()` on `String?`). A narrowing
                     // shadow may have replaced the flow type with a memberless one (`Nothing?`
                     // after a `t = null` write); the DECLARED type still answers the probe.
-                    let extension_exists = |recv: Ty| {
+                    let extension_exists = |checker: &Self, recv: Ty| {
                         let context = crate::assignable::TyCtx::new();
                         receiver_callables.functions().iter().any(|function| {
                             function.is_extension()
                                 && function.semantic_receiver().is_some_and(|extension| {
-                                    crate::assignable::is_subtype(&context, self, recv, extension)
+                                    crate::assignable::is_subtype(
+                                        &context, checker, recv, extension,
+                                    )
                                 })
                         })
                     };
                     let exists_on_non_null = self.member_name_exists_on(scope, non_null, &name)
                         || callable_property_exists
-                        || extension_exists(non_null)
+                        || extension_exists(self, non_null)
                         || self.narrowed_read_base.get(&receiver).is_some_and(|base| {
                             self.member_name_exists_on(scope, *base, &name)
-                                || extension_exists(base.non_null())
+                                || extension_exists(self, base.non_null())
                         });
                     if exists_on_non_null {
                         let found =
                             self.declined_smartcast_target(scope, receiver, |this, target| {
                                 this.member_name_exists_on(scope, target, &name)
-                                    || extension_exists(target)
+                                    || extension_exists(this, target)
                             });
-                        if !self.report_declined_smartcast(found) {
+                        if !self.report_declined_smartcast(found)
+                            && !self.report_declined_property_receiver(receiver, |this, target| {
+                                this.member_name_exists_on(scope, target, &name)
+                                    || extension_exists(this, target)
+                            })
+                        {
                             self.report_nullable_receiver_call(call, rt);
                         }
                         return Ty::Error;
@@ -9940,6 +9934,7 @@ impl<'a> Checker<'a> {
                         statement: stmt_id,
                         signature,
                         context_args,
+                        ..
                     } = selected;
                     let context_count = signature.context_count.min(signature.params.len());
                     let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
@@ -10136,17 +10131,12 @@ impl<'a> Checker<'a> {
                     matches!(self.file.expr(argument), Expr::Name(name)
                         if self.local_callable_type(scope, name).is_some())
                 });
-                let has_context_sensitive_name_argument = args.iter().any(|&argument| {
-                    self.postponed_context_sensitive_name(scope, argument)
-                        .is_some()
-                });
                 let lexical_value_claims_call =
                     self.lexical_value_claims_call_with_arguments(scope, &fname, args);
                 let toplevel_partial: Option<Vec<Option<Ty>>> = if !lexical_value_claims_call
                     && (has_lambda_argument
                         || has_callable_ref_argument
-                        || has_function_value_argument
-                        || has_context_sensitive_name_argument)
+                        || has_function_value_argument)
                 {
                     Some(
                         args.iter()
@@ -10154,11 +10144,12 @@ impl<'a> Checker<'a> {
                                 if matches!(
                                     self.file.expr(a),
                                     Expr::Lambda { .. } | Expr::CallableRef { .. }
-                                ) || self.postponed_context_sensitive_name(scope, a).is_some()
-                                {
+                                ) {
                                     None
                                 } else {
-                                    Some(self.expr(scope, a))
+                                    self.check_call_argument_or_postpone_context_sensitive_name(
+                                        scope, a,
+                                    )
                                 }
                             })
                             .collect(),
@@ -10542,7 +10533,11 @@ impl<'a> Checker<'a> {
                         let shaping = self.call_lambda_shaping(
                             scope,
                             call,
-                            (receiver, &fname),
+                            (
+                                receiver,
+                                &fname,
+                                lambda_call_shapes::ValueMemberFamilyScope::MemberLevel,
+                            ),
                             UntypedLambdaCall {
                                 args,
                                 partial: &partial,
@@ -10818,35 +10813,19 @@ impl<'a> Checker<'a> {
                             // irreversibly widens both calls. Result/earlier-argument constraints may
                             // already have fixed the variable, in which case the substituted shape
                             // is a real contextual type and is propagated normally.
-                            let contextual = constructor_expectations
-                                .as_ref()
-                                .zip(bare_classifier)
-                                .and_then(|(plan, internal)| {
-                                    let shape = (*plan.symbolic.get(i)?)?;
-                                    if !shape.mentions_ty_param() {
-                                        return Some(shape);
-                                    }
-                                    let actuals = typed_args.borrow().clone();
-                                    let binds = self.construction_type_param_binds(
-                                        scope, call, internal, expected, plan, &actuals,
-                                    );
-                                    let shaped = crate::types::ty_subst_keep_unbound(shape, &binds);
-                                    (!plan.type_params.iter().any(|formal| {
-                                        ty_mentions_param(shaped, std::slice::from_ref(formal))
-                                    }))
-                                    .then_some(shaped)
-                                })
-                                .or_else(|| {
-                                    constructor_expectations
-                                        .as_ref()
-                                        .and_then(|plan| plan.symbolic.get(i))
-                                        .is_none_or(|shape| shape.is_none())
-                                        .then_some(declared)
-                                });
-                            return match contextual {
-                                Some(expected) => self.expr_expected(scope, a, expected),
-                                None => self.expr(scope, a),
-                            };
+                            return self.check_unqualified_constructor_argument(
+                                scope,
+                                constructor_callable_references::UnqualifiedConstructorArgumentCheck {
+                                    call,
+                                    argument: a,
+                                    argument_index: i,
+                                    declared,
+                                    expected,
+                                    plan: constructor_expectations.as_ref(),
+                                    classifier: bare_classifier,
+                                    typed_args: &typed_args,
+                                },
+                            );
                         }
                     }
                     if matches!(self.file.expr(a), Expr::Lambda { .. }) {
@@ -11000,104 +10979,93 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
-                    if let Some(ref pts) = selected_lambda_pts {
-                        if matches!(self.file.expr(a), Expr::Lambda { .. }) && i < pts.len() {
-                            let selected_params = pts[i]
-                                .iter()
-                                .map(|parameter| {
-                                    crate::symbol_resolver::ty_subst_keep_unbound(
-                                        *parameter,
-                                        &known_generic_bindings,
-                                    )
-                                })
-                                .collect::<Vec<_>>();
-                            // A crossinline/noinline lambda Ref-boxes the locals it changes.
-                            let boxes_captures = selected_lambda_boxes_captures
+                    let declared_lambda_slot = selected_lambda_shape
+                        .and_then(|shape| shape.argument_parameters.get(i))
+                        .copied();
+                    if let (true, Some(inputs)) = (
+                        matches!(self.file.expr(a), Expr::Lambda { .. }),
+                        lambda_call_shapes::postponed_lambda_inputs(
+                            selected_lambda_pts.as_deref(),
+                            selected_lambda_expected.as_deref(),
+                            declared_lambda_slot,
+                            i,
+                        ),
+                    ) {
+                        let subst = |ty| {
+                            crate::symbol_resolver::ty_subst_keep_unbound(
+                                ty,
+                                &known_generic_bindings,
+                            )
+                        };
+                        let selected_params = inputs.iter().copied().map(subst).collect::<Vec<_>>();
+                        // A crossinline/noinline lambda Ref-boxes the locals it changes.
+                        let boxes_captures = selected_lambda_boxes_captures
+                            .as_ref()
+                            .and_then(|m| m.get(i))
+                            .copied()
+                            .flatten()
+                            .unwrap_or(true);
+                        // A RECEIVER function-type param: bind the receiver as the lambda's `this`;
+                        // the rest are value params. Prefer the @Metadata receiver (`recv_i`,
+                        // deterministic — `MutableList` for `buildList`) over `pts[i][0]`, whose
+                        // JVM-`Signature` decode is order-dependent (flakily `java/util/List`, on which
+                        // a `MutableList` extension like `removeLastOrNull` fails to resolve).
+                        let selected_expected = selected_lambda_expected
+                            .as_ref()
+                            .and_then(|types| types.get(i))
+                            .copied()
+                            .flatten();
+                        let expected_type = selected_expected.map(subst).or_else(|| {
+                            let parameter = known_argument_parameters
                                 .as_ref()
-                                .and_then(|m| m.get(i))
+                                .and_then(|parameters| parameters.get(i))
                                 .copied()
-                                .flatten()
-                                .unwrap_or(true);
-                            // A RECEIVER function-type param: bind the receiver as the lambda's `this`;
-                            // the rest are value params. Prefer the @Metadata receiver (`recv_i`,
-                            // deterministic — `MutableList` for `buildList`) over `pts[i][0]`, whose
-                            // JVM-`Signature` decode is order-dependent (flakily `java/util/List`, on which
-                            // a `MutableList` extension like `removeLastOrNull` fails to resolve).
-                            let expected_type = selected_lambda_expected
+                                .unwrap_or(i);
+                            known_sig
                                 .as_ref()
-                                .and_then(|types| types.get(i))
+                                .and_then(|signature| signature.generic_sig.as_ref())
+                                .and_then(|generic| generic.params.get(parameter))
                                 .copied()
-                                .flatten()
-                                .map(|expected| {
-                                    crate::symbol_resolver::ty_subst_keep_unbound(
-                                        expected,
-                                        &known_generic_bindings,
-                                    )
-                                })
-                                .or_else(|| {
-                                    let parameter = known_argument_parameters
+                                .map(subst)
+                                .filter(|expected| expected.non_null().is_fun())
+                        });
+                        let suspend = selected_expected
+                            .and_then(|ty| match ty.non_null().kind() {
+                                TyKind::Fun(signature) => Some(signature.suspend),
+                                _ => None,
+                            })
+                            .unwrap_or(false);
+                        return self.check_postponed_lambda_argument(
+                            scope,
+                            postponed_lambda_argument::PostponedLambdaArgument {
+                                call,
+                                argument: a,
+                                label: call_fn_name.as_deref(),
+                                formals: &selected_lambda_formals,
+                                declared: declared_lambda_slot,
+                                types: PostponedLambdaTypes {
+                                    parameters: selected_params,
+                                    expected: expected_type,
+                                    fixed: selected_lambda_fixed_expected
                                         .as_ref()
-                                        .and_then(|parameters| parameters.get(i))
+                                        .and_then(|fixed| fixed.get(i))
                                         .copied()
-                                        .unwrap_or(i);
-                                    known_sig
-                                        .as_ref()
-                                        .and_then(|signature| signature.generic_sig.as_ref())
-                                        .and_then(|generic| generic.params.get(parameter))
-                                        .copied()
-                                        .map(|expected| {
-                                            crate::symbol_resolver::ty_subst_keep_unbound(
-                                                expected,
-                                                &known_generic_bindings,
-                                            )
-                                        })
-                                        .filter(|expected| expected.non_null().is_fun())
-                                });
-                            let suspend = selected_lambda_expected
-                                .as_ref()
-                                .and_then(|types| types.get(i))
-                                .copied()
-                                .flatten()
-                                .and_then(|ty| match ty.non_null().kind() {
-                                    TyKind::Fun(signature) => Some(signature.suspend),
-                                    _ => None,
-                                })
-                                .unwrap_or(false);
-                            return self.check_postponed_lambda_argument(
-                                scope,
-                                postponed_lambda_argument::PostponedLambdaArgument {
-                                    call,
-                                    argument: a,
-                                    label: call_fn_name.as_deref(),
-                                    formals: &selected_lambda_formals,
-                                    declared: selected_lambda_shape
-                                        .and_then(|shape| shape.argument_parameters.get(i))
-                                        .copied(),
-                                    types: PostponedLambdaTypes {
-                                        parameters: selected_params,
-                                        expected: expected_type,
-                                        fixed: selected_lambda_fixed_expected
-                                            .as_ref()
-                                            .and_then(|fixed| fixed.get(i))
-                                            .copied()
-                                            .flatten(),
-                                        receiver: recv_i,
-                                    },
-                                    context_count: context_count_i,
-                                    suspend,
-                                    inlining: postponed_lambda_argument::LambdaInlining {
-                                        argument_inlined: (selected_inline
-                                            || selected_shape_inline)
-                                            && !boxes_captures,
-                                        allows_mutation: selected_inline && !boxes_captures,
-                                    },
+                                        .flatten(),
+                                    receiver: recv_i,
                                 },
-                                postponed_lambda_argument::PostponedCallState {
-                                    known: &mut known_generic_bindings,
-                                    aggregate: &mut postponed_constraints,
+                                context_count: context_count_i,
+                                suspend,
+                                inlining: postponed_lambda_argument::LambdaInlining {
+                                    argument_inlined: (selected_inline || selected_shape_inline)
+                                        && !boxes_captures,
+                                    allows_mutation: selected_inline && !boxes_captures,
                                 },
-                            );
-                        }
+                            },
+                            postponed_lambda_argument::PostponedCallState {
+                                known: &mut known_generic_bindings,
+                                aggregate: &mut postponed_constraints,
+                            },
+                        );
                     }
                     // No JVM `Signature` for this callee (a krusty-emitted module) — but `@Metadata`
                     // marks this param a RECEIVER function type, so bind `this` to the receiver from
@@ -11215,69 +11183,31 @@ impl<'a> Checker<'a> {
                                             .collect::<Vec<_>>()
                                     })
                                     .unwrap_or_default();
-                                let (instantiated_expectation, collect_postponed) =
-                                    PostponedCallConstraints::enter_for_type(
-                                        self.postponed_call_site(call, a),
-                                        &mut self.postponed_call_constraints,
+                                let (checked, semantic_checked) = self
+                                    .check_postponed_reference_argument(
+                                        scope,
+                                        (call, a),
                                         &postponed_formals,
                                         expected_callable,
-                                    );
-                                let diagnostic_mark =
-                                    collect_postponed.then_some(self.diags.diags.len());
-                                let checked =
-                                    self.expr_expected(scope, a, instantiated_expectation);
-                                if let Some(mark) = diagnostic_mark {
-                                    self.postponed_diagnostics
-                                        .capture_since(a, self.diags, mark);
-                                }
-                                let mut semantic_checked = self
-                                    .expression_function_type(scope, a, checked)
-                                    .unwrap_or(checked);
-                                if collect_postponed {
-                                    let frame = self
-                                        .postponed_call_constraints
-                                        .pop()
-                                        .expect("postponed callable-reference binding frame");
-                                    semantic_checked = self.merge_postponed_function_argument(
-                                        a,
-                                        semantic_checked,
                                         &mut postponed_constraints,
-                                        frame,
                                     );
-                                    postponed_constraints.constrain_callable_reference(
-                                        &self.fed_source(),
-                                        a,
-                                        &postponed_formals,
-                                        expected_callable,
-                                        crate::types::ty_declared_at_call(
-                                            semantic_checked,
-                                            call_site,
-                                        ),
-                                    );
-                                }
                                 if let Some(generic) = sig.generic_sig.as_ref() {
                                     if let Some(declared_parameter) =
                                         generic.params.get(pi).copied().map(packed_element)
                                     {
-                                        let argument = CallArgKind::FunctionValue {
-                                            nominal: checked,
-                                            function: semantic_checked,
-                                            allows_unit_coercion: true,
-                                        };
-                                        let inference_actual = argument
-                                            .inference_type(&self.fed_source(), declared_parameter);
-                                        let inferred =
-                                            crate::symbol_resolver::infer_generic_bindings(
-                                                generic,
-                                                std::iter::once((pi, inference_actual)),
-                                            );
-                                        callable_reference_constraints
-                                            .extend(inferred.keys().copied());
-                                        crate::symbol_resolver::merge_generic_bindings(
-                                            generic,
+                                        self.record_reference_argument_bindings(
+                                            (generic, pi, declared_parameter),
+                                            (sig.vararg_index, !packed_vararg),
                                             explicit_type_args.as_slice(),
-                                            &mut known_generic_bindings,
-                                            inferred,
+                                            CallArgKind::FunctionValue {
+                                                nominal: checked,
+                                                function: semantic_checked,
+                                                allows_unit_coercion: true,
+                                            },
+                                            (
+                                                &mut known_generic_bindings,
+                                                Some(&mut callable_reference_constraints),
+                                            ),
                                         );
                                     }
                                 }
@@ -11294,26 +11224,26 @@ impl<'a> Checker<'a> {
                         if matches!(self.file.expr(a), Expr::CallableRef { .. }) {
                             let checked = self.expr(scope, a);
                             if let Some(generic) = sig.generic_sig.as_ref() {
-                                let inferred = crate::symbol_resolver::infer_generic_bindings(
-                                    generic,
-                                    std::iter::once((pi, checked)),
-                                );
-                                callable_reference_constraints.extend(inferred.keys().copied());
-                                crate::trace_compiler!(
-                                        "resolve",
-                                        "callable-reference argument call={fname} parameter={pi} declared={:?} nominal={checked:?} inferred={inferred:?}",
-                                        generic.params.get(pi),
+                                let source = self.fed_source();
+                                let constrained =
+                                    crate::symbol_resolver::update_preliminary_argument_bindings(
+                                        &source,
+                                        generic,
+                                        explicit_type_args.as_slice(),
+                                        (pi, checked, !packed_vararg),
+                                        sig.vararg_index,
+                                        &mut known_generic_bindings,
                                     );
-                                crate::symbol_resolver::merge_generic_bindings(
-                                    generic,
-                                    explicit_type_args.as_slice(),
-                                    &mut known_generic_bindings,
-                                    inferred,
+                                callable_reference_constraints.extend(constrained.iter().copied());
+                                crate::trace_compiler!(
+                                    "resolve",
+                                    "callable-reference argument call={fname} parameter={pi} declared={:?} nominal={checked:?} constrained={constrained:?}",
+                                    generic.params.get(pi),
                                 );
                                 crate::trace_compiler!(
-                                        "lambda_apply",
-                                        "call={fname} callable_argument={i} parameter={pi} bindings={known_generic_bindings:?}",
-                                    );
+                                    "lambda_apply",
+                                    "call={fname} callable_argument={i} parameter={pi} bindings={known_generic_bindings:?}",
+                                );
                             }
                             return checked;
                         }
@@ -11505,14 +11435,14 @@ impl<'a> Checker<'a> {
                                 return checked;
                             }
                             if let Some(signature) = self.semantic_sam_signature(sig.params[pi]) {
-                                let params = signature.params.clone();
-                                known_sam_signatures.borrow_mut()[i] = Some(signature);
-                                return self.check_lambda_with_types_labeled(
+                                let checked = self.check_lambda_with_sam_signature_labeled(
                                     scope,
                                     a,
-                                    &params,
+                                    &signature,
                                     call_fn_name.as_deref(),
                                 );
+                                known_sam_signatures.borrow_mut()[i] = Some(signature);
+                                return checked;
                             }
                         }
                         // The spread operand is the vararg's whole array, so a closed vararg
@@ -11573,6 +11503,26 @@ impl<'a> Checker<'a> {
                                 } else {
                                     parameter
                                 };
+                                if self.postponed_context_sensitive_name(a).is_some()
+                                    || self.may_postpone_context_sensitive_name(scope, a)
+                                {
+                                    if self.postponed_context_sensitive_name(a).is_none() {
+                                        if let Some(checked) = self
+                                            .check_call_argument_or_postpone_context_sensitive_name(
+                                                scope, a,
+                                            )
+                                        {
+                                            return checked;
+                                        }
+                                    }
+                                    return if self
+                                        .context_sensitive_argument_matches(scope, a, expected)
+                                    {
+                                        self.expr_expected(scope, a, expected)
+                                    } else {
+                                        Ty::Error
+                                    };
+                                }
                                 // A callee-owned type variable that has not received any evidence
                                 // is an inference variable, not a concrete contextual expectation.
                                 // Probe an ordinary value/call first so its result can constrain the
@@ -11589,9 +11539,7 @@ impl<'a> Checker<'a> {
                                                 )
                                         })
                                     });
-                                if has_open_callee_formal
-                                    && !self.context_sensitive_argument_matches(scope, a, expected)
-                                {
+                                if has_open_callee_formal {
                                     return self.expr(scope, a);
                                 }
                                 // `@Exact` is tested against the argument's semantic type after
@@ -11661,8 +11609,13 @@ impl<'a> Checker<'a> {
                             call_fn_name.as_deref(),
                         );
                     }
-                    if self.postponed_context_sensitive_name(scope, a).is_some() {
+                    if self.postponed_context_sensitive_name(a).is_some() {
                         return Ty::Error;
+                    }
+                    if self.may_postpone_context_sensitive_name(scope, a) {
+                        return self
+                            .check_call_argument_or_postpone_context_sensitive_name(scope, a)
+                            .unwrap_or(Ty::Error);
                     }
                     // A callable reference whose parameter still mentions an open formal, or a
                     // nested call typed before any candidate supplies its parameter, is a probe:
@@ -14841,6 +14794,7 @@ mod tests {
 
     mod annotation_identity;
     mod explicit_backing_fields;
+    mod function_receiver_variance;
     mod range_membership;
     mod unknown_named_argument;
 
@@ -17027,6 +16981,7 @@ class Child : Base() {
             let Some(ResolvedCall::Extension(extension)) = info
                 .resolved_operator_calls
                 .get(&(expression, SyntheticOperatorCall::Plus))
+                .map(|target| target.call.as_ref())
             else {
                 panic!("checker must record source plus selected for operator lowering");
             };
@@ -17072,6 +17027,7 @@ class Child : Base() {
             let Some(ResolvedCall::Extension(extension)) = info
                 .resolved_operator_calls
                 .get(&(expression, SyntheticOperatorCall::CompareTo))
+                .map(|target| target.call.as_ref())
             else {
                 panic!("checker must record source compareTo selected for operator lowering");
             };
@@ -19058,6 +19014,7 @@ fun box(): String {
         let Some(ResolvedCall::Member(selected)) = info
             .resolved_operator_calls
             .get(&(comparison, SyntheticOperatorCall::CompareTo))
+            .map(|target| target.call.as_ref())
         else {
             panic!("checker must record classpath compareTo selected for relational lowering");
         };
@@ -19437,16 +19394,16 @@ fun box(): String {
             Ty::obj_args("BoxedIterator", &[Ty::String])
         );
         assert!(matches!(
-            protocol.has_next.as_ref(),
+            protocol.has_next.call.as_ref(),
             ResolvedCall::Member(resolved) if resolved.member.name == "hasNext"
         ));
         assert!(matches!(
-            protocol.next.as_ref(),
+            protocol.next.call.as_ref(),
             ResolvedCall::Member(resolved) if resolved.member.name == "next"
         ));
         assert!(
             matches!(
-                protocol.iterator.as_ref(),
+                protocol.iterator.call.as_ref(),
                 ResolvedCall::Member(resolved)
                     if resolved.member.owner.is_some_and(|owner| owner.matches("BoxedIterable"))
                         && resolved.member.name == "iterator"
@@ -19474,7 +19431,7 @@ fun box(): String {
 
         assert!(
             matches!(
-                info.resolved_destructure_component(stmt, 0),
+                info.resolved_destructure_component(stmt, 0).map(|target| &target.call),
                 Some(target)
                     if matches!(
                         target.as_ref(),
@@ -19510,7 +19467,7 @@ fun box(): String {
 
         assert!(
             matches!(
-                info.resolved_destructure_component(stmt, 0),
+                info.resolved_destructure_component(stmt, 0).map(|target| &target.call),
                 Some(target)
                     if matches!(
                         target.as_ref(),
@@ -19561,7 +19518,7 @@ fun box(): String {
 
         assert!(
             matches!(
-                info.resolved_destructure_component(stmt, 0),
+                info.resolved_destructure_component(stmt, 0).map(|target| &target.call),
                 Some(target)
                     if matches!(
                         target.as_ref(),
@@ -20596,6 +20553,36 @@ fun use() {
             "class C {\n\
                  companion object { private fun <T> create() = C() }\n\
                  class Nested { val value = C.create<String>() }\n\
+             }",
+        );
+
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn non_generic_overload_beside_generic_member_lambda() {
+        let (errors, _) = check(
+            "class Runner {\n\
+                 fun <T> execute(id: Int, block: (T) -> Unit): String = \"generic:$id\"\n\
+                 fun execute(id: Int, first: () -> String, second: () -> String): String = \"${first()}${second()}:$id\"\n\
+                 fun invokeImplicit(): String = execute(1, { \"O\" }, { \"K\" })\n\
+             }\n\
+             class Picker {\n\
+                 fun <T> pick(value: T): T = value\n\
+                 fun pick(count: Int, text: String): Boolean = text.length == count\n\
+             }\n\
+             class Box<X>(val value: X) {\n\
+                 fun <R> mapWith(tag: Int, f: (X) -> R): R = f(value)\n\
+                 fun <R> mapWith(tag: Int, prefix: String, f: (X) -> R): R = f(value)\n\
+             }\n\
+             fun use(): Boolean {\n\
+                 val r = Runner()\n\
+                 val a = r.execute(2, { \"O\" }, { \"K\" }) == \"OK:2\"\n\
+                 val b = r.invokeImplicit() == \"OK:1\"\n\
+                 val c: Boolean = Picker().pick(2, \"ok\")\n\
+                 val d = Box(\"abc\").mapWith(1) { it.length } == 3\n\
+                 val e = Box(\"abc\").mapWith(1, \"p\") { it.length } == 3\n\
+                 return a && b && c && d && e\n\
              }",
         );
 
@@ -22042,7 +22029,12 @@ fun use(counter: Counter) {
         let targets = info
             .resolved_operator_calls
             .values()
-            .chain(info.resolved_stmt_operator_calls.values())
+            .map(|target| target.call.as_ref())
+            .chain(
+                info.resolved_stmt_operator_calls
+                    .values()
+                    .map(|target| target.call.as_ref()),
+            )
             .collect::<Vec<_>>();
         assert_eq!(targets.len(), 3);
         assert!(targets.iter().all(|target| {
@@ -22106,7 +22098,12 @@ fun use(counter: Counter) {
         let mut owners = info
             .resolved_operator_calls
             .values()
-            .chain(info.resolved_stmt_operator_calls.values())
+            .map(|target| target.call.as_ref())
+            .chain(
+                info.resolved_stmt_operator_calls
+                    .values()
+                    .map(|target| target.call.as_ref()),
+            )
             .filter_map(|target| match target {
                 ResolvedCall::Member(member) if matches!(member.origin, Origin::Module { .. }) => {
                     Some((member.member.owner?.render(), member.member.is_interface()))
@@ -22703,9 +22700,22 @@ fn member_extension_function_with(
         ) {
             continue;
         }
-        if let Some(candidate) =
-            member_extension_selection::mapped_rejected_candidate(probes, &call, selection, &shape)
-        {
+        let indexed_names = (selection == MemberExtensionSelection::IndexedSet)
+            .then(|| {
+                member_extension_selection::indexed_set_argument_names(
+                    &shape.diagnostic_candidate.call_sig,
+                    args.len(),
+                )
+            })
+            .flatten();
+        let arg_names = indexed_names.as_deref().or(arg_names);
+        let candidate_call = MemberExtensionFunctionCall { arg_names, ..call };
+        if let Some(candidate) = member_extension_selection::mapped_rejected_candidate(
+            probes,
+            &candidate_call,
+            selection,
+            &shape,
+        ) {
             rejected_candidates.push(candidate);
         }
         let Some(instantiated) = instantiate_member_extension_with(
@@ -22963,6 +22973,8 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         reflective_callable_references: crate::fx_hash::HashSet::default(),
         misfit_callable_references: crate::fx_hash::HashSet::default(),
         checked_calls: Vec::new(),
+        defer_context_sensitive_name: None,
+        postponed_context_sensitive_names: crate::fx_hash::HashSet::default(),
         retained_member_extensions: Default::default(),
         checked_call_argument: None,
         exhaustive_whens: when_exhaustiveness::ExhaustiveWhens::default(),
@@ -24116,169 +24128,15 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     let delegate_provide_targets = delegate_provide_targets.into_entries();
     let resolved_sam_conversions =
         intersection_inference::completed(resolved_sam_conversions, &selected_generic_calls);
-    if !capture_discovery && !fragment.publishes_annotation_metadata() {
-        if let Some(syms) = syms.pass_one_symbols_mut() {
-            publish_checked_primary_constructor_types(
-                file,
-                file_index,
-                syms,
-                &resolved_declaration_types,
-                active_declarations,
-                resolved_index,
-            );
-            for (internal, params) in super_ctor_params {
-                if let Some(cs) = syms.class_by_type_name_mut(internal) {
-                    cs.super_ctor_params = params;
-                }
-            }
-            for ((file, decl), ret) in inferred_fun_rets {
-                if let Some(sig) = syms.funs.values_mut().find_map(|sigs| {
-                    sigs.iter_mut().find(|s| {
-                        s.source_file == Some(file) && s.source_decl == Some(DeclId(decl))
-                    })
-                }) {
-                    sig.set_inferred_return(ret);
-                }
-            }
-            for ((file, decl, name), ret) in inferred_ext_fun_rets {
-                if let Some(sig) = syms.ext_funs.get_mut(&name).and_then(|families| {
-                    families.values_mut().find_map(|overloads| {
-                        overloads.iter_mut().find(|signature| {
-                            signature.source_file == Some(file)
-                                && signature.source_decl == Some(DeclId(decl))
-                        })
-                    })
-                }) {
-                    sig.set_inferred_return(ret);
-                }
-            }
-            for (&declaration, &ret) in &inferred_stable_declaration_rets {
-                if let Some(signature) = syms.funs.values_mut().find_map(|overloads| {
-                    overloads
-                        .iter_mut()
-                        .find(|signature| signature.stable_declaration == Some(declaration))
-                }) {
-                    signature.set_inferred_return(ret);
-                    continue;
-                }
-                if let Some(signature) = syms
-                    .ext_funs
-                    .values_mut()
-                    .flat_map(HashMap::values_mut)
-                    .find_map(|overloads| {
-                        overloads
-                            .iter_mut()
-                            .find(|signature| signature.stable_declaration == Some(declaration))
-                    })
-                {
-                    signature.set_inferred_return(ret);
-                    continue;
-                }
-                if let Some(signature) = syms
-                    .classes
-                    .values_mut()
-                    .flat_map(|class| class.methods.values_mut())
-                    .flat_map(|overloads| overloads.iter_mut())
-                    .find(|signature| signature.stable_declaration == Some(declaration))
-                {
-                    signature.set_inferred_return(ret);
-                    continue;
-                }
-                if let Some(signature) = syms
-                    .classes
-                    .values_mut()
-                    .flat_map(|class| class.member_ext_funs.values_mut())
-                    .flat_map(|overloads| overloads.iter_mut())
-                    .find(|signature| signature.signature.stable_declaration == Some(declaration))
-                {
-                    signature.signature.set_inferred_return(ret);
-                }
-            }
-            for ((internal, name, params), ret) in inferred_method_rets {
-                if let Some(sig) = syms
-                    .class_by_type_name_mut(internal)
-                    .and_then(|c| c.methods.get_mut(&name))
-                    .and_then(|ov| ov.iter_mut().find(|s| s.params == params))
-                {
-                    sig.set_inferred_return(ret);
-                }
-            }
-            for ((internal, name, receiver, params), ret) in inferred_member_ext_fun_rets {
-                if let Some(signature) = syms
-                    .class_by_type_name_mut(internal)
-                    .and_then(|class| class.member_ext_funs.get_mut(&name))
-                    .and_then(|overloads| {
-                        overloads.iter_mut().find(|signature| {
-                            signature.receiver_ty == receiver
-                                && signature.signature.params == params
-                        })
-                    })
-                {
-                    signature.signature.set_inferred_return(ret);
-                }
-            }
-            for (internal, supertypes) in resolved_body_local_supertypes {
-                if let Some(class) = syms.class_by_type_name_mut(internal) {
-                    let mut interfaces_seen = 0;
-                    for supertype in supertypes.iter().copied() {
-                        let Some(super_internal) = supertype.kotlin_class_internal() else {
-                            continue;
-                        };
-                        if let Some(ordinal) = class
-                            .interfaces
-                            .iter()
-                            .position(|interface| interface == super_internal)
-                        {
-                            interfaces_seen += 1;
-                            if class.interface_type_args.len() <= ordinal {
-                                class.interface_type_args.resize(ordinal + 1, Vec::new());
-                            }
-                            class.interface_type_args[ordinal] = supertype.type_args().to_vec();
-                        } else {
-                            class.super_internal = Some(super_internal);
-                            class.interfaces_before_superclass = interfaces_seen;
-                            class.super_type_args = supertype.type_args().to_vec();
-                        }
-                    }
-                }
-            }
-            let checked_interface_arguments = checked_local_supertypes
-                .iter()
-                .filter_map(|(&declaration, supertypes)| {
-                    let class = syms.class_by_stable_declaration(declaration)?;
-                    let arguments = class
-                        .interfaces
-                        .iter()
-                        .enumerate()
-                        .map(|(ordinal, interface)| {
-                            supertypes
-                                .iter()
-                                .find(|supertype| {
-                                    supertype.kotlin_class_internal() == Some(interface)
-                                })
-                                .map(|supertype| supertype.type_args().to_vec())
-                                .unwrap_or_else(|| {
-                                    class
-                                        .interface_type_args
-                                        .get(ordinal)
-                                        .cloned()
-                                        .unwrap_or_default()
-                                })
-                        })
-                        .collect::<Vec<_>>();
-                    Some((class.internal, arguments))
-                })
-                .collect::<Vec<_>>();
-            for (internal, arguments) in checked_interface_arguments {
-                if let Some(class) = syms.class_by_type_name_mut(internal) {
-                    class.interface_type_args = arguments;
-                }
-            }
-        }
-    }
-    if let Some(syms) = syms.pass_one_symbols_mut() {
-        syms.finish_module_mutation();
-    }
+    let symbol_publication = (!capture_discovery && !fragment.publishes_annotation_metadata())
+        .then_some(checked_symbol_publication::CheckedSymbolPublication {
+            super_ctor_params,
+            inferred_fun_rets,
+            inferred_ext_fun_rets,
+            inferred_method_rets,
+            inferred_member_ext_fun_rets,
+            resolved_body_local_supertypes,
+        });
     let used_extension_receivers = extension_receiver_expr_uses
         .into_iter()
         .chain(extension_receiver_stmt_uses)
@@ -24324,13 +24182,13 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         resolved_sam_conversions.keys().collect::<Vec<_>>(),
         resolved_constructors.keys().collect::<Vec<_>>(),
     );
-    let naming = crate::frontend::ResolvedNamingFacts {
-        converted: HashSet::from_iter(selected_function_value_conversions.keys().copied()),
+    let generated_class_names = fragment.settle_generated_class_names(
+        file,
+        &selected_function_value_conversions,
         contract_descriptions,
-        name_reads: reference_name_reads(file, fragment, &expr_lowers),
-    };
-    let generated_class_names = crate::frontend::settle_generated_class_names(file, naming);
-    TypeInfo {
+        &expr_lowers,
+    );
+    let mut info = TypeInfo {
         expr_types: captured_call_results::approximate_expression_types(file, expr_types),
         callable_reference_types: captured_call_results::approximate_reference_types(
             callable_reference_types,
@@ -24417,7 +24275,23 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         delegated_property_references,
         context_args,
         lambda_body_facts,
+        unpublished_symbols: None,
+    };
+    let source = checked_symbol_publication::CheckedSource {
+        file,
+        file_index,
+        active_declarations,
+        resolved_index,
+    };
+    // Pass 2 checks against frozen symbols, which nothing is published into. Pass 1 symbols that
+    // are only read are published into by whoever shares them, in source order.
+    if syms.pass_one_symbols().is_some() {
+        info.unpublished_symbols = symbol_publication;
     }
+    if let Some(syms) = syms.pass_one_symbols_mut() {
+        info.publish_checked_symbols(&source, syms);
+    }
+    info
 }
 
 /// Check only the active declaration fragment that owns inline body work. Every non-active source
@@ -24445,7 +24319,7 @@ pub(crate) fn check_preinferred_inline_declarations_at_with_index(
     selection: SpanBodySelection<'_>,
     active_declarations: &crate::fir::ActiveSourceDeclarations,
     resolved_index: &crate::fir::ResolvedModuleIndex,
-    syms: &mut SymbolTable,
+    syms: &SymbolTable,
     diags: &mut DiagSink,
 ) -> TypeInfo {
     crate::wide_stack::on_wide_stack(move || {
@@ -24453,7 +24327,7 @@ pub(crate) fn check_preinferred_inline_declarations_at_with_index(
             file: unit.file,
             file_index: unit.file_index,
             source_files: None,
-            syms,
+            syms: &mut checker_symbol_environment::ReadPassOneSymbols(syms),
             declarations: CheckerDeclarationIndex::Streamed(resolved_index),
             diags,
             captures: CaptureDiscovery::Published,
@@ -24504,7 +24378,7 @@ pub(crate) fn check_signature_default_declarations_at_with_index(
     unit: SourceFileUnit<'_>,
     active_declarations: &crate::fir::ActiveSourceDeclarations,
     selection: StableDefaultSelection<'_>,
-    syms: &mut SymbolTable,
+    syms: &SymbolTable,
     index: &crate::fir::ResolvedModuleIndex,
     diags: &mut DiagSink,
 ) -> TypeInfo {
@@ -24513,7 +24387,7 @@ pub(crate) fn check_signature_default_declarations_at_with_index(
             file: unit.file,
             file_index: unit.file_index,
             source_files: None,
-            syms,
+            syms: &mut checker_symbol_environment::ReadPassOneSymbols(syms),
             declarations: CheckerDeclarationIndex::Streamed(index),
             diags,
             captures: CaptureDiscovery::AtConstruction,
@@ -24889,6 +24763,10 @@ struct Checker<'a> {
     misfit_callable_references: crate::fx_hash::HashSet<ExprId>,
     /// The calls whose value arguments are being checked, and the argument [`Self::check_argument_expected`] is committing to its parameter, so a misfit reference knows whether it is postponed into a call.
     checked_calls: Vec<ExprId>,
+    /// Expression currently probed under CSR deferral so unresolved bare names wait for a parameter.
+    defer_context_sensitive_name: Option<ExprId>,
+    /// Bare-name call arguments whose scope lookup was deferred for CSR expected-type matching.
+    postponed_context_sensitive_names: crate::fx_hash::HashSet<ExprId>,
     retained_member_extensions: member_extension_calls::RetainedMemberExtensions,
     checked_call_argument: Option<ExprId>,
     exhaustive_whens: when_exhaustiveness::ExhaustiveWhens,
@@ -25211,14 +25089,18 @@ struct Checker<'a> {
     resolved_source_calls: HashMap<ExprId, (u32, u32)>,
     extension_receiver_expr_uses: Vec<Vec<Span>>,
     extension_receiver_stmt_uses: Vec<Vec<Span>>,
-    resolved_operator_calls:
-        selected_external_members::SelectionTable<(ExprId, SyntheticOperatorCall), ResolvedCall>,
+    resolved_operator_calls: selected_external_members::SelectionTable<
+        (ExprId, SyntheticOperatorCall),
+        ResolvedOperatorCall,
+    >,
     /// Builtin scalar operators lower without a callable target, but checking still records
     /// their exact semantic dispatch classifier for qualified-access diagnostics.
     resolved_builtin_operator_accesses:
         HashMap<(ExprId, SyntheticOperatorCall), SelectedBuiltinOperatorAccess>,
-    resolved_stmt_operator_calls:
-        selected_external_members::SelectionTable<(StmtId, SyntheticOperatorCall), ResolvedCall>,
+    resolved_stmt_operator_calls: selected_external_members::SelectionTable<
+        (StmtId, SyntheticOperatorCall),
+        ResolvedOperatorCall,
+    >,
     /// Statement counterpart of [`Self::resolved_builtin_operator_accesses`].
     resolved_stmt_builtin_operator_accesses:
         HashMap<(StmtId, SyntheticOperatorCall), SelectedBuiltinOperatorAccess>,
@@ -27074,23 +26956,35 @@ impl<'a> Checker<'a> {
 
     fn callable_ref_candidates(&self, recv: Ty, name: &str) -> CallableRefCandidates {
         use crate::symbol_resolver::{SymRecv, Symbol};
-        let mut candidates =
-            match self
-                .resolver()
-                .resolve_symbol(SymRecv::Value(recv), name, &[], &[])
-            {
-                Some(Symbol::Member(facets)) => CallableRefCandidates {
-                    property: self.visible_property_ref(recv, name, facets.property_ref.clone()),
-                    method: facets.method_ref.clone(),
-                    overloads: facets.overloads.clone(),
-                    inaccessible_extensions: facets.inaccessible_extensions.clone(),
-                    extension_property: facets.extension_property_ref(),
-                },
-                Some(Symbol::Instance(_))
-                | Some(Symbol::Companion(_))
-                | Some(Symbol::Constructor(_))
-                | None => CallableRefCandidates::none(),
-            };
+        let facets = match self
+            .resolver()
+            .resolve_symbol(SymRecv::Value(recv), name, &[], &[])
+        {
+            Some(Symbol::Member(facets)) => Some(*facets),
+            _ => None,
+        };
+        self.callable_ref_candidates_from_facets(recv, name, facets)
+    }
+
+    fn callable_ref_candidates_from_facets(
+        &self,
+        recv: Ty,
+        name: &str,
+        facets: Option<crate::symbol_resolver::MemberFacets>,
+    ) -> CallableRefCandidates {
+        let mut candidates = match facets {
+            Some(facets) => {
+                let extension_property = facets.extension_property_ref();
+                CallableRefCandidates {
+                    property: self.visible_property_ref(recv, name, facets.property_ref),
+                    method: facets.method_ref,
+                    overloads: facets.overloads,
+                    inaccessible_extensions: facets.inaccessible_extensions,
+                    extension_property,
+                }
+            }
+            None => CallableRefCandidates::none(),
+        };
         let (_, members, contains_body_local) = self.body_local_member_overload_rung(recv, name);
         if !contains_body_local {
             return self.hidden_members_yield_to_extensions(recv, candidates);
@@ -27705,25 +27599,6 @@ impl<'a> Checker<'a> {
         self.file.member_name_span(member, name)
     }
 
-    fn nullable_receiver_call_span(&self, call: ExprId) -> Span {
-        if let Expr::Call { callee, .. } = self.file.expr(call) {
-            if let Some((_, span)) = self
-                .file
-                .non_adjacent_member_dot_spans
-                .iter()
-                .find(|(member, _)| *member == callee.0)
-            {
-                return *span;
-            }
-        }
-        let name = self.call_callee_name_span(call);
-        Span::new(name.lo.saturating_sub(1), name.lo)
-    }
-
-    fn report_nullable_receiver_call(&mut self, call: ExprId, receiver: Ty) {
-        self.report_nullable_receiver(self.nullable_receiver_call_span(call), receiver);
-    }
-
     /// The declined smart cast a receiver use needed, if any: `probe` is the report site's own
     /// "callee exists on the non-null receiver" test, run against the declined target — only a
     /// use that actually needed the cast reports it. Returns the variable's name, the declined
@@ -28058,11 +27933,11 @@ impl<'a> Checker<'a> {
                         args,
                         arg_tys,
                     },
-                    SelectedParameters {
-                        applied: &shape.params,
-                        declared: &declared_params,
-                        call_site: site_params.as_deref(),
-                    },
+                    SelectedParameters::new(
+                        &shape.params,
+                        &declared_params,
+                        site_params.as_deref(),
+                    ),
                     &shape.call_sig,
                     (!expectations.is_empty()).then_some(&expectations),
                 )
@@ -28808,86 +28683,6 @@ impl<'a> Checker<'a> {
         labels
     }
 
-    fn declare_enclosing_enum_entry_methods(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        class: &ClassDecl,
-    ) {
-        let Some((owner_declaration, owner, entry_index, entry)) =
-            enclosing_enum_entry_context(self.file, class)
-        else {
-            return;
-        };
-        let receiver = Ty::obj_name(type_name(&class_internal(self.file, &owner.name)));
-        let entry_owner = enum_entry_method_owner::for_entry(
-            receiver
-                .obj_internal()
-                .expect("enum receiver has a classifier"),
-            &entry.name,
-        );
-        for (method_index, method) in entry.methods.iter().enumerate() {
-            let stable_declaration = match self.active_declarations {
-                Some(active) => active.enum_entry_method_declaration(
-                    owner_declaration,
-                    entry_index as u32,
-                    method_index as u32,
-                ),
-                None => self.resolved_index.and_then(|index| {
-                    index.declaration_at(
-                        crate::fir::SourceFileId::from_raw(self.file_index),
-                        method.span,
-                        crate::fir::DeclarationKind::Function,
-                    )
-                }),
-            };
-            let ret = stable_declaration
-                .and_then(|declaration| self.resolved_index?.signature(declaration))
-                .map(|signature| signature.result.get())
-                .or_else(|| {
-                    method
-                        .ret
-                        .as_ref()
-                        .map(|reference| self.type_ref_ty(scope, reference))
-                })
-                .or_else(|| match method.body {
-                    FunBody::Expr(body) => Some(self.expr(scope, body)),
-                    FunBody::Block(_) | FunBody::None => None,
-                })
-                .unwrap_or(Ty::Unit);
-            let source_member = crate::libraries::SourceMember::EnumEntry {
-                file: self.file_index,
-                owner: owner_declaration.0,
-                entry: entry_index as u32,
-                method: method_index as u32,
-            };
-            let mut signature = if let Some(function) = stable_declaration.and_then(|declaration| {
-                self.module
-                    .finalized_function(declaration, entry_owner, false)
-            }) {
-                signature_from_resolved_function(&function)
-            } else {
-                let CheckerModuleSymbols::Legacy(module) = &self.module else {
-                    panic!("a streamed enum-entry method must have a finalized callable header")
-                };
-                enum_entry_member_signature(
-                    self.file,
-                    method,
-                    ret,
-                    &module.pass_one_symbols().class_names,
-                    &TParams::default(),
-                    self.compilation_id,
-                    self.file_index,
-                    source_member,
-                    self.libraries,
-                    self.diags,
-                )
-            };
-            signature.stable_declaration = stable_declaration;
-            signature.source_member = Some(source_member);
-            self.register_lexical_member(scope, &method.name, receiver, entry_owner, signature);
-        }
-    }
-
     fn scoped_properties(&self, scope: &CheckerScope<'_>, owner: TypeName) -> Vec<ScopedProperty> {
         fn collect(
             checker: &Checker<'_>,
@@ -29568,75 +29363,6 @@ impl<'a> Checker<'a> {
 
     fn inherited_nested_type_name(&self, name: &str) -> InheritedNestedClassifier {
         self.inherited_nested_type_with_owner(name).0
-    }
-
-    fn classifier_property_for_owner(
-        &self,
-        owner: TypeName,
-        name: &str,
-    ) -> Option<(TypeName, crate::libraries::ClassifierProperty)> {
-        let classifier = self.resolved_type_name(owner)?;
-        if name == "entries" {
-            crate::trace_compiler!(
-                "resolve",
-                "classifier entries owner={owner} enum={} enabled={} prioritized={}",
-                classifier.is_enum(),
-                self.file.language.enum_entries_enabled,
-                self.file.language.prioritized_enum_entries,
-            );
-        }
-        if classifier.is_enum_entry(name) {
-            return None;
-        }
-        if name == "entries" && classifier.is_enum() && !self.file.language.enum_entries_enabled {
-            return None;
-        }
-        Some((owner, classifier.classifier_property(owner, name)?))
-    }
-
-    /// Compile-time constant contributed by a classifier's companion declaration. The provider
-    /// publishes the semantic constant payload on that companion; explicit qualification and the
-    /// expected-type classifier rung both consume this same operation and record the selected value.
-    fn classifier_companion_constant(
-        &self,
-        owner: TypeName,
-        name: &str,
-    ) -> Option<crate::libraries::LibraryConst> {
-        let source = self.fed_source();
-        let companion = source.classifier(owner)?.companion_object.as_ref()?.1;
-        source.classifier(companion)?.constants.get(name).cloned()
-    }
-
-    /// Read a property through a classifier's companion singleton. Source qualification makes the
-    /// receiver implicit (`Owner.member`), while the committed access retains its exact singleton
-    /// dispatch for checked FIR.
-    fn read_classifier_companion_member(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        expression: ExprId,
-        owner: TypeName,
-        name: &str,
-    ) -> Option<Ty> {
-        let receiver = self.classifier_companion_receiver(owner)?;
-        let ty = self.read_implicit_receiver_name(scope, expression, name, receiver)?;
-        self.mark_implicit_receiver_selection(expression, receiver);
-        Some(ty)
-    }
-
-    fn classifier_companion_receiver(&self, owner: TypeName) -> Option<ImplicitReceiver> {
-        let companion = self.resolved_type_name(owner)?.companion_object.as_ref()?.1;
-        let singleton = self.classifier_singleton_value(companion)?;
-        Some(ImplicitReceiver {
-            receiver_role: None,
-            ty: Ty::obj_name(singleton.classifier),
-            declared_ty: Ty::obj_name(singleton.classifier),
-            identity: (0, 0),
-            extension_receiver: None,
-            class_receiver: false,
-            current: false,
-            receiver_depth: 0,
-            dsl_shadowed: false,
-        })
     }
 
     /// Source classes in lexical precedence order, including static enclosing classes.
@@ -32697,411 +32423,19 @@ impl<'a> Checker<'a> {
             if body_local_class {
                 self.check_class_abstract_members(d, cl, current_owner);
             }
-            // Enum entry bodies (`ENTRY { val y = … ; override fun m() = y }`): each override is
-            // checked like a method of the enum — `this` is the enum type, the enum's properties AND
-            // the entry's own body properties are in scope, and the return type comes from the
-            // abstract member it overrides.
-            if !self.signature_defaults_only || default_owned_class {
-                for (entry_index, entry) in cl.enum_entries.iter().enumerate() {
-                    if entry.methods.is_empty()
-                        && entry.props.is_empty()
-                        && entry.init_order.is_empty()
-                    {
-                        continue;
-                    }
-                    // Every declaration in the entry body shares the entry subclass's lexical scope and
-                    // `this@ENTRY` label. Its semantic receiver is still the enum type: the anonymous
-                    // subclass is an emission detail and must not leak into source typing.
-                    let entry_scope = scope.child(ScopeKind::Block);
-                    let entry_scope = &entry_scope;
-                    let nested_prefix = format!("{}.{}.", cl.name, entry.name);
-                    for &declaration in &self.file.decls {
-                        let Decl::Class(nested) = self.file.decl(declaration) else {
-                            continue;
-                        };
-                        let Some(simple) = nested.name.strip_prefix(&nested_prefix) else {
-                            continue;
-                        };
-                        if !simple.contains('.') {
-                            crate::trace_compiler!(
-                                "resolve",
-                                "entry nested classifier entry={} source={} simple={}",
-                                entry.name,
-                                nested.name,
-                                simple,
-                            );
-                            entry_scope.rebind(
-                                simple,
-                                Ns::Classifier,
-                                ScopeBinding::LocalClass(type_name(&class_internal(
-                                    self.file,
-                                    &nested.name,
-                                ))),
-                            );
-                        }
-                    }
-                    for property in &props {
-                        self.declare_scoped_property(entry_scope, property, false);
-                    }
-                    let label_depth = self.this_labels.len();
-                    if let Some(this_ty) = scope.this_ty() {
-                        self.this_labels
-                            .push((entry.name.clone(), this_ty, false, None));
-                    }
-                    let entry_receiver = scope
-                        .this_ty()
-                        .expect("an enum entry body has its enum receiver");
-                    let entry_owner = type_name_nested_child(
-                        current_owner.expect("enum class must have a source owner"),
-                        &entry.name,
-                    );
-                    let entry_tparams = class_tparams.clone();
-                    for (method_index, method) in entry.methods.iter().enumerate() {
-                        let stable_declaration = match self.active_declarations {
-                            Some(active) => active.enum_entry_method_declaration(
-                                d,
-                                entry_index as u32,
-                                method_index as u32,
-                            ),
-                            None => self.resolved_index.and_then(|index| {
-                                index.declaration_at(
-                                    crate::fir::SourceFileId::from_raw(self.file_index),
-                                    method.span,
-                                    crate::fir::DeclarationKind::Function,
-                                )
-                            }),
-                        };
-                        let ret = stable_declaration
-                            .and_then(|declaration| self.resolved_index?.signature(declaration))
-                            .map(|signature| signature.result.get())
-                            .or_else(|| {
-                                method
-                                    .ret
-                                    .as_ref()
-                                    .map(|ret| self.type_ref_ty(entry_scope, ret))
-                            })
-                            .or_else(|| match method.body {
-                                FunBody::Expr(body) => Some(self.expr(entry_scope, body)),
-                                FunBody::Block(_) | FunBody::None => None,
-                            })
-                            .unwrap_or(Ty::Unit);
-                        let source_member = crate::libraries::SourceMember::EnumEntry {
-                            file: self.file_index,
-                            owner: d.0,
-                            entry: entry_index as u32,
-                            method: method_index as u32,
-                        };
-                        let mut signature = if let Some(function) =
-                            stable_declaration.and_then(|declaration| {
-                                self.module
-                                    .finalized_function(declaration, entry_owner, false)
-                            }) {
-                            signature_from_resolved_function(&function)
-                        } else {
-                            let CheckerModuleSymbols::Legacy(module) = &self.module else {
-                                panic!(
-                                    "a streamed enum-entry method must have a finalized callable header"
-                                )
-                            };
-                            enum_entry_member_signature(
-                                self.file,
-                                method,
-                                ret,
-                                &module.pass_one_symbols().class_names,
-                                &entry_tparams,
-                                self.compilation_id,
-                                self.file_index,
-                                source_member,
-                                self.libraries,
-                                self.diags,
-                            )
-                        };
-                        signature.stable_declaration = stable_declaration;
-                        signature.source_member = Some(source_member);
-                        self.register_lexical_member(
-                            entry_scope,
-                            &method.name,
-                            entry_receiver,
-                            entry_owner,
-                            signature,
-                        );
-                    }
-
-                    // Type each entry-body property's initializer, then make it visible (as a member) to
-                    // that entry's methods and init blocks.
-                    let mut entry_props = props.clone();
-                    for (field, bp) in entry.props.iter().enumerate() {
-                        let property_scope =
-                            entry_scope.child(ScopeKind::Function { receiver: None });
-                        let property_tparams = property_scope
-                            .visible_tparams()
-                            .symbolic_extended_with(
-                                &bp.type_params,
-                                &bp.type_param_bounds,
-                                &|name| self.select_classifier(&property_scope, name).found(),
-                            )
-                            .alpha_renamed_declaration(
-                                &bp.type_params,
-                                self.compilation_id,
-                                self.file_index,
-                                bp.span.lo,
-                            );
-                        property_scope.declare_property_tparams(bp, &property_tparams);
-                        self.resolved_declaration_type_parameters.insert(
-                            bp.span.lo,
-                            bp.type_params
-                                .iter()
-                                .map(|source| {
-                                    property_tparams
-                                        .bound(source)
-                                        .ty_param_name()
-                                        .unwrap_or(source)
-                                        .to_string()
-                                })
-                                .collect(),
-                        );
-                        self.check_declaration_type_parameter_annotations(
-                            &property_scope,
-                            bp.span.lo,
-                        );
-                        self.check_callable_type_parameter_bounds(
-                            &property_scope,
-                            &bp.type_param_bounds,
-                        );
-                        self.check_duplicate_param_names(
-                            &bp.context_params,
-                            bp.context_params.len(),
-                            bp.span,
-                        );
-
-                        let ty = match (&bp.ty, bp.init, &bp.getter) {
-                            (Some(reference), _, _) => {
-                                self.check_declaration_type(&property_scope, reference)
-                            }
-                            (None, Some(init), _) => self.expr(&property_scope, init),
-                            (None, None, Some(FunBody::Expr(getter))) => self
-                                .property_decl_types
-                                .get(&(bp.span.lo, bp.span.hi))
-                                .copied()
-                                .unwrap_or_else(|| self.expr(&property_scope, *getter)),
-                            _ => Ty::Error,
-                        };
-                        if let (Some(r), Some(init)) = (&bp.ty, bp.init) {
-                            let declared = self.type_ref_ty(&property_scope, r);
-                            let nominal = self.expr_declared(&property_scope, init, declared);
-                            let it = self.recorded_expression_type_for_expected(
-                                &property_scope,
-                                init,
-                                nominal,
-                                declared,
-                            );
-                            let sp = self.value_diagnostic_span(init, it);
-                            self.narrow_platform_value(
-                                declared,
-                                init,
-                                PlatformNarrowing::Declaration,
-                            );
-                            self.expect_assignable(declared, it, sp, "property initializer");
-                        }
-                        if let Some(initializer) = bp.init {
-                            self.finish_executable_root(initializer);
-                        }
-                        let _owner = current_owner.expect("enum class must have a source owner");
-                        let Some(selected_property) =
-                            self.enum_entry_property_for(d, entry_index as u32, field as u32)
-                        else {
-                            self.diags
-                                .error(bp.span, "enum-entry property has no active declaration");
-                            continue;
-                        };
-                        self.declare_enum_entry_property_storage(
-                            entry_scope,
-                            &bp.name,
-                            ty,
-                            bp.is_var,
-                            EnumEntryStorage {
-                                owner: entry_owner,
-                                property: selected_property,
-                            },
-                        );
-                        entry_props.push(ScopedProperty {
-                            name: bp.name.clone(),
-                            ty,
-                            owner_storage_ty: None,
-                            is_var: bp.is_var,
-                            owner: entry_owner,
-                            dispatch_receiver_identity: entry_scope
-                                .innermost_class_receiver_identity(),
-                            class_storage: Some(field as u32),
-                            enum_entry_property: Some((selected_property, bp.span)),
-                            source_visible: true,
-                            source_member: None,
-                            stable_declaration: None,
-                        });
-
-                        // Entry-body properties are declarations of the synthetic entry subclass, not
-                        // ordinary enum members. Check their accessors on the entry's lexical receiver
-                        // rung now; the file-level declaration walk has no separate AST declaration to
-                        // revisit. Every transient expression fact produced here is consumed by the
-                        // selected Pass-2 accessor body and never becomes module identity.
-                        let extension_receiver = bp
-                            .receiver
-                            .as_ref()
-                            .map(|receiver| self.type_ref_ty(&property_scope, receiver));
-                        let previous_extension_receiver = self.this_extension_receiver;
-                        if let (Some(receiver), Some(reference)) =
-                            (extension_receiver, bp.receiver.as_ref())
-                        {
-                            self.this_labels.push((
-                                bp.name.clone(),
-                                receiver,
-                                false,
-                                Some(ReceiverDeclarationRole::Extension(
-                                    bp.receiver.as_ref().expect("receiver was resolved").span,
-                                )),
-                            ));
-                            let label_index = self.this_labels.len() - 1;
-                            self.extension_receiver_labels
-                                .push((label_index, reference.span));
-                            self.this_extension_receiver = Some(reference.span);
-                        }
-                        let context_receivers = bp
-                            .context_params
-                            .iter()
-                            .map(|parameter| {
-                                lexical_context_receiver(
-                                    self.file,
-                                    parameter,
-                                    self.type_ref_ty(&property_scope, &parameter.ty),
-                                )
-                            })
-                            .collect::<Vec<_>>();
-                        let accessor_scope = property_scope
-                            .declaration_function_child_with_context(
-                                extension_receiver,
-                                bp.receiver.as_ref().map(|receiver| {
-                                    lexical_receiver_declaration(self.file, receiver)
-                                }),
-                                &context_receivers,
-                            );
-                        for receiver in &context_receivers {
-                            if let Some(name) = receiver.name() {
-                                self.declare(&accessor_scope, name, receiver.ty, false);
-                                self.record_context_declaration(&accessor_scope, name, receiver);
-                            }
-                        }
-                        let field_ty =
-                            (bp.receiver.is_none() && bp.context_params.is_empty()).then_some(ty);
-                        if let Some(getter) = &bp.getter {
-                            let result = accessor_bodies::GetterResult {
-                                ty,
-                                field: field_ty
-                                    .filter(|_| backing_field_binding::getter_declares_field(bp)),
-                                declared: bp.ty.is_some(),
-                                declaration: None,
-                            };
-                            self.check_getter_body(&accessor_scope, bp, getter, result);
-                        }
-                        if let Some(setter) = &bp.setter {
-                            if let Some(body) = &setter.body {
-                                self.check_setter_body(
-                                    &accessor_scope,
-                                    bp,
-                                    setter,
-                                    body,
-                                    ty,
-                                    field_ty,
-                                );
-                            }
-                        }
-                        if extension_receiver.is_some() {
-                            self.extension_receiver_labels.pop();
-                            self.this_labels.pop();
-                        }
-                        self.this_extension_receiver = previous_extension_receiver;
-                    }
-                    for (entry_method, bm) in entry.methods.iter().enumerate() {
-                        let source_member = crate::libraries::SourceMember::EnumEntry {
-                            file: self.file_index,
-                            owner: d.0,
-                            entry: entry_index as u32,
-                            method: entry_method as u32,
-                        };
-                        let stable_declaration = self
-                            .active_source_member_declaration(source_member)
-                            .or_else(|| {
-                                let index = self.resolved_index?;
-                                let owner = current_owner
-                                    .and_then(|owner| index.classifier_declaration(owner))?;
-                                let entry = index.owned_declaration(
-                                    owner,
-                                    crate::fir::DeclarationKind::EnumEntry,
-                                    u32::try_from(entry_index).expect("too many enum entries"),
-                                )?;
-                                index.owned_declaration(
-                                    entry,
-                                    crate::fir::DeclarationKind::Function,
-                                    u32::try_from(entry_method)
-                                        .expect("too many enum-entry methods"),
-                                )
-                            });
-                        self.check_method_in_capture_plan(
-                            entry_scope,
-                            bm,
-                            &entry_props,
-                            method_capture_plan,
-                            method_check_index,
-                            (source_member, stable_declaration),
-                        );
-                        method_check_index += 1;
-                    }
-                    // A deferred entry-body `val` is writable only during the entry subclass's
-                    // initialization. Keep the ordinary entry scope immutable for methods/accessors,
-                    // then shadow just those storage bindings in the init scope with their one-time
-                    // assignment capability.
-                    let entry_init_scope = entry_scope.child(ScopeKind::Block);
-                    for (field, property) in
-                        entry.props.iter().enumerate().filter(|(_, property)| {
-                            !property.is_var
-                                && property.init.is_none()
-                                && (property.getter.is_none() || property.getter_reads_field)
-                                && property.ty.is_some()
-                        })
-                    {
-                        let ty = entry_props
-                            .iter()
-                            .rev()
-                            .find(|candidate| candidate.name == property.name)
-                            .map(|candidate| candidate.ty)
-                            .unwrap_or(Ty::Error);
-                        let Some(selected_property) =
-                            self.enum_entry_property_for(d, entry_index as u32, field as u32)
-                        else {
-                            self.diags.error(
-                                property.span,
-                                "enum-entry property has no active declaration",
-                            );
-                            continue;
-                        };
-                        self.declare_enum_entry_property_storage(
-                            &entry_init_scope,
-                            &property.name,
-                            ty,
-                            true,
-                            EnumEntryStorage {
-                                owner: entry_owner,
-                                property: selected_property,
-                            },
-                        );
-                    }
-                    for step in &entry.init_order {
-                        if let ClassInit::Block(body) = step {
-                            self.check_initializer_block(&entry_init_scope, *body);
-                        }
-                    }
-                    self.this_labels.truncate(label_depth);
-                }
-            }
+            self.check_enum_entry_bodies(
+                scope,
+                enum_entries::EnumEntryCheckContext {
+                    class: cl,
+                    declaration: d,
+                    current_owner,
+                    default_owned_class,
+                    class_tparams: &class_tparams,
+                    class_props: &props,
+                    method_capture_plan,
+                    method_check_index: &mut method_check_index,
+                },
+            );
             // Secondary constructors: check and record one delegation target before the body.
             let collected = match (&self.module, self.active_declarations) {
                 (CheckerModuleSymbols::Legacy(source), None) => current_owner
@@ -34478,142 +33812,7 @@ impl<'a> Checker<'a> {
             }
             self.check_class_variance(scope, cl, d, current_owner);
         }
-        // Enum entry constructor arguments (e.g. `RED(0xff0000)`) are type-checked in a
-        // static classifier-receiver scope. There is no entry INSTANCE yet: `this` is the nearest
-        // companion published by the enum classifier hierarchy (`Choice.Companion`, otherwise the
-        // companion declared by `kotlin.Enum`).
-        if cl.is_enum() && (!self.signature_defaults_only || default_owned_class) {
-            let static_this = current_owner.and_then(|owner| {
-                crate::symbol_resolver::classifier_companion_instance(
-                    &self.fed_source(),
-                    Ty::obj_name(owner),
-                )
-            });
-            let entry_scope = scope.singleton_receiver_child(
-                static_this
-                    .as_ref()
-                    .map(|instance| Ty::obj_name(instance.companion)),
-            );
-            let scope = &entry_scope;
-            let previous_static_this =
-                std::mem::replace(&mut self.static_companion_this, static_this);
-            let streamed_enum_owner = self
-                .active_declarations
-                .zip(self.resolved_index)
-                .and_then(|(active, index)| active.canonical_classifier_declaration(d, index));
-            let enum_signature = streamed_enum_owner.is_none().then(|| {
-                current_owner
-                    .and_then(|owner| {
-                        self.module
-                            .legacy_symbols()
-                            .and_then(|symbols| symbols.class_by_type_name(owner))
-                    })
-                    .expect("checked enum has a collected signature")
-                    .clone()
-            });
-            let constructor_candidates = if let Some(owner) = streamed_enum_owner {
-                self.streamed_source_constructor_candidates(scope, owner, Some(cl))
-            } else {
-                self.source_constructor_candidates(
-                    scope,
-                    Some(cl),
-                    enum_signature
-                        .as_ref()
-                        .expect("legacy enum signature must be available"),
-                )
-            };
-            for entry in &cl.enum_entries {
-                // Establish non-contextual argument types before selection, exactly as an ordinary
-                // source-constructor call does. Lambdas and callable references remain postponed
-                // until the selected parameter supplies their expected shape.
-                for &argument in &entry.args {
-                    if !self.file.is_callable_syntax(argument) {
-                        self.expr(scope, argument);
-                    }
-                }
-                let arguments =
-                    CtorDelegationCall::new(entry.args.clone(), entry.arg_names.clone(), false);
-                let selected = match self.select_source_constructor(
-                    scope,
-                    &arguments,
-                    &constructor_candidates,
-                    false,
-                ) {
-                    SourceConstructorSelection::Selected { resolved, .. } => {
-                        self.record_whole_array_delegation_arguments(&arguments, &resolved);
-                        *resolved
-                    }
-                    SourceConstructorSelection::NoMatch { rejected, .. } => {
-                        if !self.report_single_constructor_argument_mismatches(
-                            scope,
-                            &arguments,
-                            &constructor_candidates,
-                            &rejected,
-                        ) {
-                            self.diags.error(
-                            entry.span,
-                            format!(
-                                "none of the constructors of '{}' can be called with the arguments supplied",
-                                cl.name
-                            ),
-                        );
-                        }
-                        for &argument in &entry.args {
-                            self.finish_executable_root(argument);
-                        }
-                        continue;
-                    }
-                    SourceConstructorSelection::Ambiguous { .. } => {
-                        self.diags.error(
-                            entry.span,
-                            format!(
-                                "overload resolution ambiguity for enum entry '{}' constructor",
-                                entry.name
-                            ),
-                        );
-                        for &argument in &entry.args {
-                            self.finish_executable_root(argument);
-                        }
-                        continue;
-                    }
-                };
-                for (source_index, (&argument, &expected)) in
-                    entry.args.iter().zip(&selected.argument_types).enumerate()
-                {
-                    let has_receiver = selected
-                        .argument_lambda_receivers
-                        .get(source_index)
-                        .copied()
-                        .unwrap_or(false);
-                    let actual =
-                        self.check_argument_expected(scope, argument, expected, has_receiver, None);
-                    if !self.commit_implicit_integer_coercion(
-                        argument,
-                        expected,
-                        selected
-                            .argument_implicit_integer_coercion
-                            .get(source_index)
-                            .copied()
-                            .unwrap_or(false),
-                    ) {
-                        self.expect_assignable(
-                            expected,
-                            actual,
-                            self.span(argument),
-                            "enum entry argument",
-                        );
-                    }
-                }
-                self.record_enum_entry_constructor(
-                    scope,
-                    entry,
-                    streamed_enum_owner,
-                    enum_signature.as_ref(),
-                    selected,
-                );
-            }
-            self.static_companion_this = previous_static_this;
-        }
+        self.check_enum_entry_constructors(scope, cl, d, current_owner, default_owned_class);
         if current_owner.is_some() {
             self.lexical_class_context.remove(0);
         }
@@ -34798,9 +33997,11 @@ impl<'a> Checker<'a> {
         ) {
             return None;
         }
-        self.semantic_sam_signature(crate::symbol_resolver::ty_subst_keep_unbound(
-            *generic_sig.params.get(parameter)?,
-            &bindings,
+        let declared = *generic_sig.params.get(parameter)?;
+        let specialized = crate::symbol_resolver::ty_subst_keep_unbound(declared, &bindings);
+        self.semantic_sam_signature(crate::symbol_resolver::callback_parameter_type(
+            declared,
+            specialized,
         ))
     }
 
@@ -35059,8 +34260,10 @@ impl<'a> Checker<'a> {
         {
             return expected;
         }
-        if self.context_sensitive_argument_matches(scope, argument, expected) {
-            return self.expr_expected(scope, argument, expected);
+        if let Some(actual) =
+            self.commit_postponed_context_sensitive_name(scope, argument, expected)
+        {
+            return actual;
         }
         // A literal's probe type (`Int`/`UInt`) is only its no-context default. Once overload and
         // generic inference select a concrete parameter, commit the contextual scalar type here so
@@ -35281,6 +34484,9 @@ impl<'a> Checker<'a> {
         let Expr::Lambda { .. } = self.file.expr(expression) else {
             return false;
         };
+        if self.file.anon_fun_receivers.contains_key(&expression.0) {
+            return false;
+        }
         if self.provisional_postponed_lambdas.contains(&expression) {
             return true;
         }
@@ -35422,7 +34628,10 @@ impl<'a> Checker<'a> {
         implicit_lambda_label: Option<&str>,
     ) {
         let ParameterTypeExpectation {
-            expected, declared, ..
+            expected,
+            declared,
+            enhanced,
+            callback_declaration,
         } = parameter;
         let expected = self.written_through_capture(argument, expected);
         self.record_reference_type_variable_inputs(argument, declared);
@@ -35461,6 +34670,10 @@ impl<'a> Checker<'a> {
             actual
         } else if self.file.collection_literal_calls.contains(&argument.0) {
             self.expr_expected(scope, argument, expected)
+        } else if let Some(committed) =
+            self.commit_postponed_context_sensitive_name(scope, argument, expected)
+        {
+            committed
         } else if matches!(self.file.expr(argument), Expr::CallableRef { .. })
             && expected.non_null().is_fun()
         {
@@ -35499,7 +34712,21 @@ impl<'a> Checker<'a> {
             "lambda_apply",
             "selected argument constraint expected={expected:?} actual={actual:?} expression={argument:?}"
         );
-        let sam = self.semantic_sam_signature(expected);
+        let callback_target = if matches!(self.file.expr(argument), Expr::Lambda { .. }) {
+            crate::symbol_resolver::callback_parameter_type(
+                callback_declaration.unwrap_or(declared),
+                expected,
+            )
+        } else {
+            expected
+        };
+        let sam = self.semantic_sam_signature(callback_target).map(|sam| {
+            sam.with_rigid_inputs(
+                &self.fed_source(),
+                callback_declaration.unwrap_or(declared),
+                enhanced,
+            )
+        });
         crate::trace_compiler!(
             "resolve",
             "selected argument expr={argument:?} expected={expected:?} actual={actual:?} sam={:?}",
@@ -35545,28 +34772,21 @@ impl<'a> Checker<'a> {
                 if self.report_written_lambda_parameter_mismatch(argument, sam_function) {
                     return;
                 }
-                // A lambda already checked against THIS SAM shape during candidate-guided argument
-                // typing is accepted as the selection admitted it —
-                // but only when its checked type actually fits the SAM method: a lambda typed
-                // expectation-free (no candidate supplied its shape) must NOT silently bind, or an
-                // inapplicable call would lower to a bootstrap crash instead of a compile error.
-                // An UNCHECKED lambda (the deferred method/constructor shapes) binds the SAM
-                // parameters now.
-                let checked_parameters =
-                    match self.expr_types[argument.0 as usize].non_null().kind() {
-                        TyKind::Fun(signature) => Some(signature.params.as_slice()),
-                        _ => None,
-                    };
-                let accepts_shape = matches!(
-                    Ty::fun_with_shape(sam.params.clone(), sam.ret, sam.context_count, sam.has_receiver, sam.suspend).kind(),
-                    TyKind::Fun(signature)
-                        if self.contextual_lambda_accepts_function_shape(argument, signature)
-                );
-                if checked_parameters != Some(sam.params.as_slice()) && accepts_shape {
-                    self.check_lambda_with_types_labeled(
+                // Recheck the body if it has not been bound to the selected SAM inputs.
+                let parameters = sam.argument_parameters();
+                let checked = self.expr_types[argument.0 as usize].non_null();
+                let has_selected_inputs = matches!(checked.kind(), TyKind::Fun(signature)
+                    if signature.params == parameters
+                        && signature.context_count == sam.context_count
+                        && signature.has_receiver == sam.has_receiver
+                        && signature.suspend == sam.suspend);
+                let accepts_shape = matches!(sam_function.kind(), TyKind::Fun(signature)
+                    if self.contextual_lambda_accepts_function_shape(argument, signature));
+                if !has_selected_inputs && accepts_shape {
+                    self.check_lambda_with_sam_signature_labeled(
                         scope,
                         argument,
-                        &sam.params,
+                        &sam,
                         implicit_lambda_label,
                     );
                     if let Some(conversion) =
@@ -35613,10 +34833,10 @@ impl<'a> Checker<'a> {
                 .map(|path| self.lookup_intersection_narrowing(scope, &path))
                 .is_some_and(|constituents| constituents.contains(&actual));
         // A narrowing shadow carries the same runtime slot as its declaration. Record the chosen
-        // parameter view when that slot's declared type would not have been applicable on its own,
-        // at the selected call boundary: later incidental checks of the same parser expression may
-        // restore its shared expression-type cache, but cannot invalidate the selected overload.
-        let selected_local_projection = self.expr_access_path(argument).and_then(|path| {
+        // parameter view at the selected call boundary when the declared type would not apply on
+        // its own (`flow_read_path` excludes `Expr::As`, which already produces its target type);
+        // later incidental checks may restore the shared type cache without altering this call.
+        let selected_local_projection = self.flow_read_path(argument).and_then(|path| {
             let scope::PathRoot::Value(identity) = path.root else {
                 return None;
             };
@@ -35650,7 +34870,7 @@ impl<'a> Checker<'a> {
         {
             return;
         }
-        if !parameter.enhanced && !receiver_capture::parameter_admits_null(declared) {
+        if !enhanced && !receiver_capture::parameter_admits_null(declared) {
             self.narrow_platform_value(expected, argument, PlatformNarrowing::Argument);
         }
         if self.report_uninferred_call_argument(scope, argument, expected, actual) {
@@ -35784,8 +35004,10 @@ impl<'a> Checker<'a> {
             self.source_constructor_captured_bindings(scope, class, bound_outer);
         seeded.extend(captured_bindings.iter().map(|(name, ty)| (*name, *ty)));
         let mut contextual_actuals = HashMap::default();
+        let mut probed_callable_references = HashMap::default();
         for (slot, &(shape, definitely_non_null)) in parameter_shapes.iter().enumerate() {
-            let Some((argument, _)) = self.source_constructor_argument(slot, slots, args, arg_tys)
+            let Some((argument, probed_actual)) =
+                self.source_constructor_argument(slot, slots, args, arg_tys)
             else {
                 continue;
             };
@@ -35802,6 +35024,19 @@ impl<'a> Checker<'a> {
                         && !expected_bindings.contains_key(formal.as_str())
                 });
             if retains_constructor_formal {
+                self.probe_open_source_constructor_callable_reference(
+                    scope,
+                    constructor_callable_references::SourceConstructorCallableRefProbe {
+                        call,
+                        argument,
+                        type_params: &class.type_params,
+                        explicitly_bound: &explicitly_bound,
+                        expected_bindings: &expected_bindings,
+                        expected,
+                        probed_actual,
+                        probed_callable_references: &mut probed_callable_references,
+                    },
+                );
                 continue;
             }
             let contextual = match (self.file.expr(argument), expected.non_null().kind()) {
@@ -35863,6 +35098,7 @@ impl<'a> Checker<'a> {
                 {
                     let actual = contextual_actuals
                         .get(&argument)
+                        .or_else(|| probed_callable_references.get(&argument))
                         .copied()
                         .unwrap_or(probed_actual);
                     // A nested generic producer can have only a provisional result until this
@@ -35928,6 +35164,8 @@ impl<'a> Checker<'a> {
                                 })
                         })
                         .unwrap_or(actual);
+                    let (shape, actual) =
+                        self.constructor_functional_inference_pair(scope, argument, shape, actual);
                     merge_source_constructor_shape_bindings(
                         shape,
                         actual,
@@ -36260,6 +35498,19 @@ impl<'a> Checker<'a> {
                 // checked FIR must not retain the constructor declaration's open type parameter in
                 // a non-generic caller body.
                 self.check_argument_expected(scope, argument, substituted, has_receiver, None)
+            } else if !class
+                .type_params
+                .iter()
+                .any(|formal| ty_mentions_param(substituted, std::slice::from_ref(formal)))
+                && matches!(self.file.expr(argument), Expr::CallableRef { .. })
+            {
+                self.recheck_constructor_callable_reference(
+                    scope,
+                    argument,
+                    substituted,
+                    contextual_actuals.contains_key(&argument),
+                )
+                .unwrap_or(probed_actual)
             } else if self.call_result_can_bind_expected(argument, substituted) {
                 self.expr_expected(scope, argument, substituted)
             } else {
@@ -36649,12 +35900,10 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        // Function types are assignable by arity — both lower to the same `FunctionN`; parameter and
-        // return variance is handled by erasure/boxing at the JVM level (the call still recovers the
-        // declared return type from `expected`).
+        // Function types of one arity are related by their parameters and result, not by arity alone.
         if let (TyKind::Fun(e), TyKind::Fun(a)) = (expected.kind(), actual.kind()) {
             if e.params.len() == a.params.len() {
-                if self.function_value_needs_conversion(ctx, e, a) {
+                if self.function_value_is_rejected(ctx, expected, actual, e, a) {
                     self.report_assignability_error(declared_expected, declared_actual, span, ctx);
                 }
                 return;
@@ -36870,7 +36119,9 @@ impl<'a> Checker<'a> {
             self.expr_inner(scope, e, expected, value_required)
         });
         let t = self.completed_call_result(e, t, expected);
-        expression_finalization::finalize(self, scope, e, t);
+        if !self.postponed_context_sensitive_names.contains(&e) {
+            expression_finalization::finalize(self, scope, e, t);
+        }
         self.active_lexical_policies.truncate(policy_depth);
         self.expectation_frames.pop();
         self.expr_depth -= 1;
@@ -36888,13 +36139,7 @@ impl<'a> Checker<'a> {
     fn expr_expected(&mut self, scope: &CheckerScope<'_>, e: ExprId, expected: Ty) -> Ty {
         if matches!(self.file.expr(e), Expr::Lambda { .. }) && !expected.non_null().is_fun() {
             if let Some(sam) = self.semantic_sam_signature(expected) {
-                let function = Ty::fun_with_shape(
-                    sam.params.clone(),
-                    sam.ret,
-                    sam.context_count,
-                    sam.has_receiver,
-                    sam.suspend,
-                );
+                let function = sam.argument_function_shape();
                 let TyKind::Fun(signature) = function.kind() else {
                     unreachable!("a SAM signature always produces a function type")
                 };
@@ -37194,23 +36439,6 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// The member family `receiver.name(...)` selects from: the receiver's member overloads, joined
-    /// by the inner-classifier constructors a member level offers beside them.
-    fn value_member_family(&self, receiver: Ty, name: &str) -> ProviderMemberFamily {
-        let mut members = self.resolver().member_overloads(receiver, name);
-        if !members.is_empty() {
-            members.splice(
-                0..0,
-                self.member_level_constructor_candidates(receiver, name),
-            );
-        }
-        ProviderMemberFamily {
-            result_constraint: CallResultConstraint::None,
-            receiver,
-            members,
-        }
-    }
-
     /// The [`CallArgKind`] for an already-checked argument — pure, no checking side effects.
     fn call_arg_kind(&self, scope: &CheckerScope<'_>, argument: ExprId) -> CallArgKind {
         let ty = if matches!(self.file.expr(argument), Expr::Lambda { .. })
@@ -37306,9 +36534,11 @@ impl<'a> Checker<'a> {
         let partial: Vec<Option<Ty>> = args
             .iter()
             .map(|&arg| {
-                (!self.file.is_callable_syntax(arg)
-                    && self.postponed_context_sensitive_name(scope, arg).is_none())
-                .then(|| self.expr(scope, arg))
+                (!self.file.is_callable_syntax(arg))
+                    .then(|| {
+                        self.check_call_argument_or_postpone_context_sensitive_name(scope, arg)
+                    })
+                    .flatten()
             })
             .collect();
         let lambda_params = self
@@ -37518,7 +36748,8 @@ impl<'a> Checker<'a> {
                     self.file.expr(x),
                     Expr::Lambda { .. } | Expr::CallableRef { .. } | Expr::Elvis { .. }
                 ))
-                .then(|| self.expr(scope, x))
+                .then(|| self.check_call_argument_or_postpone_context_sensitive_name(scope, x))
+                .flatten()
             })
             .collect();
         let arg_names = self.file.call_arg_names.get(&call.0).cloned();
@@ -37537,7 +36768,11 @@ impl<'a> Checker<'a> {
         let shaping = self.call_lambda_shaping(
             scope,
             call,
-            (receiver, name),
+            (
+                receiver,
+                name,
+                lambda_call_shapes::ValueMemberFamilyScope::ExplicitReceiver,
+            ),
             UntypedLambdaCall {
                 args,
                 partial: &partial,
@@ -38042,7 +37277,7 @@ impl<'a> Checker<'a> {
                     .is_some_and(|arguments| !arguments.is_empty());
                 self.record_flexible_call_inputs(e, Some(receiver), explicit);
                 self.record_flexible_nullable_result(e);
-                return self.checking_call(e, |c| {
+                return self.checking_call(scope, e, |c| {
                     c.expr_inner_safe_call(scope, e, expected, receiver, name, args)
                 });
             }
@@ -38232,8 +37467,9 @@ impl<'a> Checker<'a> {
                     .is_some_and(|arguments| !arguments.is_empty());
                 self.record_flexible_call_inputs(e, receiver, explicit);
                 let span = self.span(e);
-                let called = self
-                    .checking_call(e, |c| c.check_call(scope, e, callee, &args, span, expected));
+                let called = self.checking_call(scope, e, |c| {
+                    c.check_call(scope, e, callee, &args, span, expected)
+                });
                 // The callee's own return may not be determined yet — its body is an expression the
                 // walk could not type. Ask for that declaration rather than taking the marker as
                 // the call's type, which would publish it into whatever this call initializes.
@@ -38410,7 +37646,7 @@ impl<'a> Checker<'a> {
                         .unwrap_or_else(|| unshaped_lambdas::untyped_ty(&uninferrable, i))
                 })
                 .collect();
-            let ret = self.lambda_ret_ty(scope, e, bret, unit_from_exits);
+            let ret = self.lambda_ret_ty(scope, e, body, bret, unit_from_exits);
             // A `suspend { … }` literal (the parser marked it) is a suspend function type —
             // `suspend () -> Unit` erases to `Function1` at runtime (trailing `Continuation`),
             // exactly like a declared `suspend (…) -> …` type.
@@ -39921,6 +39157,13 @@ impl<'a> Checker<'a> {
         expected: Option<Ty>,
     ) -> Ty {
         self.declined_read_targets.remove(&self.span(e));
+        let defer_for_csr = expected.is_none()
+            && self.defer_context_sensitive_name == Some(e)
+            && self
+                .file
+                .language
+                .context_sensitive_resolution_using_expected_type;
+        self.postponed_context_sensitive_names.remove(&e);
         // Expression checking can be revisited while inference settles. Only the binding selected
         // by this check may provide anonymous-super capture provenance.
         self.anonymous_super_read_provenance.remove(&e);
@@ -40404,6 +39647,9 @@ impl<'a> Checker<'a> {
                                 .or_else(|| self.context_sensitive_name_ty(scope, e, &n, expected))
                             {
                                 ty
+                            } else if defer_for_csr {
+                                self.postponed_context_sensitive_names.insert(e);
+                                Ty::Error
                             } else {
                                 match self.demand_name.and_then(|demand| demand(&n)) {
                                     Some(ty) => ty,
@@ -40476,6 +39722,9 @@ impl<'a> Checker<'a> {
                     ty
                 } else if let Some(ty) = self.context_sensitive_name_ty(scope, e, &n, expected) {
                     ty
+                } else if defer_for_csr {
+                    self.postponed_context_sensitive_names.insert(e);
+                    Ty::Error
                 } else if let Some(qualifier) = qualifier_without_value {
                     self.classifier_without_companion(e, qualifier)
                 } else if let Some(ty) = name_read_demand::unresolved_name(self, scope, e, &n) {
@@ -40550,56 +39799,10 @@ impl<'a> Checker<'a> {
             let eager_rhs = self.evaluated_cast_scope(scope, lhs);
             let scope = eager_rhs.as_ref().unwrap_or(scope);
             let equality = matches!(op, BinOp::Eq | BinOp::Ne);
-            fn contains_bottom_evidence(ty: Ty) -> bool {
-                match ty.kind() {
-                    TyKind::Nothing | TyKind::Null => true,
-                    TyKind::Nullable(inner)
-                    | TyKind::PlatformNullable(inner)
-                    | TyKind::MutabilityFlexible(inner)
-                    | TyKind::InProjection(inner)
-                    | TyKind::OutProjection(inner)
-                    | TyKind::StarProjection(inner) => contains_bottom_evidence(inner),
-                    TyKind::Obj(_, arguments) => {
-                        arguments.iter().copied().any(contains_bottom_evidence)
-                    }
-                    TyKind::Fun(function) => {
-                        function
-                            .params
-                            .iter()
-                            .copied()
-                            .any(contains_bottom_evidence)
-                            || contains_bottom_evidence(function.ret)
-                    }
-                    _ => false,
-                }
-            }
-            let rt = if equality
-                && lt != Ty::Error
-                && !lt.mentions_pending()
-                && self
-                    .file
-                    .language
-                    .context_sensitive_resolution_using_expected_type
-                && matches!(self.file.expr(rhs), Expr::Name(_))
-            {
-                self.expr_expected(scope, rhs, lt)
+            let rt = if equality && lt != Ty::Error {
+                self.equality_operand_type(scope, lt, rhs)
             } else {
-                let provisional = self.expr(scope, rhs);
-                if equality
-                    && lt != Ty::Error
-                    && !lt.mentions_pending()
-                    && self.call_result_can_bind_expected(rhs, lt)
-                    && (self.unbound_contextual_result_signature(rhs).is_some()
-                        || contains_bottom_evidence(provisional))
-                {
-                    // Generic construction is bidirectional in equality without the context-sensitive
-                    // name feature (`known == Box(null)` solves `Box<T : Any>`): probe the generic
-                    // signature, then commit the left operand's type as the result expectation. Bare
-                    // enum entries and nested classifier names stay gated by that feature.
-                    self.expr_expected(scope, rhs, lt)
-                } else {
-                    provisional
-                }
+                self.expr(scope, rhs)
             };
             if equality {
                 let ty = self.check_equality_expression(scope, e, op, [(lhs, lt), (rhs, rt)]);
@@ -40660,7 +39863,7 @@ impl<'a> Checker<'a> {
                                     SyntheticOperatorCall::from_name(fname)
                                         .expect("arithmetic operator has a synthetic-call key"),
                                 ),
-                                target,
+                                self.committed_operator_call(e, target),
                             );
                             return self.set(
                                 e,
@@ -40770,8 +39973,10 @@ impl<'a> Checker<'a> {
                     operator_span,
                 ) {
                     Ok(Some((Ty::Int, target))) => {
-                        self.resolved_operator_calls
-                            .insert((e, SyntheticOperatorCall::CompareTo), target);
+                        self.resolved_operator_calls.insert(
+                            (e, SyntheticOperatorCall::CompareTo),
+                            self.committed_operator_call(e, target),
+                        );
                         return self.set(e, Ty::Boolean);
                     }
                     Ok(Some((_, _))) | Ok(None) => {}
@@ -41928,203 +41133,44 @@ impl<'a> Checker<'a> {
             internal.render(),
         );
             // A callable inherited or declared by the companion is bound to that singleton when its
-            // callable shape fits. If it does not fit, the ordinary unbound outer-class candidates below
-            // remain eligible; the spelling alone does not decide between those two meanings.
-            let source = self.fed_source();
-            let companion_object = source
-                .classifier(internal)
-                .and_then(|classifier| classifier.companion_object.clone())
-                .map(|(_, companion)| {
-                    let companion_ty = Ty::obj_name(companion);
-                    let candidates = self.callable_ref_candidates(companion_ty, name);
-                    (companion, companion_ty, candidates)
-                });
-            if matches!(expected.map(|ty| ty.kind()), Some(TyKind::Fun(_))) {
-                if let Some((companion, companion_ty, candidates)) = companion_object.as_ref() {
-                    if let Some(selection) = self.select_bound_callable_ref(candidates, expected) {
-                        if let Some(ty) = self.record_bound_callable_ref(
+            // callable shape fits. If it does not fit, the ordinary unbound outer-class candidates
+            // remain eligible; the spelling alone does not decide between those two meanings. The
+            // order of the steps is the shared classifier reference precedence.
+            let companion_object = self.companion_callable_reference(internal, name);
+            let expects_function = matches!(expected.map(|ty| ty.kind()), Some(TyKind::Fun(_)));
+            // The outer step refines the expectation to its natural shape; later steps see it.
+            let mut expected = expected;
+            let mut outer_extension_candidates = None;
+            for step in
+                crate::symbol_resolver::SymbolResolver::classifier_reference_steps(expects_function)
+            {
+                let matched = match step {
+                    crate::symbol_resolver::ClassifierReferenceStep::CompanionMembers => self
+                        .resolve_unbound_companion_member_ref(
                             expression,
-                            CallableReferenceBinding::Bound,
-                            *companion_ty,
-                            selection,
+                            receiver,
+                            companion_object.as_ref(),
                             expected,
-                        ) {
-                            self.record_companion_receiver(
-                                expression,
-                                receiver,
-                                *companion,
-                                *companion_ty,
-                            );
-                            return Some(ty);
-                        }
-                    }
-                }
-            }
-            // The federated classifier answers with one property/member structure regardless of whether
-            // its declaration is in this module or a dependency. The selected target is handed to lowering
-            // verbatim; no provider-specific re-resolution remains there.
-            // Nullability on a callable-reference classifier LHS does not remove the
-            // classifier's instance-member rung (`A?::foo` denotes the same member as
-            // `A::foo`). Keep the nullable application only for the extension rung below,
-            // where `A?` is a semantically distinct extension receiver type.
-            let receiver_candidates = self.callable_ref_candidates(receiver_ty, name);
-            let expected = self.natural_reference_expectation(
-                expected,
-                &receiver_candidates,
-                Some(receiver_ty),
-            );
-            let (declared, synthetic) =
-                synthetic_property_references::by_level(self.select_callable_property_ref(
-                    receiver_candidates.property.as_ref(),
-                    &[receiver_ty],
-                    expected,
-                ));
-            if let Some(property) = declared {
-                return self.record_callable_property_ref(
-                    expression,
-                    CallableReferenceBinding::Unbound,
-                    receiver_ty,
-                    property,
-                    expected,
-                );
-            }
-            let expected_member_function = expected
-                .filter(|_| !self.active_reference_rejects_functions)
-                .map(|ty| ty.kind());
-            if let Some(TyKind::Fun(expected)) = expected_member_function {
-                let source = self.fed_source();
-                if let Some((selected, argument_mapping, type_arguments)) =
-                    callable_reference_selection::select_adapted_instance_candidate(
-                        callable_reference_selection::ReferenceSource {
-                            source: &source,
-                            profile: self.file.language.reference,
-                        },
-                        &receiver_candidates.overloads,
-                        self.file.language.callable_references_to_contextual,
-                        Some(receiver_ty),
-                        self.instance_reference_expectation(expected),
-                        |actual, target| self.receiver_is_assignable(actual, target),
-                        |left_params, right_params| {
-                            self.callable_ref_parameter_shape_at_least_as_specific(
-                                left_params,
-                                right_params,
-                            )
-                        },
-                    )
-                {
-                    let ret = selected.callable.ret;
-                    return Some(self.record_adapted_member_ref(
-                        expression,
-                        CallableReferenceBinding::Unbound,
-                        receiver_ty,
-                        selected.member_with_return(ret),
-                        AdaptedReferenceArguments {
-                            mapping: argument_mapping,
-                            type_arguments,
-                        },
-                        expected,
-                    ));
-                }
-            }
-            // Without an expected function shape, the preferred instance member determines the
-            // inferred reference type. With an expectation, every instance candidate was already
-            // tested above; committing the preferred but inapplicable member here would hide a
-            // receiverless associated/extension candidate on the next tower rung.
-            if expected.is_none() {
-                if let Some(member) = receiver_candidates.method.clone() {
-                    crate::trace_compiler!(
-                        "resolve",
-                        "unbound callable reference selected member {}.{}{} ret={:?}",
-                        member.owner.map(TypeName::render).unwrap_or_default(),
-                        member.name,
-                        member.descriptor,
-                        member.ret,
-                    );
-                    if let Some(ty) = self.record_member_ref(
-                        expression,
-                        CallableReferenceBinding::Unbound,
-                        receiver_ty,
-                        member,
-                    ) {
-                        return Some(ty);
-                    }
-                }
-            }
-            if let Some(property) = synthetic {
-                let unbound = CallableReferenceBinding::Unbound;
-                return self.record_callable_property_ref(
-                    expression,
-                    unbound,
-                    receiver_ty,
-                    property,
-                    expected,
-                );
-            }
-            let extension_candidates = if extension_receiver_ty == receiver_ty {
-                receiver_candidates.clone()
-            } else {
-                self.callable_ref_candidates(extension_receiver_ty, name)
-            };
-            let extension_selection = self.select_extension_callable_ref(
-                &extension_candidates,
-                extension_receiver_ty,
-                expected,
-                CallableReferenceBinding::Unbound,
-            );
-            if let Some(ty) = self.record_extension_callable_ref_selection(
-                expression,
-                ReferenceReceiver::Unbound(extension_receiver_ty),
-                name,
-                expected,
-                extension_selection,
-            ) {
-                return Some(ty);
-            }
-            // Extension callables on the companion use the same candidate record and overload selector
-            // as every other bound receiver. Ordinary companion members were considered above; keeping
-            // extension selection here preserves unbound outer-extension precedence when both fit.
-            if let Some((companion, companion_ty, candidates)) = companion_object {
-                if let Some(selection) = self.select_bound_callable_ref(&candidates, expected) {
-                    if let Some(ty) = self.record_bound_callable_ref(
-                        expression,
-                        CallableReferenceBinding::Bound,
-                        companion_ty,
-                        selection,
-                        expected,
-                    ) {
-                        self.record_companion_receiver(
+                        ),
+                    crate::symbol_resolver::ClassifierReferenceStep::Outer => self
+                        .resolve_unbound_outer_ref(
+                            expression,
+                            name,
+                            receiver_ty,
+                            extension_receiver_ty,
+                            &mut expected,
+                            &mut outer_extension_candidates,
+                        ),
+                    crate::symbol_resolver::ClassifierReferenceStep::CompanionExtensions => self
+                        .resolve_unbound_companion_extension_ref(
                             expression,
                             receiver,
-                            companion,
-                            companion_ty,
-                        );
-                        return Some(ty);
-                    }
-                }
-                let extension_selection = self.select_extension_callable_ref(
-                    &candidates,
-                    companion_ty,
-                    expected,
-                    CallableReferenceBinding::Bound,
-                );
-                if let Some(ty) = self.record_extension_callable_ref_selection(
-                    expression,
-                    ReferenceReceiver::Expression {
-                        ty: companion_ty,
-                        expression: receiver,
-                    },
-                    name,
-                    expected,
-                    extension_selection,
-                ) {
-                    if ty != Ty::Error {
-                        self.record_companion_receiver(
-                            expression,
-                            receiver,
-                            companion,
-                            companion_ty,
-                        );
-                    }
+                            name,
+                            companion_object.as_ref(),
+                            expected,
+                        ),
+                };
+                if let Some(ty) = matched {
                     return Some(ty);
                 }
             }
@@ -42134,7 +41180,7 @@ impl<'a> Checker<'a> {
                 }
             }
             let levels = expected_function
-                .and_then(|_| ReferenceCandidateLevels::of(&extension_candidates))?;
+                .and_then(|_| ReferenceCandidateLevels::of(outer_extension_candidates.as_ref()?))?;
             match self.report_misfit_callable_reference(expression, name, &levels) {
                 MisfitReference::Reported => Some(Ty::Error),
                 MisfitReference::Natural => {
@@ -43247,11 +42293,7 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys,
             },
-            SelectedParameters {
-                applied: &shape.params,
-                declared: &declared_params,
-                call_site: site_params.as_deref(),
-            },
+            SelectedParameters::new(&shape.params, &declared_params, site_params.as_deref()),
             &shape.call_sig,
             None,
         ) {
@@ -43525,13 +42567,20 @@ impl<'a> Checker<'a> {
             else {
                 continue;
             };
-            applicable.push((scored.rank, statement, signature, context_args));
+            applicable.push((
+                scored.rank,
+                statement,
+                signature,
+                context_args,
+                scored.bindings,
+            ));
         }
         let Some(best) = applicable.iter().map(|(score, ..)| *score).max() else {
             return LocalExtensionSelection::None;
         };
         let mut selected = applicable.into_iter().filter(|(score, ..)| *score == best);
-        let (_, statement, signature, context_args) = selected.next().expect("non-empty best set");
+        let (_, statement, signature, context_args, bindings) =
+            selected.next().expect("non-empty best set");
         if selected.next().is_some() {
             return LocalExtensionSelection::Ambiguous;
         }
@@ -43539,6 +42588,7 @@ impl<'a> Checker<'a> {
             statement,
             signature,
             context_args,
+            bindings,
         }))
     }
 
@@ -44053,11 +43103,15 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys: &arg_tys,
             },
-            SelectedParameters {
-                applied: &visible_params,
-                declared: &declared_params,
-                call_site: None,
-            },
+            SelectedParameters::new(&visible_params, &declared_params, None)
+                .with_callback_declarations(
+                    selected
+                        .member
+                        .declared_params
+                        .as_deref()
+                        .filter(|params| params.len() == semantic_params.len())
+                        .map(|params| (params, shape.parameter_indices.as_slice())),
+                ),
             &shape.call_sig,
             None,
         );
@@ -44155,348 +43209,6 @@ impl<'a> Checker<'a> {
             );
         }
         Some(Ty::Error)
-    }
-
-    fn selected_zero_arg_operator_from_callables(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        site: Option<IncDecSite>,
-        recv: Ty,
-        operator: OperatorCallableKind<'_>,
-        diagnostic_spans: Option<(Span, Span)>,
-        callables: &crate::libraries::Callables,
-    ) -> Result<Option<ResolvedCall>, ()> {
-        let OperatorCallableKind { name, kind } = operator;
-        let selected = {
-            let resolver = self.resolver();
-            let (mut functions, _) = callables.clone().into_parts();
-            // The member rung resolves only with a member this site can see. One it cannot see
-            // competes on the last rung, ranked under every accessible candidate there.
-            functions.overloads.retain(|candidate| {
-                let member = candidate.kind == crate::libraries::FnKind::Member;
-                match kind {
-                    crate::libraries::FnKind::Member => {
-                        member && self.member_candidate_accessible(candidate, Some(recv))
-                    }
-                    _ if member => !self.member_candidate_accessible(candidate, Some(recv)),
-                    _ => candidate.kind == kind && self.source_callable_visible(candidate),
-                }
-            });
-            let callables = crate::libraries::Callables::Functions(functions);
-            resolver.select_receiver_function_with_params_tracking(
-                recv,
-                name,
-                crate::symbol_resolver::FamilyArguments::Shared(&[]),
-                &[],
-                &callables,
-                None,
-            )
-        };
-        let (selected, params, ret) = match selected {
-            crate::symbol_resolver::CandidateSelection::Selected(selected) => selected,
-            crate::symbol_resolver::CandidateSelection::None => return Ok(None),
-            crate::symbol_resolver::CandidateSelection::Ambiguous => {
-                if let Some((span, _)) = diagnostic_spans {
-                    self.diags.error(
-                        span,
-                        format!("overload resolution ambiguity for operator '{name}'"),
-                    );
-                }
-                return Err(());
-            }
-        };
-        let value_context_count = selected
-            .context_count
-            .min(selected.call_sig.param_names.len());
-        let value_call_sig = selected.call_sig.suffix(value_context_count);
-        if (0..params.len()).any(|parameter| {
-            value_call_sig.vararg_index != Some(parameter)
-                && !value_call_sig.param_has_default(parameter)
-        }) {
-            return Ok(None);
-        }
-        let value_parameter_count = params.len();
-        if !selected.flags.operator {
-            if let Some((span, _)) = diagnostic_spans {
-                if !self.report_required_operator_modifier(scope, recv, name, &[], span) {
-                    self.diags.error(
-                        span,
-                        format!("'operator' modifier is required on '{name}'."),
-                    );
-                }
-            }
-            return Err(());
-        }
-        let semantic = selected.semantic_signature();
-        let context_count = selected.context_count.min(semantic.params.len());
-        let context_args = if context_count == 0 {
-            Vec::new()
-        } else if let Some(context) =
-            self.select_context_arguments(scope, &semantic.params[..context_count])
-        {
-            context
-        } else {
-            if let Some((span, _)) = diagnostic_spans {
-                self.diags.error(
-                    span,
-                    "no implicit value is available for the context parameters".to_string(),
-                );
-            }
-            return Err(());
-        };
-        if selected.kind == crate::libraries::FnKind::Member {
-            if context_count != 0 {
-                if let Some((_, span)) = diagnostic_spans {
-                    self.diags.error(
-                        span,
-                        format!(
-                            "krusty: context-parameter operator convention '{name}' is not supported"
-                        ),
-                    );
-                }
-                return Err(());
-            }
-            let mut member = selected.member_with_return(ret);
-            member.params = params;
-            let resolved =
-                crate::symbol_resolver::ResolvedMember::from_function(recv, &selected, member, ret);
-            let owner = resolved
-                .member
-                .owner
-                .expect("a selected convention member has a declaring classifier");
-            if !self.selected_member_accessible(&resolved, owner)
-                && !diagnostic_spans
-                    .is_some_and(|_| self.suppresses_diagnostic("INVISIBLE_REFERENCE"))
-            {
-                if let Some((_, span)) = diagnostic_spans {
-                    let visibility = match selected.visibility {
-                        Visibility::Private => "private",
-                        Visibility::Protected => "protected",
-                        Visibility::Internal => "internal",
-                        Visibility::PackagePrivate => "package-private",
-                        Visibility::Public => "public",
-                    };
-                    self.diags.error(
-                        span,
-                        format!(
-                            "cannot access '{name}': it is {visibility} in '{}'",
-                            owner.render()
-                        ),
-                    );
-                }
-                return Err(());
-            }
-            if !self.record_zero_arg_operator_slots(
-                site,
-                name,
-                value_parameter_count,
-                &selected.call_sig.param_defaults,
-                value_context_count,
-            ) {
-                return Err(());
-            }
-            return Ok(Some(ResolvedCall::Member(resolved)));
-        }
-        let mut callable = selected.callable.clone();
-        callable.ret = ret;
-        if !self.record_zero_arg_operator_slots(
-            site,
-            name,
-            value_parameter_count,
-            &selected.call_sig.param_defaults,
-            value_context_count,
-        ) {
-            return Err(());
-        }
-        Ok(Some(ResolvedCall::source_extension(
-            ResolvedSourceExtensionCall {
-                callable,
-                receiver: recv,
-                params,
-                context_args: context_args.into_iter().map(Some).collect(),
-                ret,
-                source: selected.source_key,
-                stable_declaration: selected.stable_declaration,
-                vararg: false,
-                vararg_index: None,
-                param_default_values: Vec::new(),
-            },
-        )))
-    }
-
-    fn zero_arg_operator_call(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        site: Option<IncDecSite>,
-        recv: Ty,
-        name: &str,
-        span: Span,
-        operator_span: Option<Span>,
-    ) -> Result<Option<ResolvedCall>, ()> {
-        // Collect the semantic family once. Member and extension overload selection are distinct
-        // precedence rungs around member extensions, but neither may repeat hierarchy/import walks.
-        let callables = self.stable_receiver_callables(recv, name);
-        let diagnostic_spans = operator_span.map(|operator| (operator, span));
-        if let Some(target) = self.selected_zero_arg_operator_from_callables(
-            scope,
-            site,
-            recv,
-            OperatorCallableKind {
-                name,
-                kind: crate::libraries::FnKind::Member,
-            },
-            diagnostic_spans,
-            &callables,
-        )? {
-            return Ok(Some(target));
-        }
-        match self.select_local_extension_candidate(
-            scope,
-            name,
-            LocalExtensionSelectionRequest {
-                receiver: recv,
-                args: &[],
-                arg_tys: &[],
-                argument_names: None,
-                trailing_lambda: false,
-                supplied_type_arguments: None,
-            },
-        ) {
-            LocalExtensionSelection::Selected(selected) => {
-                if !selected.signature.is_operator() {
-                    if let Some(operator_span) = operator_span {
-                        self.diags.error(
-                            operator_span,
-                            format!("'operator' modifier is required on '{name}'."),
-                        );
-                    }
-                    return Err(());
-                }
-                return Ok(Some(ResolvedCall::LocalFunction(Box::new(
-                    ResolvedLocalFunctionCall {
-                        stmt_id: selected.statement,
-                        sig: selected.signature,
-                        provided_arg_count: 0,
-                        context_args: selected.context_args,
-                        receiver: None,
-                    },
-                ))));
-            }
-            LocalExtensionSelection::Ambiguous => {
-                if let Some(operator_span) = operator_span {
-                    self.diags.error(
-                        operator_span,
-                        format!("overload resolution ambiguity for operator '{name}'"),
-                    );
-                }
-                return Err(());
-            }
-            LocalExtensionSelection::None => {}
-        }
-        let member_extension = match site {
-            Some(IncDecSite::Expression(expression)) => self
-                .member_extension_operator_call(
-                    scope,
-                    CallArgs {
-                        call: expression,
-                        args: &[],
-                        arg_tys: &[],
-                    },
-                    recv,
-                    name,
-                    span,
-                )?
-                .map(|(_, target)| target),
-            Some(IncDecSite::Statement(statement)) => {
-                self.member_extension_zero_arg_operator(scope, statement, recv, name, span)?
-            }
-            None => None,
-        };
-        if member_extension.is_some() {
-            return Ok(member_extension);
-        }
-        self.selected_zero_arg_operator_from_callables(
-            scope,
-            site,
-            recv,
-            OperatorCallableKind {
-                name,
-                kind: crate::libraries::FnKind::Extension,
-            },
-            diagnostic_spans,
-            &callables,
-        )
-    }
-
-    fn member_extension_zero_arg_operator(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        statement: StmtId,
-        recv: Ty,
-        name: &str,
-        span: Span,
-    ) -> Result<Option<ResolvedCall>, ()> {
-        let candidate = match self.member_extension_function(
-            scope,
-            MemberExtensionFunctionCall {
-                extension_receiver: recv,
-                result_constraint: CallResultConstraint::direct(None),
-                name,
-                args: &[],
-                arg_tys: &[],
-                arg_names: None,
-                explicit_type_args: &[],
-                trailing_lambda: false,
-                inference_bindings: None,
-            },
-            MemberExtensionSelection::All,
-        ) {
-            MemberExtensionFunctionSelection::Selected(candidate) => *candidate,
-            MemberExtensionFunctionSelection::None(_) => return Ok(None),
-            MemberExtensionFunctionSelection::Ambiguous(_) => {
-                self.diags.error(
-                    span,
-                    format!("overload resolution ambiguity for member '{name}'"),
-                );
-                return Err(());
-            }
-        };
-        if !candidate.visible_params.is_empty() {
-            return Ok(None);
-        }
-        if !candidate.params.is_empty() {
-            self.diags.error(
-                span,
-                format!("krusty: context-parameter operator convention '{name}' is not supported"),
-            );
-            return Err(());
-        }
-        if !candidate.is_operator {
-            self.diags.error(
-                span,
-                format!("'operator' modifier is required on '{name}'."),
-            );
-            return Err(());
-        }
-        if !self.callable_accessible(
-            candidate.visibility,
-            candidate.owner,
-            candidate.external_identity,
-        ) {
-            self.reject_function_if_inaccessible(
-                &candidate.diagnostic_candidate,
-                candidate.owner,
-                span,
-            );
-            return Err(());
-        }
-        let interface = self
-            .resolver()
-            .classifier(candidate.owner)
-            .is_some_and(|shape| shape.is_interface());
-        self.mark_extension_receiver_stmt_used(statement, candidate.dispatch_receiver);
-        let dispatch_receiver = self.implicit_receiver_selection(candidate.dispatch_receiver);
-        Ok(Some(candidate.resolved_call(dispatch_receiver, interface)))
     }
 
     /// When calling `f({ it.method() })` and `f`'s param is `(String) -> R`, this lets `it` have
@@ -44668,46 +43380,6 @@ impl<'a> Checker<'a> {
         )
     }
 
-    /// Check `expression` against `expected`, giving a lambda its contextual function shape.
-    pub(super) fn check_expected_operand(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        expression: ExprId,
-        expected: Ty,
-        has_receiver: bool,
-        label: Option<&str>,
-    ) -> Ty {
-        let expected = self.declared_function_semantic_type(expected);
-        if matches!(self.file.expr(expression), Expr::Lambda { .. }) {
-            if let TyKind::Fun(signature) = expected.non_null().kind() {
-                let checked = if Self::type_is_lexically_fixed(scope, signature.ret) {
-                    self.check_lambda_with_fixed_function_type_and_params_labeled(
-                        scope,
-                        expression,
-                        signature,
-                        &signature.params,
-                        has_receiver,
-                        label,
-                    )
-                } else {
-                    self.check_lambda_with_function_type_labeled(
-                        scope,
-                        expression,
-                        signature,
-                        has_receiver,
-                        label,
-                    )
-                };
-                crate::trace_compiler!(
-                    "lambda_apply",
-                    "contextual lambda expression={expression:?} expected={expected:?} checked={checked:?}"
-                );
-                return checked;
-            }
-        }
-        self.expr_expected(scope, expression, expected)
-    }
-
     fn check_lambda_with_implicit_receivers_labeled(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -44733,6 +43405,20 @@ impl<'a> Checker<'a> {
     /// formal cannot have its body judged yet: keep that probe's diagnostics outside the shared
     /// sink until a closed recheck supersedes them or the surrounding statement commits them.
     fn check_lambda_with_implicit_receivers_and_return_labeled(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        e: ExprId,
+        shape: LambdaShape<'_>,
+        label: Option<&str>,
+        mode: LambdaCheckMode,
+    ) -> Ty {
+        if let Some(receiver_ref) = self.file.anon_fun_receivers.get(&e.0).cloned() {
+            return self.check_anonymous_extension_function(scope, e, &receiver_ref, label);
+        }
+        self.check_lambda_shape_with_postponed_diagnostics(scope, e, shape, label, mode)
+    }
+
+    pub(super) fn check_lambda_shape_with_postponed_diagnostics(
         &mut self,
         scope: &CheckerScope<'_>,
         e: ExprId,
@@ -45069,215 +43755,142 @@ impl<'a> Checker<'a> {
         )
     }
 
-    /// For a generic higher-order member call (`box.map { it.length }` where `box: Box<String>`),
-    /// produce the call's substitution plan: the recorded [`GenericMethod`] shape, the class type
-    /// parameter → receiver type argument bindings (`{T: String}`), and — per logical argument — the
-    /// lambda parameter types with that substitution applied (`[(T) -> R]` → `[[String]]`, so `it`
-    /// types as `String`). `None` when the receiver carries no such generic method.
+    /// For the already-selected generic higher-order member (`box.map { it.length }` where
+    /// `box: Box<String>`), produce its lambda-shaping plan: the member's [`GenericMethod`] shape
+    /// paired with the receiver class bindings, explicit/contextual/partial argument bindings, and
+    /// any enclosing postponed call constraints. Returns `None` when the selected member carries no
+    /// generic signature, belongs to an unreachable owner (e.g. a nested constructor), or needs no
+    /// symbolic signature inference.
     fn plan_generic_member(
         &self,
         rt: Ty,
-        name: &str,
+        member: &crate::libraries::LibraryMember,
         query: GenericMemberQuery<'_>,
     ) -> Option<GenericMemberPlan> {
         let GenericMemberQuery {
-            owner: selected_owner,
-            params: selected_params,
             partial_args,
             partial_arg_names,
             explicit_type_args,
             expected_result,
         } = query;
+        let signature = member.generic_sig.as_ref()?.clone();
+        let selected_owner = member.owner?;
         let source = self.fed_source();
-        for (owner, owner_ty, _) in crate::symbol_resolver::applied_hierarchy(&source, rt) {
-            let Some(class) = source.classifier(owner) else {
+        let (owner, owner_ty, _) = crate::symbol_resolver::applied_hierarchy(&source, rt)
+            .into_iter()
+            .find(|(owner, _, _)| *owner == selected_owner)?;
+        let class = source.classifier(owner)?;
+        let mut class_binds = crate::symbol_resolver::classifier_bindings(&class, owner_ty);
+        // A raw/projected receiver has no denotable argument in `owner_ty`. Keep the stable
+        // classifier parameter identity while contextually checking a callable that mentions
+        // it, so every declared upper bound remains available in the lambda scope. Erasing the
+        // slot to its first bound here loses the rest of an intersection before the selected
+        // SAM/function shape can consume it.
+        for (index, formal) in class.type_params().iter().enumerate() {
+            if owner_ty.type_args().get(index).is_some() {
                 continue;
-            };
-            let mut class_binds = crate::symbol_resolver::classifier_bindings(&class, owner_ty);
-            // A raw/projected receiver has no denotable argument in `owner_ty`. Keep the stable
-            // classifier parameter identity while contextually checking a callable that mentions
-            // it, so every declared upper bound remains available in the lambda scope. Erasing the
-            // slot to its first bound here loses the rest of an intersection before the selected
-            // SAM/function shape can consume it.
-            for (index, formal) in class.type_params().iter().enumerate() {
-                if owner_ty.type_args().get(index).is_some() {
-                    continue;
-                }
-                let bound = class
-                    .type_param_bounds()
-                    .get(index)
-                    .and_then(|bounds| bounds.first())
-                    .copied()
-                    .filter(|bound| *bound != Ty::Error)
-                    .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
-                class_binds.insert(
-                    crate::types::TyParamName::new(formal),
-                    Ty::ty_param(formal, bound),
-                );
             }
-            if selected_owner.is_none_or(|selected| selected == owner) {
-                let overloads =
-                    crate::symbol_resolver::declared_member_callables(&source, owner_ty, name)
-                        .functions()
-                        .iter()
-                        .filter(|candidate| candidate.kind == crate::libraries::FnKind::Member)
-                        .filter_map(|candidate| {
-                            let signature = candidate.generic_sig.as_ref()?;
-                            Some(GenericMethod {
-                                signature: signature.clone(),
-                                params: candidate.callable.params.clone(),
-                                param_names: candidate.call_sig.param_names.clone(),
-                            })
-                        })
-                        .collect::<Vec<_>>();
-                if !overloads.is_empty() {
-                    let gm = selected_params
-                        .and_then(|params| {
-                            overloads
-                                .iter()
-                                .find(|candidate| candidate.params == params)
-                        })
-                        .or_else(|| {
-                            let scored = overloads
-                                .iter()
-                                .filter_map(|candidate| {
-                                    let mut score = 0usize;
-                                    for (source_index, argument) in
-                                        partial_args.unwrap_or_default().iter().enumerate()
-                                    {
-                                        let Some(actual) = argument else { continue };
-                                        let parameter_index = partial_arg_names
-                                            .and_then(|names| names.get(source_index))
-                                            .and_then(|name| name.as_ref())
-                                            .and_then(|name| {
-                                                candidate
-                                                    .param_names
-                                                    .iter()
-                                                    .position(|parameter| parameter == name)
-                                            })
-                                            .unwrap_or(source_index);
-                                        let expected = *candidate.params.get(parameter_index)?;
-                                        if expected == *actual {
-                                            score += 4;
-                                        } else if arg_assignable_simple(expected, *actual)
-                                            || crate::assignable::is_assignable(
-                                                &crate::assignable::TyCtx::new(),
-                                                self,
-                                                *actual,
-                                                expected,
-                                            )
-                                        {
-                                            score += 1;
-                                        } else {
-                                            return None;
-                                        }
-                                    }
-                                    Some((score, candidate))
-                                })
-                                .collect::<Vec<_>>();
-                            let best_score = scored.iter().map(|(score, _)| *score).max()?;
-                            let mut best = scored
-                                .into_iter()
-                                .filter(|(score, _)| *score == best_score)
-                                .map(|(_, candidate)| candidate);
-                            let candidate = best.next()?;
-                            best.next().is_none().then_some(candidate)
-                        })?
-                        .clone();
-                    let has_symbolic_signature =
-                        gm.signature.params.iter().any(|parameter| {
-                            parameter.is_fun()
-                                || ty_mentions_param(*parameter, class.type_params())
-                                || ty_mentions_param(*parameter, &gm.signature.formals)
-                        }) || ty_mentions_param(gm.signature.ret, class.type_params())
-                            || ty_mentions_param(gm.signature.ret, &gm.signature.formals);
-                    crate::trace_compiler!(
-                        "expected_call",
-                        "generic member plan name={name} ret_shape={:?} method_tparams={:?} class_tparams={:?} symbolic={has_symbolic_signature} expected={expected_result:?}",
-                        gm.signature.ret,
-                        gm.signature.formals,
-                        class.type_params(),
-                    );
-                    if !has_symbolic_signature && !self.symbolic_signature_inference {
-                        continue;
-                    }
-                    let mut input_subst = class_binds.clone();
-                    for (formal, actual) in gm.signature.formals.iter().zip(explicit_type_args) {
-                        input_subst.insert(crate::types::TyParamName::new(formal), *actual);
-                    }
-                    if let Some(expected) =
-                        expected_result.filter(|expected| *expected != Ty::Error)
-                    {
-                        let contextual =
-                            crate::symbol_resolver::infer_generic_return_bindings_from_symbols(
-                                &self.fed_source(),
-                                &gm.signature,
-                                expected,
-                                |actual, bound| self.receiver_is_assignable(actual, bound),
-                            );
-                        crate::trace_compiler!(
-                            "expected_call",
-                            "generic member result shape={:?} expected={expected:?} contextual={contextual:?}",
-                            gm.signature.ret,
-                        );
-                        if let Some(bindings) = contextual {
-                            for (formal, actual) in bindings {
-                                input_subst.entry(formal).or_insert(actual);
-                            }
-                        }
-                    }
-                    for (source_index, actual) in
-                        partial_args.unwrap_or_default().iter().enumerate()
-                    {
-                        let Some(actual) = actual else { continue };
-                        let parameter_index = partial_arg_names
-                            .and_then(|names| names.get(source_index))
-                            .and_then(|name| name.as_ref())
-                            .and_then(|name| {
-                                gm.param_names
-                                    .iter()
-                                    .position(|parameter| parameter == name)
-                            })
-                            .unwrap_or(source_index);
-                        let Some(shape) = gm.signature.params.get(parameter_index) else {
-                            continue;
-                        };
-                        unify_ty_common(
-                            *shape,
-                            *actual,
-                            &gm.signature.formals,
-                            &mut input_subst,
-                            &|left, right| {
-                                if left == right {
-                                    left
-                                } else {
-                                    Ty::obj("kotlin/Any")
-                                }
-                            },
-                        );
-                    }
-                    let mut call_bindings = input_subst.clone();
-                    // The receiver may itself contain an enclosing postponed-call variable. Keep
-                    // declaration/class substitution and the enclosing call's current solution in
-                    // one semantic map so a following lambda is shaped from the accumulated
-                    // constraints rather than from the variable's erased upper bound.
-                    for constraints in &self.postponed_call_constraints {
-                        call_bindings.extend(
-                            constraints
-                                .lower
-                                .iter()
-                                .map(|(formal, actual)| (*formal, *actual)),
-                        );
-                    }
-                    return Some(GenericMemberPlan {
-                        method: gm,
-                        class_bindings: class_binds,
-                        call_bindings,
-                    });
+            let bound = class
+                .type_param_bounds()
+                .get(index)
+                .and_then(|bounds| bounds.first())
+                .copied()
+                .filter(|bound| *bound != Ty::Error)
+                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
+            class_binds.insert(
+                crate::types::TyParamName::new(formal),
+                Ty::ty_param(formal, bound),
+            );
+        }
+        let gm = GenericMethod {
+            signature,
+            params: member.params.clone(),
+            param_names: member.call_sig.param_names.clone(),
+        };
+        let has_symbolic_signature = gm.signature.params.iter().any(|parameter| {
+            parameter.is_fun()
+                || ty_mentions_param(*parameter, class.type_params())
+                || ty_mentions_param(*parameter, &gm.signature.formals)
+        }) || ty_mentions_param(gm.signature.ret, class.type_params())
+            || ty_mentions_param(gm.signature.ret, &gm.signature.formals);
+        crate::trace_compiler!(
+            "expected_call",
+            "generic member plan name={} ret_shape={:?} method_tparams={:?} class_tparams={:?} symbolic={has_symbolic_signature} expected={expected_result:?}",
+            member.name,
+            gm.signature.ret,
+            gm.signature.formals,
+            class.type_params(),
+        );
+        if !has_symbolic_signature && !self.symbolic_signature_inference {
+            return None;
+        }
+        let mut input_subst = class_binds;
+        for (formal, actual) in gm.signature.formals.iter().zip(explicit_type_args) {
+            input_subst.insert(crate::types::TyParamName::new(formal), *actual);
+        }
+        if let Some(expected) = expected_result.filter(|expected| *expected != Ty::Error) {
+            let contextual = crate::symbol_resolver::infer_generic_return_bindings_from_symbols(
+                &self.fed_source(),
+                &gm.signature,
+                expected,
+                |actual, bound| self.receiver_is_assignable(actual, bound),
+            );
+            crate::trace_compiler!(
+                "expected_call",
+                "generic member result shape={:?} expected={expected:?} contextual={contextual:?}",
+                gm.signature.ret,
+            );
+            if let Some(bindings) = contextual {
+                for (formal, actual) in bindings {
+                    input_subst.entry(formal).or_insert(actual);
                 }
             }
         }
-        None
+        for (source_index, actual) in partial_args.unwrap_or_default().iter().enumerate() {
+            let Some(actual) = actual else { continue };
+            let parameter_index = partial_arg_names
+                .and_then(|names| names.get(source_index))
+                .and_then(|name| name.as_ref())
+                .and_then(|name| {
+                    gm.param_names
+                        .iter()
+                        .position(|parameter| parameter == name)
+                })
+                .unwrap_or(member.context_count + source_index);
+            let Some(shape) = gm.signature.params.get(parameter_index) else {
+                continue;
+            };
+            unify_ty_common(
+                *shape,
+                *actual,
+                &gm.signature.formals,
+                &mut input_subst,
+                &|left, right| {
+                    if left == right {
+                        left
+                    } else {
+                        Ty::obj("kotlin/Any")
+                    }
+                },
+            );
+        }
+        let mut call_bindings = input_subst;
+        // The receiver may itself contain an enclosing postponed-call variable. Keep
+        // declaration/class substitution and the enclosing call's current solution in
+        // one semantic map so a following lambda is shaped from the accumulated
+        // constraints rather than from the variable's erased upper bound.
+        for constraints in &self.postponed_call_constraints {
+            call_bindings.extend(
+                constraints
+                    .lower
+                    .iter()
+                    .map(|(formal, actual)| (*formal, *actual)),
+            );
+        }
+        Some(GenericMemberPlan {
+            method: gm,
+            call_bindings,
+        })
     }
 
     /// Bind the declaring class's type parameters from the applied receiver while leaving the
@@ -45309,40 +43922,6 @@ impl<'a> Checker<'a> {
             }
         }
         bindings
-    }
-
-    /// Infer the method's own type parameters from the typed arguments (a lambda argument is a
-    /// `Ty::Fun` whose return is the body type), then realize the declared return ref under both the
-    /// class bindings and the inferred method bindings — `fun <R> map(f: (T) -> R): R` on `Box<String>`
-    /// with `{ it.length }` yields `Int`.
-    fn generic_member_ret(
-        &self,
-        gm: &GenericMethod,
-        class_binds: &crate::types::TyParamBindings,
-        arg_tys: &[Ty],
-    ) -> Ty {
-        let mut binds = class_binds.clone();
-        for parameter in &gm.signature.formals {
-            binds.remove(parameter.as_str());
-        }
-        for (i, shape) in gm.signature.params.iter().enumerate() {
-            if let Some(a) = arg_tys.get(i) {
-                let join = |left, right| {
-                    if left == right {
-                        return left;
-                    }
-                    self.semantic_common_supertype(left, right)
-                        .unwrap_or_else(|| Ty::obj("kotlin/Any"))
-                };
-                unify_ty_common(*shape, *a, &gm.signature.formals, &mut binds, &join);
-            }
-        }
-        for (index, parameter) in gm.signature.formals.iter().enumerate() {
-            binds
-                .entry(crate::types::TyParamName::new(parameter))
-                .or_insert_with(|| gm.signature.primary_formal_bound(index));
-        }
-        crate::symbol_resolver::ty_subst(gm.signature.ret, &binds)
     }
 
     /// Commit source arguments against the declaration selected for an ordinary dependency
@@ -45387,11 +43966,11 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys: &arg_tys,
             },
-            SelectedParameters {
-                applied: &contextual.params,
-                declared: &contextual.declared_params(declared.unwrap_or(&member.params)),
-                call_site: None,
-            },
+            SelectedParameters::new(
+                &contextual.params,
+                &contextual.declared_params(declared.unwrap_or(&member.params)),
+                None,
+            ),
             &contextual.call_sig,
             None,
         )
@@ -45402,42 +43981,6 @@ impl<'a> Checker<'a> {
     /// Both bare and qualified/named construction reach this operation with the same selected target;
     /// source spelling and symbol origin are irrelevant. The selected parameter supplies the first
     /// real expectation, including a provider SAM method's parameter types. Arguments checked earlier
-    /// are left untouched so their bodies and diagnostics are never duplicated.
-    fn check_selected_constructor_lambdas(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        args: &[ExprId],
-        argument_types: &[Ty],
-    ) {
-        // A lambda argument whose checking the argument pass DEFERRED (still unchecked now) gets its
-        // first check here, against the selected constructor's parameter: a SAM-interface parameter
-        // contributes its method's parameter types — the conversion `expect_call_arg` applies after
-        // method-call selection — any other parameter is the expectation. An already-checked
-        // argument (every non-deferred call shape) is left as it is.
-        let recheck = |c: &mut Self, parameter: Ty, argument: ExprId| {
-            if matches!(c.file.expr(argument), Expr::Lambda { .. })
-                && c.expr_types[argument.0 as usize] == Ty::Error
-            {
-                crate::trace_compiler!(
-                    "lambda_apply",
-                    "selected constructor lambda argument={argument:?} parameter={parameter:?}"
-                );
-                if c.semantic_sam_signature(parameter).is_some() {
-                    // `expect_call_arg` ignores the provisional actual for a selected SAM and checks
-                    // the body against the SAM method. Pass the current slot only to preserve that
-                    // shared call-argument boundary.
-                    let actual = c.expr_types[argument.0 as usize];
-                    c.expect_call_arg(scope, parameter, argument, actual);
-                } else {
-                    c.check_argument_expected(scope, argument, parameter, false, None);
-                }
-            }
-        };
-        for (&argument, &parameter) in args.iter().zip(argument_types) {
-            recheck(self, parameter, argument);
-        }
-    }
-
     fn record_resolved_library_constructor(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -45664,12 +44207,10 @@ impl<'a> Checker<'a> {
                         continue;
                     };
                     let actual = self.expr_types[argument.0 as usize];
-                    // Constructor and caller type parameters are declaration-scoped. Their source
-                    // names may coincide (`class Wrapper<T>` inside `class Container<T>`), but the
-                    // constructor's `T` must still bind to the caller's symbolic `T`. Generic
-                    // call inference deliberately ignores `T` against itself within one signature;
-                    // constructor inference crosses declaration owners and therefore retains it.
-                    Self::constrain_constructor_parameter(*parameter, actual, &mut bindings);
+                    let (parameter, actual) = self.constructor_functional_inference_pair(
+                        scope, *argument, *parameter, actual,
+                    );
+                    Self::constrain_constructor_parameter(parameter, actual, &mut bindings);
                 }
                 crate::symbol_resolver::constrain_constructor_result(
                     internal,
@@ -45804,40 +44345,6 @@ impl<'a> Checker<'a> {
             }
         }
         Ty::obj_name(internal)
-    }
-
-    /// Collect one classifier-constructor constraint across declaration ownership. Generic-call
-    /// unification deliberately ignores a self equation, but a constructor result must still retain
-    /// a lexically fixed class parameter when both the selected symbolic parameter and its argument
-    /// carry that exact stable identity (`Wrapper<T>(value: T)`).
-    fn constrain_constructor_parameter(
-        declared: Ty,
-        actual: Ty,
-        bindings: &mut crate::symbol_resolver::GSigBinds,
-    ) {
-        match (declared.non_null().kind(), actual.non_null().kind()) {
-            (TyKind::TyParam(formal, _), TyKind::TyParam(actual_name, _))
-            | (TyKind::Var(formal, _), TyKind::Var(actual_name, _))
-                if actual_name == formal =>
-            {
-                bindings.insert(crate::types::TyParamName::new(&formal), actual.non_null());
-                return;
-            }
-            (
-                TyKind::Obj(declared_owner, declared_args),
-                TyKind::Obj(actual_owner, actual_args),
-            ) if declared_owner == actual_owner => {
-                for (&declared, &actual) in declared_args.iter().zip(actual_args) {
-                    Self::constrain_constructor_parameter(declared, actual, bindings);
-                }
-            }
-            (TyKind::InProjection(declared), TyKind::InProjection(actual))
-            | (TyKind::OutProjection(declared), TyKind::OutProjection(actual)) => {
-                Self::constrain_constructor_parameter(declared, actual, bindings);
-            }
-            _ => {}
-        }
-        crate::symbol_resolver::unify_inferred_ty(declared, actual, bindings);
     }
 
     /// Attach inferred source type arguments to a constructor result.

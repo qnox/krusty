@@ -612,6 +612,10 @@ pub fn remap_forest_value_indices(
                     }
                 }
             }
+            IrExpr::When {
+                origin: super::IrWhenOrigin::SafeCallGuard { guarded_local },
+                ..
+            } if *guarded_local >= threshold => *guarded_local = by(*guarded_local),
             _ => {}
         }
         // A nested `Lambda`'s CAPTURES reference the ENCLOSING scope's value slots (shift them), but

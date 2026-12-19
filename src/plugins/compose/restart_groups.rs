@@ -237,6 +237,11 @@ pub(super) fn transform(ir: &mut IrFile) {
                     runtime::composable_function(&signature.params);
             }
         }
+        if taker.returns_lambda {
+            if let TyKind::Fun(signature) = declaration.ret.kind() {
+                declaration.ret = runtime::composable_function(&signature.params);
+            }
+        }
         ir.plugin_extended_signatures.insert(taker.function);
         if let Some(scheme) = &taker.inferred_target {
             ir.function_annotations
@@ -1898,7 +1903,9 @@ fn update_scope(ir: &mut IrFile, runtime: &ComposeRuntime, facts: &RestartableFu
     let null_result = ir.add_expr(IrExpr::UnitInstance);
     let guarded = ir.add_expr(IrExpr::When {
         branches: vec![(Some(condition), null_result), (None, update)],
-        origin: crate::ir::IrWhenOrigin::Synthesized,
+        origin: crate::ir::IrWhenOrigin::SafeCallGuard {
+            guarded_local: temporary,
+        },
     });
     ir.whens.exhaustive.insert(guarded, Ty::Unit);
     ir.set_logical_type(guarded, Ty::Unit);

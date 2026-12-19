@@ -32,6 +32,9 @@ mod library_enums;
 #[path = "klib_closure_frames_e2e/member_function_references.rs"]
 mod member_function_references;
 
+#[path = "klib_closure_frames_e2e/private_function_references.rs"]
+mod private_function_references;
+
 #[path = "klib_closure_frames_e2e/private_member_function_references.rs"]
 mod private_member_function_references;
 
@@ -43,6 +46,9 @@ mod non_local_returns;
 
 #[path = "klib_closure_frames_e2e/captured_vars.rs"]
 mod captured_vars;
+
+#[path = "klib_closure_frames_e2e/crossinline_handlers.rs"]
+mod crossinline_handlers;
 
 #[path = "klib_closure_frames_e2e/nested_star_results.rs"]
 mod nested_star_results;

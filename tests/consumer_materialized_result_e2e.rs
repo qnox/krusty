@@ -6,6 +6,24 @@
 use super::common::{self, compare_with_kotlinc_plugin, method_instructions};
 use std::path::PathBuf;
 
+const CHECKED_VALUE_CLASSES: &str =
+    include_str!("box_regressions/checkedGenericValueClassConsumers.kt");
+
+/// JVM-specific classfile check for primitive and reference carriers and their erased boxes.
+#[test]
+fn checked_generic_value_class_results_match_complete_kotlinc_classfiles() {
+    let source = common::portable_sources::for_jvm(CHECKED_VALUE_CLASSES);
+    let classes =
+        common::classes_against_kotlinc_module(&[("CheckedValueClassConsumers.kt", &source)]);
+    assert_eq!(classes.differences(), Vec::<String>::new());
+}
+
+#[test]
+fn checked_generic_value_class_results_keep_boxes_carriers_and_single_evaluation() {
+    let source = common::portable_sources::for_jvm(CHECKED_VALUE_CLASSES);
+    common::expect_box_same_as_kotlinc(&source, "checked_value_class_consumers");
+}
+
 /// A generic Java class compiled by javac, so its `get` is a provider declaration.
 fn holder_classes() -> PathBuf {
     let source = "package fixtures;\n\

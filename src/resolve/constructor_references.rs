@@ -182,7 +182,7 @@ impl Checker<'_> {
                 sam.suspend,
             );
             let signature = Ty::fun(vec![sam_function], target);
-            if let Some(expected) = expected_function {
+            let reference_type = if let Some(expected) = expected_function {
                 let TyKind::Fun(actual) = signature.kind() else {
                     unreachable!()
                 };
@@ -195,7 +195,15 @@ impl Checker<'_> {
                 ) {
                     return None;
                 }
-            }
+                let result = if expected.ret == Ty::Unit {
+                    Ty::Unit
+                } else {
+                    target
+                };
+                expected.with_components(vec![sam_function], result)
+            } else {
+                signature
+            };
             self.expr_lowers.insert(
                 expression,
                 ExprLowering::SamConstructorReference {
@@ -207,7 +215,7 @@ impl Checker<'_> {
                         .map(|declaration| declaration.name().into()),
                 },
             );
-            return Some(signature);
+            return Some(reference_type);
         }
         if classifier.inheritance.is_abstract {
             self.reject_abstract_construction(internal, self.span(expression));
@@ -510,8 +518,24 @@ impl Checker<'_> {
                                 crate::symbol_resolver::ty_subst(declared, &class_bindings)
                             })
                             .collect::<Vec<_>>();
-                        let plan = (0..natural_parameters.len())
-                            .map(AdaptedRefArgument::Value)
+                        let plan = natural_parameters
+                            .iter()
+                            .enumerate()
+                            .map(|(index, &parameter)| {
+                                if selected.call_sig.vararg_index == Some(index) {
+                                    AdaptedRefArgument::Vararg {
+                                        values: vec![index],
+                                        whole_array: true,
+                                        mapped_whole: false,
+                                        default_at_or_before: (0..=index).any(|param| {
+                                            selected.call_sig.param_has_default(param)
+                                        }),
+                                        array: parameter,
+                                    }
+                                } else {
+                                    AdaptedRefArgument::Value(index)
+                                }
+                            })
                             .collect::<Vec<_>>();
                         if let TyKind::Fun(realized) =
                             callable_reference_selection::realize_expected_shape(
@@ -524,8 +548,14 @@ impl Checker<'_> {
                         {
                             parameters = realized.params.clone();
                         }
-                        for (parameter, &natural) in parameters.iter_mut().zip(&natural_parameters)
+                        for (index, (parameter, &natural)) in
+                            parameters.iter_mut().zip(&natural_parameters).enumerate()
                         {
+                            let natural = if selected.call_sig.vararg_index == Some(index) {
+                                callable_reference_selection::vararg_input_type(natural, true)
+                            } else {
+                                natural
+                            };
                             if self.receiver_is_assignable(*parameter, natural) {
                                 *parameter = natural;
                             }

@@ -411,6 +411,16 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
+    /// A JVM SAM lambda whose type parameter has several bounds instantiates the interface method at
+    /// the parameter's erasure, its first bound, so the metafactory cannot convert the slot to a
+    /// lambda parameter written as another bound, and the program dies at its first call. From 2.5
+    /// kotlinc links the call.
+    JvmSamLambdaBoundErasedSlotFailsToLink {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// A JVM function reference constructor calls its bound receiver `receiver0` through 2.4.
     /// From 2.5 kotlinc names that parameter `receiver`.
     BoundFunctionReferenceNumbersReceiver {
@@ -648,6 +658,15 @@ quirks! {
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
         platforms: [],
+    }
+    /// Kotlin 2.5 writes the parameters of a callable reference's adapter into a KLIB with the
+    /// `ADAPTER_PARAMETER_FOR_CALLABLE_REFERENCE` origin; through 2.4 they are ordinary `DEFINED`
+    /// value parameters.
+    KlibReferenceAdapterParametersHaveAdapterOrigin {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Native, WasmJs, WasmWasi],
     }
     /// Through 2.4 a JVM callable reference's adapter can restore its reference line at its
     /// return. Kotlin 2.5 gives the rich adapter's synthetic return undefined source offsets.
@@ -948,6 +967,28 @@ quirks! {
         kind: Defect,
         platforms: [Native],
     }
+    /// When an inlined lambda parameter receives a safe-call primitive smart cast and is then
+    /// stored in a reference slot (`value?.let { val boxed: Any = it; boxed === original }`),
+    /// kotlinc-native keeps the guarded receiver's object box (`true`). kotlinc on the JVM and
+    /// kotlinc-wasm unbox the lambda parameter and box again (`false`). `-Xjvm-platform-behavior`
+    /// gives the JVM's answer on Native.
+    NativeSmartCastReusesGuardedPrimitiveBox {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native],
+    }
+    /// When a nullable primitive safe call passes its smart-cast value through an inline scope
+    /// function whose result returns the receiver (`value?.also {}`), kotlinc-wasm unboxes and
+    /// re-boxes the returned integer (`returned === original` is `false`). kotlinc on the JVM
+    /// and kotlinc-native preserve the original guarded box (`true`). `-Xjvm-platform-behavior`
+    /// gives the JVM's answer on Wasm.
+    WasmSafeCallAlsoReboxesPrimitive {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// kotlinc-wasm runs no atomicfu transform, so an atomic array stays the runtime's class and
     /// its `size` answers the array's length. kotlinc's JVM and Native atomicfu transforms lower
     /// no read of an atomic array but its elements', and reject `size` ("Function invocation is
@@ -1040,6 +1081,28 @@ quirks! {
         fixed_in: None,
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
+    }
+    /// A copy of an inline function's anonymous object that renames its own outer instance
+    /// (`this$0$inline_fun`) numbers the new field after how many fields share the base name, so
+    /// beside a declared field of the numbered name it declares one name twice and the JVM refuses
+    /// the class (`ClassFormatError`). Fixed, the copy skips every name the class holds.
+    InlineObjectRenamedFieldRepeatsADeclaredName {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm],
+    }
+    /// kotlinc-native fails to compile a call of a function with a type parameter whose first
+    /// bound is an interface and whose later bound is a primitive class
+    /// (`<X> where X : Comparable<Int>, X : Int`): it erases the parameter through the interface
+    /// and reads the argument as the primitive, which its LLVM lowering rejects ("Types are
+    /// different: 'ptr' and 'i32'", "Invalid record"). The JVM compiles it. Fixed, krusty
+    /// compiles the call.
+    NativePrimitiveBoundAfterInterfaceBoundCrashes {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
     }
     /// Kotlin/Native's function reference `equals` compares the referenced declaration and then
     /// asks the bound receiver, even for the reference itself: a receiver whose `equals` answers

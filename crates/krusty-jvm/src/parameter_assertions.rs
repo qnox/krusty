@@ -7,12 +7,24 @@
 
 use krusty::fx_hash::HashSet;
 use krusty::ir::{FunId, IrFile, IrLambdaForm, IrParameterProvenance, IrParameterRole};
-use krusty::types::Ty;
+use krusty::types::{Ty, TyKind};
 
 /// kotlinc guards a parameter whose type is non-null and whose JVM type is not primitive, which
-/// includes `Unit` (`kotlin.Unit`) and `Nothing` (`java.lang.Void`).
+/// includes `Unit` (`kotlin.Unit`), `Nothing` (`java.lang.Void`), and type parameters whose
+/// ultimate bound erases to a reference type (including `Unit` and `Nothing`, but not `Int`/`Char`).
 pub(super) fn requires_reference_guard(ty: Ty) -> bool {
-    (ty.is_reference() || ty == Ty::Unit || ty == Ty::Nothing) && !ty.upper_bound_admits_null()
+    if ty.upper_bound_admits_null() {
+        return false;
+    }
+    let mut current = ty;
+    let mut seen = HashSet::default();
+    while let TyKind::TyParam(_, bound) | TyKind::Var(_, bound) = current.kind() {
+        if !seen.insert(current) {
+            return true;
+        }
+        current = bound;
+    }
+    current.is_reference() || current == Ty::Unit || current == Ty::Nothing
 }
 
 /// kotlinc's `generateNonNullAssertions` skips a private function's guards, except that a private
@@ -314,5 +326,27 @@ pub(super) fn strip(ir: &mut IrFile) {
         for constructor in &mut class.secondary_ctors {
             constructor.param_checks.clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::requires_reference_guard;
+    use krusty::types::Ty;
+
+    #[test]
+    fn type_parameter_guards_non_null_reference_and_unit_bounds_but_not_primitives() {
+        assert!(requires_reference_guard(Ty::ty_param("R", Ty::Unit)));
+        assert!(requires_reference_guard(Ty::ty_param("R", Ty::Nothing)));
+        assert!(requires_reference_guard(Ty::ty_param(
+            "R",
+            Ty::obj("kotlin/Any")
+        )));
+        assert!(!requires_reference_guard(Ty::ty_param("T", Ty::Char)));
+        assert!(!requires_reference_guard(Ty::ty_param("T", Ty::Int)));
+        assert!(!requires_reference_guard(Ty::ty_param(
+            "R",
+            Ty::nullable(Ty::obj("kotlin/Any"))
+        )));
     }
 }

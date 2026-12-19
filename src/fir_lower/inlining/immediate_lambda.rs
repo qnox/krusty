@@ -9,7 +9,7 @@ pub(in super::super) fn splice_immediate_lambda(
     lowering: &mut BodyLowering<'_>,
     invocation: ExprId,
     origin: OriginId,
-) -> Result<(), FirLoweringFailure> {
+) -> Result<bool, FirLoweringFailure> {
     let IrExpr::InvokeFunction { func, .. } = lowering.ir.expr(invocation) else {
         return Err(FirLoweringFailure::ImmediateLambdaExpansionDeclined { origin });
     };
@@ -26,42 +26,39 @@ pub(in super::super) fn splice_immediate_lambda(
         } => Some(*impl_fn),
         _ => None,
     };
-    let implementation = match literal {
-        Some(implementation) => implementation,
-        None => match lowering.ir.expr(*func) {
+    if literal.is_none() {
+        match lowering.ir.expr(*func) {
             IrExpr::CallableReference(_)
             | IrExpr::Lambda {
                 inline_body: None,
                 sam: None,
                 ..
-            } => {
-                let Some((implementation, ..)) =
-                    super::super::source_calls::inline_argument_template(lowering.ir, *func)
-                else {
-                    return Ok(());
-                };
-                implementation
-            }
-            _ => return Ok(()),
-        },
-    };
-    if lowering.ir.suspend_funs.contains(&implementation) {
-        return Ok(());
+            } if super::super::source_calls::inline_argument_template(lowering.ir, *func)
+                .is_some() => {}
+            _ => return Ok(false),
+        }
     }
     let spliceable =
-        lambda_splice_contract::preflight(lowering.ir, invocation, lowering.next_temporary);
+        lambda_splice_contract::preflight(lowering.ir, invocation, lowering.next_temporary, false);
     if spliceable.is_none() && literal.is_none() {
-        return Ok(());
+        return Ok(false);
     }
     spliceable.ok_or(FirLoweringFailure::ImmediateLambdaExpansionDeclined { origin })?;
+    let first_expanded = lowering.ir.exprs.len();
     lowering
         .splice_inline_lambda(
             invocation,
             LambdaParameterBinding::Declared {
                 callee: None,
+                default_entry: false,
+                default_lambda: None,
                 specialization: None,
             },
         )
         .ok_or(FirLoweringFailure::ImmediateLambdaExpansionDeclined { origin })?;
-    Ok(())
+    lowering.settle_inline_expansion_positions(first_expanded);
+    if let Some(implementation) = literal {
+        lowering.ir.flatten_inlined_immediate_lambda(implementation);
+    }
+    Ok(true)
 }

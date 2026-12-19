@@ -117,7 +117,7 @@ impl BodyFirChecker<'_> {
             .iter()
             .copied()
             .map(|parameter| {
-                ResolvedTy::new(parameter).map_err(|error| {
+                ResolvedTy::new(parameter.approximate_lambda_captures()).map_err(|error| {
                     self.failure(span, BodyCheckFailureKind::UnpublishableType(error))
                 })
             })
@@ -153,10 +153,13 @@ impl BodyFirChecker<'_> {
         })?;
         let mut substitutions = HashMap::default();
         let mut approximations = HashMap::default();
-        for (ordinal, value) in self.materialized_call_type_arguments(expression) {
-            let approximation = self
-                .info
-                .published_call_type_argument_approximation(expression, ordinal);
+        for super::calls::substitutions::CheckedTypeArgument {
+            ordinal,
+            value,
+            approximation,
+            ..
+        } in self.checked_type_arguments(expression)
+        {
             let ordinal = u32::try_from(ordinal).map_err(|_| {
                 self.failure(
                     self.file.expr_span(expression),
@@ -230,6 +233,35 @@ impl BodyFirChecker<'_> {
         self.call_arguments_from(expression, arguments, parameters, 0, None)
     }
 
+    pub(super) fn with_operator_selection<T>(
+        &mut self,
+        expression: ExprId,
+        selection: Option<&crate::resolve::ResolvedOperatorCall>,
+        check: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let Some(selection) = selection else {
+            return check(self);
+        };
+        let prior = self.operator_selection.replace(CheckedOperatorSelection {
+            expression,
+            generic: selection.generic.clone(),
+            arguments: selection.arguments.clone(),
+        });
+        let result = check(self);
+        self.operator_selection = prior;
+        result
+    }
+
+    fn selected_argument_commitment(
+        &self,
+        expression: ExprId,
+    ) -> Option<&crate::resolve::SelectedArgumentCommitment> {
+        match &self.operator_selection {
+            Some(selection) if selection.expression == expression => selection.arguments.as_deref(),
+            _ => self.info.resolved_call_arg_slots.get(&expression),
+        }
+    }
+
     pub(super) fn call_arguments_from(
         &mut self,
         expression: ExprId,
@@ -240,7 +272,7 @@ impl BodyFirChecker<'_> {
     ) -> Result<Box<[FirCallArgument]>, BodyCheckFailure> {
         let vararg_index = vararg.map(ArgumentVararg::index);
         let cause = self.expression_origin(expression)?;
-        let Some(slots) = self.info.resolved_call_arg_slots.get(&expression).cloned() else {
+        let Some(slots) = self.selected_argument_commitment(expression).cloned() else {
             return arguments
                 .iter()
                 .enumerate()
@@ -854,6 +886,7 @@ impl BodyFirChecker<'_> {
                 };
                 *then_branch = then_value;
                 *else_branch = else_value;
+                self.retype_guarded_conditional(value, target);
             }
             Expr::When { arms, .. } => {
                 let values = match &self
@@ -886,6 +919,7 @@ impl BodyFirChecker<'_> {
                 for (branch, guarded) in branches.iter_mut().zip(guarded) {
                     branch.result = guarded;
                 }
+                self.retype_guarded_conditional(value, target);
             }
             Expr::Elvis { rhs, .. } => {
                 let rhs_value = match &self
@@ -984,6 +1018,20 @@ impl BodyFirChecker<'_> {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Every branch of a guarded conditional now yields `target`, so the join is no longer the
+    /// platform type its unchecked branches gave it: kotlinc's expected type reaches each branch, and
+    /// the value leaves the conditional already unboxed.
+    fn retype_guarded_conditional(&mut self, value: crate::fir::FirExprId, target: ResolvedTy) {
+        let Some(expression) = self.body.expr_mut(value) else {
+            return;
+        };
+        if expression.ty.get().is_platform_nullable()
+            && expression.ty.get().non_null() == target.get().non_null()
+        {
+            expression.ty = target;
+        }
     }
 
     fn guard_platform_branch(
@@ -1373,6 +1421,26 @@ impl BodyFirChecker<'_> {
         }
     }
 
+    /// Whether `actual` is a subtype of `target` as the hierarchy-free check proves it, or as any
+    /// bound the declaration of a type parameter lists for it does (a `where` bound included).
+    fn is_declared_upcast(&self, actual: Ty, target: Ty) -> bool {
+        use crate::assignable::{is_subtype, NullOracle, TyCtx};
+        if is_subtype(&TyCtx::new(), &NullOracle, actual, target) {
+            return true;
+        }
+        let crate::types::TyKind::TyParam(name, _) = actual.non_null().kind() else {
+            return false;
+        };
+        self.index
+            .type_parameter_by_semantic_name(name.as_str())
+            .and_then(|parameter| self.index.type_parameter_header(parameter))
+            .is_some_and(|header| {
+                header.bounds.iter().any(|bound| {
+                    bound.ty.get() != actual && self.is_declared_upcast(bound.ty.get(), target)
+                })
+            })
+    }
+
     pub(super) fn selected_type_conversion(
         &self,
         actual: ResolvedTy,
@@ -1386,8 +1454,21 @@ impl BodyFirChecker<'_> {
             // Resolution has selected the declaration on one exact constituent of a semantic
             // intersection. Preserve the source value and publish the selected dispatch view as
             // an explicit checked conversion; lowering must not rediscover the member owner.
-            ValueConversion::IntersectionView | ValueConversion::ReferenceNarrowing => {
-                checked_smart_cast(actual, target)
+            ValueConversion::IntersectionView => checked_smart_cast(actual, target),
+            ValueConversion::ReferenceNarrowing => {
+                let upcast = self.is_declared_upcast(actual.get(), target.get());
+                match checked_smart_cast(actual, target) {
+                    FirConversionKind::SmartCast {
+                        to,
+                        same_erased_upper_bound,
+                        ..
+                    } => FirConversionKind::SmartCast {
+                        to,
+                        same_erased_upper_bound,
+                        upcast,
+                    },
+                    other => other,
+                }
             }
             ValueConversion::NullabilityWidening => {
                 FirConversionKind::NullabilityWidening { to: target }
@@ -1435,9 +1516,7 @@ impl BodyFirChecker<'_> {
         parameter: usize,
     ) -> Result<bool, BodyCheckFailure> {
         let commitment = self
-            .info
-            .resolved_call_arg_slots
-            .get(&expression)
+            .selected_argument_commitment(expression)
             .ok_or_else(|| {
                 self.failure(
                     self.file.expr_span(expression),
@@ -1524,9 +1603,7 @@ impl BodyFirChecker<'_> {
             return Ok(checked.into_boxed_slice());
         }
         let slots = self
-            .info
-            .resolved_call_arg_slots
-            .get(&expression)
+            .selected_argument_commitment(expression)
             .cloned()
             .ok_or_else(|| {
                 self.failure(
@@ -1847,5 +1924,6 @@ pub(super) fn checked_smart_cast(actual: ResolvedTy, to: ResolvedTy) -> FirConve
             actual.get(),
             to.get(),
         ),
+        upcast: false,
     }
 }
