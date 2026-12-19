@@ -118,8 +118,7 @@ pub(super) fn emit_inherited_default_surface(
         let module_holder_descriptor;
         let target = match &default.body {
             // The dependency's `disable` realization: its holder static is the only body.
-            krusty::fir::InheritedDefaultBody::DependencyHolder(declaration)
-            | krusty::fir::InheritedDefaultBody::DependencyRepublishedHolder(declaration) => {
+            krusty::fir::InheritedDefaultBody::DependencyHolder(declaration) => {
                 let holder = callables
                     .callable(*declaration)
                     .and_then(|callable| callable.nonvirtual_realization.as_deref())

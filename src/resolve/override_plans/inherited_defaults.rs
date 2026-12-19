@@ -202,21 +202,6 @@ pub(super) fn inherited_defaults(
                 let Some(body) = accessor.body(is_kotlin) else {
                     continue;
                 };
-                // A compatibility-mode dependency interface between the class and the declaring
-                // one writes its own holder for the member, which the class's forwarder calls.
-                let body = match body {
-                    InheritedDefaultBody::DependencyHolder(identity)
-                        if dispatch_interface != interface
-                            && source.republishes_holder(
-                                interface,
-                                dispatch_interface,
-                                identity,
-                            ) =>
-                    {
-                        InheritedDefaultBody::DependencyRepublishedHolder(identity)
-                    }
-                    body => body,
-                };
                 let (applied_parameters, applied_result) = rebound_member_formals(
                     &accessor.type_parameters,
                     applied_parameters,

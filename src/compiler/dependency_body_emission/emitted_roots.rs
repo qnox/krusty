@@ -123,10 +123,7 @@ pub(super) fn emitted_inherited_default_targets(
         })
         .filter_map(|default| match default.body {
             crate::fir::InheritedDefaultBody::DependencyInterfaceMethod(declaration)
-            | crate::fir::InheritedDefaultBody::DependencyHolder(declaration)
-            | crate::fir::InheritedDefaultBody::DependencyRepublishedHolder(declaration) => {
-                Some(declaration)
-            }
+            | crate::fir::InheritedDefaultBody::DependencyHolder(declaration) => Some(declaration),
             crate::fir::InheritedDefaultBody::Module
             | crate::fir::InheritedDefaultBody::JavaDefaultMethod => None,
         })

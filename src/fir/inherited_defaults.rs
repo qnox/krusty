@@ -78,10 +78,6 @@ pub enum InheritedDefaultBody {
     DependencyInterfaceMethod(ExternalCallableId),
     /// A Kotlin dependency compiled with a receiver-first compatibility holder as the only body.
     DependencyHolder(ExternalCallableId),
-    /// The same holder body, republished on the holder of the direct superinterface the class
-    /// inherits it through, which a Kotlin dependency compiled with compatibility holders writes
-    /// for every member it inherits: the class forwards to that interface's holder, as kotlinc does.
-    DependencyRepublishedHolder(ExternalCallableId),
     /// A Java interface's default method.
     JavaDefaultMethod,
 }

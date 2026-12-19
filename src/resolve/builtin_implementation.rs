@@ -173,9 +173,7 @@ pub(crate) fn record_override_edges(
                 record_member(facts, source, identity)?;
             }
             let (crate::fir::InheritedDefaultBody::DependencyInterfaceMethod(identity)
-            | crate::fir::InheritedDefaultBody::DependencyHolder(identity)
-            | crate::fir::InheritedDefaultBody::DependencyRepublishedHolder(identity)) =
-                default.body
+            | crate::fir::InheritedDefaultBody::DependencyHolder(identity)) = default.body
             else {
                 continue;
             };
