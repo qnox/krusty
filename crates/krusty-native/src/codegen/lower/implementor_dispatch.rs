@@ -947,7 +947,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let Some(object) = self.receiver(receiver)? else {
             return Ok(None);
         };
-        self.null_check(object)?;
         let arguments = self.arguments(args, &params)?;
         if self.terminated {
             return Ok(None);
@@ -990,7 +989,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     }
 
     /// One call on an object that is either an instance of the class `descriptor` stands for or
-    /// an object the runtime made behind that type. The descriptor address says which; the first
+    /// an object the runtime made behind that type. A null object fails first, as table dispatch
+    /// does. The descriptor address says which; the first
     /// answers through `class_path`, the second through the runtime entry point.
     pub(super) fn class_or_runtime_split(
         &mut self,
@@ -1001,6 +1001,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         runtime: RuntimeEntry<'_>,
         class_path: impl FnOnce(&mut Self, Value) -> Result<Option<Value>, Unsupported>,
     ) -> Result<Option<Value>, Unsupported> {
+        // `kt_is_instance` answers false for null, which would send it to the runtime entry
+        // unchecked: a null receiver takes the null-receiver failure the table dispatch takes.
+        self.null_check(object)?;
         let type_address = self.data_address(descriptor);
         let made_by_class = self
             .runtime_call(

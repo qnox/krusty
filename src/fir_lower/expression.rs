@@ -968,10 +968,8 @@ impl BodyLowering<'_> {
                 });
                 if *suspend {
                     self.ir.suspend_calls.insert(invoke, result.get());
-                } else {
-                    immediate_splice =
-                        super::inlining::splice_immediate_lambda(self, invoke, origin)?;
                 }
+                immediate_splice = super::inlining::splice_immediate_lambda(self, invoke, origin)?;
                 invoke
             }
             FirExprKind::ExtensionFunctionBinding {
@@ -1489,7 +1487,11 @@ impl BodyLowering<'_> {
             }
         }
         if immediate_splice {
+            let empty_unit_block = self.ir.is_unit_only_scaffolding(lowered);
             self.ir.clear_position(lowered);
+            if empty_unit_block && debug.source != 0 {
+                self.ir.set_source_line(lowered, debug.source);
+            }
             if debug.end != 0 {
                 self.ir.set_end_line(lowered, debug.end);
             }
@@ -1853,6 +1855,7 @@ impl BodyLowering<'_> {
             FirConversionKind::SmartCast {
                 to,
                 same_erased_upper_bound,
+                upcast,
             } => self.ir.add_expr(
                 IrExpr::type_op(
                     // A flow-selected view of a reified type parameter is an implicit cast: only
@@ -1865,7 +1868,8 @@ impl BodyLowering<'_> {
                     expression,
                     to.get(),
                 )
-                .with_same_erased_upper_bound(same_erased_upper_bound),
+                .with_same_erased_upper_bound(same_erased_upper_bound)
+                .with_upcast(upcast),
             ),
             FirConversionKind::PlatformNarrowing { narrowing, to } => {
                 let check = self

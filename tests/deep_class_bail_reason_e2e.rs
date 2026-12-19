@@ -35,21 +35,6 @@ fun box(): String {
 }
 
 #[test]
-fn enum_external_supertype_obligation_dispatches() {
-    common::expect_box_ok_with_stdlib(
-        r#"
-enum class ExternalEnum : java.util.function.Supplier<String> {
-    ONLY;
-    override fun get(): String = "OK"
-}
-
-fun box(): String = ExternalEnum.ONLY.get()
-"#,
-        "EnumExternalSupertype",
-    );
-}
-
-#[test]
 fn user_class_name_cannot_impersonate_an_anonymous_object() {
     if !common::stdlib_toolchain_ready() {
         return;

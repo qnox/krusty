@@ -81,6 +81,11 @@ pub fn split_at_suspensions(
     next_value: u32,
 ) -> Result<u32, ReentryDecline> {
     let IrExpr::Block { stmts, value: None } = ir.exprs[body as usize].clone() else {
+        crate::trace_compiler!(
+            "suspend",
+            "a body that is not a statement block: {:?}",
+            ir.exprs[body as usize]
+        );
         return Err(ReentryDecline::UnsupportedSuspension);
     };
     let mut split = Split {
