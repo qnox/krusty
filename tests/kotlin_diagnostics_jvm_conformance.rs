@@ -424,7 +424,9 @@ fn kotlinc_verdict(compiled: Result<(), ReferenceFailure>) -> Result<Verdict, St
             status: code,
         }),
         Err(
-            failure @ (ReferenceFailure::KotlincNoVerdict { .. } | ReferenceFailure::NoVerdict(_)),
+            failure @ (ReferenceFailure::KotlincNoVerdict { .. }
+            | ReferenceFailure::JavacRefused { .. }
+            | ReferenceFailure::NoVerdict(_)),
         ) => Ok(Verdict::Failed(failure.to_string())),
         Err(ReferenceFailure::Harness(reason)) => Err(reason),
     }

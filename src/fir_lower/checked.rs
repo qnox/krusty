@@ -5,7 +5,7 @@ use crate::fir::{
 };
 use crate::ir::{
     ExprId, IrCheckedArgument, IrCheckedConstructorTarget, IrCheckedOperation,
-    IrCheckedSubstitution, IrExpr, IrFunction,
+    IrCheckedSubstitution, IrExpr,
 };
 
 use super::source_calls::{
@@ -410,7 +410,17 @@ impl BodyLowering<'_> {
                     let Some(receiver_ty) = own_parameters.first().copied() else {
                         return Ok(None);
                     };
-                    let expected = crate::types::Ty::obj_name(enclosing.classifier);
+                    // A receiver that already applies the declaring class (`Box<*>::total`) is that
+                    // class's dispatch receiver as it stands: kotlinc's IR has no conversion for
+                    // it, whatever its type arguments.
+                    let expected = if matches!(
+                        receiver_ty.kind(),
+                        crate::types::TyKind::Obj(owner, _) if owner == enclosing.classifier
+                    ) {
+                        receiver_ty
+                    } else {
+                        crate::types::Ty::obj_name(enclosing.classifier)
+                    };
                     crate::ir::IrCallableReference::apply_adapter_target_type(
                         &mut adapter_input_types[0],
                         expected,
@@ -610,30 +620,20 @@ impl BodyLowering<'_> {
         let body = self
             .ir
             .callable_reference_adapter_body(call, signature_result, reference.ret);
-        let mut parameters = capture_types;
-        parameters.extend(reference.params.iter().copied());
-        let adapter_name = format!(
-            "$fir_callable_ref_{}_{}",
-            self.body.owner().raw(),
-            self.ir.functions.len()
-        );
-        let function = self.ir.add_fun(IrFunction {
-            name: adapter_name.clone(),
-            params: parameters.clone(),
-            ret: crate::types::stored_value_ty(reference.ret),
-            body: Some(body),
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
-        });
-        if reference.suspend {
-            self.ir.suspend_funs.push(function);
-        }
-        self.ir
-            .set_method_visibility(function, crate::types::Visibility::Private);
+        let function = self
+            .add_callable_reference_adapter(
+                super::callable_reference_adapters::CallableReferenceAdapterSpec::from_signature(
+                    "$fir_callable_ref",
+                    capture_types,
+                    reference,
+                    body,
+                ),
+            )
+            .function;
+        let total_params = self.ir.functions[function as usize].params.len();
         self.ir
             .lambda_own_params_from
-            .insert(function, parameters.len() as u32);
+            .insert(function, total_params as u32);
         self.attach_generated_static_to_lexical_class(function);
         let declaration_suspend = self
             .index

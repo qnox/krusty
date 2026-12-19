@@ -65,6 +65,8 @@ pub(super) enum FloatKind {
     Float,
     Double,
     LongDouble,
+    /// GNU's `__float128`: IEEE binary128 on every target, which `_Float128` is a typedef of.
+    Float128,
 }
 
 /// `const`, `volatile` and `restrict`, as bits.
@@ -481,6 +483,7 @@ pub(super) fn float_spelling(kind: FloatKind) -> &'static str {
         FloatKind::Float => "float",
         FloatKind::Double => "double",
         FloatKind::LongDouble => "long double",
+        FloatKind::Float128 => "__float128",
     }
 }
 

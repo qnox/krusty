@@ -97,6 +97,100 @@ pub struct IrLocalClassNameProvenance {
     pub parents: Box<[EnclosingDeclaration]>,
 }
 
+/// Appends `.parent` segments and the class's own `.name` (or `.<no name provided>`)
+/// to `path`.
+pub fn push_declaration_tail(
+    path: &mut String,
+    provenance: &IrLocalClassNameProvenance,
+    parents: &[EnclosingDeclaration],
+) {
+    for parent in parents {
+        path.push('.');
+        push_declaration_name(path, parent);
+    }
+    path.push('.');
+    match provenance.ordinal {
+        Some(_) => path.push_str("<no name provided>"),
+        None => path.push_str(
+            provenance
+                .segments
+                .last()
+                .expect("a named local class carries its source name"),
+        ),
+    }
+}
+
+/// Resolves the dotted lexical-owner prefix of a local classifier, delegating same-file class
+/// owners to `class_owner` so callers share the external-owner and package prefix rules while
+/// keeping their own per-owner name representation.
+pub fn local_class_owner_prefix(
+    provenance: &IrLocalClassNameProvenance,
+    class_owner: impl FnOnce(ClassId) -> Option<String>,
+) -> Option<String> {
+    match provenance.lexical_owner {
+        Some(IrLocalClassOwner::Class(owner)) => class_owner(owner),
+        Some(IrLocalClassOwner::External(owner)) => Some(member_type_names(owner).0),
+        None => {
+            let package = provenance.source.package();
+            Some(if package == TypeName::ROOT {
+                String::new()
+            } else {
+                member_type_names(package).0
+            })
+        }
+    }
+}
+
+/// The name kotlinc's IR gives an enclosing declaration: the JVM method a role lowers into
+/// (`<init>`, `<clinit>`, `<get-x>`), `<anonymous>` for a source lambda, or the source name.
+pub fn push_declaration_name(path: &mut String, declaration: &EnclosingDeclaration) {
+    match declaration {
+        EnclosingDeclaration::Function(name) | EnclosingDeclaration::EnumEntry(name) => {
+            path.push_str(name)
+        }
+        EnclosingDeclaration::Getter(property) => {
+            path.push_str("<get-");
+            path.push_str(property);
+            path.push('>');
+        }
+        EnclosingDeclaration::Setter(property) => {
+            path.push_str("<set-");
+            path.push_str(property);
+            path.push('>');
+        }
+        EnclosingDeclaration::Lambda => path.push_str("<anonymous>"),
+        EnclosingDeclaration::InstanceInitializer => path.push_str("<init>"),
+        EnclosingDeclaration::StaticInitializer => path.push_str("<clinit>"),
+    }
+}
+
+/// Returns `(qualified, simple)` dotted names for a member classifier or package path (`name`),
+/// preserving `$` or `.` inside nested segments.
+pub fn member_type_names(name: TypeName) -> (String, String) {
+    let mut nested = Vec::new();
+    let mut outer = name;
+    while let Some(owner) = outer.nested_owner() {
+        nested.push(
+            outer
+                .nested_segment_within(owner)
+                .unwrap_or_else(|| outer.nested_segment_ref()),
+        );
+        outer = owner;
+    }
+    let simple = nested
+        .first()
+        .copied()
+        .unwrap_or_else(|| outer.segment_ref())
+        .to_string();
+    // Boundary conversion: the package path is spelled with `/` in the name tree.
+    let mut qualified = outer.render().replace('/', ".");
+    for segment in nested.iter().rev() {
+        qualified.push('.');
+        qualified.push_str(segment);
+    }
+    (qualified, simple)
+}
+
 /// The identities a backend-boundary rewrite replaces throughout common IR: semantic classifier
 /// identities become target physical ones, and a type-parameter occurrence takes the carrier bound
 /// its target selected from the declaration. Both maps are exact and declaration-produced.
@@ -202,11 +296,14 @@ pub(crate) fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
             None => Ty::ty_param(parameter.as_str(), ty(bound, names)),
         },
         TyKind::DefinitelyNotNull(inner) => Ty::from(TyKind::DefinitelyNotNull(ty(inner, names))),
-        TyKind::Intersection(parts) => Ty::intersection(
+        TyKind::Intersection(parts) => Ty::intersection_approximated_to(
             &parts
                 .iter()
                 .map(|part| ty(*part, names))
                 .collect::<Vec<_>>(),
+            parts
+                .approximation()
+                .map(|approximation| ty(approximation, names)),
         ),
         TyKind::Captured(..) => value,
         TyKind::Unit
@@ -578,7 +675,7 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
             tys(params, names);
             *ret = ty(*ret, names);
         }
-        Callee::Module { params, ret, .. } => {
+        Callee::Module { params, ret, .. } | Callee::DependencySupportEntry { params, ret, .. } => {
             tys(params, names);
             *ret = ty(*ret, names);
         }
@@ -1510,6 +1607,11 @@ impl super::IrFile {
                 classifier.applied = ty(classifier.applied, names);
             }
         }
+        for chain in self.superclass_chains.values_mut() {
+            for superclass in chain {
+                name(superclass, names);
+            }
+        }
         for overrides in self.property_overrides.values_mut() {
             overrides
                 .iter_mut()
@@ -1801,6 +1903,7 @@ impl super::IrFile {
 
         remap_keyed(&mut self.referenced_module_classifiers, names);
         remap_keyed(&mut self.classifier_hierarchies, names);
+        remap_keyed(&mut self.superclass_chains, names);
         remap_keyed(&mut self.property_overrides, names);
         remap_keyed(&mut self.function_overrides, names);
         remap_keyed(&mut self.inherited_defaults, names);

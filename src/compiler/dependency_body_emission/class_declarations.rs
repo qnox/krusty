@@ -25,12 +25,29 @@ pub(super) fn record(
         // Enum/value layouts have dedicated materialization contracts. This inventory publishes
         // ordinary class definitions only; it does not turn their special entries into ctors.
         if physical.is_enum
-            || physical.is_value
             || matches!(
                 constructor.declaration,
                 KlibDeclarationSignature::FileLocal { .. }
             )
         {
+            continue;
+        }
+        if physical.is_value {
+            // A value class is keyed by its own classifier declaration, not by a constructor:
+            // its box construction is an entry of the unit, and no provider records it as a
+            // callable.
+            let KlibDeclarationSignature::Public(signature) = &constructor.declaration else {
+                return Err("a materialized value class is not a public declaration");
+            };
+            if signature.member_id().is_some() {
+                return Err("a materialized value class is identified by a member");
+            }
+            let identity = KlibClassIdentity {
+                module: constructor.module.clone(),
+                signature: signature.clone(),
+            };
+            record_class_identity(class, identity, &mut identities, exports)?;
+            classes.insert(classifier);
             continue;
         }
         if physical.is_object {

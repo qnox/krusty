@@ -472,6 +472,14 @@ pub struct DestructureEntry {
     pub name: String,
     /// Span of the written name, including a bare `_`.
     pub name_span: Span,
+    /// Span where this entry starts (`val`/`var` keyword when present, else `name_span`).
+    pub entry_span: Span,
+    /// Span of the explicit `= property` source name when present, else `name_span`.
+    pub property_span: Span,
+    /// 1-based source line of `entry_span`, attached after parsing.
+    pub entry_line: u32,
+    /// 1-based source line of `property_span`, attached after parsing.
+    pub property_line: u32,
     pub mutable: bool,
     pub ignored: bool,
 }
@@ -1370,6 +1378,8 @@ pub struct PropDecl {
     pub is_lateinit: bool,
     /// The written `lateinit` modifier, when this property came from source.
     pub lateinit_span: Option<Span>,
+    /// The written `const` modifier, when this property came from source.
+    pub const_span: Option<Span>,
     /// `true` if the source declaration carried the `external` modifier.
     pub is_external: bool,
     /// `true` if the source declaration carried the `expect` modifier.
@@ -2318,17 +2328,24 @@ impl File {
                 access,
                 element,
                 indices,
+            } => {
+                fe(*receiver)
+                    || fe(*access)
+                    || fe(*element)
+                    || indices.iter().any(|&index| fe(index))
             }
-            | Expr::SafeIndexIncDec {
+            Expr::SafeIndexIncDec {
                 receiver,
                 access,
                 element,
                 indices,
+                updated,
                 ..
             } => {
                 fe(*receiver)
                     || fe(*access)
                     || fe(*element)
+                    || fe(*updated)
                     || indices.iter().any(|&index| fe(index))
             }
             Expr::Call { callee, args } => fe(*callee) || args.iter().any(|&a| fe(a)),

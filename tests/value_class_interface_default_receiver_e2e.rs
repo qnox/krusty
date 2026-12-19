@@ -4,20 +4,13 @@
 
 use super::common;
 
-const SRC: &str = "interface Sum {\n\
-    \x20   fun f(a: Long = 1L, b: Long = 2L): Long\n\
-    }\n\
-    @JvmInline value class Base(val x: Long) : Sum {\n\
-    \x20   override fun f(a: Long, b: Long) = a + b + x\n\
-    }\n\
-    fun call(): Long = Base(2L).f()\n\
-    fun box(): String = if (call() == 5L) \"OK\" else \"fail\"\n";
+const SRC: &str = include_str!("box_regressions/anInheritedDefaultCallOnAValueClassRuns.kt");
 
 #[test]
 fn an_inherited_default_call_boxes_its_value_class_receiver() {
     let built = common::compare_with_kotlinc_plugin(
         "InterfaceDefaultReceiver",
-        SRC,
+        &common::portable_sources::for_jvm(SRC),
         "InterfaceDefaultReceiverKt",
         &[common::stdlib_jar()],
         "25",
@@ -31,9 +24,4 @@ fn an_inherited_default_call_boxes_its_value_class_receiver() {
         common::method_instructions(&built.krusty, method),
         reference
     );
-}
-
-#[test]
-fn an_inherited_default_call_on_a_value_class_runs() {
-    common::expect_box_same_as_kotlinc(SRC, "ValueClassInterfaceDefaultReceiver");
 }

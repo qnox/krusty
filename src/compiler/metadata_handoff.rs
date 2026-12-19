@@ -155,6 +155,9 @@ pub(super) fn accept_active_debug_metadata(
                 ir.classes[class as usize].decl_end_line = classifier.decl_end_line;
                 ir.classes[class as usize].primary_ctor_lines.decl_line =
                     classifier.primary_ctor_lines.decl_line;
+                ir.classes[class as usize]
+                    .primary_ctor_lines
+                    .super_call_line = classifier.primary_ctor_lines.super_call_line;
                 if classifier.primary_ctor_lines.open_line != 0 {
                     ir.ctor_open_lines.insert(
                         ir.classes[class as usize].fq_name_id(),

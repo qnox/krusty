@@ -43,6 +43,9 @@ impl Linker<'_, '_> {
         signature: KlibDeclarationSignature,
         identity: KlibDependencyCallable,
     ) -> Result<LinkedCallee, KlibBodyDeclineReason> {
+        if let Some(linked) = self.js_external(ir, &identity) {
+            return Ok(linked);
+        }
         let callee_declined = |reason| {
             KlibBodyDeclineReason::CalleeDeclined(Box::new(KlibBodyDecline::new(
                 signature.clone(),
@@ -74,6 +77,8 @@ impl Linker<'_, '_> {
                 .declare_with_types(ir, &identity, None, arena, declaration, types)
                 .map_err(callee_declined)?,
         };
+        self.file_private_identities
+            .insert(function, identity.clone());
         let parameter_defaults = parameter_defaults(declaration);
         let declared = &ir.functions[function as usize];
         Ok(LinkedCallee {
