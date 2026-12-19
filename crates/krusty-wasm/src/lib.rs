@@ -31,6 +31,7 @@ mod host;
 mod identity;
 mod interface_dispatch;
 mod js_code;
+mod js_external_reference;
 mod numeric_conversions;
 mod objects;
 mod program_libraries;

@@ -182,7 +182,7 @@ impl Checker<'_> {
                 sam.suspend,
             );
             let signature = Ty::fun(vec![sam_function], target);
-            if let Some(expected) = expected_function {
+            let reference_type = if let Some(expected) = expected_function {
                 let TyKind::Fun(actual) = signature.kind() else {
                     unreachable!()
                 };
@@ -195,7 +195,15 @@ impl Checker<'_> {
                 ) {
                     return None;
                 }
-            }
+                let result = if expected.ret == Ty::Unit {
+                    Ty::Unit
+                } else {
+                    target
+                };
+                expected.with_components(vec![sam_function], result)
+            } else {
+                signature
+            };
             self.expr_lowers.insert(
                 expression,
                 ExprLowering::SamConstructorReference {
@@ -207,7 +215,7 @@ impl Checker<'_> {
                         .map(|declaration| declaration.name().into()),
                 },
             );
-            return Some(signature);
+            return Some(reference_type);
         }
         if classifier.inheritance.is_abstract {
             self.reject_abstract_construction(internal, self.span(expression));
@@ -519,6 +527,9 @@ impl Checker<'_> {
                                         values: vec![index],
                                         whole_array: true,
                                         mapped_whole: false,
+                                        default_at_or_before: (0..=index).any(|param| {
+                                            selected.call_sig.param_has_default(param)
+                                        }),
                                         array: parameter,
                                     }
                                 } else {

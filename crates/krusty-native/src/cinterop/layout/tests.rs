@@ -212,6 +212,8 @@ fn builtin_atomic_complex_enum_and_vector_types_per_target() {
                   struct three { char a[3]; };\n\
                   typedef _Atomic(struct three) atomic3;\n\
                   typedef _Complex long double cld;\n\
+                  typedef __float128 f128;\n\
+                  typedef _Complex float c128 __attribute__((mode(TC)));\n\
                   typedef enum small { S = 1 } __attribute__((packed)) small;\n\
                   typedef enum negative { NEG = -1, POS = 0x7fffffff } negative;\n\
                   typedef enum wide { W = 0x100000000 } wide;\n\
@@ -219,22 +221,22 @@ fn builtin_atomic_complex_enum_and_vector_types_per_target() {
                   typedef int v8 __attribute__((vector_size(32)));";
     let summary = |target| {
         [
-            "va", "atomic3", "cld", "small", "negative", "wide", "v3", "v8",
+            "va", "atomic3", "cld", "f128", "c128", "small", "negative", "wide", "v3", "v8",
         ]
         .map(|name| format!("{name}={}", typedef(target, source, name)))
         .join(" ")
     };
     assert_eq!(
         summary(X86_64),
-        "va=24/8 atomic3=4/4 cld=32/16 small=1/1 negative=4/4 wide=8/8 v3=16/16 v8=32/32"
+        "va=24/8 atomic3=4/4 cld=32/16 f128=16/16 c128=32/16 small=1/1 negative=4/4 wide=8/8 v3=16/16 v8=32/32"
     );
     assert_eq!(
         summary(AARCH64),
-        "va=32/8 atomic3=4/4 cld=32/16 small=1/1 negative=4/4 wide=8/8 v3=16/16 v8=32/16"
+        "va=32/8 atomic3=4/4 cld=32/16 f128=16/16 c128=32/16 small=1/1 negative=4/4 wide=8/8 v3=16/16 v8=32/16"
     );
     assert_eq!(
         summary(RISCV64),
-        "va=8/8 atomic3=4/4 cld=32/16 small=1/1 negative=4/4 wide=8/8 v3=16/16 v8=32/32"
+        "va=8/8 atomic3=4/4 cld=32/16 f128=16/16 c128=32/16 small=1/1 negative=4/4 wide=8/8 v3=16/16 v8=32/32"
     );
 }
 

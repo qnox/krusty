@@ -8,7 +8,8 @@
 # idle host with four test threads (about 1.6 GiB a thread: the test process's in-process compiles,
 # its compiler-server JVMs, and a `krusty kotlinc-native` child per thread), so its callers pass
 # 2048. Without a memory cap a 4-CPU host with 8 GB and no swap runs four and is OOM-killed (exit
-# 137) while a 16 GB host with the same CPUs passes.
+# 137) while a 16 GB host with the same CPUs passes. The test process itself is a further 4.5 to
+# 5.7 GiB resident (CI passes 5632 as the reservation), which leaves a 7.6 GiB host one worker.
 #
 # MEMORY_WORKERS_ROOT replaces / for /proc reads, so the tests can stand in a machine.
 set -euo pipefail

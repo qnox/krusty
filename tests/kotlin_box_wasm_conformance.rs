@@ -94,11 +94,16 @@ impl WasmLane {
                 return Outcome::Harness(format!("writing {name}: {error}"));
             }
         }
-        let outcome = box_lane::run_program(
-            Command::new("node")
-                .arg("--no-warnings")
-                .arg(directory.join("box.mjs")),
-        );
+        // A `wasm-js` loader is a module that runs at import, so a resident Node process runs it
+        // without starting one per case. A WASI program owns the process's descriptors and
+        // `process.argv`, so it keeps a process of its own.
+        let loader = directory.join("box.mjs");
+        let outcome = match self.target {
+            WasmTarget::Js => box_lane::run_resident_node(&loader),
+            WasmTarget::Wasi => {
+                box_lane::run_program(Command::new("node").arg("--no-warnings").arg(&loader))
+            }
+        };
         let outcome = box_lane::retain_failure(
             &format!("{}-{stem}-{suffix}", self.target.name()),
             source,
@@ -995,6 +1000,30 @@ fun box(): String = if (2.0.pow(3.0) == 8.0) "OK" else "pow"
 }
 
 #[test]
+fn wasm_math_floor_and_ceil_round_toward_the_right_infinity() {
+    expect_wasm_box(
+        include_str!("box_regressions/mathFloorCeil.kt"),
+        "mathFloorCeil",
+    );
+}
+
+#[test]
+fn wasm_count_trailing_zero_bits_matches_the_jvm() {
+    expect_wasm_box(
+        include_str!("box_regressions/countTrailingZeroBits.kt"),
+        "countTrailingZeroBits",
+    );
+}
+
+#[test]
+fn wasm_subclass_and_library_iterator_share_a_primitive_iterator_type() {
+    expect_wasm_box(
+        include_str!("box_regressions/classMemberOverridesInterfaceMember.kt"),
+        "classMemberOverridesInterfaceMember",
+    );
+}
+
+#[test]
 fn wasm_a_hash_set_copies_the_collection_it_is_given() {
     expect_wasm_box(
         include_str!("box_regressions/hashSetCopyConstructor.kt"),
@@ -1210,6 +1239,14 @@ fn wasm_library_suspend_coroutine_runs() {
 }
 
 #[test]
+fn wasm_a_suspend_lambda_with_a_unit_parameter_runs() {
+    expect_wasm_box(
+        include_str!("box_regressions/suspendLambdaUnitParameter.kt"),
+        "wasmSuspendLambdaUnitParameter",
+    );
+}
+
+#[test]
 fn wasm_suspension_as_library_property_receiver_runs() {
     let source = include_str!("box_regressions/SuspensionAsLibraryPropertyReceiver.kt");
     expect_reference_box(source, "wasmSuspensionAsLibraryPropertyReceiver");
@@ -1228,6 +1265,26 @@ fun box(): String {{
 "#
     );
     expect_wasm_box(&program, "AnnotationFloatPayloads");
+}
+
+#[test]
+fn wasm_library_annotation_class_instance_check_runs() {
+    let source = include_str!("box_regressions/multimodule/dependencyAnnotationInstanceCheck.kt");
+    let stem = "dependencyAnnotationInstanceCheck";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the exact module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "{stem} {}",
+            target.name()
+        );
+    }
 }
 
 #[test]
@@ -1262,6 +1319,20 @@ fn wasm_start_coroutine_unintercepted_with_receiver_runs() {
     let source = include_str!("box_regressions/StartCoroutineUninterceptedOrReturnWithReceiver.kt");
     expect_reference_box(source, "wasmStartCoroutineUninterceptedWithReceiver");
     expect_wasm_box(source, "wasmStartCoroutineUninterceptedWithReceiver");
+}
+
+#[test]
+fn wasm_suspension_resumed_with_a_failure_then_a_value_runs() {
+    let source = include_str!("box_regressions/SuspensionResumedWithFailureThenValue.kt");
+    expect_reference_box(source, "wasmSuspensionResumedWithFailureThenValue");
+    expect_wasm_box(source, "wasmSuspensionResumedWithFailureThenValue");
+}
+
+#[test]
+fn wasm_an_intercepted_machine_is_one_instance_and_released_on_completion() {
+    let source = include_str!("box_regressions/InterceptedMachineIdentity.kt");
+    expect_reference_box(source, "wasmInterceptedMachineIdentity");
+    expect_wasm_box(source, "wasmInterceptedMachineIdentity");
 }
 
 /// Run `src` directly against both Wasm targets' KLIBs and runtimes; every target must answer `OK`.
@@ -2651,6 +2722,14 @@ fn wasm_links_a_library_s_top_level_function_bodies_from_its_klib() {
 }
 
 #[test]
+fn wasm_classifies_read_object_initializer_target_members_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/dependencyObjectInitTargetMember.kt"),
+        "wasmDependencyObjectInitTargetMember",
+    );
+}
+
+#[test]
 fn wasm_links_a_library_using_its_type_aliases_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryTypeAliases.kt"),
@@ -2671,6 +2750,30 @@ fn wasm_links_a_library_with_constant_member_properties_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryConstantMemberProperties.kt"),
         "wasmLibraryConstantMemberProperties",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_with_annotation_class_declarations_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryAnnotationClassDeclarations.kt"),
+        "wasmLibraryAnnotationClassDeclarations",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_with_parameter_annotations_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryParameterAnnotations.kt"),
+        "wasmLibraryParameterAnnotations",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_with_annotation_scalar_arguments_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryAnnotationScalarArguments.kt"),
+        "wasmLibraryAnnotationScalarArguments",
     );
 }
 

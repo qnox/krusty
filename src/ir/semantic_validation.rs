@@ -112,7 +112,8 @@ fn validate_callee(callee: &Callee) -> Result<(), UndeterminedIrType> {
         }
         Callee::CrossFile { params, ret, .. }
         | Callee::Module { params, ret, .. }
-        | Callee::Super { params, ret, .. } => {
+        | Callee::Super { params, ret, .. }
+        | Callee::DependencySupportEntry { params, ret, .. } => {
             reject_all("callee parameter", params.iter().copied())?;
             reject("callee result", *ret)
         }

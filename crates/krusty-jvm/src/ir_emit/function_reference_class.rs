@@ -282,7 +282,7 @@ pub(super) fn emit_func_ref_class(
         });
         let signature = capture_constructor_signature.as_deref();
         if cross_package || inline_reachable {
-            finish_code_sig::<0x0001>(
+            env.run.finish_code_sig::<0x0001>(
                 &mut cw,
                 "<init>",
                 &descriptor,
@@ -291,7 +291,7 @@ pub(super) fn emit_func_ref_class(
                 signature,
             );
         } else {
-            finish_code_sig::<0x0000>(
+            env.run.finish_code_sig::<0x0000>(
                 &mut cw,
                 "<init>",
                 &descriptor,
@@ -343,9 +343,11 @@ pub(super) fn emit_func_ref_class(
         let locals =
             function_reference_invoke::reference_constructor_locals(&mut cw, &fq, &parameters);
         if cross_package || inline_reachable {
-            finish_code::<0x0001>(&mut cw, "<init>", descriptor, &mut ctor, locals_count);
+            env.run
+                .finish_code::<0x0001>(&mut cw, "<init>", descriptor, &mut ctor, locals_count);
         } else {
-            finish_code::<0x0000>(&mut cw, "<init>", descriptor, &mut ctor, locals_count);
+            env.run
+                .finish_code::<0x0000>(&mut cw, "<init>", descriptor, &mut ctor, locals_count);
         }
         cw.set_method_debug("<init>", descriptor, None, &locals);
     } else if runtime_bound_receiver {
@@ -379,9 +381,11 @@ pub(super) fn emit_func_ref_class(
         // The ctor's access mirrors the class's: a PUBLIC synthetic is constructed from other
         // packages by spliced code.
         if cross_package || inline_reachable {
-            finish_code::<0x0001>(&mut cw, "<init>", descriptor, &mut ctor, 2);
+            env.run
+                .finish_code::<0x0001>(&mut cw, "<init>", descriptor, &mut ctor, 2);
         } else {
-            finish_code::<0x0000>(&mut cw, "<init>", descriptor, &mut ctor, 2);
+            env.run
+                .finish_code::<0x0000>(&mut cw, "<init>", descriptor, &mut ctor, 2);
         }
         cw.set_method_debug("<init>", descriptor, None, &locals);
         if env.java_parameters {
@@ -399,9 +403,11 @@ pub(super) fn emit_func_ref_class(
         ctor.ret_void();
         let locals = function_reference_invoke::reference_constructor_locals(&mut cw, &fq, &[]);
         if cross_package || inline_reachable {
-            finish_code::<0x0001>(&mut cw, "<init>", "()V", &mut ctor, 2);
+            env.run
+                .finish_code::<0x0001>(&mut cw, "<init>", "()V", &mut ctor, 2);
         } else {
-            finish_code::<0x0000>(&mut cw, "<init>", "()V", &mut ctor, 2);
+            env.run
+                .finish_code::<0x0000>(&mut cw, "<init>", "()V", &mut ctor, 2);
         }
         cw.set_method_debug("<init>", "()V", None, &locals);
     } else {
@@ -424,9 +430,11 @@ pub(super) fn emit_func_ref_class(
         ctor.ret_void();
         let locals = function_reference_invoke::reference_constructor_locals(&mut cw, &fq, &[]);
         if cross_package || inline_reachable {
-            finish_code::<0x0001>(&mut cw, "<init>", "()V", &mut ctor, 1);
+            env.run
+                .finish_code::<0x0001>(&mut cw, "<init>", "()V", &mut ctor, 1);
         } else {
-            finish_code::<0x0000>(&mut cw, "<init>", "()V", &mut ctor, 1);
+            env.run
+                .finish_code::<0x0000>(&mut cw, "<init>", "()V", &mut ctor, 1);
         }
         cw.set_method_debug("<init>", "()V", None, &locals);
     }
@@ -445,17 +453,21 @@ pub(super) fn emit_func_ref_class(
             &mut cw,
             env,
         );
+        let invoke_bridge = function_reference_invoke::reference_invoke_bridge(fr);
         function_reference_invoke::emit_reference_invoke_bridge(
             ir,
+            env.run,
             &mut cw,
             &fq,
-            &function_reference_invoke::reference_invoke_bridge(fr),
-            fr.is_suspend,
-            invoke,
-            physical_arity,
+            function_reference_invoke::InvokeBridgeTarget {
+                bridge: &invoke_bridge,
+                suspend: fr.is_suspend,
+                invoke,
+                arity: physical_arity,
+            },
         );
         if singleton {
-            emit_singleton_instance_clinit(&mut cw, &fq);
+            emit_singleton_instance_clinit(env.run, &mut cw, &fq);
             add_singleton_instance_field(&mut cw, &fq);
         }
         return super::metadata_policy::finish_reference_class(cw, env, ir, c);
@@ -711,10 +723,11 @@ pub(super) fn emit_func_ref_class(
         );
     }
     inv.areturn();
-    finish_code::<0x0001>(&mut cw, "invoke", &invoke_desc, &mut inv, invoke_locals);
+    env.run
+        .finish_code::<0x0001>(&mut cw, "invoke", &invoke_desc, &mut inv, invoke_locals);
     // kotlinc visits a carrier's fields after its methods.
     if singleton {
-        emit_singleton_instance_clinit(&mut cw, &fq);
+        emit_singleton_instance_clinit(env.run, &mut cw, &fq);
         add_singleton_instance_field(&mut cw, &fq);
     }
     super::metadata_policy::finish_reference_class(cw, env, ir, c)
@@ -730,7 +743,9 @@ pub(super) struct BoundField<'a> {
     pub name: &'a str,
     pub descriptor: &'a str,
     pub ty: Ty,
-    pub box_value_class: Option<krusty::ir::DelegateBoundValueClass>,
+    pub box_value_class: Option<krusty::ir::lambda_classes::DelegateBoundValueClass>,
+    /// The value binds a context parameter, rather than the receiver.
+    pub context: bool,
 }
 
 pub(super) fn emit_reference_delegate(
@@ -766,21 +781,20 @@ pub(super) fn emit_reference_delegate(
     // holds it, or the receiver as an object. The array waits in the first local, as kotlinc keeps it.
     // A release whose carrier shares one slot between a lone context and the receiver passes that
     // context as the receiver, like a bound receiver.
-    let contexts_as_array = fr.bound_contexts > 0
-        && !crate::function_references::context_uses_receiver_slot(
-            ir,
-            fr.bound_contexts as usize,
-            fr.bound,
-        );
-    let bound_argument = if contexts_as_array {
+    let contexts = fr.bound_contexts as usize;
+    let contexts_as_array = contexts > 0
+        && !crate::function_references::context_uses_receiver_slot(ir, contexts, fr.bound);
+    let mut bound_arguments = String::new();
+    let mut bound_count = 0;
+    if contexts_as_array {
         let object = cw.class_ref("java/lang/Object");
         code.push_int(
-            i32::try_from(bound.len()).expect("a reference binds few contexts"),
+            i32::try_from(contexts).expect("a reference binds few contexts"),
             cw,
         );
         code.anewarray(object);
         code.astore(1);
-        for (index, field) in bound.iter().enumerate() {
+        for (index, field) in bound.iter().filter(|field| field.context).enumerate() {
             code.aload(1);
             code.push_int(
                 i32::try_from(index).expect("a reference binds few contexts"),
@@ -790,13 +804,17 @@ pub(super) fn emit_reference_delegate(
             code.array_store(0x53, 1);
         }
         code.aload(1);
-        Some("[Ljava/lang/Object;")
-    } else if let [field] = bound {
-        push_bound_field(code, cw, field);
-        Some("Ljava/lang/Object;")
-    } else {
-        None
-    };
+        bound_arguments.push_str("[Ljava/lang/Object;");
+        bound_count += 1;
+    }
+    let receiver = bound
+        .iter()
+        .find(|field| !field.context || !contexts_as_array);
+    if let Some(receiver) = receiver {
+        push_bound_field(code, cw, receiver);
+        bound_arguments.push_str("Ljava/lang/Object;");
+        bound_count += 1;
+    }
     push_reflection_owner(code, cw, fr.owner_class, &owner_class);
     code.push_string(&fr.fn_name, cw);
     code.push_string(&signature, cw);
@@ -806,10 +824,10 @@ pub(super) fn emit_reference_delegate(
         "<init>",
         &format!(
             "(I{}Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V",
-            bound_argument.unwrap_or_default()
+            bound_arguments
         ),
     );
-    code.invokespecial(constructor, 5 + i32::from(bound_argument.is_some()), 0);
+    code.invokespecial(constructor, 5 + bound_count, 0);
 }
 
 /// Load a stored bound value of the fused class as an object.
