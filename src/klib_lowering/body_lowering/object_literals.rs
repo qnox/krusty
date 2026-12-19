@@ -954,6 +954,30 @@ impl<'a> BodyLowering<'a> {
                 cell: false,
             }));
         }
+        // An inner class's member reads its outer class's `this` from a field; an object literal
+        // in it captures that instance as the enclosing class's receiver, as a closure does.
+        if let Some(field) = self
+            .captures
+            .get(symbol)
+            .copied()
+            .filter(|field| field.outer_instance)
+        {
+            let ty = self.ir.classes[field.class as usize].fields[field.index as usize].ty;
+            let classifier = ty
+                .kotlin_class_internal()
+                .ok_or_else(|| mismatch("an outer instance has no declared classifier"))?;
+            return Ok(Some(Capture {
+                symbol: symbol.clone(),
+                name: "this$0".to_owned(),
+                ty,
+                crossinline: None,
+                receiver: Some(crate::ir::IrCapturedReceiver::Enclosing {
+                    owner: None,
+                    classifier,
+                }),
+                cell: false,
+            }));
+        }
         if let Some(local) = self.locals.get(symbol) {
             if local.mutable {
                 return unsupported("an object literal capturing a mutable local");
