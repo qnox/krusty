@@ -902,16 +902,15 @@ fn read_values(
         {
             continue;
         }
-        // An object a compiler plugin added to the reading library's IR has no provider record;
-        // its serialized declaration is its contract, as for one of its members.
-        let Some(class) = platform
-            .klib_body_class_contract(classifier)
-            .or_else(|| {
-                crate::klib_lowering::serialized_class_contract(
-                    bodies, module, signature, classifier,
-                )
-            })
-            .filter(|class| class.declares_instances() && class.emits_members())
+        // A library publishes the classes its metadata declares; an object only its serialized IR
+        // declares (one a compiler plugin added) is read from that declaration.
+        let contract = if platform.publishes_klib_class(classifier) {
+            platform.klib_body_class_contract(classifier)
+        } else {
+            crate::klib_lowering::serialized_class_contract(bodies, module, signature, classifier)
+        };
+        let Some(class) =
+            contract.filter(|class| class.declares_instances() && class.emits_members())
         else {
             continue;
         };

@@ -141,7 +141,8 @@ impl ProductionSignatureSemantics<'_> {
             };
             let selected = (!trailing_lambda && names.iter().all(Option::is_none))
                 .then(|| {
-                    resolver.select_constructor_declaration_with_type_arguments(
+                    projected::constructor_declaration_with_captured_arguments(
+                        resolver,
                         internal,
                         &source_probes,
                         type_arguments,
