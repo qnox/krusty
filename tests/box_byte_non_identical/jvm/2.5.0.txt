@@ -63,7 +63,6 @@ boxing/boxing8.kt
 boxingOptimization/checkcastAndInstanceOf.kt
 boxingOptimization/checkcastAndInstanceOf2.kt
 boxingOptimization/fold.kt
-boxingOptimization/kt46859.kt
 boxingOptimization/kt5844.kt
 boxingOptimization/safeCallWithElvis.kt
 boxingOptimization/safeCallWithElvisMultipleFiles.kt
@@ -950,9 +949,6 @@ platformTypes/primitives/hashCode.kt
 platformTypes/primitives/inc.kt
 primitiveTypes/equalityWithObject/intEqualsNullableIntWithSmartCasts.kt
 primitiveTypes/equalityWithObject/whenNullableBoxed.kt
-primitiveTypes/equalsHashCodeToString.kt
-primitiveTypes/kt46864_double.kt
-primitiveTypes/kt46864_long.kt
 primitiveTypes/kt756.kt
 properties/augmentedAssignmentsAndIncrements.kt
 properties/backingField/backingFieldAndPropertyWithTheSameName.kt
@@ -973,8 +969,6 @@ properties/kt4373.kt
 properties/lateinit/accessorExceptionPublic.kt
 properties/primitiveOverrideDelegateAccessor.kt
 properties/privateAccessorOfOverriddenProperty.kt
-ranges/contains/evaluationOrderForCollection.kt
-ranges/contains/evaluationOrderForComparableRange.kt
 ranges/contains/inPrimitiveRange.kt
 ranges/contains/smartCastOnBothEndsGeneric.kt
 ranges/contains/uintInUByteRangeWithPossibleOverflow.kt
