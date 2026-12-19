@@ -58,3 +58,11 @@ fn a_bounded_overload_that_omits_no_default_beats_one_that_omits_a_default() {
         include_str!("box_regressions/boundedOverloadBeatsOverloadWithOmittedDefaults.kt");
     common::expect_box_same_as_kotlinc(SOURCE, "bounded-overload-omitted-defaults");
 }
+
+/// The same ranking for top-level declarations, which select through the signature phase.
+#[test]
+fn a_top_level_bounded_overload_that_omits_no_default_beats_one_that_omits_a_default() {
+    const SOURCE: &str =
+        include_str!("box_regressions/boundedTopLevelOverloadBeatsOverloadWithOmittedDefaults.kt");
+    common::expect_box_same_as_kotlinc(SOURCE, "bounded-top-level-omitted-defaults");
+}
