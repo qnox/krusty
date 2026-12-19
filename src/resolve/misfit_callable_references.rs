@@ -110,84 +110,29 @@ impl Checker<'_> {
     }
 }
 
-/// What a bound reference tried before every rung rejected the expected function shape.
-pub(super) struct BoundMisfit<'a> {
-    pub(super) receiver: ExprId,
-    pub(super) receiver_ty: Ty,
-    pub(super) name: &'a str,
-    pub(super) expects_function: bool,
-    pub(super) member_candidates: Option<&'a CallableRefCandidates>,
-    pub(super) extension_candidates: &'a CallableRefCandidates,
-    pub(super) extension_receiver: Ty,
-    /// The inner class a bound constructor reference names, when the outer instance matched.
-    pub(super) constructor: Option<TypeName>,
-}
-
 impl Checker<'_> {
     /// A bound reference no rung accepted under the expected function shape still resolves, to
     /// the natural type of its nearest candidate, and the enclosing check reports the mismatch.
-    /// Member and extension candidates are considered before a constructor, because an applicable
-    /// member of the same name is chosen before the classifier. `Some(Ty::Error)` is a reported
-    /// failure.
+    /// The rungs are the ones that just rejected the expectation, selected again without it.
+    /// `Some(Ty::Error)` is a reported failure.
     pub(super) fn recover_bound_misfit_reference(
         &mut self,
         scope: &CheckerScope<'_>,
         expression: ExprId,
-        misfit: BoundMisfit<'_>,
+        expects_function: bool,
+        site: &BoundReferenceSite<'_>,
     ) -> Option<Ty> {
-        if !misfit.expects_function {
+        if !expects_function {
             return None;
         }
-        if let Some(levels) = ReferenceCandidateLevels::of(misfit.extension_candidates) {
+        if let Some(levels) = ReferenceCandidateLevels::of(site.extension_candidates) {
             if let MisfitReference::Reported =
-                self.report_misfit_callable_reference(expression, misfit.name, &levels)
+                self.report_misfit_callable_reference(expression, site.name, &levels)
             {
                 return Some(Ty::Error);
             }
-            let member = misfit
-                .member_candidates
-                .and_then(|candidates| self.select_bound_callable_ref(candidates, None))
-                .and_then(|selection| {
-                    self.record_bound_callable_ref(
-                        expression,
-                        CallableReferenceBinding::Bound,
-                        misfit.receiver_ty,
-                        selection,
-                        None,
-                    )
-                });
-            if let Some(ty) = member {
-                self.misfit_callable_references.insert(expression);
-                return Some(ty);
-            }
-            let natural = self.select_extension_callable_ref(
-                misfit.extension_candidates,
-                misfit.extension_receiver,
-                None,
-                CallableReferenceBinding::Bound,
-            );
-            if let Some(ty) = self.record_extension_callable_ref_selection(
-                expression,
-                ReferenceReceiver::Expression {
-                    ty: misfit.extension_receiver,
-                    expression: misfit.receiver,
-                },
-                misfit.name,
-                None,
-                natural,
-            ) {
-                self.misfit_callable_references.insert(expression);
-                return Some(ty);
-            }
         }
-        let internal = misfit.constructor?;
-        let ty = self.constructor_reference(
-            scope,
-            expression,
-            None,
-            Ty::obj_name(internal),
-            ConstructorReferenceOuter::Expression(misfit.receiver),
-        )?;
+        let ty = self.select_bound_reference(scope, expression, None, site)?;
         self.misfit_callable_references.insert(expression);
         Some(ty)
     }
