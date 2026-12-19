@@ -5,7 +5,7 @@ use crate::fir::{
 };
 use crate::ir::{
     ExprId, IrCheckedArgument, IrCheckedConstructorTarget, IrCheckedOperation,
-    IrCheckedSubstitution, IrExpr, IrFunction,
+    IrCheckedSubstitution, IrExpr,
 };
 
 use super::source_calls::{
@@ -620,30 +620,20 @@ impl BodyLowering<'_> {
         let body = self
             .ir
             .callable_reference_adapter_body(call, signature_result, reference.ret);
-        let mut parameters = capture_types;
-        parameters.extend(reference.params.iter().copied());
-        let adapter_name = format!(
-            "$fir_callable_ref_{}_{}",
-            self.body.owner().raw(),
-            self.ir.functions.len()
-        );
-        let function = self.ir.add_fun(IrFunction {
-            name: adapter_name.clone(),
-            params: parameters.clone(),
-            ret: crate::types::stored_value_ty(reference.ret),
-            body: Some(body),
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
-        });
-        if reference.suspend {
-            self.ir.suspend_funs.push(function);
-        }
-        self.ir
-            .set_method_visibility(function, crate::types::Visibility::Private);
+        let function = self
+            .add_callable_reference_adapter(
+                super::callable_reference_adapters::CallableReferenceAdapterSpec::from_signature(
+                    "$fir_callable_ref",
+                    capture_types,
+                    reference,
+                    body,
+                ),
+            )
+            .function;
+        let total_params = self.ir.functions[function as usize].params.len();
         self.ir
             .lambda_own_params_from
-            .insert(function, parameters.len() as u32);
+            .insert(function, total_params as u32);
         self.attach_generated_static_to_lexical_class(function);
         let declaration_suspend = self
             .index

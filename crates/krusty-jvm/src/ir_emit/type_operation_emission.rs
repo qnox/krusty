@@ -929,10 +929,26 @@ impl Emitter<'_> {
         .then_some(arg)
     }
 
+    /// Whether `type_operand` is a type parameter that a value of a determined class type is read
+    /// as: a smart cast, as `value is R` makes of `value`.
+    fn narrows_class_to_type_parameter(&self, type_operand: Ty, arg: ExprId) -> bool {
+        type_operand.non_null().is_ty_param()
+            && self
+                .ir
+                .logical_type(arg)
+                .unwrap_or_else(|| self.value_ty(arg))
+                .non_null()
+                .obj_internal()
+                .is_some()
+    }
+
     /// The operand of `expression` when it is a compiler-inserted reference narrowing of a
     /// reference (a smart cast): kotlinc's `IMPLICIT_CAST`, which its codegen emits as the operand
     /// itself (`ExpressionCodegen.visitTypeOperator`), leaving the consumer to materialize it at its
     /// own type. A written `as` is not one.
+    ///
+    /// A reference narrowed to a type parameter (`value` read as `R` once `value is R`) is the same
+    /// smart cast.
     ///
     /// A non-null reference widened to a nullable type is the same: kotlinc inserts no cast for an
     /// upcast, so its consumer materializes the value itself (`S` passed where a generic `T` is
@@ -953,7 +969,8 @@ impl Emitter<'_> {
             IrTypeOp::ImplicitCoercion => {
                 // An erased call result keeps its widening: that boundary reads the callee's
                 // `Object` result straight into the consumer.
-                type_operand.is_nullable()
+                (type_operand.is_nullable()
+                    || self.narrows_class_to_type_parameter(type_operand, arg))
                     && !self.ir.jvm_storage_coercions.contains(&expression)
                     && !self.ir.declaration_result_coercions.contains(&expression)
                     && self.erased_reference_result(arg).is_none()
