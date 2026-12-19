@@ -116,7 +116,13 @@ pub(super) fn plan<'a, 'b>(
     {
         return Ok(None);
     }
-    admit(header, TypeKind::Class, bodies, callees)
+    // An annotation class is initialized as an ordinary class is: its constructor delegates to
+    // `Any` and runs its property initializers.
+    let kind = match header.contract.kind {
+        TypeKind::Annotation => TypeKind::Annotation,
+        _ => TypeKind::Class,
+    };
+    admit(header, kind, bodies, callees)
 }
 
 /// The class initialization one constructor selects, planned once for every fact derived from it.

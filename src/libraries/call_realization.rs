@@ -181,6 +181,7 @@ pub struct KlibBodyCallable<'a> {
     declaration_modifiers: Option<super::KlibBodyDeclarationModifiers>,
     class_contract: Option<&'a super::KlibBodyClassContract>,
     accessor: Option<&'a super::KlibBodyAccessor>,
+    contract: Option<&'a crate::contracts::Contract>,
     /// Exact singleton dispatch receiver selected for this call edge. Common KLIB body lowering
     /// uses its semantic type to validate and consume the serialized receiver; target storage
     /// remains outside this target-free contract.
@@ -216,6 +217,7 @@ pub(crate) struct KlibBodyCallableShape<'a> {
     pub(crate) declaration_modifiers: Option<super::KlibBodyDeclarationModifiers>,
     pub(crate) class_contract: Option<&'a super::KlibBodyClassContract>,
     pub(crate) accessor: Option<&'a super::KlibBodyAccessor>,
+    pub(crate) contract: Option<&'a crate::contracts::Contract>,
 }
 
 impl<'a> KlibBodyCallable<'a> {
@@ -246,6 +248,7 @@ impl<'a> KlibBodyCallable<'a> {
             declaration_modifiers,
             class_contract,
             accessor,
+            contract,
         } = shape;
         Some(Self {
             name,
@@ -267,6 +270,7 @@ impl<'a> KlibBodyCallable<'a> {
             declaration_modifiers,
             class_contract,
             accessor,
+            contract,
             singleton_dispatch: singleton.map(SingletonDispatch::ty),
             singleton_classifier: singleton.map(|dispatch| dispatch.classifier),
             companion_receiver,
@@ -345,6 +349,13 @@ impl<'a> KlibBodyCallable<'a> {
         source.klib_body_class_contract(owner).filter(|class| {
             class.kind == super::TypeKind::Enum && class.module == self.identity.module
         })
+    }
+
+    /// The parameters the declaration's contract promises non-null once a call returns normally.
+    pub(crate) fn non_null_after_return(self) -> Vec<crate::contracts::ParamRef> {
+        self.contract
+            .map(crate::contracts::Contract::non_null_after_return)
+            .unwrap_or_default()
     }
 
     pub(crate) fn params(self) -> &'a [Ty] {
@@ -591,6 +602,7 @@ impl ExternalCallableRealization {
                 declaration_modifiers: self.klib_body_declaration_modifiers,
                 class_contract: self.klib_body_class_contract.as_ref(),
                 accessor: self.klib_body_accessor.as_ref(),
+                contract: self.callable.contract.as_deref(),
             },
             singleton,
             self.klib_body_companion_receiver.as_ref(),
