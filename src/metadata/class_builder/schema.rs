@@ -665,15 +665,6 @@ pub(crate) fn class_message<'a>(
             .unwrap_or_else(|error| panic!("invalid emitted property type parameter: {error}"));
             prop.repeated_message(4, &parameter);
         }
-        if let Some(recv) = p.receiver {
-            // Property.receiver_type = 5 — a member EXTENSION property's declared receiver;
-            // its presence is what makes the record an extension.
-            let rt = type_pb_declared(st, recv, &p.spellings.receiver, &property_type_parameters);
-            st.put_type(&mut prop, 5, 10, &rt); // Property.receiver_type(_id) = 5 / 10
-        }
-        if let Some(parameter) = &setter_parameter {
-            prop.field_message(6, parameter); // Property.setter_value_parameter = 6
-        }
         let mut context_receiver_ids = Vec::new();
         for (index, (name, kind, ty)) in p.context_params.iter().enumerate() {
             // Kotlin keeps the type-only compatibility list for every context entry, including a
@@ -695,6 +686,17 @@ pub(crate) fn class_message<'a>(
             parameter.field_varint(2, st.local(name) as u64); // ValueParameter.name = 2
             st.put_type(&mut parameter, 3, 5, &ty); // ValueParameter.type(_id) = 3 / 5
             prop.repeated_message(17, &parameter); // Property.context_parameter = 17
+        }
+        // kotlinc interns the context parameters' strings before the extension receiver's while
+        // `Pb::canonical()` preserves ascending protobuf field order when embedding the property.
+        if let Some(recv) = p.receiver {
+            // Property.receiver_type = 5 — a member EXTENSION property's declared receiver;
+            // its presence is what makes the record an extension.
+            let rt = type_pb_declared(st, recv, &p.spellings.receiver, &property_type_parameters);
+            st.put_type(&mut prop, 5, 10, &rt); // Property.receiver_type(_id) = 5 / 10
+        }
+        if let Some(parameter) = &setter_parameter {
+            prop.field_message(6, parameter); // Property.setter_value_parameter = 6
         }
         // Property.context_receiver_type_id = 13, packed.
         prop.field_packed_varints(13, &context_receiver_ids);
@@ -855,23 +857,28 @@ pub(crate) fn class_message<'a>(
             .unwrap_or_else(|error| panic!("invalid emitted metadata type parameter: {error}"));
             func.repeated_message(4, &parameter);
         }
-        if let Some(recv) = m.receiver {
-            // Function.receiver_type = 5 — a MEMBER EXTENSION's receiver, restored from the
-            // physical `params[0]` realization so consumers see the LOGICAL shape.
-            let rt = crate::metadata::type_encoder::encode_declared_type(
-                st,
-                recv,
-                &m.spellings.receiver,
-                &function_type_parameters,
-            )
-            .unwrap_or_else(|error| {
-                panic!(
-                    "invalid emitted metadata receiver for '{class_internal}.{}': {error}",
-                    m.name
+        // kotlinc interns the context parameters' strings before the extension receiver's while
+        // `Pb::canonical()` preserves ascending protobuf field order when embedding the function.
+        let mut receiver_done = false;
+        let encode_receiver = |st: &mut StringTable<'_>, func: &mut Pb| {
+            if let Some(recv) = m.receiver {
+                // Function.receiver_type = 5 — a MEMBER EXTENSION's receiver, restored from the
+                // physical `params[0]` realization so consumers see the LOGICAL shape.
+                let rt = crate::metadata::type_encoder::encode_declared_type(
+                    st,
+                    recv,
+                    &m.spellings.receiver,
+                    &function_type_parameters,
                 )
-            });
-            st.put_type(&mut func, 5, 8, &rt); // Function.receiver_type(_id) = 5 / 8
-        }
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "invalid emitted metadata receiver for '{class_internal}.{}': {error}",
+                        m.name
+                    )
+                });
+                st.put_type(func, 5, 8, &rt); // Function.receiver_type(_id) = 5 / 8
+            }
+        };
         assert_eq!(
             m.context_parameter_kinds.len(),
             m.context_count,
@@ -879,6 +886,10 @@ pub(crate) fn class_message<'a>(
         );
         let mut context_receiver_ids = Vec::new();
         for (i, (pname, pty)) in m.params.iter().enumerate() {
+            if i == m.context_count && !receiver_done {
+                encode_receiver(st, &mut func);
+                receiver_done = true;
+            }
             let context_kind = m.context_parameter_kinds.get(i);
             if context_kind.is_some() {
                 // Kotlin keeps the type-only compatibility list for named context parameters too.
@@ -907,7 +918,13 @@ pub(crate) fn class_message<'a>(
             if flags != 0 {
                 vp.field_varint(1, flags); // ValueParameter.flags = 1
             }
-            vp.field_varint(2, st.local(pname) as u64);
+            let recorded_name =
+                if context_kind == Some(&crate::types::ContextParameterKind::Anonymous) {
+                    "<unused var>"
+                } else {
+                    pname.as_str()
+                };
+            vp.field_varint(2, st.local(recorded_name) as u64);
             // A `vararg` parameter is SPELLED as its element but RECORDED as the array; see the
             // package-function writer for why the spelling is lifted rather than applied.
             let (declared_ty, declared_spelling) = if m.vararg_index == Some(i) {
@@ -972,6 +989,9 @@ pub(crate) fn class_message<'a>(
             } else {
                 func.repeated_message(6, &vp); // Function.value_parameter = 6
             }
+        }
+        if !receiver_done {
+            encode_receiver(st, &mut func);
         }
         // Function.context_receiver_type_id = 11, packed.
         func.field_packed_varints(11, &context_receiver_ids);
