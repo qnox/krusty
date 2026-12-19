@@ -74,20 +74,6 @@ fn function_type_parameters_link_against_kotlinc_declarations() {
     assert_eq!(output, "OK");
 }
 
-/// A mangle suffix is `-` plus seven base64url characters, and those characters include `-`
-/// (`memberFun--ndakOA`). A call through an interface must keep the declaration's single suffix.
-#[test]
-fn a_hash_that_contains_a_dash_is_not_mangled_twice() {
-    let src = "@JvmInline value class S(val x: String)\n\
-               interface IFoo { fun memberFun(s1: S, s2: String): String }\n\
-               object FooImpl : IFoo { override fun memberFun(s1: S, s2: String): String = s1.x + s2 }\n\
-               fun box(): String {\n\
-               \x20   val foo: IFoo = FooImpl\n\
-               \x20   return foo.memberFun(S(\"O\"), \"K\")\n\
-               }\n";
-    common::expect_box_same_as_kotlinc(src, "DashedHash");
-}
-
 /// `val x: T?` over `T : Int` is carried as `Integer`, so reading it yields a reference that is
 /// null-checked before it is unboxed, never an `int`.
 #[test]

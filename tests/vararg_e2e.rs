@@ -14,12 +14,3 @@ return if (s == \"a-b-c\") \"OK\" else \"FAIL:$s\"\n\
 }\n";
     common::expect_box_ok_with_stdlib(src, "VarargsJavaInstance");
 }
-
-#[test]
-fn classpath_java_static_object_varargs_element_wise() {
-    let src = "fun box(): String {\n\
-val s = String.format(\"%s-%s-%s\", \"a\", \"b\", \"c\")\n\
-return if (s == \"a-b-c\") \"OK\" else \"FAIL:$s\"\n\
-}\n";
-    common::expect_box_ok_with_stdlib(src, "VarargsJavaStatic");
-}

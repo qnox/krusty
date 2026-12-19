@@ -33,35 +33,8 @@ fn assert_classes_match_kotlinc(file: &str, source: &str, classes: &[&str]) {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n\n"));
 }
 
-const PARAMETERS: &str = "import kotlin.coroutines.*\n\
-@JvmInline value class IC(val s: String)\n\
-@JvmInline value class BI(val v: Int)\n\
-@JvmInline value class G<T>(val t: T)\n\
-fun builder(c: suspend () -> Unit) {\n\
-\x20   c.startCoroutine(Continuation(EmptyCoroutineContext) { it.getOrThrow() })\n\
-}\n\
-fun box(): String {\n\
-\x20   var res = \"\"\n\
-\x20   val two: suspend (IC, IC) -> String = { a, b -> a.s + b.s }\n\
-\x20   val receiver: suspend BI.() -> Unit = { res += v }\n\
-\x20   val nullableReference: suspend (IC?) -> Unit = { res += it?.s }\n\
-\x20   val nullableScalar: suspend (BI?) -> Unit = { res += it?.v }\n\
-\x20   val generic: suspend (G<String>) -> Unit = { res += it.t }\n\
-\x20   val unused: suspend (BI) -> Unit = { res += \"u\" }\n\
-\x20   val nullableUnsigned: suspend (UInt?) -> Unit = { res += it }\n\
-\x20   builder {\n\
-\x20       res += two(IC(\"O\"), IC(\"K\"))\n\
-\x20       BI(1).receiver()\n\
-\x20       nullableReference(IC(\"r\"))\n\
-\x20       nullableReference(null)\n\
-\x20       nullableScalar(BI(2))\n\
-\x20       nullableScalar(null)\n\
-\x20       generic(G(\"g\"))\n\
-\x20       unused(BI(3))\n\
-\x20       nullableUnsigned(4u)\n\
-\x20   }\n\
-\x20   return if (res == \"OK1rnull2nullgu4\") \"OK\" else res\n\
-}\n";
+const PARAMETERS: &str =
+    include_str!("box_regressions/aValueClassParameterRunsThroughTheErasedBridgeAndCreate.kt");
 
 // `generic` runs below but is left out of the byte comparison: its body reads `it.t` off the
 // `Object` carrier with a `checkcast String`, where kotlinc appends the `Object` itself, a
@@ -70,7 +43,7 @@ fun box(): String {\n\
 fn a_value_class_parameter_takes_its_carrier_through_a_mangled_typed_invoke() {
     assert_classes_match_kotlinc(
         "SuspendValueParameters.kt",
-        PARAMETERS,
+        &common::portable_sources::for_jvm(PARAMETERS),
         &[
             "SuspendValueParametersKt$box$two$1",
             "SuspendValueParametersKt$box$receiver$1",
@@ -80,11 +53,6 @@ fn a_value_class_parameter_takes_its_carrier_through_a_mangled_typed_invoke() {
             "SuspendValueParametersKt$box$nullableUnsigned$1",
         ],
     );
-}
-
-#[test]
-fn a_value_class_parameter_runs_through_the_erased_bridge_and_create() {
-    common::expect_box_ok_with_stdlib(PARAMETERS, "SuspendValueParameters");
 }
 
 /// A lambda whose parameter type is inferred from a generic suspend function type, `T := IC`.

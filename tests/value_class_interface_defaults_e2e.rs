@@ -36,54 +36,18 @@ fn assert_classes_match_kotlinc(file: &str, source: &str, classes: &[&str]) {
 
 /// `defaultInterfaceMethodsInInlineClass`: a value class substituting itself, with a member and an
 /// extension default.
-const SELF_SUBSTITUTED: &str = "interface IFoo<T> {\n\
-\x20   fun foo(x: T): String = \"O\"\n\
-\x20   fun T.bar(): String = \"K\"\n\
-}\n\
-@JvmInline value class L(val x: Long) : IFoo<L>\n\
-fun box(): String {\n\
-\x20   val z = L(0L)\n\
-\x20   return with(z) { foo(z) + z.bar() }\n\
-}\n";
+const SELF_SUBSTITUTED: &str =
+    include_str!("box_regressions/aValueClassSubstitutingItselfRunsItsInheritedDefaults.kt");
 
 /// `genericDefaultInterfaceExtensionFunCall`: an F-bounded extension default over a primitive, a
 /// wide and a reference carrier.
-const BOUNDED_EXTENSION: &str = "interface IFoo<T : IFoo<T>> {\n\
-\x20   fun T.foo(): String = bar()\n\
-\x20   fun bar(): String\n\
-}\n\
-@JvmInline value class Z(val x: Int) : IFoo<Z> { override fun bar(): String = \"OK\" }\n\
-@JvmInline value class L(val x: Long) : IFoo<L> { override fun bar(): String = \"OK\" }\n\
-@JvmInline value class S(val x: String) : IFoo<S> { override fun bar(): String = x }\n\
-fun Z.testZ() { if (Z(42).foo() != \"OK\") throw AssertionError() }\n\
-fun L.testL() { if (L(4L).foo() != \"OK\") throw AssertionError() }\n\
-fun S.testS() { if (S(\"OK\").foo() != \"OK\") throw AssertionError() }\n\
-fun box(): String {\n\
-\x20   Z(42).testZ()\n\
-\x20   L(4L).testL()\n\
-\x20   S(\"\").testS()\n\
-\x20   return \"OK\"\n\
-}\n";
+const BOUNDED_EXTENSION: &str =
+    include_str!("box_regressions/anInheritedExtensionDefaultRunsForEachCarrier.kt");
 
 /// `genericDefaultInterfaceMethodCall` and `boxReturnValueInDefaultMethod`: a value-class
 /// parameter and a value-class result.
-const PARAMETER_AND_RESULT: &str = "interface IFoo<T : IFoo<T>> {\n\
-\x20   fun foo(t: T): String = t.bar()\n\
-\x20   fun bar(): String\n\
-}\n\
-@JvmInline value class Z(val x: Int) : IFoo<Z> { override fun bar(): String = \"OK\" }\n\
-interface X<T> {\n\
-\x20   operator fun plus(n: Int): T\n\
-\x20   fun next(): T = this + 1\n\
-}\n\
-@JvmInline value class A(val value: Int) : X<A> {\n\
-\x20   override operator fun plus(n: Int) = A(value + n)\n\
-}\n\
-fun box(): String {\n\
-\x20   if (Z(1).foo(Z(2)) != \"OK\") return \"fail foo\"\n\
-\x20   val res = A(1).next()\n\
-\x20   return if (res.value == 2) \"OK\" else \"FAIL $res\"\n\
-}\n";
+const PARAMETER_AND_RESULT: &str =
+    include_str!("box_regressions/anInheritedDefaultWithAValueClassParameterOrResultRuns.kt");
 
 /// Ordinary classes and a value class over every substituted position: a parameter beside a
 /// declared value class, a boxed nullable result, a property, a primitive result substituted
@@ -116,32 +80,29 @@ fun box(): String {\n\
 
 #[test]
 fn a_value_class_substituting_itself_names_its_inherited_defaults_by_the_substituted_signature() {
-    assert_classes_match_kotlinc("SelfSubstituted.kt", SELF_SUBSTITUTED, &["L"]);
-}
-
-#[test]
-fn a_value_class_substituting_itself_runs_its_inherited_defaults() {
-    common::expect_box_ok_with_stdlib(SELF_SUBSTITUTED, "SelfSubstituted");
+    assert_classes_match_kotlinc(
+        "SelfSubstituted.kt",
+        &common::portable_sources::for_jvm(SELF_SUBSTITUTED),
+        &["L"],
+    );
 }
 
 #[test]
 fn an_inherited_extension_default_is_named_for_each_carrier() {
-    assert_classes_match_kotlinc("BoundedExtension.kt", BOUNDED_EXTENSION, &["Z", "L", "S"]);
-}
-
-#[test]
-fn an_inherited_extension_default_runs_for_each_carrier() {
-    common::expect_box_ok_with_stdlib(BOUNDED_EXTENSION, "BoundedExtension");
+    assert_classes_match_kotlinc(
+        "BoundedExtension.kt",
+        &common::portable_sources::for_jvm(BOUNDED_EXTENSION),
+        &["Z", "L", "S"],
+    );
 }
 
 #[test]
 fn an_inherited_default_with_a_value_class_parameter_or_result_takes_the_carrier() {
-    assert_classes_match_kotlinc("ParameterAndResult.kt", PARAMETER_AND_RESULT, &["Z", "A"]);
-}
-
-#[test]
-fn an_inherited_default_with_a_value_class_parameter_or_result_runs() {
-    common::expect_box_ok_with_stdlib(PARAMETER_AND_RESULT, "ParameterAndResult");
+    assert_classes_match_kotlinc(
+        "ParameterAndResult.kt",
+        &common::portable_sources::for_jvm(PARAMETER_AND_RESULT),
+        &["Z", "A"],
+    );
 }
 
 #[test]

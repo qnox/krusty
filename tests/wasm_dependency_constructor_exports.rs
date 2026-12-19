@@ -987,6 +987,16 @@ fn wasm_official_dependency_file_private_class_inherited_property_runs() {
     );
 }
 
+/// An official producer dispatches serialized calls to interface default property accessors,
+/// including delegated receivers, overrides, direct interface-typed reads, and qualified `super`.
+#[test]
+fn wasm_official_dependency_interface_default_accessor_dispatches() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyInterfaceDefaultAccessor.kt"),
+        "DependencyInterfaceDefaultAccessor",
+    );
+}
+
 /// Kotlin/Wasm 2.0.0 writes negated range membership as a negation of positive membership.
 #[test]
 fn wasm_legacy_dependency_negates_a_positive_membership_call() {
