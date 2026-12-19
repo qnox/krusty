@@ -38,9 +38,7 @@ pub(super) struct IteratorLoopContract<'a> {
     pub(super) iterator: &'a FirIteratorCall,
     pub(super) has_next: &'a FirIteratorCall,
     pub(super) next: &'a FirIteratorCall,
-    /// The iterable's own `next()`, when the iterable is the iterator itself: the loop then makes
-    /// no `iterator()` call, stores the iterable as the iterator, and reads each element through
-    /// this member (kotlinc's `specializeIteratorIfPossible`).
+    /// The iterable's own `next()`, selected when the iterable is itself the iterator.
     pub(super) receiver_next: Option<&'a FirIteratorCall>,
     pub(super) body: FirExprId,
 }
@@ -558,41 +556,47 @@ impl BodyLowering<'_> {
             (iterable_value, iterable_ty) =
                 self.with_index_receiver(iterable_value, iterable_ty, iterator);
         }
-        // An iterable that is itself the iterator is stored as it is, typed as its own class, and
-        // read through that class's `next()`; `hasNext()` stays the one selected on `Iterator`.
-        let (iterator_value, iterator_ty, next) = match receiver_next {
-            Some(receiver_next) => (
-                iterable_value,
-                self.body
-                    .expr(iterable)
-                    .ok_or(FirLoweringFailure::MissingExpression(iterable))?
-                    .ty,
-                receiver_next,
-            ),
+        // kotlinc's `specializeIteratorIfPossible`: when the iterable is itself the iterator, it
+        // is stored as it is, typed as the iterable, and each element is read through the
+        // iterable's own `next()`; `hasNext()` stays the protocol's.
+        let (iterator_value, iterator_local_ty) = match receiver_next {
+            Some(_) => (iterable_value, iterable_ty),
             None => (
                 self.iterator_call(iterator, iterable_value, iterable_ty)?,
-                iterator_ty,
-                next,
+                iterator_ty.get(),
             ),
         };
         let iterator_slot = self.allocate_temporary();
         let iterator_declaration = self.ir.add_expr(IrExpr::Variable {
             index: iterator_slot,
-            ty: iterator_ty.get(),
+            ty: iterator_local_ty,
             init: Some(iterator_value),
             named: false,
         });
 
-        let iterator_read = self.ir.add_expr(IrExpr::GetValue(iterator_slot));
-        let condition = self.iterator_call(has_next, iterator_read, iterator_ty.get())?;
-        let iterator_read = self.ir.add_expr(IrExpr::GetValue(iterator_slot));
-        let element = match binding {
-            LoopBinding::WithIndex(with_index) if !with_index.reads_value() => self.iterator_call(
-                &Self::undeclared_next(next),
+        let mut iterator_read = self.ir.add_expr(IrExpr::GetValue(iterator_slot));
+        if iterator_local_ty != iterator_ty.get() {
+            // `hasNext()` stays the protocol's, selected on `Iterator<T>`: kotlinc casts the
+            // stored iterable to that class when it is another one (`irCastIfNeeded`).
+            iterator_read = self.ir.add_expr(IrExpr::type_op(
+                crate::ir::IrTypeOp::Cast,
                 iterator_read,
                 iterator_ty.get(),
-            )?,
-            _ => self.iterator_call(next, iterator_read, iterator_ty.get())?,
+            ));
+        }
+        let condition = self.iterator_call(has_next, iterator_read, iterator_ty.get())?;
+        let iterator_read = self.ir.add_expr(IrExpr::GetValue(iterator_slot));
+        let element = match (binding, receiver_next) {
+            (_, Some(receiver_next)) => {
+                self.iterator_call(receiver_next, iterator_read, iterator_local_ty)?
+            }
+            (LoopBinding::WithIndex(with_index), None) if !with_index.reads_value() => self
+                .iterator_call(
+                    &Self::undeclared_next(next),
+                    iterator_read,
+                    iterator_local_ty,
+                )?,
+            _ => self.iterator_call(next, iterator_read, iterator_local_ty)?,
         };
         // A `withIndex()` loop declares its own index after the iterator.
         let index_declaration = match binding {
@@ -689,17 +693,9 @@ impl BodyLowering<'_> {
                 Some(receiver),
             ),
         };
-        // A member the loop selects on its iterator is called through the class the iterator
-        // statically has, whichever class declares the member.
-        let dispatch_class = matches!(call.receiver, FirIteratorReceiver::Dispatch)
-            .then(|| receiver_ty.non_null().obj_internal())
-            .flatten();
         let result = self.loop_call(
             &call.target,
-            super::source_calls::DispatchOperand {
-                receiver: dispatch_receiver,
-                class: dispatch_class,
-            },
+            dispatch_receiver,
             extension_receiver,
             &arguments,
             &context_parameter_types,
@@ -724,7 +720,7 @@ impl BodyLowering<'_> {
     pub(super) fn loop_call(
         &mut self,
         target: &crate::fir::FirCallTarget,
-        dispatch: super::source_calls::DispatchOperand,
+        dispatch_receiver: Option<ExprId>,
         extension_receiver: Option<ExprId>,
         arguments: &[crate::ir::IrCheckedArgument],
         context_parameter_types: &[Ty],
@@ -741,7 +737,7 @@ impl BodyLowering<'_> {
             crate::fir::FirCallTarget::Module(target) => self
                 .same_file_call(super::source_calls::SameFileCall {
                     target: super::expect_realization::realized_callable(self.index, *target),
-                    dispatch,
+                    dispatch: super::source_calls::DispatchOperand::plain(dispatch_receiver),
                     extension_receiver,
                     arguments,
                     specialized_parameters: context_parameter_types,
@@ -787,7 +783,7 @@ impl BodyLowering<'_> {
                     inline_plan: inline_plan.as_deref(),
                     substitutions,
                     extension_receiver_parameter: *extension_receiver_parameter,
-                    dispatch_receiver: dispatch.receiver,
+                    dispatch_receiver,
                     dispatch_class: Self::static_class(*receiver),
                     extension_receiver,
                     arguments,
@@ -805,7 +801,7 @@ impl BodyLowering<'_> {
                     receiver_ty: *receiver,
                     parameters,
                     result: *result,
-                    dispatch_receiver: dispatch.receiver,
+                    dispatch_receiver,
                     extension_receiver,
                     arguments,
                 })

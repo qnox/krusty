@@ -436,22 +436,6 @@ impl Emitter<'_> {
         )
     }
 
-    /// Whether `call`'s dispatch receiver, whose own class is `source`, is a value of another
-    /// class than the dispatch class the call records and `owner` names. Lowering records that
-    /// class from the member's declaration, so a receiver whose static class differs from it is
-    /// materialized at `owner` rather than left at its own class.
-    fn read_through_dispatch_class(&self, call: u32, source: Ty, owner: Ty) -> bool {
-        let Some(dispatch) = self.ir.dispatch_classes.get(&call).copied() else {
-            return false;
-        };
-        let (Some(class), Some(owner)) = (source.non_null().obj_internal(), owner.obj_internal())
-        else {
-            return false;
-        };
-        krusty::jvm::jvm_class_map::type_names_map_to_same_jvm_internal(dispatch, owner)
-            && !krusty::jvm::jvm_class_map::type_names_map_to_same_jvm_internal(class, dispatch)
-    }
-
     pub(super) fn emit_descriptor_virtual_operands(
         &mut self,
         call_expression: u32,
@@ -528,17 +512,11 @@ impl Emitter<'_> {
                         .obj_internal()
                         .and_then(|name| this.ir.class_id_by_name(name))
                         .is_some_and(|class| this.ir.classes[class as usize].is_enum_entry);
-                // A receiver of one class read through the member of another class the lowering
-                // selected it through (an iterator class's `hasNext` selected on `Iterator`) is
-                // coerced to the class that owns the call, as kotlinc's receiver coercion does.
-                let read_through_dispatch_class =
-                    this.read_through_dispatch_class(call_expression, source, owner_ty);
                 let target = if !callable_reference
                     && !annotation_implementation
                     && !erased_bound
                     && !bound_view
                     && !enum_entry_receiver
-                    && !read_through_dispatch_class
                     && source.is_reference()
                     && !super::jvm_is_erased_top(super::ir_ty_to_jvm(&source))
                 {
