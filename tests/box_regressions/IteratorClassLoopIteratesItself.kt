@@ -96,6 +96,18 @@ fun <T : Base> generic(b: T): String {
     return out
 }
 
+open class Source {
+    operator fun iterator(): Iterator<Int> = listOf(1, 2).iterator()
+}
+
+open class Sub : Source()
+
+fun <T : Sub> typeParameterIterable(x: T): Int {
+    var sum = 0
+    for (v in x) sum += v
+    return sum
+}
+
 fun box(): String {
     val w = Walk(4)
     if (walk(w) != 6) return "FAIL walk"
@@ -108,5 +120,6 @@ fun box(): String {
     if (mutable(mutableListOf(1, 2, 3).iterator()) != 6) return "FAIL mutable"
     if (listIterator(listOf(1, 2, 3).listIterator()) != 6) return "FAIL listIterator"
     if (generic(Derived()) != "base2base1") return "FAIL generic"
+    if (typeParameterIterable(Sub()) != 3) return "FAIL typeParameterIterable"
     return "OK"
 }

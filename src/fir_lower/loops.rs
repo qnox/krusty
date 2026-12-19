@@ -705,10 +705,16 @@ impl BodyLowering<'_> {
             ),
         };
         // A member the loop selects on its iterator is called through the class the iterator
-        // statically has, whichever class declares the member.
-        let dispatch_class = matches!(call.receiver, FirIteratorReceiver::Dispatch)
-            .then(|| receiver_ty.non_null().obj_internal())
-            .flatten();
+        // statically has, whichever class declares the member. A type parameter has none: its
+        // member is called through the declaring class, not through its bound.
+        let dispatch_class = match receiver_ty.non_null().kind() {
+            crate::types::TyKind::Obj(class, _)
+                if matches!(call.receiver, FirIteratorReceiver::Dispatch) =>
+            {
+                Some(class)
+            }
+            _ => None,
+        };
         let result = self.loop_call(
             &call.target,
             super::source_calls::DispatchOperand {
