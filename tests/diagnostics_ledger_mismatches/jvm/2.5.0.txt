@@ -5803,7 +5803,6 @@ compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/when/kt36818.
 compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/when/withSubjectNullableBoolean.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/callableReference/callableReferenceOnUnresolvedLHS.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/callableReference/property.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/callableReference/suspendConversionForCallableReferences.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/coroutineContext.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/illegalSuspendCalls.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/illegalSuspendCallsForDelegated.kt

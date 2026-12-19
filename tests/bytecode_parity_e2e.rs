@@ -2329,3 +2329,34 @@ fun box(): String {
         "OK"
     );
 }
+
+#[test]
+fn explicit_loop_variable_types_are_byte_identical_to_kotlinc() {
+    let source = include_str!("box_regressions/explicitLoopVariableTypes.kt");
+    let classes =
+        common::classes_against_kotlinc_module(&[("ExplicitLoopVariableTypes.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+#[test]
+fn explicit_loop_variable_type_rejections_match_kotlinc() {
+    let programs = [
+        (
+            "nullable_range",
+            "fun bad() {\n    for (i: Int? in 1..3) {\n        val a: Int = i\n    }\n}\n",
+        ),
+        (
+            "mismatched_range",
+            "fun badRange() {\n    for (i: String in 1..3) {}\n}\n",
+        ),
+        (
+            "mismatched_list",
+            "open class Base\nclass Derived : Base()\nfun badList(xs: List<Base>) {\n    for (d: Derived in xs) {}\n}\n",
+        ),
+    ];
+    for (tag, source) in programs {
+        let result = common::compiler_diagnostics(&[("Loop.kt", source)], &[common::stdlib_jar()]);
+        common::expect_identical_rejection(&result, tag);
+    }
+}

@@ -909,6 +909,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::NativeEqualityReceiverIsNotChecked => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/nonNullEqualityOfNull.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Signal(libc::SIGSEGV),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NativePrimitiveBoundAfterInterfaceBoundCrashes => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: include_str!("kotlinc_defects/primitiveBoundAfterInterfaceBound.kt"),
@@ -2011,6 +2021,27 @@ fn kotlinc_native_compares_the_contexts_of_a_fused_conversion() {
         .expect("the fused conversion defect has a program");
     if let Some(outcome) = kotlinc_outcome(KotlincPlatform::Native, &case) {
         assert_eq!(outcome, case.fixed, "kotlinc on Native");
+    }
+}
+
+/// A type parameter with a non-nullable bound is as unchecked an `==` operand as a class type; one
+/// that `Any?` bounds keeps the test.
+#[test]
+fn a_bounded_type_parameter_operand_of_equality_is_unchecked_on_native() {
+    let case = Defect {
+        source: include_str!("kotlinc_defects/nonNullBoundEqualityOfNull.kt"),
+        ..defect(Quirk::NativeEqualityReceiverIsNotChecked)
+            .expect("the unchecked equality defect has a program")
+    };
+    if let Some(outcome) = kotlinc_outcome(KotlincPlatform::Native, &case) {
+        assert_eq!(outcome, case.with_defect, "kotlinc on Native");
+    }
+    if let Some(outcome) = krusty_outcome(KotlincPlatform::Native, &case, &[]) {
+        assert_eq!(outcome, case.with_defect, "krusty on Native");
+    }
+    let fix = QuirkKind::Defect.fix_argument().expect("a defect flag");
+    if let Some(outcome) = krusty_outcome(KotlincPlatform::Native, &case, &[fix]) {
+        assert_eq!(outcome, case.fixed, "krusty on Native with the fix");
     }
 }
 
