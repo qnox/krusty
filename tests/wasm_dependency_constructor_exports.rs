@@ -6,6 +6,9 @@ use krusty::backend::Backend;
 use krusty::diag::DiagSink;
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 
+#[path = "wasm_dependency_value_construction.rs"]
+mod value_construction;
+
 #[test]
 fn wasm_official_dependency_constructor_roots_allocate_and_rebind() {
     let source =

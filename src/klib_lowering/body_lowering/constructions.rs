@@ -288,7 +288,8 @@ impl BodyLowering<'_> {
             ty,
             super::ConstructorRole::Allocation,
         )?;
-        self.construct(operands, ty)
+        let construction = self.construct(operands, ty)?;
+        Ok(self.typed(construction, ty))
     }
 
     pub(super) fn constructor_reference_call(
@@ -374,7 +375,7 @@ impl BodyLowering<'_> {
             };
             return self.array_initialization(ty, *size, *initializer, *initializer_type);
         }
-        // A class the target lays out runs its constructor's own statements in this unit.
+        // An allocating entry runs the selected constructor in this unit.
         if let Some(function) = body {
             let callee = if defaults.is_empty() {
                 Callee::Local(function)
