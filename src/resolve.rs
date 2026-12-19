@@ -94,6 +94,7 @@ mod call_site_publication;
 mod constructor_delegation_cycles;
 mod constructor_references;
 mod implicit_source_member_lambda;
+use implicit_source_member_lambda::{selected_postponed_plan, separate_postponed_lambda_shape};
 mod null_check_narrowing;
 use constructor_references::ReferenceReceiver;
 mod access_control;
@@ -10590,26 +10591,11 @@ impl<'a> Checker<'a> {
                             arg_names.is_some(),
                         )
                     });
-                let ordinary_this_member_lambda_shape = ordinary_this_member_lambda_shape
-                    .filter(|_| this_member_shaping.is_none())
-                    .map(|(_, shape)| shape);
-                // A functional-interface parameter's postponed expectation is still the nominal
-                // interface, which the postponed lambda frame does not read as a function shape
-                // (it would lose the Unit coercion of the SAM's result); such a call keeps the
-                // member's own signature-based lambda shape.
-                let ordinary_this_member_postponed = ordinary_this_member_lambda_shape
-                    .as_ref()
-                    .filter(|shape| {
-                        shape.signatures.iter().zip(&shape.expected_types).all(
-                            |(signature, expected)| {
-                                signature.is_none()
-                                    || expected.is_some_and(|expected| {
-                                        matches!(expected.non_null().kind(), TyKind::Fun(_))
-                                    })
-                            },
-                        )
-                    })
-                    .and_then(|shape| shape.postponed.as_ref());
+                let (ordinary_this_member_lambda_shape, ordinary_this_member_postponed) =
+                    separate_postponed_lambda_shape(
+                        ordinary_this_member_lambda_shape,
+                        this_member_shaping.is_none(),
+                    );
                 // The receiver whose invoke-operator property answered the sweep plans that invoke,
                 // so its parameter types shape the lambdas; an ambiguity there left none.
                 let implicit_property_invoke_plan = implicit_property_invoke_receiver
@@ -10622,17 +10608,11 @@ impl<'a> Checker<'a> {
                         let result = CallResultConstraint::direct(expected);
                         self.plan_property_invoke(scope, call, receiver, &fname, arguments, result)
                     });
-                let this_member_ext_lambda_plan = this_member_shaping
-                    .as_ref()
-                    .and_then(|shaping| {
-                        shaping
-                            .extension
-                            .as_ref()
-                            .filter(|shape| shape.param_types.is_some())
-                    })
-                    .or(implicit_property_invoke_plan
-                        .as_ref()
-                        .map(|plan| &plan.invoke.lambda_shape));
+                let this_member_ext_lambda_plan = selected_postponed_plan(
+                    this_member_shaping.as_ref(),
+                    implicit_property_invoke_plan.as_ref(),
+                    ordinary_this_member_postponed.as_ref(),
+                );
                 // A receiver whose extension shapes the call supplies the call's selected lambda
                 // shape; its provider expectations stand only where no extension answers.
                 let implicit_provider_member_lambda_pts = this_member_shaping
@@ -10672,12 +10652,10 @@ impl<'a> Checker<'a> {
                 // earlier lambda solves reaches the lambdas after it whichever callable declared
                 // it. An extension's own inline flag decides its splicing; a top-level shape keeps
                 // the top-level family's.
-                let (selected_lambda_shape, selected_inline) = this_member_ext_lambda_plan
-                    .map(|shape| (Some(shape), shape.inline))
-                    .or_else(|| {
-                        ordinary_this_member_postponed.map(|shape| (Some(shape), shape.inline))
-                    })
-                    .unwrap_or((toplevel_lambda_shape.as_ref(), toplevel_inline));
+                let (selected_lambda_shape, selected_inline) = match this_member_ext_lambda_plan {
+                    Some(shape) => (Some(shape), shape.inline),
+                    None => (toplevel_lambda_shape.as_ref(), toplevel_inline),
+                };
                 lambda_call_shapes::seed_fixed_input_bindings(
                     selected_lambda_shape,
                     &mut known_generic_bindings,
@@ -10848,9 +10826,7 @@ impl<'a> Checker<'a> {
                             };
                         }
                     }
-                    if ordinary_this_member_postponed.is_none()
-                        && matches!(self.file.expr(a), Expr::Lambda { .. })
-                    {
+                    if matches!(self.file.expr(a), Expr::Lambda { .. }) {
                         if let Some((pt, receiver, signature, inlined)) =
                             ordinary_this_member_lambda_shape
                                 .as_ref()
@@ -10986,11 +10962,9 @@ impl<'a> Checker<'a> {
                     // fallback when overload selection did not produce a SAM expectation.
                     // An implicit receiver's extension, once selected, is the call's callable; a
                     // same-named top-level SAM candidate is not.
-                    if let Some(TopLevelSamSelection::Picked(_, _, sam_signatures)) =
-                        top_level_sam.as_ref().filter(|_| {
-                            this_member_ext_lambda_plan.is_none()
-                                && ordinary_this_member_postponed.is_none()
-                        })
+                    if let Some(TopLevelSamSelection::Picked(_, _, sam_signatures)) = top_level_sam
+                        .as_ref()
+                        .filter(|_| this_member_ext_lambda_plan.is_none())
                     {
                         if let Some(Some(signature)) = sam_signatures.get(i) {
                             if let Some(checked) = self.check_sam_argument_with_signature_labeled(
@@ -11095,9 +11069,7 @@ impl<'a> Checker<'a> {
                     // marks this param a RECEIVER function type, so bind `this` to the receiver from
                     // `@Metadata` (a `Recv.() -> R` param has no value params).
                     if let Some(recv) = recv_i {
-                        if ordinary_this_member_postponed.is_none()
-                            && matches!(self.file.expr(a), Expr::Lambda { .. })
-                        {
+                        if matches!(self.file.expr(a), Expr::Lambda { .. }) {
                             return self.check_lambda_with_receiver_labeled(
                                 scope,
                                 a,

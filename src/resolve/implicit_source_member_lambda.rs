@@ -5,8 +5,11 @@
 //! members and extensions: only receivers strictly inside it may override this answer.
 
 use crate::ast::ExprId;
+use crate::symbol_resolver::LambdaCallShape;
 use crate::types::Ty;
 
+use super::invoke_selection::PropertyInvokePlan;
+use super::lambda_call_shapes::CallLambdaShaping;
 use super::lambda_expectation::{
     module_member_lambda_shape, MemberLambdaShape, WrittenCallArguments,
 };
@@ -63,6 +66,38 @@ impl Checker<'_> {
                 .map(|shape| (depth, shape))
             })
     }
+}
+
+/// Split the member shape the implicit-receiver sweep found into the shape that checks its lambdas
+/// on the ordinary path and the postponed shape that takes the shared selected-lambda path. A
+/// generic member's lambdas are postponed whatever their parameter's kind, so such a shape keeps no
+/// ordinary one. `unshaped` is false when another rung already shapes the call.
+pub(super) fn separate_postponed_lambda_shape(
+    found: Option<(usize, MemberLambdaShape)>,
+    unshaped: bool,
+) -> (Option<MemberLambdaShape>, Option<LambdaCallShape>) {
+    let Some((_, mut shape)) = found.filter(|_| unshaped) else {
+        return (None, None);
+    };
+    match shape.postponed.take() {
+        Some(postponed) => (None, Some(postponed)),
+        None => (Some(shape), None),
+    }
+}
+
+/// The postponed shape that decides the call's lambdas: an implicit receiver's extension that
+/// shapes them, else the invoke operator a property's receiver answered with, else the source
+/// member's own postponed shape.
+pub(super) fn selected_postponed_plan<'a>(
+    shaping: Option<&'a CallLambdaShaping>,
+    invoke: Option<&'a PropertyInvokePlan>,
+    source_member: Option<&'a LambdaCallShape>,
+) -> Option<&'a LambdaCallShape> {
+    shaping
+        .and_then(|shaping| shaping.extension.as_ref())
+        .filter(|shape| shape.param_types.is_some())
+        .or(invoke.map(|plan| &plan.invoke.lambda_shape))
+        .or(source_member)
 }
 
 #[cfg(test)]
