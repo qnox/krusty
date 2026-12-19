@@ -1436,6 +1436,17 @@ fn native_official_dependency_loops_over_stepped_range() {
     );
 }
 
+/// A library body constructs a class private to its file that extends a standard library class.
+#[test]
+fn native_official_dependency_constructs_private_class_extending_library_class() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyConstructsPrivateClassExtendingLibraryClass.kt"
+        ),
+        "DependencyBodyConstructsPrivateClassExtendingLibraryClass",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //
