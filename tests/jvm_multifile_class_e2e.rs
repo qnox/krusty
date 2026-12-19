@@ -369,8 +369,15 @@ fn multifile_suspend_inline_forwarding_matches_kotlinc_and_round_trips() {
     assert_eq!(got, "OK");
 }
 
+/// KNOWN GAP, not kotlinc parity: kotlinc compiles `inline fun outer(c, action) = inner(c, action)`,
+/// but krusty cannot splice `inner`'s body when `action` is forwarded as an enclosing `Splice`
+/// inline parameter. Emitting a real call instead would carry an inline parameter into a call
+/// kotlinc's bytecode inliner later expands (a dangling parameter slot, `AnalyzerException`), so
+/// the declined splice is final and reported as `inline splice failed`. This pins that diagnostic
+/// until the splice itself is supported; replace it with a classfile comparison and downstream
+/// round-trip against kotlinc when it is.
 #[test]
-fn inline_call_forwarding_inline_parameter_refuses_to_emit_real_call() {
+fn known_gap_inline_call_forwarding_inline_parameter_declined_splice_is_final() {
     let lib_src = "\
 package p
 
