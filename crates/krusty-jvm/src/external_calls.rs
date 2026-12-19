@@ -1135,27 +1135,15 @@ fn realize_expressions(
             } => super::annotation_constructions::construction_interface(ir, *receiver),
             _ => None,
         };
-        // kotlinc's `hashCode` intrinsic reads the receiver's own type: a platform `Int!` is the
-        // boxed reference, so it dispatches through `Object.hashCode`.
-        let platform_receiver = match &ir.exprs[index] {
+        // kotlinc's `hashCode` intrinsic maps the receiver expression's own type: a primitive
+        // calls the static wrapper method, a reference (a platform `Int!`, an erased generic
+        // result) calls `Object.hashCode`. The receiver's representation decides both.
+        let boxed_hash_receiver = match &ir.exprs[index] {
             IrExpr::Call {
                 dispatch_receiver: Some(receiver),
                 ..
-            } => {
-                // The coercion to the receiver's declared `Int` hides the producer's own type.
-                let mut produced = *receiver;
-                while let IrExpr::TypeOp {
-                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
-                    arg,
-                    ..
-                } = &ir.exprs[produced as usize]
-                {
-                    produced = *arg;
-                }
-                ir.logical_type(produced)
-                    .is_some_and(|produced| produced.is_platform_nullable())
-            }
-            _ => false,
+            } => boxed_scalar_receiver(ir, *receiver),
+            _ => None,
         };
         let IrExpr::Call {
             callee,
@@ -1406,12 +1394,30 @@ fn realize_expressions(
                             descriptor,
                             inline: callable.inline,
                         };
+                    } else if let Some(produced) =
+                        boxed_hash_receiver.filter(|_| {
+                            semantic_role
+                                == Some(krusty::types::SemanticCallRole::KotlinAnyHashCode)
+                                && ir.ext_call_source_receiver.get(&expression).is_some_and(
+                                    |source| source.non_null().scalar_value_repr().is_some(),
+                                )
+                        })
+                    {
+                        *dispatch_receiver = Some(produced);
+                        **callee = Callee::Virtual {
+                            owner: krusty::types::wk::java_object(),
+                            name: physical_name.clone(),
+                            descriptor,
+                            params: None,
+                            interface: false,
+                            module_target: None,
+                            target: Some(selected),
+                        };
                     } else if let Some((owner, descriptor)) = (semantic_role
-                        == Some(krusty::types::SemanticCallRole::KotlinAnyHashCode)
-                        && !platform_receiver)
-                        .then(|| ir.ext_call_source_receiver.get(&expression).copied())
-                        .flatten()
-                        .and_then(primitive_hash_code)
+                        == Some(krusty::types::SemanticCallRole::KotlinAnyHashCode))
+                    .then(|| ir.ext_call_source_receiver.get(&expression).copied())
+                    .flatten()
+                    .and_then(primitive_hash_code)
                     {
                         args.insert(0, dispatch_receiver.take().ok_or(target)?);
                         **callee = Callee::Static {
@@ -1604,6 +1610,22 @@ fn realize_expressions(
                 ) => {
                     let receiver = ir.ext_call_source_receiver.get(&expression).copied();
                     *callee = match receiver.and_then(primitive_hash_code) {
+                        _ if boxed_hash_receiver.is_some()
+                            && receiver.is_some_and(|source| {
+                                source.non_null().scalar_value_repr().is_some()
+                            }) =>
+                        {
+                            *dispatch_receiver = boxed_hash_receiver;
+                            Box::new(Callee::Virtual {
+                                owner: krusty::types::wk::java_object(),
+                                name: physical_name.clone(),
+                                descriptor,
+                                params: None,
+                                interface: false,
+                                module_target: None,
+                                target: Some(selected),
+                            })
+                        }
                         Some((owner, descriptor)) => {
                             args.insert(0, dispatch_receiver.take().ok_or(target)?);
                             Box::new(Callee::Static {
@@ -1837,6 +1859,24 @@ fn appended_physical_parameters(
         }
     }
     Ok(source.iter().chain(appended).copied().collect())
+}
+
+/// The producer of a scalar `hashCode` receiver when its own type is a platform (or enhanced)
+/// scalar: the conversions to the declared scalar above it only unbox, and kotlinc reads the
+/// producer's own type, so the boxed reference dispatches through `Object.hashCode`.
+fn boxed_scalar_receiver(ir: &IrFile, receiver: krusty::ir::ExprId) -> Option<krusty::ir::ExprId> {
+    let mut produced = receiver;
+    while let IrExpr::TypeOp {
+        op: krusty::ir::IrTypeOp::ImplicitCoercion,
+        arg,
+        ..
+    } = &ir.exprs[produced as usize]
+    {
+        produced = *arg;
+    }
+    ir.logical_type(produced)
+        .is_some_and(|ty| ty.is_platform_nullable())
+        .then_some(produced)
 }
 
 fn primitive_hash_code(receiver: krusty::types::Ty) -> Option<(krusty::types::TypeName, String)> {

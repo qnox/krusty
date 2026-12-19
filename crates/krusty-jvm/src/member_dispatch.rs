@@ -69,15 +69,6 @@ pub(super) fn virtual_owner(
     if let Some(internal) = array_class {
         return Ok((krusty::types::type_name(&internal), false));
     }
-    // A scalar's `hashCode` is `Any`'s: its own receiver class declares none, so a boxed scalar
-    // (a platform `Int!`) reaches it through `Object.hashCode`.
-    if receiver.semantic_role == Some(krusty::types::SemanticCallRole::KotlinAnyHashCode)
-        && receiver
-            .value_type
-            .is_some_and(|ty| ty.non_null().scalar_value_repr().is_some())
-    {
-        return Ok((krusty::types::wk::java_object(), false));
-    }
     let annotation_object_method = matches!(
         receiver.semantic_role,
         Some(
