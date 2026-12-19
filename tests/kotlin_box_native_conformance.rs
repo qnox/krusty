@@ -533,6 +533,12 @@ fn native_library_constructor_delegation_runs_its_argument_temporaries() {
 }
 
 #[test]
+fn native_class_member_overriding_an_interface_member_dispatches_virtually() {
+    let source = include_str!("box_regressions/classMemberOverridesInterfaceMember.kt");
+    expect_native_klib_box(source, "nativeClassMemberOverridesInterfaceMember");
+}
+
+#[test]
 fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyConstructsPrivateClassBelowDependencyClass.kt"
@@ -1386,6 +1392,18 @@ fn native_official_dependency_override_call_takes_the_inherited_default() {
             "box_regressions/multimodule/DependencyBodyCallsOverrideWithInheritedDefault.kt"
         ),
         "DependencyBodyCallsOverrideWithInheritedDefault",
+    );
+}
+
+/// A library body stores a `!!` read into a nullable property, which kotlinc types as the
+/// property's nullable type.
+#[test]
+fn native_official_dependency_not_null_assertion_into_a_nullable_property_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt"
+        ),
+        "DependencyBodyAssertsNonNullIntoNullableProperty",
     );
 }
 
