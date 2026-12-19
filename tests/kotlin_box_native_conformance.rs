@@ -530,6 +530,12 @@ fn native_library_loop_over_a_chosen_progression_calls_the_runtime_primitive_ite
 }
 
 #[test]
+fn native_string_parses_to_the_nearest_floating_point_value() {
+    let source = include_str!("box_regressions/stringToFloatingPoint.kt");
+    expect_native_klib_box(source, "nativeStringToFloatingPoint");
+}
+
+#[test]
 fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyConstructsPrivateClassBelowDependencyClass.kt"
