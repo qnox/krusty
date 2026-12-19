@@ -2458,6 +2458,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.file.ir.classes[class as usize].is_value {
             return self.value_method_call(class, fid, receiver, &arguments);
         }
+        if let Some(realized) =
+            self.class_or_runtime_member(class, class, fid, receiver, &arguments)
+        {
+            return realized;
+        }
         if self.file.model.is_direct(fid) {
             return self.direct_method_call(fid, receiver, &arguments);
         }
