@@ -169,6 +169,10 @@ impl MethodBodies for ModuleClassBodies<'_> {
         }
     }
 
+    fn is_when_mappings(&self, internal: &str) -> bool {
+        self.dependencies.is_when_mappings(internal)
+    }
+
     fn regenerated_class(&self, internal: &str) -> Option<RegeneratedClass> {
         let Some(bytes) = self.run.compiled_inline_callees.classes.file(internal) else {
             return self.dependencies.regenerated_class(internal);
