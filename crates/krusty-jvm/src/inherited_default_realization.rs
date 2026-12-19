@@ -76,6 +76,25 @@ pub(crate) fn inherited_realization_jvm_name(
     )
 }
 
+/// The diagnostic for a file the JVM emitter must decline: one that is not ready for emission, or
+/// one that inherits a dependency default through an interface of this module, whose own
+/// `$DefaultImpls` holder kotlinc forwards to and krusty does not write.
+pub(crate) fn decline_reason(
+    ir: &IrFile,
+    callables: &krusty::backend::CheckedBackendCallables,
+) -> Option<String> {
+    if let Some(reason) = krusty::jvm::emission_readiness::decline_reason(ir) {
+        return Some(reason);
+    }
+    let (_, interface) = callables.first_source_intermediate_default()?;
+    Some(format!(
+        "krusty: JVM emission declined the file: a dependency default inherited through the \
+         interface `{}` of this module is not forwarded through that interface's own \
+         `$DefaultImpls`",
+        interface.render()
+    ))
+}
+
 /// Where a class's compatibility forwarder sends its call.
 pub(crate) enum ForwarderRealization<'a> {
     /// The dependency's receiver-first holder static, its only body: the one the interface the
