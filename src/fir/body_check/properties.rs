@@ -91,8 +91,13 @@ impl BodyFirChecker<'_> {
                         BodyCheckFailureKind::UnsupportedStatement(StatementForm::IncDec),
                     )
                 })?;
-            let dispatch_receiver =
-                self.backing_field_dispatch_receiver(property, origin, Some(span))?;
+            let object = self.backing_field_write_object(statement);
+            let dispatch_receiver = self.backing_field_dispatch_receiver(
+                property,
+                origin,
+                Some(span),
+                object.as_ref(),
+            )?;
             let read = self.body.add_expr(FirExpr {
                 origin,
                 ty: self.resolved_type(span, resolution.receiver_ty)?,
@@ -411,6 +416,27 @@ impl BodyFirChecker<'_> {
         })
     }
 
+    /// The named object the resolver selected as the receiver of the `field` read `read`.
+    fn backing_field_read_object(&self, read: ExprId) -> Option<crate::resolve::SingletonValue> {
+        self.info
+            .implicit_receiver_selections
+            .get(&read)
+            .and_then(|selected| selected.object_receiver.clone())
+    }
+
+    /// The named object the resolver selected as the receiver of the `field` write `statement`.
+    pub(super) fn backing_field_write_object(
+        &self,
+        statement: StmtId,
+    ) -> Option<crate::resolve::SingletonValue> {
+        match self.info.stmt_lowers.get(&statement) {
+            Some(StmtLowering::BackingFieldWrite {
+                dispatch_receiver: Some(selected),
+            }) => selected.object_receiver.clone(),
+            _ => None,
+        }
+    }
+
     /// Materialize the instance that owns one already-selected backing field. The stable property
     /// owner fixes the receiver identity; this only translates that identity through the current
     /// callable/class capture frame. Top-level storage has no receiver.
@@ -419,6 +445,7 @@ impl BodyFirChecker<'_> {
         target: PropertyId,
         origin: OriginId,
         span: Option<Span>,
+        object: Option<&crate::resolve::SingletonValue>,
     ) -> Result<Option<FirReceiver>, BodyCheckFailure> {
         let declaration = self
             .index
@@ -439,7 +466,7 @@ impl BodyFirChecker<'_> {
         let ty = ResolvedTy::new(Ty::obj_name(classifier.classifier))
             .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
 
-        self.materialize_classifier_dispatch_receiver(owner, ty, origin, span, true, None)?
+        self.materialize_classifier_dispatch_receiver(owner, ty, origin, span, true, object)?
             .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))
             .map(Some)
     }
@@ -2214,8 +2241,9 @@ impl BodyFirChecker<'_> {
                 })?;
             let read_ty = self.resolved_type(span, resolution.receiver_ty)?;
             let updated_ty = self.resolved_type(span, resolution.updated_ty)?;
+            let object = self.backing_field_read_object(target);
             let dispatch_receiver =
-                self.backing_field_dispatch_receiver(property, cause, Some(span))?;
+                self.backing_field_dispatch_receiver(property, cause, Some(span), object.as_ref())?;
             let read = self.body.add_expr(FirExpr {
                 origin: cause,
                 ty: read_ty,
@@ -2955,7 +2983,8 @@ impl BodyFirChecker<'_> {
                     self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget)
                 })?;
             let cause = self.expression_origin(expression)?;
-            let dispatch_receiver = self.backing_field_dispatch_receiver(target, cause, span)?;
+            let dispatch_receiver =
+                self.backing_field_dispatch_receiver(target, cause, span, None)?;
             let field = self.body.add_expr(FirExpr {
                 origin: cause,
                 ty: ResolvedTy::new(Ty::nullable(Ty::obj("kotlin/Any")))
