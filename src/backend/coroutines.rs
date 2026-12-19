@@ -30,6 +30,7 @@ mod label_reentry;
 mod machine_normalization;
 mod state_machine;
 mod statement_normalization;
+mod suspending_handlers;
 mod suspension_points;
 mod value_namespace;
 mod value_try;
@@ -44,6 +45,7 @@ pub use label_reentry::{split_at_suspensions, MachineStorage, ReentryDecline};
 pub use statement_normalization::{
     normalize_block_inits, normalize_statement_try_results, split_unit_conditional_returns,
 };
+pub use suspending_handlers::desugar_suspending_handlers;
 pub use suspension_points::{
     count_suspensions, expr_calls_suspend, is_suspension_point, recorded_suspension_result,
     suspend_call_fid, value_class_suspension_result,
@@ -69,6 +71,12 @@ pub trait CoroutineRepresentation {
     /// Initialize a temporary before its branch assignment when its storage needs an explicit
     /// value. Continuation fields already have their storage default.
     fn temporary_initializer(&self, ty: &Ty) -> Option<IrConst>;
+
+    /// Whether the target can split a value conditional directly in a local initializer when each
+    /// suspending branch is already a single suspension point.
+    fn keeps_direct_suspending_initializer(&self) -> bool {
+        true
+    }
 
     /// The type of a temporary in the caller that holds a same-file suspend call's result, given
     /// the callee's `declared` result and the callee's own type parameters, which the caller does

@@ -2151,3 +2151,124 @@ fn official_klib_materialized_suspend_members_keep_their_continuation_signature(
     };
     assert_eq!(member_formal.bounds, [(*bound, true)]);
 }
+
+#[test]
+fn official_klib_local_class_calls_inherited_member_and_setter_fake_overrides() {
+    use crate::symbol_source::{SymbolNamespace, SymbolSource};
+    use crate::types::type_name;
+
+    let source = r#"
+        package fixture
+        open class Base {
+            var flag: Boolean = false
+            fun flip(next: Boolean): Base {
+                flag = next
+                return this
+            }
+        }
+        fun makeBase(next: Boolean): String {
+            val res = object : Base() {
+                fun read(): String = if (flag) "OK" else "BAD"
+            }
+            res.flag = !next
+            res.flip(next)
+            return res.read()
+        }
+    "#;
+    let Some((directory, libraries)) =
+        produce_library("local-class-inherited-member-and-setter", source)
+    else {
+        return;
+    };
+    let pkg = SymbolNamespace::Package(type_name("fixture"));
+    let make_base_id = {
+        let symbols = libraries.symbols(pkg, "makeBase");
+        let [make_base_fn] = symbols.callables.functions() else {
+            panic!("one makeBase declaration");
+        };
+        make_base_fn.callable.external_identity.unwrap()
+    };
+    let (base_ctor_id, flip_id, flag_getter_id, flag_setter_id) = {
+        let symbols = libraries.symbols(pkg, "Base");
+        let classifier = symbols.classifier.as_ref().expect("fixture.Base");
+        let [base_ctor] = classifier.constructors.as_slice() else {
+            panic!("one Base constructor");
+        };
+        let [flip_fn] = classifier.declared_callables["flip"].functions() else {
+            panic!("one flip member");
+        };
+        let [flag_prop] = classifier.declared_callables["flag"].properties() else {
+            panic!("one flag property");
+        };
+        (
+            base_ctor.external_identity.unwrap(),
+            flip_fn.callable.external_identity.unwrap(),
+            flag_prop.getter.external_identity.unwrap(),
+            flag_prop
+                .setter
+                .as_ref()
+                .unwrap()
+                .external_identity
+                .unwrap(),
+        )
+    };
+    let realizations: Vec<_> = [
+        make_base_id,
+        base_ctor_id,
+        flip_id,
+        flag_getter_id,
+        flag_setter_id,
+    ]
+    .into_iter()
+    .map(|id| libraries.external_callable(id).unwrap())
+    .collect();
+    let callables: Vec<_> = realizations
+        .iter()
+        .map(|realization| realization.klib_body_callable().unwrap())
+        .collect();
+    let checked = crate::resolve::for_checked_klib_bodies(
+        &libraries,
+        libraries.declaration_bodies(),
+        callables.iter().copied(),
+        &[],
+    )
+    .unwrap_or_else(|identity| panic!("no checked facts for {identity:?}"));
+    let callees = super::super::KlibCalleeFacts::new(callables.iter().copied())
+        .with_checked_dependency_facts(&checked);
+    let externals: ProducedExternals = [(
+        callables[1].identity().clone(),
+        crate::klib_lowering::EmittedDependencyCallable::constructor(base_ctor_id),
+    )]
+    .into_iter()
+    .collect();
+    let make_base = callables[0];
+    let emitted = crate::klib_lowering::derive_emitted_body(
+        libraries.declaration_bodies(),
+        make_base.identity(),
+    );
+    assert!(
+        emitted.callables.contains(callables[2].identity()),
+        "emitted edges must include inherited member flip: {:?}",
+        emitted.callables
+    );
+    assert!(
+        emitted.callables.contains(callables[4].identity()),
+        "emitted edges must include inherited setter <set-flag>: {:?}",
+        emitted.callables
+    );
+    let mut unit = DependencyBodyUnit::default();
+    let lowered = unit
+        .lower_function_with_declarations(
+            make_base,
+            libraries.declaration_bodies(),
+            &callees,
+            libraries.intrinsic_facts(),
+            &externals,
+            &libraries,
+        )
+        .map(|_| ())
+        .map_err(|decline| decline.reason().clone());
+    let _ = std::fs::remove_dir_all(directory);
+    assert_eq!(lowered, Ok(()));
+    validated(unit.ir());
+}

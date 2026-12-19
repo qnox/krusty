@@ -5,7 +5,7 @@
 //! hierarchy walk over the direct supertypes the record lists.
 
 use super::builtin_realizations;
-use super::classifier_signatures::{SignedClassifier, SignedConstructor};
+use super::classifier_signatures::{LoadedClassifier, LoadedConstructor};
 use super::external_identities::ExternalIdentities;
 use super::inventory::PackageInventory;
 use super::lookup::{published_function, published_property};
@@ -23,32 +23,32 @@ pub(super) fn classifier_record(
     identities: &ExternalIdentities,
     identity: TypeName,
 ) -> Option<LibraryType> {
-    let signed = inventory.classifier(identity)?;
-    let mut shape = signed.shape.clone();
+    let loaded = inventory.classifier(identity)?;
+    let mut shape = loaded.shape.clone();
     shape.klib_identity =
-        signed
+        loaded
             .module
             .as_ref()
             .map(|module| crate::libraries::KlibClassIdentity {
                 module: module.clone(),
-                signature: signed.signature.clone(),
+                signature: loaded.signature.clone(),
             });
-    for constructor in &signed.constructors {
-        let member = published_constructor(identities, identity, signed, constructor);
+    for constructor in &loaded.constructors {
+        let member = published_constructor(identities, identity, loaded, constructor);
         shape
             .named_parameter_lists
             .push(constructor_parameter_list(&member));
         shape.constructors.push(member);
     }
-    settle_no_arg_construction(&mut shape, signed.modality);
+    settle_no_arg_construction(&mut shape, loaded.modality);
 
     let member = CallablePlacement::Member {
         owner: identity,
         owner_is_interface: shape.is_interface(),
     };
-    let enclosing = signed.type_parameters.enclosing();
+    let enclosing = loaded.type_parameters.enclosing();
     let mut functions: Vec<(String, FunctionInfo)> = Vec::new();
-    for function in &signed.functions {
+    for function in &loaded.functions {
         let mut published = published_function(identities, function, member, enclosing);
         if shape.is_data
             && function.declaration.is_synthesized
@@ -59,13 +59,13 @@ pub(super) fn classifier_record(
         shape.members.push(member_record(&published));
         functions.push((function.declaration.name.clone(), published));
     }
-    let properties = signed
+    let properties = loaded
         .properties
         .iter()
         .map(|property| {
             let mut published = published_property(identities, property, member, enclosing);
             published.read_stability = property.declaration.read_stability.across_modules(
-                signed
+                loaded
                     .value_class_components
                     .contains(&property.declaration.name),
             );
@@ -107,7 +107,7 @@ pub(super) fn classifier_record(
 
     crate::libraries::add_core_builtin_declarations(&mut shape, identity);
 
-    for function in &signed.associated_functions {
+    for function in &loaded.associated_functions {
         let published = published_function(
             identities,
             function,
@@ -116,7 +116,7 @@ pub(super) fn classifier_record(
         );
         shape.companion.push(member_record(&published));
     }
-    for (implicit, member) in enum_class_members(identities, identity, signed) {
+    for (implicit, member) in enum_class_members(identities, identity, loaded) {
         match implicit {
             EnumClassMember::Function => shape.companion.push(member),
             EnumClassMember::EntriesGetter => shape.enum_entries_accessor = Some(member),
@@ -125,12 +125,12 @@ pub(super) fn classifier_record(
     Some(shape)
 }
 
-/// Normalize one signed constructor exactly as classifier publication does.
+/// Normalize one loaded constructor exactly as classifier publication does.
 pub(super) fn published_constructor(
     identities: &ExternalIdentities,
     identity: TypeName,
-    classifier: &SignedClassifier,
-    constructor: &SignedConstructor,
+    classifier: &LoadedClassifier,
+    constructor: &LoadedConstructor,
 ) -> crate::libraries::LibraryMember {
     let mut member = declared_constructor(
         identity,
@@ -139,7 +139,7 @@ pub(super) fn published_constructor(
         &constructor.declaration,
         &constructor.parameters,
     );
-    member.default_values = constructor.defaults.clone();
+    member.default_values = constructor.defaults.get();
     builtin_realizations::realize_constructor(
         identity,
         classifier.compiler_builtin_owner,
@@ -185,25 +185,25 @@ pub(super) fn associated_callables(
 ) -> (Vec<FunctionInfo>, Vec<PropertyInfo>) {
     let mut functions = Vec::new();
     let mut properties = Vec::new();
-    if let Some(signed) = inventory.classifier(classifier) {
-        let enclosing = signed.type_parameters.enclosing();
+    if let Some(loaded) = inventory.classifier(classifier) {
+        let enclosing = loaded.type_parameters.enclosing();
         let placement = block_member_placement(classifier);
         functions.extend(
-            signed
+            loaded
                 .associated_functions
                 .iter()
                 .filter(|function| function.declaration.name == name)
                 .map(|function| published_function(identities, function, placement, enclosing)),
         );
         properties.extend(
-            signed
+            loaded
                 .associated_properties
                 .iter()
                 .filter(|property| property.declaration.name == name)
                 .map(|property| published_property(identities, property, placement, enclosing)),
         );
         functions.extend(
-            enum_class_members(identities, classifier, signed)
+            enum_class_members(identities, classifier, loaded)
                 .into_iter()
                 .filter(|(implicit, member)| {
                     *implicit == EnumClassMember::Function && member.name == name
@@ -233,9 +233,9 @@ pub(super) enum EnumClassMember {
 pub(super) fn enum_class_members(
     identities: &ExternalIdentities,
     owner: TypeName,
-    signed: &SignedClassifier,
+    loaded: &LoadedClassifier,
 ) -> Vec<(EnumClassMember, crate::libraries::LibraryMember)> {
-    let Some(signatures) = &signed.enum_members else {
+    let Some(signatures) = &loaded.enum_members else {
         return Vec::new();
     };
     let mut members = Vec::new();
@@ -244,8 +244,8 @@ pub(super) fn enum_class_members(
         KlibDeclarationSignature::Public(signatures.values.clone()),
         &[],
         owner,
-        signed.internal_friend,
-        signed.module.as_deref(),
+        loaded.internal_friend,
+        loaded.module.as_deref(),
         &mut values,
     );
     members.push((EnumClassMember::Function, values));
@@ -254,8 +254,8 @@ pub(super) fn enum_class_members(
         KlibDeclarationSignature::Public(signatures.value_of.clone()),
         &[ResolvedParameterIdentity::Source("value".into())],
         owner,
-        signed.internal_friend,
-        signed.module.as_deref(),
+        loaded.internal_friend,
+        loaded.module.as_deref(),
         &mut value_of,
     );
     members.push((EnumClassMember::Function, value_of));
@@ -265,8 +265,8 @@ pub(super) fn enum_class_members(
             KlibDeclarationSignature::Accessor(getter_signature.clone()),
             &[],
             owner,
-            signed.internal_friend,
-            signed.module.as_deref(),
+            loaded.internal_friend,
+            loaded.module.as_deref(),
             &mut getter,
         );
         members.push((EnumClassMember::EntriesGetter, getter));

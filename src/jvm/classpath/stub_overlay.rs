@@ -40,7 +40,9 @@ impl Drop for StubOverlayGuard {
 }
 
 impl Classpath {
-    /// Replace the in-memory class overlay and invalidate dependent lookups.
+    /// Replace the in-memory class overlay and invalidate dependent lookups. The overlay lasts as
+    /// long as the classpath, so it belongs on a classpath one compilation owns (a `Classpath` over
+    /// the cached libraries costs milliseconds) and never on one that compilations share.
     pub fn set_stub_overlay(&self, classes: Vec<(String, Vec<u8>)>) {
         self.detach_records();
         let mut map = HashMap::default();
@@ -127,20 +129,6 @@ impl Classpath {
             .symbol_memos
             .borrow_mut()
             .forget_namespaces(unaffected);
-    }
-
-    /// Remove all in-memory classes.
-    pub fn clear_stub_overlay(&self) {
-        if !self.stub_overlay.borrow().is_empty() {
-            let affected = self
-                .stub_overlay
-                .borrow()
-                .keys()
-                .copied()
-                .collect::<Vec<_>>();
-            self.stub_overlay.borrow_mut().clear();
-            self.invalidate_overlay_memos(affected);
-        }
     }
 
     /// Decode every overlay inner class within its outer class, outer classes first so a nested

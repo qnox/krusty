@@ -404,6 +404,7 @@ pub(crate) struct PassTwoSymbols {
     char_sequence_protocol: Option<crate::fir::CharSequenceProtocol>,
     enum_entries_factory: Option<crate::fir::EnumEntriesFactory>,
     floating_point_text: Option<floating_point_text::SelectedFloatingPointText>,
+    runtime_export_roots: Vec<crate::libraries::KlibDependencyCallable>,
     pub(super) native_plugins: crate::plugins::registry::NativePlugins,
     session: crate::features::Session,
 }
@@ -450,6 +451,12 @@ impl PassTwoSymbols {
         &self,
     ) -> Option<&floating_point_text::SelectedFloatingPointText> {
         self.floating_point_text.as_ref()
+    }
+
+    /// The library functions the target's C runtime calls, which the program emits although no
+    /// body calls them.
+    pub(crate) fn runtime_export_roots(&self) -> &[crate::libraries::KlibDependencyCallable] {
+        &self.runtime_export_roots
     }
 
     pub(crate) fn native_plugins(&self) -> &crate::plugins::registry::NativePlugins {
@@ -550,6 +557,7 @@ impl SymbolTable {
         );
         let char_sequence_protocol = char_sequence_protocol::selected(&*self.libraries);
         let enum_entries_factory = enum_entries_factory::selected(&*self.libraries);
+        let runtime_export_roots = self.libraries.runtime_export_roots();
         PassTwoSymbols {
             compilation_id: self.compilation_id,
             compilation_target: target,
@@ -560,6 +568,7 @@ impl SymbolTable {
             char_sequence_protocol,
             enum_entries_factory,
             floating_point_text,
+            runtime_export_roots,
             native_plugins: self.native_plugins,
             session: self.session,
         }

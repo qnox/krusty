@@ -152,6 +152,24 @@ pub(crate) fn dispatch_interface_republishes_holder(
             })
 }
 
+/// [`forwarder_realization`], with a dependency's holder body redirected to the holder of the
+/// direct superinterface that republishes it (see [`dispatch_interface_republishes_holder`]).
+pub(crate) fn dispatched_forwarder_realization<'a>(
+    default: &krusty::fir::ResolvedInheritedDefault,
+    callables: &'a krusty::backend::CheckedBackendCallables,
+    bodies: &dyn krusty::jvm::inline::MethodBodies,
+    jvm_default: JvmDefaultMode,
+) -> Option<ForwarderRealization<'a>> {
+    match forwarder_realization(default, callables, jvm_default)? {
+        ForwarderRealization::DependencyHolder(holder)
+            if dispatch_interface_republishes_holder(bodies, callables, default, holder) =>
+        {
+            Some(ForwarderRealization::DispatchHolder)
+        }
+        realization => Some(realization),
+    }
+}
+
 /// Derive the erased bridges for `defaults` realized under a class's effective `jvm_default`:
 /// each carries the inherited declaration's descriptor and delegates to the typed forwarder, as
 /// kotlinc writes `Object f(Object)` beside `String f(String)` for `I<String>`. A suspend member
