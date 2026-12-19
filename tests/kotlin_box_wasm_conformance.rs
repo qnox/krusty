@@ -94,11 +94,16 @@ impl WasmLane {
                 return Outcome::Harness(format!("writing {name}: {error}"));
             }
         }
-        let outcome = box_lane::run_program(
-            Command::new("node")
-                .arg("--no-warnings")
-                .arg(directory.join("box.mjs")),
-        );
+        // A `wasm-js` loader is a module that runs at import, so a resident Node process runs it
+        // without starting one per case. A WASI program owns the process's descriptors and
+        // `process.argv`, so it keeps a process of its own.
+        let loader = directory.join("box.mjs");
+        let outcome = match self.target {
+            WasmTarget::Js => box_lane::run_resident_node(&loader),
+            WasmTarget::Wasi => {
+                box_lane::run_program(Command::new("node").arg("--no-warnings").arg(&loader))
+            }
+        };
         let outcome = box_lane::retain_failure(
             &format!("{}-{stem}-{suffix}", self.target.name()),
             source,
@@ -2631,6 +2636,30 @@ fn wasm_links_a_library_with_constant_member_properties_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryConstantMemberProperties.kt"),
         "wasmLibraryConstantMemberProperties",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_with_annotation_class_declarations_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryAnnotationClassDeclarations.kt"),
+        "wasmLibraryAnnotationClassDeclarations",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_with_parameter_annotations_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryParameterAnnotations.kt"),
+        "wasmLibraryParameterAnnotations",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_with_annotation_scalar_arguments_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryAnnotationScalarArguments.kt"),
+        "wasmLibraryAnnotationScalarArguments",
     );
 }
 

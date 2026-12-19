@@ -809,6 +809,9 @@ fn emit_expr_node(ir: &IrFile, node: &IrExpr, inst: bool) -> String {
             Callee::ModuleConstructorDefaultEntry { .. } => {
                 unsupported_expression("ModuleConstructorDefaultEntry")
             }
+            Callee::DependencySupportEntry { .. } => {
+                unsupported_expression("DependencySupportEntry")
+            }
             Callee::External { target, .. } => format!(
                 "__krusty_external_{}({})",
                 target.raw(),

@@ -22,8 +22,19 @@ fun total(walk: IntIterator): Int {
     return sum
 }
 
+fun anonymousCountdown(from: Int): IntIterator = object : IntIterator() {
+    private var left = from
+    override fun hasNext() = left > 0
+    override fun nextInt() = left--
+}
+
 // MODULE: main(lib)
 import lib.*
+
+class Pair2(private var left: Int) : IntIterator() {
+    override fun hasNext() = left > 0
+    override fun nextInt() = left--
+}
 
 fun box(): String {
     val words = Words(2)
@@ -36,5 +47,19 @@ fun box(): String {
     // The runtime's own primitive iterators, reached through the library's `IntIterator` code.
     if (total(intArrayOf(4, 5).iterator()) != 9) return "array"
     if (total((1..4).iterator()) != 10) return "range"
+    // The final `next()` of an iterator class made by another module, an anonymous one, a local
+    // one and one of this module, each reached through the library's `IntIterator` code.
+    if (total(anonymousCountdown(3)) != 6) return "library anonymous"
+    if (total(object : IntIterator() {
+            private var left = 4
+            override fun hasNext() = left > 0
+            override fun nextInt() = left--
+        }) != 10) return "anonymous"
+    class Local(private var left: Int) : IntIterator() {
+        override fun hasNext() = left > 0
+        override fun nextInt() = left--
+    }
+    if (total(Local(2)) != 3) return "local"
+    if (total(Pair2(5)) != 15) return "module class"
     return "OK"
 }

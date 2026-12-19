@@ -121,6 +121,33 @@ impl BoxAdapter {
     }
 }
 
+/// The scalar class a type-parameter-typed `ty` is bounded by, among the complete bounds its
+/// declaration was written with (following a bound that is itself a type parameter). A value of
+/// such a type is read at that scalar, so it is not an ordinary erased reference.
+pub(super) fn scalar_class_bound(ir: &krusty::ir::IrFile, ty: Ty) -> Option<Ty> {
+    let mut pending = vec![ty.non_null()];
+    let mut seen = Vec::new();
+    while let Some(current) = pending.pop() {
+        let TyKind::TyParam(name, _) = current.kind() else {
+            continue;
+        };
+        if seen.contains(&name) {
+            continue;
+        }
+        seen.push(name);
+        let Some(declaration) = ir.type_parameter_declaration(name) else {
+            continue;
+        };
+        for &(bound, _) in declaration.bounds {
+            if is_boxed_scalar(bound.non_null()) {
+                return Some(bound.non_null());
+            }
+            pending.push(bound.non_null());
+        }
+    }
+    None
+}
+
 /// Whether `ty` is a scalar this backend boxes, whose box answers every member of `kotlin.Any`.
 pub(super) fn is_boxed_scalar(ty: Ty) -> bool {
     matches!(
