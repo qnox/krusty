@@ -42283,7 +42283,7 @@ impl<'a> Checker<'a> {
                     extension_receiver,
                     constructor,
                 };
-                if let Some(ty) = self.select_bound_reference(scope, e, expected, &site) {
+                if let Some(ty) = self.resolve_bound_reference_rungs(scope, e, expected, &site) {
                     return self.set(e, ty);
                 }
                 let expects_function =

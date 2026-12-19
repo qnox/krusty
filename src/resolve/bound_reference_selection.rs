@@ -20,7 +20,7 @@ impl Checker<'_> {
     /// type: a member of the receiver, then a local extension function, then an extension, then
     /// the constructor of an inner class, because an applicable function of the same name is
     /// chosen before the classifier. `Some(Ty::Error)` is a reported failure.
-    pub(super) fn select_bound_reference(
+    pub(super) fn resolve_bound_reference_rungs(
         &mut self,
         scope: &CheckerScope<'_>,
         expression: ExprId,

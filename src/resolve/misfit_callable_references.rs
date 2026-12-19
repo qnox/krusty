@@ -132,7 +132,7 @@ impl Checker<'_> {
                 return Some(Ty::Error);
             }
         }
-        let ty = self.select_bound_reference(scope, expression, None, site)?;
+        let ty = self.resolve_bound_reference_rungs(scope, expression, None, site)?;
         self.misfit_callable_references.insert(expression);
         Some(ty)
     }
