@@ -242,7 +242,8 @@ fn a_nullable_composer_is_cast_where_a_non_null_one_is_used() {
         .lines()
         .filter(|line| {
             line.contains("TYPE_OP type=androidx.compose.runtime.Composer ")
-                && line.contains("origin=IMPLICIT_CAST typeOperand=androidx.compose.runtime.Composer")
+                && line
+                    .contains("origin=IMPLICIT_CAST typeOperand=androidx.compose.runtime.Composer")
         })
         .count();
     // Per composable: the receiver of `startRestartGroup`, of `changed`/`changedInstance`, of
