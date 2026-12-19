@@ -617,6 +617,21 @@ pub(super) fn add_object_serializer(
     ir.place_static_initializer_after_source(delegate);
 }
 
+/// `lazy(LazyThreadSafetyMode.PUBLICATION, supplier)`, the cell every cached serializer lives in.
+pub(super) fn lazy_publication(ir: &mut IrFile, supplier: ExprId) -> ExprId {
+    let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
+    let mode = ir.add_expr(IrExpr::EnumEntry {
+        classifier: type_name(super::runtime_bindings::LAZY_THREAD_SAFETY_MODE),
+        name: "PUBLICATION".into(),
+    });
+    super::runtime_bindings::SerializationRuntime::call(
+        ir,
+        &runtime.lazy,
+        None,
+        vec![mode, supplier],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -669,19 +684,4 @@ mod tests {
         ));
         assert!(ir.call_declared_params.is_empty());
     }
-}
-
-/// `lazy(LazyThreadSafetyMode.PUBLICATION, supplier)`, the cell every cached serializer lives in.
-pub(super) fn lazy_publication(ir: &mut IrFile, supplier: ExprId) -> ExprId {
-    let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
-    let mode = ir.add_expr(IrExpr::EnumEntry {
-        classifier: type_name(super::runtime_bindings::LAZY_THREAD_SAFETY_MODE),
-        name: "PUBLICATION".into(),
-    });
-    super::runtime_bindings::SerializationRuntime::call(
-        ir,
-        &runtime.lazy,
-        None,
-        vec![mode, supplier],
-    )
 }
