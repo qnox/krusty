@@ -294,6 +294,7 @@ mod inner_constructor_calls;
 mod member_call_bindings;
 mod member_slot_calls;
 mod nested_producer_bindings;
+mod postponed_producer_round;
 mod selected_extension_slots;
 mod tailrec_calls;
 mod try_expression;
