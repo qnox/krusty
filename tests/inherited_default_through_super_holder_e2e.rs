@@ -42,3 +42,35 @@ fn a_default_inherited_through_a_superinterface_forwards_to_its_holder() {
         common::assert_class_matches_kotlinc("InheritedDefaultThroughHolder", SOURCE, class);
     }
 }
+
+const SOURCE_INTERMEDIATE: &str = "import kotlin.coroutines.CoroutineContext
+
+interface Mid : CoroutineContext.Element
+
+object Tag : CoroutineContext.Key<Tagged>
+
+abstract class Tagged : Mid {
+    override val key: CoroutineContext.Key<*> get() = Tag
+}
+";
+
+#[test]
+fn a_default_inherited_through_a_source_interface_is_declined_not_sent_to_another_holder() {
+    let stdlib = common::stdlib_jar();
+    let jdk = common::jdk_modules();
+    assert_eq!(
+        common::backend_outcome_in_process(
+            SOURCE_INTERMEDIATE,
+            "SourceIntermediate",
+            &[stdlib],
+            Some(jdk.as_path())
+        ),
+        Some(common::BackendOutcome::Rejected(vec![
+            "krusty: JVM emission declined the file: a dependency default inherited through the \
+             interface `Mid` of this module is not forwarded through that interface's own \
+             `$DefaultImpls`"
+                .to_string()
+        ])),
+        "the complete backend diagnostic set"
+    );
+}

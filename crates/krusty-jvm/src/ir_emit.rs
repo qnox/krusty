@@ -1052,6 +1052,15 @@ fn emit_pass(
         env.run.set_emit_error(reason);
         return None;
     }
+    if let Some((_, interface)) = env.dependency_callables.first_source_intermediate_default() {
+        env.run.set_emit_error(format!(
+            "krusty: JVM emission declined the file: a dependency default inherited through the \
+             interface `{}` of this module is not forwarded through that interface's own \
+             `$DefaultImpls`",
+            interface.render()
+        ));
+        return None;
+    }
     env.run.inline_failure.clear();
     env.run.emit_bail.set(false);
     let mut out = Vec::new();
