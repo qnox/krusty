@@ -176,7 +176,7 @@ impl CodeBuilder {
                 .find(|(_, (recorded, _))| range_end(recorded.0, recorded.1) >= marker_end)
                 .map(|(position, _)| position);
             first_local.unwrap_or_else(|| {
-                let after_nested = frame_locals().last().map(|(position, _)| position + 1);
+                let after_nested = frame_locals().next_back().map(|(position, _)| position + 1);
                 let after_catch = self
                     .local_entry_placements
                     .iter()
