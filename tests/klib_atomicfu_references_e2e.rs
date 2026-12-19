@@ -31,6 +31,8 @@ const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependenc
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
 const DELEGATED: &str =
     include_str!("box_regressions/multimodule/atomicfuDependencyDelegatedProperty.kt");
+const CALLBACKS: &str =
+    include_str!("box_regressions/multimodule/DependencyReadsStarProjectedCallbackList.kt");
 const NESTED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNestedLambdas.kt");
 const OUTER: &str = include_str!("box_regressions/multimodule/atomicfuDependencyOuterAtomic.kt");
 const NOT_NULL: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNotNull.kt");
@@ -90,6 +92,13 @@ fn a_dependency_property_delegated_to_an_atomic_runs() {
 #[test]
 fn a_dependency_property_delegated_to_an_atomic_runs_in_an_uninlined_producer() {
     unplugged_consumer_runs(DELEGATED, &["-Xklib-ir-inliner=disabled"]);
+}
+
+/// A library body reads the callback list of a star-projected generic holder and casts it to the
+/// pipeline's own callback type, the library built by kotlinc-native like ktor's.
+#[test]
+fn a_dependency_reads_a_star_projected_callback_list() {
+    unplugged_consumer_runs(CALLBACKS, &[]);
 }
 
 #[test]

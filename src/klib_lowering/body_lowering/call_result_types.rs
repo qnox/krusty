@@ -22,8 +22,9 @@ pub(super) fn checked_call_result(
     declared: Ty,
     erased_receiver_formals: &[String],
     applied: Ty,
+    approximated: Option<Ty>,
     serialized: Ty,
-    same_type: impl FnOnce(Ty, Ty) -> bool,
+    same_type: impl Fn(Ty, Ty) -> bool,
 ) -> Lowered<Ty> {
     let erased_class_formal = match declared.kind() {
         TyKind::TyParam(formal, _) => erased_receiver_formals
@@ -34,10 +35,143 @@ pub(super) fn checked_call_result(
     if (erased_class_formal
         && matches!(serialized.kind(), TyKind::TyParam(_, bound) if bound == applied))
         || same_type(applied, serialized)
+        || approximated.is_some_and(|approximated| same_type(approximated, serialized))
     {
         Ok(serialized)
     } else {
         Err(mismatch("a call is typed apart from its callee's result"))
+    }
+}
+
+/// Where a type is read relative to the call's result: as the result itself or something it
+/// produces (`Out`), as something it consumes (`In`), or as an argument of an invariant parameter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Position {
+    Out,
+    In,
+}
+
+/// What kotlinc writes for the result of a call through a receiver whose class arguments are stars:
+/// each captured formal is approximated by its bound where the result produces it, by `Nothing`
+/// where it consumes it, and an invariant argument that names one is an `out` projection of that
+/// approximation. A consumed formal that is itself an argument reads as the star of that slot, and a
+/// consumed class application with an invariant argument that names one is `Nothing`, which no
+/// application of the class is a subtype of. `None` for a shape the approximation does not decide.
+pub(super) fn approximated_capture(
+    declared: Ty,
+    captured: &[String],
+    variance: &dyn Fn(crate::types::TypeName, usize) -> crate::types::TypeVariance,
+) -> Option<Ty> {
+    approximate(declared, captured, variance, Position::Out)
+}
+
+fn names_captured(ty: Ty, captured: &[String]) -> bool {
+    match ty.kind() {
+        TyKind::TyParam(name, _) => captured.iter().any(|formal| formal == name.as_str()),
+        TyKind::Nullable(inner) => names_captured(inner, captured),
+        TyKind::Obj(_, arguments) => arguments
+            .iter()
+            .any(|&argument| names_captured(argument, captured)),
+        TyKind::Fun(signature) => {
+            signature
+                .params
+                .iter()
+                .any(|&param| names_captured(param, captured))
+                || names_captured(signature.ret, captured)
+        }
+        TyKind::InProjection(inner)
+        | TyKind::OutProjection(inner)
+        | TyKind::StarProjection(inner) => names_captured(inner, captured),
+        _ => false,
+    }
+}
+
+fn approximate(
+    ty: Ty,
+    captured: &[String],
+    variance: &dyn Fn(crate::types::TypeName, usize) -> crate::types::TypeVariance,
+    position: Position,
+) -> Option<Ty> {
+    use crate::types::TypeVariance;
+    if !names_captured(ty, captured) {
+        return Some(ty);
+    }
+    match ty.kind() {
+        TyKind::TyParam(_, bound) => Some(match position {
+            Position::Out => bound,
+            Position::In => Ty::Nothing,
+        }),
+        TyKind::Nullable(inner) => {
+            approximate(inner, captured, variance, position).map(Ty::nullable)
+        }
+        TyKind::Obj(owner, arguments) => {
+            let mut approximated = Vec::with_capacity(arguments.len());
+            for (index, &argument) in arguments.iter().enumerate() {
+                let declared = variance(owner, index);
+                if position == Position::In
+                    && declared == TypeVariance::Invariant
+                    && names_captured(argument, captured)
+                {
+                    return Some(Ty::Nothing);
+                }
+                let direct = matches!(argument.kind(), TyKind::TyParam(name, _)
+                    if captured.iter().any(|formal| formal == name.as_str()));
+                approximated.push(match (declared, position) {
+                    _ if !names_captured(argument, captured) => argument,
+                    (TypeVariance::Out, _) => approximate(argument, captured, variance, position)?,
+                    (TypeVariance::In, Position::Out) if direct => {
+                        let TyKind::TyParam(_, bound) = argument.kind() else {
+                            return None;
+                        };
+                        Ty::star_projection(Ty::nullable(bound))
+                    }
+                    (TypeVariance::In, _) => {
+                        approximate(argument, captured, variance, flipped(position))?
+                    }
+                    (TypeVariance::Invariant, Position::Out) => Ty::out_projection(approximate(
+                        argument,
+                        captured,
+                        variance,
+                        Position::Out,
+                    )?),
+                    (TypeVariance::Invariant, Position::In) => return None,
+                });
+            }
+            Some(Ty::obj_args_name(owner, &approximated))
+        }
+        TyKind::Fun(signature) => {
+            let mut params = Vec::with_capacity(signature.params.len());
+            for &param in &signature.params {
+                let direct = matches!(param.kind(), TyKind::TyParam(name, _)
+                    if captured.iter().any(|formal| formal == name.as_str()));
+                params.push(match (direct, position) {
+                    (true, Position::Out) => {
+                        let TyKind::TyParam(_, bound) = param.kind() else {
+                            return None;
+                        };
+                        Ty::star_projection(Ty::nullable(bound))
+                    }
+                    _ => approximate(param, captured, variance, flipped(position))?,
+                });
+            }
+            let ret = approximate(signature.ret, captured, variance, position)?;
+            Some(Ty::fun_annotated(
+                params,
+                ret,
+                signature.context_count,
+                signature.has_receiver,
+                signature.suspend,
+                signature.annotations.clone(),
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn flipped(position: Position) -> Position {
+    match position {
+        Position::Out => Position::In,
+        Position::In => Position::Out,
     }
 }
 
@@ -118,6 +252,7 @@ mod tests {
                 class_formal,
                 &class_formals,
                 Ty::String,
+                None,
                 caller_formal,
                 exact_type,
             ),
@@ -132,6 +267,7 @@ mod tests {
                     declared,
                     &class_formals,
                     Ty::String,
+                    None,
                     caller_formal,
                     exact_type,
                 ),
@@ -139,7 +275,14 @@ mod tests {
             );
         }
         assert_eq!(
-            checked_call_result(class_formal, &[], Ty::String, caller_formal, exact_type),
+            checked_call_result(
+                class_formal,
+                &[],
+                Ty::String,
+                None,
+                caller_formal,
+                exact_type
+            ),
             disagreement,
         );
         assert_eq!(
@@ -147,6 +290,7 @@ mod tests {
                 class_formal,
                 &class_formals,
                 Ty::Int,
+                None,
                 caller_formal,
                 exact_type,
             ),
@@ -157,6 +301,7 @@ mod tests {
                 Ty::String,
                 &class_formals,
                 Ty::String,
+                None,
                 Ty::String,
                 exact_type
             ),
