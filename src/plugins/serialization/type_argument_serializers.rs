@@ -60,6 +60,17 @@ pub(super) fn named_serializer(spelled: &Spelled) -> Option<TypeName> {
         })
 }
 
+/// Whether the spelled type itself is written `@Contextual T`: the occurrence's own type-use
+/// annotation, else the one an alias's right-hand side wrote on its root.
+pub(super) fn is_contextual_spelling(spelled: &Spelled) -> bool {
+    let contextual = type_name(CONTEXTUAL_FQ);
+    spelled
+        .annotations
+        .iter()
+        .chain(&spelled.expansion_annotations)
+        .any(|annotation| annotation.checked().annotation == contextual)
+}
+
 /// Every serializer class a checked `@Serializable(with = …)` names anywhere in `spelled`,
 /// including below a typealias application.
 pub(in crate::plugins) fn named_serializers(spelled: &Spelled, out: &mut Vec<TypeName>) {
