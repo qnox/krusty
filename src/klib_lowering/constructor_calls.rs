@@ -14,7 +14,7 @@ use crate::libraries::{
 use crate::metadata::klib_ir::signature_type::KlibIrSignatureType;
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrExprId, KlibIrFunction, KlibIrMemberAccess,
-    KlibIrNullability, KlibIrStatement, KlibIrType,
+    KlibIrNullability, KlibIrType,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::types::{Ty, TyKind, TypeName};
@@ -53,14 +53,7 @@ pub(super) fn require_constructor_kind(
 pub(super) fn secondary_body<'a>(
     arena: &'a KlibIrArena,
     function: &'a KlibIrFunction,
-) -> Result<
-    Option<(
-        &'a [KlibIrStatement],
-        &'a KlibIrMemberAccess,
-        &'a [KlibIrStatement],
-    )>,
-    KlibBodyDeclineReason,
-> {
+) -> Result<Option<super::class_initialization::ConstructorDelegation<'a>>, KlibBodyDeclineReason> {
     let Some(KlibIrBody::Block(statements)) = &function.body else {
         return Ok(None);
     };
