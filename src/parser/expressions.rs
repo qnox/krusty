@@ -688,6 +688,15 @@ impl Parser<'_> {
         seen && self.t.get(i).is_some_and(|t| t.kind == TokenKind::LBrace)
     }
 
+    fn at_lambda_or_labelled_lambda_at(&self, mut i: usize) -> bool {
+        while self.at_label_definition_at(i)
+            && !matches!(self.t[i].text(self.src), "this" | "super")
+        {
+            i += 2;
+        }
+        self.t.get(i).is_some_and(|t| t.kind == TokenKind::LBrace)
+    }
+
     /// Record the explicit label of `expr` when it is a lambda literal. On any other expression a
     /// label is a semantic no-op; on a lambda it REPLACES the implicit callee-name label that a
     /// `return@…` inside the body targets. A chain (`a@ b@ { … }`) keeps the INNERMOST label — the one
@@ -1260,19 +1269,25 @@ impl Parser<'_> {
             {
                 self.parse_anon_object(span)
             }
-            // A suspending lambda literal `suspend { … }` (in value position): the `suspend`
-            // modifier marks the following lambda — recorded in a side-table so the checker types
-            // it as a `suspend (…) -> …` function type and the lowerer builds a SuspendLambda
-            // state machine for it (otherwise it misparses as a call to a fn named `suspend`).
+            // A suspending lambda literal `suspend { … }` or `suspend l@{ … }` (in value position):
+            // the `suspend` modifier marks the following lambda — recorded in a side-table so the
+            // checker types it as a `suspend (…) -> …` function type and the lowerer builds a
+            // SuspendLambda state machine for it (otherwise it misparses as a call to `suspend`).
             TokenKind::Ident
                 if self.keyword_text("suspend")
-                    && self
-                        .t
-                        .get(self.i + 1)
-                        .is_some_and(|t| t.kind == TokenKind::LBrace) =>
+                    && self.at_lambda_or_labelled_lambda_at(self.i + 1) =>
             {
                 self.bump(); // 'suspend'
+                let mut labels = Vec::new();
+                while self.at_label_definition_at(self.i)
+                    && !self.keyword_text_any(&["this", "super"])
+                {
+                    labels.push(self.text().to_string());
+                    self.bump(); // label name
+                    self.bump(); // '@'
+                }
                 let lambda = self.parse_lambda();
+                self.record_lambda_labels(lambda, labels);
                 self.file.suspend_lambdas.insert(lambda.0);
                 lambda
             }
