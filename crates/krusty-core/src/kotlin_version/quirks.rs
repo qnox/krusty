@@ -785,6 +785,17 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native, WasmJs, WasmWasi],
     }
+    /// kotlinc-wasm checks the erased result of a generic call asserted into a primitive
+    /// (`val x: Int = f()!!` where `f` returns a type parameter) as that primitive's box before it
+    /// unboxes it, so a `Long` an unchecked cast let into the result throws `ClassCastException`.
+    /// The JVM, and an optimized Kotlin/Native build, read the reference through `Number`, so the
+    /// `Long` gives its `Int` value. Fixed, krusty reads the reference through `Number`.
+    GenericNumberAssertionChecksItsWrapper {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// Kotlin/Native initializes each class alone, on entry to its own constructor, after the
     /// constructor's arguments (KT-86521). A superclass's `companion { }` statics and companion
     /// object initialize only when the subclass's constructor reaches the superclass's, and a

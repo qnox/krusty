@@ -83,6 +83,8 @@ impl IrFile {
         let unbox_traps = IrKlibChecks::reproducing(profile, Quirk::NullablePrimitiveUnboxTraps);
         self.null_receiver_is_unchecked =
             IrKlibChecks::reproducing(profile, Quirk::NullReceiverIsNotChecked);
+        self.generic_number_assertion_checks_wrapper =
+            IrKlibChecks::reproducing(profile, Quirk::GenericNumberAssertionChecksItsWrapper);
         for position in 0..self.exprs.len() {
             let id = position as ExprId;
             match &self.exprs[position] {

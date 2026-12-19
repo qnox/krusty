@@ -41,6 +41,9 @@ enum Outcome {
     Signal(i32),
     /// The Kotlin/Wasm program traps instead of answering.
     Trap,
+    /// The Kotlin/Wasm program ends on an uncaught exception. WASI's host reports no class or
+    /// message for it, so neither is part of the outcome.
+    Uncaught,
 }
 
 /// A program that a defect makes kotlinc compile wrongly, or that a platform behavior makes a
@@ -909,6 +912,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::GenericNumberAssertionChecksItsWrapper => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/genericLongAssertedAsInt.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Uncaught,
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NullablePrimitiveUnboxTraps => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: NULL_ARRAY_ELEMENT_UNBOX,
@@ -1361,8 +1374,21 @@ fn kotlinc_wasm_outcome(target: CompilationTarget, source: &str) -> Option<Outco
         Ok(answer) => Outcome::Answer(answer.trim_end_matches('\n').to_string()),
         Err(error) if error.starts_with("reference KLIB:") => Outcome::Rejected,
         Err(error) if error.contains("RuntimeError: ") => Outcome::Trap,
+        Err(error) if ends_on_uncaught_exception(&error) => Outcome::Uncaught,
         Err(error) => panic!("kotlinc {target:?}: {error}"),
     })
+}
+
+/// Whether the host's report of a Kotlin/Wasm run says the program ended on an uncaught Kotlin
+/// exception: a thrown Kotlin class on the JS host, a bare `WebAssembly.Exception` on WASI's.
+fn ends_on_uncaught_exception(report: &str) -> bool {
+    report.contains("[WebAssembly.Exception]")
+        || report.lines().any(|line| {
+            // `kotlin.ClassCastException: …` or, before 2.5, `ClassCastException: …`.
+            line.split_once(": ").is_some_and(|(class, _)| {
+                class.ends_with("Exception") && !class.contains(char::is_whitespace)
+            })
+        })
 }
 
 /// Compile `source` for `platform` with the krusty CLI under `arguments` and run its `box()`;

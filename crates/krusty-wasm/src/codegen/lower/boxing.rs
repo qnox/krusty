@@ -83,3 +83,73 @@ impl Body<'_> {
 fn scalar_carrier(ty: Ty) -> Result<Option<ValType>, Unsupported> {
     Ok(carrier(ty)?.filter(|value| !matches!(value, ValType::Ref { .. })))
 }
+
+impl Body<'_> {
+    /// The erased call result beneath `f<T>()!!` when the selected nullable substitution is a
+    /// numeric primitive and the file asks for the JVM's read of it
+    /// ([`krusty::kotlin_version::Quirk::GenericNumberAssertionChecksItsWrapper`]): the
+    /// assertion consumes the call's reference directly. The intermediate nullable wrapper was
+    /// never stored or cast by the program, so its box is not asked for.
+    pub(super) fn asserted_declaration_number(&self, expression: u32) -> Option<(u32, Ty)> {
+        if self.ir.generic_number_assertion_checks_wrapper.wasm
+            || !self.ir.declaration_result_coercions.contains(&expression)
+        {
+            return None;
+        }
+        let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = self.ir.expr(expression)
+        else {
+            return None;
+        };
+        let primitive = type_operand.nullable_primitive()?;
+        let recorded = self.ir.call_declared_ret.get(arg).copied();
+        let declared = match recorded {
+            Some(recorded) if recorded.non_null().is_ty_param() => Some(recorded),
+            _ => self.ir.erased_inline_declaration_type(*arg).or(recorded),
+        };
+        (primitive.is_numeric()
+            && declared.is_some_and(|declared| declared.non_null().is_ty_param()))
+        .then_some((*arg, primitive))
+    }
+
+    /// Replace the non-null reference on the stack with it read as a `target` number, through
+    /// `Number.toX`: the builtin number boxes hold the value in their own carrier, which converts
+    /// as Kotlin's conversion of that number does. A reference that is no number is a
+    /// `ClassCastException`.
+    pub(super) fn read_number(&mut self, target: Ty) -> Result<(), Unsupported> {
+        let result = scalar_carrier(target)?
+            .ok_or_else(|| format!("a reference read as a `{}` number", describe(target)))?;
+        let value = self.local(REFERENCE);
+        self.code.local_set(value);
+        self.code.block(BlockType::Value(result));
+        for kind in [
+            Ty::Byte,
+            Ty::Short,
+            Ty::Int,
+            Ty::Long,
+            Ty::Float,
+            Ty::Double,
+        ] {
+            let form = self
+                .boxed_form(kind)?
+                .ok_or_else(|| format!("a `{}` number box", describe(kind)))?;
+            self.code
+                .local_get(value)
+                .ref_test(false, HeapType::Concrete(form.structure))
+                .if_(BlockType::Empty)
+                .local_get(value);
+            form.emit_unbox(&mut self.code);
+            crate::numeric_conversions::convert(&mut self.code, kind, target)?;
+            self.code.br(1).end();
+        }
+        // No builtin number box holds it: the program's value is not a `kotlin.Number`.
+        self.code.i32_const(0);
+        self.throw_class_cast_unless()?;
+        self.code.unreachable().end();
+        Ok(())
+    }
+}

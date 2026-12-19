@@ -1518,6 +1518,10 @@ pub struct IrFile {
     /// `NullPointerException`. [`IrFile::record_klib_checks`] decides it for the file's
     /// compilation; the KLIB backends realize it and never ask the profile.
     pub null_receiver_is_unchecked: IrKlibChecks<bool>,
+    /// Where an asserted erased generic result is checked as its primitive's box before it is
+    /// unboxed ([`crate::kotlin_version::Quirk::GenericNumberAssertionChecksItsWrapper`]), instead
+    /// of read through `Number` as the JVM does.
+    pub generic_number_assertion_checks_wrapper: IrKlibChecks<bool>,
     /// Checked file-level annotation applications. These are declaration metadata, not syntax;
     /// backend plugins consume their folded values without retaining or reopening the source AST.
     pub file_annotations: DeclarationAnnotations,

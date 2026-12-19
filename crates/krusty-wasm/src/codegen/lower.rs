@@ -2122,6 +2122,15 @@ impl<'a> Body<'a> {
                 klib,
                 ..
             } => self.type_operation(id, op, arg, type_operand, klib.wasm)?,
+            IrExpr::NotNullAssert { operand, .. }
+                if let Some((produced, primitive)) = self.asserted_declaration_number(operand) =>
+            {
+                // Read through `Number` as the JVM does: the erased result is not a stored or
+                // explicitly cast `Int?`, so its box is not asked for.
+                self.value(produced, objects::any())?;
+                self.require_nonnull_reference(REFERENCE)?;
+                self.read_number(primitive)?;
+            }
             IrExpr::NotNullAssert { operand, .. } => {
                 let operand_carrier = self.carrier_of(operand)?;
                 // `!!` on a nullable scalar reads the box back to its carrier. The box is keyed
