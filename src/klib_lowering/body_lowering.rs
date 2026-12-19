@@ -974,6 +974,7 @@ impl<'a> BodyLowering<'a> {
             }
             KlibIrExprKind::FunctionReference { .. } => return unsupported("a function reference"),
             KlibIrExprKind::RichFunctionReference {
+                bound_values,
                 invoke,
                 overridden,
                 origin,
@@ -1026,7 +1027,7 @@ impl<'a> BodyLowering<'a> {
                     ));
                 }
                 let form = super::closure_forms::closure_origin(self.arena, expression, origin);
-                (self.closure(*invoke, ty, form)?, ty)
+                (self.closure(*invoke, ty, form, bound_values)?, ty)
             }
             // A reference to a property of this member's class designates its field for the
             // atomic access that consumes it, directly or as a lambda's result; the class's
@@ -1227,7 +1228,7 @@ impl<'a> BodyLowering<'a> {
             }
             KlibIrExprKind::FunctionExpression { function, origin } => {
                 let ty = self.ty(expression, "closure")?;
-                (self.closure(*function, ty, origin.as_deref())?, ty)
+                (self.closure(*function, ty, origin.as_deref(), &[])?, ty)
             }
             KlibIrExprKind::DynamicMember { .. } => return unsupported("a dynamic member access"),
             KlibIrExprKind::DynamicOperator { .. } => return unsupported("a dynamic operator"),
