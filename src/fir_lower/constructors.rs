@@ -317,9 +317,11 @@ pub(super) fn finalize_local_superclass_captures(
                 let element = match *supply {
                     // A capture handed on to a local superclass may stay fieldless on this class
                     // or fill a shared backing field.
-                    SuperCaptureSupply::PrefixParameter(slot) => {
-                        constructor_prefix_shared_element(ir, class, slot as usize)
-                    }
+                    SuperCaptureSupply::PrefixParameter(slot) => ir
+                        .constructor_shared_cell_element(
+                            class as crate::ir::ClassId,
+                            slot as usize,
+                        ),
                     SuperCaptureSupply::EnclosingField(read) => ir
                         .shared_class_capture_fields
                         .get(&(read.class, read.field))
@@ -769,31 +771,6 @@ fn project_delegation_captures(
     Ok(count)
 }
 
-fn constructor_prefix_shared_element(
-    ir: &crate::ir::IrFile,
-    owner: usize,
-    parameter: usize,
-) -> Option<crate::types::Ty> {
-    let class = &ir.classes[owner];
-    let argument = class.ctor_args.get(parameter)?;
-    argument
-        .field_index
-        .and_then(|field| {
-            ir.shared_class_capture_fields
-                .get(&(owner as u32, field))
-                .copied()
-        })
-        .or_else(|| {
-            (parameter < class.constructor_prefix_count as usize
-                && argument.provenance == crate::ir::IrCtorParameterProvenance::Capture
-                && argument
-                    .capture
-                    .as_ref()
-                    .is_some_and(|capture| capture.shared_cell))
-            .then_some(argument.ty)
-        })
-}
-
 /// Validate a checked local-superclass capture projection against that declaration's actual prefix.
 /// The operands already name constructor parameters or other checked sources; no closure-identity
 /// inference is allowed to repair an explicit projection with a missing or incompatible operand.
@@ -837,7 +814,7 @@ fn checked_delegation_capture_prefix(
                 declaration,
             ));
         }
-        if let Some(element) = constructor_prefix_shared_element(ir, owner as usize, parameter) {
+        if let Some(element) = ir.constructor_shared_cell_element(owner, parameter) {
             shared.push((
                 u32::try_from(parameter)
                     .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?,

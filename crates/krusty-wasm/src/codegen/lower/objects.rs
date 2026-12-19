@@ -246,9 +246,7 @@ impl Body<'_> {
         self.allocate(class)?;
         self.code.local_tee(object);
         for (index, (arg, param)) in args.iter().zip(params).enumerate() {
-            if let Some(element) =
-                super::super::classes::shared_constructor_argument_element(self.ir, class, index)
-            {
+            if let Some(element) = self.ir.constructor_shared_cell_element(class, index) {
                 self.pass_shared_capture(*arg, element)?;
             } else {
                 self.argument(*arg, param)?;

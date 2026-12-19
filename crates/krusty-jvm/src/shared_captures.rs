@@ -88,20 +88,10 @@ pub(super) fn lower_class_capture_slots(ir: &mut IrFile) {
     let mut physical = HashMap::<ClassId, Vec<(Option<usize>, usize, Ty)>>::default();
     for (class_index, declaration) in ir.classes.iter().enumerate() {
         let class = class_index as ClassId;
-        let prefix_count = declaration.constructor_prefix_count as usize;
         for (parameter, argument) in declaration.ctor_args.iter().enumerate() {
-            let shared_element = if let Some(field) = argument.field_index {
-                ir.shared_class_capture_fields
-                    .contains_key(&(class, field))
-                    .then(|| (Some(field as usize), declaration.fields[field as usize].ty))
-            } else if parameter < prefix_count
-                && argument.provenance == krusty::ir::IrCtorParameterProvenance::Capture
-                && argument.capture.as_ref().is_some_and(|c| c.shared_cell)
-            {
-                Some((None, argument.ty))
-            } else {
-                None
-            };
+            let shared_element = ir
+                .constructor_shared_cell_element(class, parameter)
+                .map(|element| (argument.field_index.map(|field| field as usize), element));
             if let Some((field, element)) = shared_element {
                 physical
                     .entry(class)

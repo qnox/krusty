@@ -1693,27 +1693,6 @@ pub(super) fn field_carrier(
 }
 
 /// The carrier of constructor argument `index`, a cell when that argument fills a shared capture.
-/// The element type carried inside constructor parameter `index` when that parameter receives
-/// a shared mutable-local cell, whether backed by a class capture field or forwarded only within
-/// the constructor body and its nested closures.
-pub(super) fn shared_constructor_argument_element(
-    ir: &IrFile,
-    class: ClassId,
-    index: usize,
-) -> Option<Ty> {
-    let class_ref = &ir.classes[class as usize];
-    let argument = class_ref.ctor_args.get(index)?;
-    argument
-        .field_index
-        .and_then(|field| ir.shared_class_capture_fields.get(&(class, field)).copied())
-        .or_else(|| {
-            (index < class_ref.constructor_prefix_count as usize
-                && argument.provenance == krusty::ir::IrCtorParameterProvenance::Capture
-                && argument.capture.as_ref().is_some_and(|c| c.shared_cell))
-            .then_some(argument.ty)
-        })
-}
-
 pub(super) fn constructor_argument_carrier(
     module: &mut Module,
     ir: &IrFile,
@@ -1721,7 +1700,7 @@ pub(super) fn constructor_argument_carrier(
     index: usize,
     declared: Ty,
 ) -> Result<ValType, Unsupported> {
-    match shared_constructor_argument_element(ir, class, index) {
+    match ir.constructor_shared_cell_element(class, index) {
         Some(element) => cell_reference(module, element),
         None => carrier(declared)?.ok_or_else(|| "a `Unit` constructor parameter".to_string()),
     }

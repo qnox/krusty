@@ -79,9 +79,7 @@ impl Body<'_> {
         parameter_count: usize,
     ) -> Result<(), Unsupported> {
         for index in 0..parameter_count {
-            if let Some(elem) =
-                super::super::classes::shared_constructor_argument_element(self.ir, class, index)
-            {
+            if let Some(elem) = self.ir.constructor_shared_cell_element(class, index) {
                 let cell = self.cell_type(elem)?;
                 self.cells.insert(index as u32 + 1, cell);
             }
