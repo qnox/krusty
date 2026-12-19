@@ -59,11 +59,14 @@ pub(super) fn clone_below_representation_wrapper(ir: &mut IrFile, source: ExprId
     // The static a value-class member or constructor call was realized as: a private one reached
     // from another class goes through its accessor, which only the call itself names.
     move_fact!(jvm_member_targets);
-    // The source line is the call's: kotlinc marks it where the call starts and again at its
-    // dispatch, and writes the representation adaptation after it with no line of its own. The
-    // wrapper starts where the call does, so its start keeps the same mark.
+    // The source and dispatch lines are the call's: kotlinc marks the source line where the call
+    // starts and enters its dispatch line at the invocation itself, while the representation
+    // adaptation executes afterwards with no line of its own.
     if let Some(line) = ir.take_source_line(source) {
         ir.set_source_line(target, line);
+    }
+    if let Some(line) = ir.take_dispatch_line(source) {
+        ir.mark_dispatch_line(target, line);
     }
     // An empty factory's vararg (`uintArrayOf()` boxed as a `Collection<UInt>`) marks no line of
     // its own, which its factory line says; a store of the wrapper still takes the call's line.
@@ -176,5 +179,21 @@ mod tests {
 
         assert_eq!(ir.jvm_member_targets.get(&source), None);
         assert_eq!(ir.jvm_member_targets.get(&target), Some(&3));
+    }
+
+    #[test]
+    fn dispatch_line_moves_exclusively_to_the_cloned_call() {
+        let mut ir = IrFile::default();
+        let source = ir.add_expr(IrExpr::Call {
+            callee: Box::new(krusty::ir::Callee::Local(5)),
+            dispatch_receiver: None,
+            args: Vec::new(),
+        });
+        ir.mark_dispatch_line(source, 22);
+
+        let target = clone_below_representation_wrapper(&mut ir, source);
+
+        assert_eq!(ir.dispatch_line(source), None);
+        assert_eq!(ir.dispatch_line(target), Some(22));
     }
 }

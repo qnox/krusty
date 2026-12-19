@@ -37,6 +37,10 @@ pub(super) struct LocalDeclarations {
     /// The internal name of the class each is declared in, by its own: kotlinc's `ClassCodegen`
     /// lists every class it generates from its own code, whether or not that code names it.
     declaring: Rc<HashMap<String, String>>,
+    /// Declared classes (such as speculative `ContinuationImpl`s) that still participate in
+    /// declaring-class ordering and enclosing-row retention, but are retained only when actually
+    /// referenced by bytecode rather than unconditionally by their declaring class.
+    reference_only_declared: Rc<HashSet<String>>,
     /// Stable source visitation, available only for authenticated source declarations.
     source_orders: Rc<HashMap<String, u32>>,
     /// Specialized suspend lambdas regenerated into a caller. The caller references them without
@@ -210,6 +214,12 @@ impl ClassWriter {
         }
     }
 
+    pub fn set_reference_only_declared(&mut self, classes: Rc<HashSet<String>>) {
+        if let InnerClassTable::Referenced(own) = &mut self.inner_class_table {
+            own.reference_only_declared = classes;
+        }
+    }
+
     pub fn set_declaration_source_orders(&mut self, orders: Rc<HashMap<String, u32>>) {
         if let InnerClassTable::Referenced(own) = &mut self.inner_class_table {
             own.source_orders = orders;
@@ -315,7 +325,8 @@ impl ClassWriter {
     fn declares(&self, inner: &str) -> bool {
         match &self.inner_class_table {
             InnerClassTable::Referenced(local) => {
-                local.declaring.get(inner) == Some(&self.internal_name)
+                !local.reference_only_declared.contains(inner)
+                    && local.declaring.get(inner) == Some(&self.internal_name)
             }
             InnerClassTable::Visited => false,
         }
@@ -568,43 +579,52 @@ fn own_source_orders(local: &LocalDeclarations, owner: &str) -> HashMap<String, 
         .collect()
 }
 
-/// The rows of `ordered` sharing a qualified name with another, by name, leaving out each row
-/// declared in or declaring another row's class: the declaring class stays first.
+/// The rows of `ordered` sharing a qualified name with another, by name, leaving out any row
+/// whose declaring ancestor or descendant falls inside the group's index span so permuting
+/// tied rows can never reorder a child ahead of its declaring ancestor.
 fn tied_groups(
     ordered: &[(String, usize, Rc<InnerClassSpec>)],
     declaring: &HashMap<String, String>,
 ) -> Vec<Vec<String>> {
-    let rows: HashSet<&str> = ordered
+    let index_by_inner: HashMap<&str, usize> = ordered
         .iter()
-        .map(|(_, _, spec)| spec.inner.as_str())
+        .enumerate()
+        .map(|(index, (_, _, spec))| (spec.inner.as_str(), index))
         .collect();
-    let mut related = HashSet::default();
-    for (_, _, spec) in ordered {
+    let mut ancestors = vec![Vec::new(); ordered.len()];
+    let mut descendants = vec![Vec::new(); ordered.len()];
+    for (child, (_, _, spec)) in ordered.iter().enumerate() {
         let mut current = declaring.get(&spec.inner).map(String::as_str);
         let mut seen = HashSet::default();
         while let Some(parent) = current.filter(|parent| seen.insert(*parent)) {
-            if rows.contains(parent) {
-                related.insert(spec.inner.as_str());
-                related.insert(parent);
-                break;
+            if let Some(&parent_index) = index_by_inner.get(parent) {
+                ancestors[child].push(parent_index);
+                descendants[parent_index].push(child);
             }
             current = declaring.get(parent).map(String::as_str);
         }
     }
-    let mut groups: Vec<(&str, Vec<String>)> = Vec::new();
-    for (key, _, spec) in ordered {
-        if related.contains(spec.inner.as_str()) {
-            continue;
-        }
+    let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+    for (index, (key, _, _)) in ordered.iter().enumerate() {
         match groups.iter_mut().find(|(group, _)| *group == key.as_str()) {
-            Some((_, group)) => group.push(spec.inner.clone()),
-            None => groups.push((key, vec![spec.inner.clone()])),
+            Some((_, group)) => group.push(index),
+            None => groups.push((key, vec![index])),
         }
     }
     groups
         .into_iter()
-        .map(|(_, group)| group)
-        .filter(|group| group.len() > 1)
+        .filter_map(|(_, indices)| {
+            let (&first, &last) = (indices.first()?, indices.last()?);
+            let group: Vec<String> = indices
+                .into_iter()
+                .filter(|&index| {
+                    ancestors[index].iter().all(|&parent| parent < first)
+                        && descendants[index].iter().all(|&child| child > last)
+                })
+                .map(|index| ordered[index].2.inner.clone())
+                .collect();
+            (group.len() > 1).then_some(group)
+        })
         .collect()
 }
 
@@ -724,7 +744,9 @@ fn qualified_names(rows: &[Rc<InnerClassSpec>], paths: &HashMap<String, String>)
 
 #[cfg(test)]
 mod tests {
-    use super::{declaration_order, HashMap, HashSet, InnerClassSpec, Rc, TableOrders};
+    use super::{
+        declaration_order, tied_groups, HashMap, HashSet, InnerClassSpec, Rc, TableOrders,
+    };
     use crate::jvm::classfile::{
         ClassWriter, InnerClassDetails, InnerClassResolver, ACC_FINAL, ACC_PUBLIC, ACC_STATIC,
     };
@@ -993,5 +1015,111 @@ mod tests {
         let file = FileNest::default();
         assert_eq!(table_order(&nest, Some(&file)), table_order(&nest, None));
         assert!(file.orders.known.borrow().is_empty());
+    }
+
+    #[test]
+    fn reference_only_declared_rows_keep_order_without_unreferenced_retention() {
+        let mut writer = ClassWriter::new("app/FacadeKt", "java/lang/Object");
+        let cont = Rc::new(InnerClassSpec {
+            inner: "app/FacadeKt$elided$1".to_string(),
+            outer: None,
+            name: None,
+            access: 0x0018,
+        });
+        let box_carrier = Rc::new(InnerClassSpec {
+            inner: "app/FacadeKt$box$1$1".to_string(),
+            outer: None,
+            name: None,
+            access: 0x1018,
+        });
+        let nested_cont = Rc::new(InnerClassSpec {
+            inner: "app/FacadeKt$box$1$1$invoke$1".to_string(),
+            outer: None,
+            name: None,
+            access: 0x0018,
+        });
+        writer.add_inner_classes(&[nested_cont.clone(), cont.clone(), box_carrier.clone()]);
+        writer.set_declaration_paths(Rc::new(HashMap::from_iter([
+            (
+                "app/FacadeKt$elided$1".to_string(),
+                "app.FacadeKt.elided.<no name provided>".to_string(),
+            ),
+            (
+                "app/FacadeKt$box$1$1".to_string(),
+                "app.FacadeKt.box.<anonymous>".to_string(),
+            ),
+            (
+                "app/FacadeKt$box$1$1$invoke$1".to_string(),
+                "app.FacadeKt.box.<anonymous>.invoke.<no name provided>".to_string(),
+            ),
+        ])));
+        writer.set_declaring_classes(Rc::new(HashMap::from_iter([
+            (
+                "app/FacadeKt$elided$1".to_string(),
+                "app/FacadeKt".to_string(),
+            ),
+            (
+                "app/FacadeKt$box$1$1".to_string(),
+                "app/FacadeKt".to_string(),
+            ),
+            (
+                "app/FacadeKt$box$1$1$invoke$1".to_string(),
+                "app/FacadeKt$box$1$1".to_string(),
+            ),
+        ])));
+        writer.set_reference_only_declared(Rc::new(HashSet::from_iter([
+            "app/FacadeKt$elided$1".to_string(),
+            "app/FacadeKt$box$1$1$invoke$1".to_string(),
+        ])));
+        writer.resolve_inner_classes();
+
+        // Unreferenced `elided$1` is not retained on the declaring facade.
+        assert!(!writer.retains_inner_class(&cont));
+        // Once `nested_cont` is referenced in bytecode/pool, `retained_inner_rows` keeps both
+        // its declaring owner `box$1$1` and `nested_cont` in declaring-ancestor-first order.
+        writer.cp.class("app/FacadeKt$box$1$1$invoke$1");
+        let retained: Vec<String> = writer
+            .retained_inner_rows()
+            .into_iter()
+            .map(|spec| spec.inner.clone())
+            .collect();
+        assert_eq!(
+            retained,
+            ["app/FacadeKt$box$1$1", "app/FacadeKt$box$1$1$invoke$1"]
+        );
+    }
+
+    #[test]
+    fn tied_groups_keep_rows_whose_descendants_follow_the_group_span() {
+        let rows = vec![
+            row("app.Facade.runAll.<anonymous>", "app/Facade$runAll$1"),
+            row("app.Facade.runAll.<anonymous>", "app/Facade$runAll$2"),
+            row(
+                "app.Facade.runAll.<anonymous>.getResult.<anonymous>",
+                "app/Facade$runAll$2$getResult$1",
+            ),
+        ];
+        let declaring = HashMap::from_iter([(
+            "app/Facade$runAll$2$getResult$1".to_string(),
+            "app/Facade$runAll$2".to_string(),
+        )]);
+        assert_eq!(
+            tied_groups(&rows, &declaring),
+            vec![vec![
+                "app/Facade$runAll$1".to_string(),
+                "app/Facade$runAll$2".to_string(),
+            ]]
+        );
+
+        let same_key_rows = vec![
+            row("app.Facade.runAll.<anonymous>", "app/Facade$runAll$2"),
+            row("app.Facade.runAll.<anonymous>", "app/Facade$runAll$1"),
+            row("app.Facade.runAll.<anonymous>", "app/Facade$runAll$2$child"),
+        ];
+        let same_key_declaring = HashMap::from_iter([(
+            "app/Facade$runAll$2$child".to_string(),
+            "app/Facade$runAll$2".to_string(),
+        )]);
+        assert!(tied_groups(&same_key_rows, &same_key_declaring).is_empty());
     }
 }

@@ -146,6 +146,10 @@ impl IrFile {
         self.generated_lines.dispatches.get(&call).copied()
     }
 
+    pub fn take_dispatch_line(&mut self, call: ExprId) -> Option<u32> {
+        self.generated_lines.dispatches.remove(&call)
+    }
+
     pub fn mark_positionless(&mut self, expression: ExprId) {
         self.generated_lines.positionless.insert(expression);
     }
