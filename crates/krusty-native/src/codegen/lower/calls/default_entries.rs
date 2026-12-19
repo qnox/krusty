@@ -101,6 +101,39 @@ impl BodyLowering<'_, '_, '_> {
         Ok(self.builder.inst_results(call).first().copied())
     }
 
+    /// A call of a file initializer or static-field accessor emitted by another dependency support
+    /// unit and linked through [`InstanceEntry::DependencySupport`].
+    pub(super) fn dependency_support_entry_call(
+        &mut self,
+        entry: &krusty::ir::DependencySupportEntry,
+        params: &[Ty],
+        ret: Ty,
+        args: &[u32],
+    ) -> Result<Option<Value>, Unsupported> {
+        let instance =
+            krusty::backend::instance_links::InstanceEntry::DependencySupport(entry.clone());
+        let Some(symbol) = self.file.dependency_instances.get(&instance) else {
+            return Err(declined!(
+                "a dependency support call whose entry its unit does not expose"
+            ));
+        };
+        if args.len() != params.len() {
+            return Err(declined!(
+                "a dependency support call with {} of {} operands (`{symbol}`)",
+                args.len(),
+                params.len()
+            ));
+        }
+        let id = self.file.import(symbol, params, ret)?;
+        let arguments = self.arguments(args, params)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        let func_ref = self.func_ref(id);
+        let call = self.emit_call(func_ref, &arguments)?;
+        Ok(self.builder.inst_results(call).first().copied())
+    }
+
     /// The `this` operand of a direct call of a value-class member, which takes the VALUE: the
     /// class is final, so nothing dispatches. `None` when evaluating the receiver terminated.
     pub(super) fn value_class_member_receiver(

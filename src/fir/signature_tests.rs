@@ -590,3 +590,197 @@ fn multi_family_top_level_call_keeps_lambda_undecided_family_undecided() {
         expected_rendered,
     );
 }
+
+#[test]
+fn constructor_call_with_open_nested_generic_argument_finalizes_signature() {
+    let inputs = [SourceInput::kotlin(
+        "class Box(val x: String)\n\
+         class PairBox<T>(val first: T, val second: T)\n\
+         fun <T : Any> mk(): T = null!!\n\
+         val b = Box(x = mk())\n\
+         val p = PairBox(\"hi\", mk())\n\
+         class Holder {\n\
+             private val priv = Box(x = mk())\n\
+             fun read(): String = priv.x\n\
+         }\n",
+    )
+    .with_file_stem("CtorNestedGeneric")];
+    let mut diagnostics = DiagSink::new();
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
+        &crate::features::Session::default(),
+        |_, _| {},
+        &mut diagnostics,
+    );
+
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+    let streamed = analysis.streamed.as_ref().expect("Pass 1 state");
+    assert!(
+        !streamed.diagnostic_recovery,
+        "signatures must finalize without recovery"
+    );
+    let index = streamed.module.index();
+    let p_prop = index
+        .property_headers()
+        .find(|header| index.declaration_name(header.declaration) == Some("p"))
+        .and_then(|header| index.signature(header.declaration))
+        .map(|signature| signature.result.get())
+        .expect("finalized property p");
+    assert_eq!(
+        p_prop,
+        crate::types::Ty::obj_args_name(
+            crate::types::type_name("PairBox"),
+            &[crate::types::Ty::String],
+        )
+    );
+    let b_prop = index
+        .property_headers()
+        .find(|header| index.declaration_name(header.declaration) == Some("b"))
+        .and_then(|header| index.signature(header.declaration))
+        .map(|signature| signature.result.get())
+        .expect("finalized property b");
+    assert_eq!(b_prop, crate::types::Ty::obj("Box"));
+
+    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    assert!(census.failures.is_empty(), "{:?}", census.failures);
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+}
+
+#[test]
+fn constructor_call_with_incompatible_open_nested_generic_argument_reports_source_diagnostic() {
+    let source = "class Box(val x: String)\n\
+         class Other<T>\n\
+         fun <T> mkOther(): Other<T> = null!!\n\
+         val bad = Box(mkOther())\n";
+    let inputs = [SourceInput::kotlin(source).with_file_stem("CtorNestedGenericMismatch")];
+    let mut diagnostics = DiagSink::new();
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
+        &crate::features::Session::default(),
+        |_, _| {},
+        &mut diagnostics,
+    );
+    struct RecoveryMustNotLowerBackend;
+    impl crate::backend::Backend for RecoveryMustNotLowerBackend {
+        type State = ();
+        fn compilation_target(&self) -> crate::compilation_target::CompilationTarget {
+            crate::compilation_target::CompilationTarget::Jvm
+        }
+        fn lower_ir_file(
+            &self,
+            _file: crate::backend::CheckedIrFile<'_>,
+            _state: &mut Self::State,
+            _diags: &mut DiagSink,
+        ) -> Vec<crate::backend::Artifact> {
+            panic!("diagnostic recovery must not reach common lowering")
+        }
+        fn finalize(
+            &self,
+            _state: Self::State,
+            _module_name: &str,
+        ) -> Vec<crate::backend::Artifact> {
+            panic!("diagnostic recovery must not finalize backend output")
+        }
+    }
+    assert!(
+        crate::compiler::emit_analyzed(
+            analysis,
+            &["CtorNestedGenericMismatch".to_string()],
+            &RecoveryMustNotLowerBackend,
+            &mut diagnostics,
+        )
+        .is_empty(),
+        "incompatible signature argument must recover diagnostics rather than emit artifacts"
+    );
+    assert_eq!(diagnostics.diags.len(), 2, "{:?}", diagnostics.diags);
+    assert_eq!(diagnostics.diags[0].file, 0);
+    assert_eq!(diagnostics.diags[0].severity, crate::diag::Severity::Error);
+    assert_eq!(
+        &source[diagnostics.diags[0].span.lo as usize..diagnostics.diags[0].span.hi as usize],
+        "mkOther"
+    );
+    assert_eq!(
+        diagnostics.diags[0].msg,
+        "Cannot infer type for type parameter 'T'. Specify it explicitly."
+    );
+    assert_eq!(diagnostics.diags[1].file, 0);
+    assert_eq!(diagnostics.diags[1].severity, crate::diag::Severity::Error);
+    assert_eq!(
+        &source[diagnostics.diags[1].span.lo as usize..diagnostics.diags[1].span.hi as usize],
+        "mkOther()"
+    );
+    assert_eq!(
+        diagnostics.diags[1].msg,
+        "Argument type mismatch: actual type is 'Other<uninferred T (of fun <T> mkOther)>', but 'String' was expected."
+    );
+    assert_eq!(
+        diagnostics.render_all(
+            &[("CtorNestedGenericMismatch.kt", source)],
+            crate::diag::DiagnosticNames::Hidden,
+        ),
+        concat!(
+            "CtorNestedGenericMismatch.kt:4:15: error: cannot infer type for type parameter 'T'. Specify it explicitly.\n",
+            "val bad = Box(mkOther())\n",
+            "              ^^^^^^^\n",
+            "CtorNestedGenericMismatch.kt:4:15: error: argument type mismatch: actual type is 'Other<uninferred T (of fun <T> mkOther)>', but 'String' was expected.\n",
+            "val bad = Box(mkOther())\n",
+            "              ^^^^^^^^^\n",
+        )
+    );
+}
+
+#[test]
+fn constructor_call_with_star_projected_lambda_result_finalizes_signature() {
+    let inputs = [SourceInput::kotlin(
+        "interface Output<T>\n\
+         class Call<T : Output<*>>(val value: T)\n\
+         class Unchecked<T : Output<*>>(val name: String, val resolve: () -> Call<T>?)\n\
+         private fun resolveStored(): Call<*>? = null\n\
+         class Impl {\n\
+             fun inferred() = Unchecked(\"inferred\") { resolveStored() }\n\
+         }\n",
+    )
+    .with_file_stem("CtorStarProjectedLambda")];
+    let mut diagnostics = DiagSink::new();
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
+        &crate::features::Session::default(),
+        |_, _| {},
+        &mut diagnostics,
+    );
+
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+    let streamed = analysis.streamed.as_ref().expect("Pass 1 state");
+    assert!(
+        !streamed.diagnostic_recovery,
+        "signatures must finalize without recovery"
+    );
+    let index = streamed.module.index();
+    let inferred_ty = index
+        .callable_headers()
+        .find(|header| index.declaration_name(header.declaration) == Some("inferred"))
+        .and_then(|header| index.signature(header.declaration))
+        .map(|signature| signature.result.get())
+        .expect("finalized inferred()");
+    assert_eq!(
+        inferred_ty,
+        crate::types::Ty::obj_args_name(
+            crate::types::type_name("Unchecked"),
+            &[crate::types::Ty::out_projection(
+                crate::types::Ty::obj_args_name(
+                    crate::types::type_name("Output"),
+                    &[crate::types::Ty::star_projection(
+                        crate::types::Ty::nullable(crate::types::Ty::obj("kotlin/Any")),
+                    )],
+                )
+            )],
+        )
+    );
+
+    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    assert!(census.failures.is_empty(), "{:?}", census.failures);
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+}
