@@ -674,7 +674,6 @@ inline/inline16.kt
 inline/inline21.kt
 inline/inline26.kt
 inline/inlineCallInsideStringTemplate.kt
-inline/iteratorOnInlineFunctionResult.kt
 inline/kt67024.kt
 inline/kt67866.kt
 inline/kt85104.kt
@@ -824,11 +823,6 @@ inlineClasses/valueClassInValueClass.kt
 inlineClasses/valueClassInstanceOfNumberAndComparableInInlineFunction.kt
 inlineClasses/whenWithSubject.kt
 inlineClasses/whenWithSubjectGeneric.kt
-inlineEvaluationOrder/arrayAccess3.kt
-inlineEvaluationOrder/arrayAccessLhsDecomposed.kt
-inlineEvaluationOrder/arrayLiteral.kt
-inlineEvaluationOrder/arrayLiteralMultipleInlineCalls.kt
-inlineEvaluationOrder/arrayLiteralNested.kt
 inlineEvaluationOrder/for.kt
 inlineEvaluationOrder/logicalAnd.kt
 inlineEvaluationOrder/logicalAndOrMultipleInlineCalls.kt
@@ -1041,7 +1035,6 @@ regressions/generatedValueClassMembers.kt
 regressions/genericExtensionPropertyLosesToConcrete.kt
 regressions/immediateFunctionLiteralOperands.kt
 regressions/immediateLambdaEscapingOperands.kt
-regressions/implicitItContext.kt
 regressions/inlineCallsInInitializerLambda.kt
 regressions/inlineCompiledSuspendObjects.kt
 regressions/inlineDefaultEvaluatesNestedInlineCall.kt
