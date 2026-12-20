@@ -635,13 +635,8 @@ fn publish_inherited_interface_function_plans(
                     .functions()
                     .iter()
                     .filter(|candidate| {
-                        !candidate.flags.is_abstract
-                            && crate::symbol_resolver::member_is_inherited_by(
-                                candidate.visibility,
-                                crate::symbol_resolver::function_declaration_identity(candidate)
-                                    .owner,
-                                implementation_owner,
-                            )
+                        candidate.visibility != Visibility::Private
+                            && !candidate.flags.is_abstract
                             && may_supply_inherited_implementation(
                                 source,
                                 crate::symbol_resolver::function_declaration_identity(candidate)

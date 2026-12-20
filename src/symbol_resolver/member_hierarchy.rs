@@ -935,12 +935,16 @@ fn members_in_hierarchy_for(
             // Private declarations belong only to their declaring classifier. They are not an
             // inaccessible inherited candidate: omitting them lets the scope tower continue to a
             // lexical outer receiver that may legally own the same name.
+            let inherited = |visibility| match root_internal {
+                Some(root) => member_is_inherited_by(visibility, internal, root),
+                None => member_is_inheritable(visibility),
+            };
             current_functions
                 .overloads
-                .retain(|function| member_is_inheritable(function.visibility));
+                .retain(|function| inherited(function.visibility));
             current_properties
                 .overloads
-                .retain(|property| member_is_inheritable(property.visibility));
+                .retain(|property| inherited(property.visibility));
         }
         crate::trace_compiler!(
             "resolve",
