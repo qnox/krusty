@@ -58,3 +58,37 @@ fn interface_default_wins_over_inaccessible_package_private_java_method() {
         "{text}"
     );
 }
+
+/// kotlinc is the oracle: `C`'s members (including the `ACC_BRIDGE` forwarder) and the
+/// forwarder's instructions match what kotlinc emits for the same source.
+#[test]
+fn forwarder_in_the_subclass_matches_kotlinc() {
+    let sources = vec![("a/Base.java".to_string(), BASE.to_string())];
+    let (cp, _) = common::javac_compile(&sources, &[]).expect("javac failed on the Java fixture");
+    let comparison = common::compare_with_kotlinc_plugin_jdk_cp(
+        "Use",
+        USE,
+        "b/C",
+        std::slice::from_ref(&cp),
+        "1.8",
+        &[],
+    )
+    .expect("reference kotlinc and javap are provisioned");
+    assert_eq!(
+        common::member_table(&comparison.krusty_bytes),
+        common::member_table(&comparison.reference_bytes),
+        "b/C: members"
+    );
+    let disassemble = |bytes: &[u8]| {
+        let dir = common::scratch_dir().expect("scratch filesystem unavailable");
+        let file = dir.join("C.class");
+        std::fs::write(&file, bytes).expect("write class");
+        let text = common::javap(&["-p", "-c", "-v", &file.to_string_lossy()]).expect("javap");
+        common::method_block(&text, "public java.lang.String describe();")
+    };
+    assert_eq!(
+        disassemble(&comparison.krusty_bytes),
+        disassemble(&comparison.reference_bytes),
+        "b/C: describe() instructions"
+    );
+}
