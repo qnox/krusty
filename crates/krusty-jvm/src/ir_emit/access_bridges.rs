@@ -461,6 +461,7 @@ pub(super) fn enclosing_classes(
         }
         krusty::ir::IrEnclosure::ClassInitializer(owner)
         | krusty::ir::IrEnclosure::Constructor { class: owner, .. }
+        | krusty::ir::IrEnclosure::PrimaryConstructorDefaults(owner)
         | krusty::ir::IrEnclosure::Classifier(owner) => vec![owner],
         krusty::ir::IrEnclosure::PropertyAccessor { property, setter } => {
             let function = super::property_accessor_function(ir, property, setter);

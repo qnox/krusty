@@ -335,6 +335,7 @@ fn outer_class(ir: &IrFile, class: ClassId) -> Option<ClassId> {
                 enclosure = ir.lambda_enclosures.get(&function).copied();
             }
             IrEnclosure::Constructor { class, .. }
+            | IrEnclosure::PrimaryConstructorDefaults(class)
             | IrEnclosure::ClassInitializer(class)
             | IrEnclosure::Classifier(class) => return Some(class),
             scope => {

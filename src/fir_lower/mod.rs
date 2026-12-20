@@ -284,6 +284,7 @@ pub(crate) fn lower_body_with_context(
         lowering.expansion_enclosure,
         Some(
             crate::ir::IrEnclosure::Constructor { .. }
+                | crate::ir::IrEnclosure::PrimaryConstructorDefaults(_)
                 | crate::ir::IrEnclosure::File
                 | crate::ir::IrEnclosure::ClassInitializer(_)
                 | crate::ir::IrEnclosure::Classifier(_)
@@ -303,6 +304,11 @@ pub(crate) fn lower_body_with_context(
     }
     if !root_is_default {
         lowering.enclosure = lowering.expansion_enclosure;
+    } else if let Some(crate::ir::IrEnclosure::Constructor { class, ordinal: 0 }) =
+        lowering.expansion_enclosure
+    {
+        // A primary constructor's default arguments run in its default-argument overload.
+        lowering.enclosure = Some(crate::ir::IrEnclosure::PrimaryConstructorDefaults(class));
     }
     lowering.prepare_local_delegate_plans()?;
     lowering.prepare_local_functions()?;

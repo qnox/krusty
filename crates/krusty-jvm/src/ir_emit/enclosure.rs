@@ -117,6 +117,7 @@ pub(super) fn start_inline_body_source_map(
         class.enclosure,
         Some(
             krusty::ir::IrEnclosure::Constructor { .. }
+                | krusty::ir::IrEnclosure::PrimaryConstructorDefaults(_)
                 | krusty::ir::IrEnclosure::ClassInitializer(_)
                 | krusty::ir::IrEnclosure::Classifier(_)
         )
@@ -182,6 +183,7 @@ pub(crate) fn enclosing_functions(
                 continue;
             }
             IrEnclosure::Constructor { class, .. }
+            | IrEnclosure::PrimaryConstructorDefaults(class)
             | IrEnclosure::ClassInitializer(class)
             | IrEnclosure::Classifier(class) => {
                 enclosure = ir.classes[class as usize].enclosure;
@@ -250,6 +252,29 @@ pub(crate) fn scope_enclosure(
             if declaration.is_enum {
                 parameters.splice(0..0, [Ty::String, Ty::Int]);
             }
+            Some((
+                declaration.fq_name(),
+                Some((
+                    "<init>".to_string(),
+                    method_descriptor(&parameters, Ty::Unit),
+                )),
+            ))
+        }
+        // The default-argument overload kotlinc gives the primary constructor: the real
+        // parameters, the masks of the defaulted ones, and the marker that tells it apart.
+        krusty::ir::IrEnclosure::PrimaryConstructorDefaults(class) => {
+            let declaration = &ir.classes[class as usize];
+            let mut parameters = class_ctor_jvm_tys(ir, declaration);
+            let source_parameters =
+                parameters.len() - declaration.constructor_prefix_count as usize;
+            if declaration.is_enum {
+                parameters.splice(0..0, [Ty::String, Ty::Int]);
+            }
+            parameters.extend(std::iter::repeat_n(
+                Ty::Int,
+                super::default_masks::default_mask_count(source_parameters),
+            ));
+            parameters.push(Ty::obj("kotlin/jvm/internal/DefaultConstructorMarker"));
             Some((
                 declaration.fq_name(),
                 Some((

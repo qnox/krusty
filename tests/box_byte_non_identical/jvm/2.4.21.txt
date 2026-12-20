@@ -398,7 +398,6 @@ coroutines/createCoroutinesOnManualInstances.kt
 coroutines/crossInlineWithCapturedOuterReceiver.kt
 coroutines/defaultParameterLambdaInSuspend.kt
 coroutines/delegatedSuspendMember.kt
-coroutines/deserializedSuspendFunctionProperty.kt
 coroutines/dispatchResume.kt
 coroutines/doubleColonExpressionsGenerationInBuilderInference.kt
 coroutines/emptyClosure.kt
@@ -583,7 +582,6 @@ dataClasses/toString/unitComponent.kt
 dataClasses/unitComponent.kt
 deadCodeElimination/intersectingVariableRange.kt
 defaultArguments/captureInTailrec.kt
-defaultArguments/constructor/anonymousObjectAsDefaultParam.kt
 defaultArguments/defaultArgumentsInFunctionWithExpressionAsBody.kt
 defaultArguments/function/defaultLambdaInline.kt
 defaultArguments/implementedByFake.kt
@@ -1139,7 +1137,6 @@ lazyCodegen/safeAssignComplex.kt
 lazyCodegen/tryCatchExpression.kt
 localClass/localFunctionInLocalClass.kt
 localClass/localHierarchy.kt
-localClasses/anonymousObjectInParameterInitializer.kt
 localClasses/capturingInDefaultConstructorParameter.kt
 localClasses/closureOfLambdaInLocalClass.kt
 localClasses/closureWithSelfInstantiation.kt
@@ -1153,7 +1150,6 @@ localClasses/kt3584.kt
 localClasses/kt4174.kt
 localClasses/kt45383.kt
 localClasses/localClassCaptureExtensionReceiver.kt
-localClasses/localClassInParameterInitializer.kt
 localClasses/localDataClass.kt
 localClasses/localExtendsInnerAndReferencesOuterMember.kt
 localClasses/nameWithWhitespace.kt

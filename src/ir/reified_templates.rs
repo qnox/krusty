@@ -65,6 +65,7 @@ impl IrFile {
                     }
                 }
                 IrEnclosure::Constructor { class, .. }
+                | IrEnclosure::PrimaryConstructorDefaults(class)
                 | IrEnclosure::ClassInitializer(class)
                 | IrEnclosure::Classifier(class) => {
                     if !self.is_template_class(class) {

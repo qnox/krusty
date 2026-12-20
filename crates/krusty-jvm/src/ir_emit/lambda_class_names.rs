@@ -53,6 +53,7 @@ fn semantic_owner(
         }
         Some(
             IrEnclosure::Constructor { class, .. }
+            | IrEnclosure::PrimaryConstructorDefaults(class)
             | IrEnclosure::ClassInitializer(class)
             | IrEnclosure::Classifier(class),
         ) => Some(class),
@@ -140,7 +141,8 @@ fn semantic_caller_name(
         }
         Some(
             krusty::ir::IrEnclosure::PropertyAccessor { .. }
-            | krusty::ir::IrEnclosure::Constructor { .. },
+            | krusty::ir::IrEnclosure::Constructor { .. }
+            | krusty::ir::IrEnclosure::PrimaryConstructorDefaults(_),
         ) => "special",
         Some(krusty::ir::IrEnclosure::ClassInitializer(_))
             if specialization.caller_source_name.is_empty() =>
