@@ -112,6 +112,8 @@ fn invisible_abstract_java_member_is_still_rejected() {
     let diagnostics = common::front_end_diagnostics(src, &classpath, Some(jdk.as_path()));
     assert_eq!(
         diagnostics,
-        vec!["class 'Impl' is not abstract and does not implement abstract base class member:\nfun packagePrivateFoo(): Unit".to_string()]
+        vec![
+            "'Impl' inherits invisible abstract member:\nfun packagePrivateFoo(): Unit".to_string()
+        ]
     );
 }

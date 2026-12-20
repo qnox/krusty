@@ -400,7 +400,10 @@ impl Checker<'_> {
         if !checks_abstract_members {
             return;
         }
-        let unimplemented = self.unimplemented_abstract_members(owner);
+        let (invisible, unimplemented): (Vec<_>, Vec<_>) = self
+            .unimplemented_abstract_members(owner)
+            .into_iter()
+            .partition(|member| member.is_invisible_from(owner));
         let source = self.fed_source();
         // kotlinc reports the members a class declares, then those an interface declares.
         let rendered = [(false, "abstract base class "), (true, "abstract ")]
@@ -421,6 +424,19 @@ impl Checker<'_> {
                 (!members.is_empty()).then_some((kind, members))
             })
             .collect::<Vec<_>>();
+        // kotlinc reports an abstract member no class of this package can implement as inherited
+        // but invisible, instead of as unimplemented.
+        let invisible = invisible
+            .iter()
+            .map(|member| match &member.declaration {
+                UnimplementedDeclaration::Function(function) => {
+                    declaration_rendering::declared_function(&source, function)
+                }
+                UnimplementedDeclaration::Property(property) => {
+                    declaration_rendering::declared_property(&source, property)
+                }
+            })
+            .collect::<Vec<_>>();
         drop(source);
         let label = self.abstract_obligation_label(declaration, class);
         let span = if self.file.is_anonymous_object_class(declaration) {
@@ -428,6 +444,20 @@ impl Checker<'_> {
         } else {
             self.classifier_signature_span(class)
         };
+        if !invisible.is_empty() {
+            self.diags.error(
+                span,
+                format!(
+                    "'{label}' inherits invisible abstract {}:\n{}",
+                    if invisible.len() == 1 {
+                        "member"
+                    } else {
+                        "members"
+                    },
+                    invisible.join("\n")
+                ),
+            );
+        }
         for (kind, members) in rendered {
             self.diags.error(
                 span,

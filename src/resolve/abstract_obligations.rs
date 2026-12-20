@@ -23,6 +23,21 @@ pub(super) struct UnimplementedMember {
     order: (usize, bool, usize, usize),
 }
 
+impl UnimplementedMember {
+    /// Whether the member is package-private to a package other than `class`'s own, so no
+    /// subclass there can implement it.
+    pub(super) fn is_invisible_from(&self, class: TypeName) -> bool {
+        let (visibility, declaring) = match &self.declaration {
+            UnimplementedDeclaration::Function(function) => {
+                (function.visibility, function.callable.owner_type())
+            }
+            UnimplementedDeclaration::Property(property) => (property.visibility, property.owner),
+        };
+        visibility == crate::types::Visibility::PackagePrivate
+            && declaring.namespace() != class.namespace()
+    }
+}
+
 pub(super) enum UnimplementedDeclaration {
     Function(Box<FunctionInfo>),
     Property(Box<PropertyInfo>),
