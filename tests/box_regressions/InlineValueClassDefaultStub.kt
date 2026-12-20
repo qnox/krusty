@@ -1,6 +1,6 @@
 // An inline value-class member whose call omits a default inlines the compiled `-impl$default`
 // stub with its mask, as kotlinc does, whether the member is public or private.
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class V(val x: Int) {
     inline fun plus2(step: Int, scale: Int = 2): Int = x + step * scale
 
