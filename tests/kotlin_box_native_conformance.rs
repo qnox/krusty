@@ -1299,6 +1299,15 @@ fn native_official_dependency_adapted_function_references_run() {
     );
 }
 
+/// A library member returns `setOf` of an anonymous object as a set of its supertype.
+#[test]
+fn native_official_dependency_returns_a_set_of_an_anonymous_object_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyReturnsSetOfAnonymousObject.kt"),
+        "DependencyReturnsSetOfAnonymousObject",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //

@@ -554,6 +554,10 @@ pub(super) trait CallLinker {
     /// besides its own read type.
     fn classifier_parameter_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty>;
 
+    /// The declaration-site variance of the classifier `owner`'s type parameter at `index` in the
+    /// calling compilation's class model.
+    fn parameter_variance(&self, owner: TypeName, index: usize) -> crate::types::TypeVariance;
+
     /// Constructor generic bounds consume explicit hierarchy/full-formal evidence without
     /// changing the independent operand-coercion capability.
     fn constructor_bound(&self, parameters: &KlibTypeParameters, argument: Ty, bound: Ty) -> bool;
@@ -1329,6 +1333,36 @@ impl<'a> BodyLowering<'a> {
             || self
                 .linker
                 .is_subtype(self.header.type_parameters(), subtype, supertype)
+            || self.local_class_argument_subtype(subtype, supertype)
+    }
+
+    /// Whether `actual` is `expected` with each differing type argument related by its
+    /// declaration-site variance (`Set<anonymous>` is a `Set<Map.Entry<K, V>>` where the
+    /// anonymous class implements the entry), the arguments judged as any other subtype is.
+    fn local_class_argument_subtype(&self, actual: Ty, expected: Ty) -> bool {
+        use crate::types::{TyKind, TypeVariance};
+        if actual.is_nullable() && !expected.is_nullable() {
+            return false;
+        }
+        let (TyKind::Obj(actual_class, actual_arguments), TyKind::Obj(class, arguments)) =
+            (actual.non_null().kind(), expected.non_null().kind())
+        else {
+            return false;
+        };
+        actual_class == class
+            && actual_arguments.len() == arguments.len()
+            && actual_arguments
+                .iter()
+                .zip(arguments.iter())
+                .enumerate()
+                .all(|(index, (&actual, &expected))| {
+                    actual == expected
+                        || match self.linker.parameter_variance(class, index) {
+                            TypeVariance::Out => self.is_supertype_of(expected, actual),
+                            TypeVariance::In => self.is_supertype_of(actual, expected),
+                            TypeVariance::Invariant => false,
+                        }
+                })
     }
 
     /// Lower `id` as a value used where `expected` is. The serialized body states every

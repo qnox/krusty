@@ -804,6 +804,14 @@ impl CallLinker for TemplateCalls<'_, '_> {
         self.callees.classifier_parameter_bounds(owner, index)
     }
 
+    fn parameter_variance(
+        &self,
+        owner: crate::types::TypeName,
+        index: usize,
+    ) -> crate::types::TypeVariance {
+        crate::assignable::TypeOracle::type_param_variance(self.callees.hierarchy(), owner, index)
+    }
+
     fn link_constructor(
         &mut self,
         _ir: &mut IrFile,

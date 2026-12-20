@@ -2087,9 +2087,15 @@ impl BodyFirChecker<'_> {
         selected: &crate::resolve::ImplicitReceiverSelection,
     ) -> Result<FirExprKind, BodyCheckFailure> {
         // A context, extension or lambda receiver is a value parameter in kotlinc, so construction
-        // code reads its constructor parameter. A class receiver (`classifier`) is an instance.
+        // code reads its constructor parameter. So does the enclosing instance a local or
+        // anonymous class captures, which leaves its field unread when only construction code
+        // uses it. Any other class receiver (`classifier`) is an instance.
         if selected.context_parameter
             || (selected.classifier.is_none() && selected.singleton.is_none())
+            || matches!(
+                binding.capture_identity,
+                Some(ClassCaptureIdentity::EnclosingClass(_))
+            )
         {
             if let Some(read) = self.constructor_parameter_capture_read(binding) {
                 return Ok(read);

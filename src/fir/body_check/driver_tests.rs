@@ -566,7 +566,7 @@ fn class_initializer_keeps_property_parameter_slots_without_rebinding_their_name
 }
 
 #[test]
-fn local_class_init_reads_a_property_parameter_through_the_captured_outer_instance() {
+fn local_class_init_reads_a_property_parameter_through_the_captured_outer_instance_parameter() {
     let source = "class Value\n\
                   class A(val value: Value) {\n\
                       init {\n\
@@ -681,8 +681,14 @@ fn local_class_init_reads_a_property_parameter_through_the_captured_outer_instan
                 if *target != value_property {
                     return None;
                 }
-                let Some(FirExprKind::ClassStorageRead { owner, field }) =
-                    body.expr(receiver.value).map(|expression| &expression.kind)
+                // Constructor code reads the captured dispatch receiver from its constructor
+                // parameter, as kotlinc does, so the field stays unread when nothing else reads it.
+                let Some(FirExprKind::ConstructorCaptureRead {
+                    owner,
+                    field,
+                    site: crate::fir::FirConstructorCaptureSite::Parameter,
+                    ..
+                }) = body.expr(receiver.value).map(|expression| &expression.kind)
                 else {
                     panic!("outer property read must use the captured dispatch receiver")
                 };

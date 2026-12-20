@@ -1517,6 +1517,17 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.sources.callees.same_type(left, right)
     }
 
+    fn parameter_variance(&self, owner: TypeName, index: usize) -> crate::types::TypeVariance {
+        crate::assignable::TypeOracle::type_param_variance(
+            &super::same_library_class::MaterializedClassModel {
+                classes: self.local_classes,
+                public: self.sources.callees.class_type_oracle(),
+            },
+            owner,
+            index,
+        )
+    }
+
     fn classifier_parameter_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty> {
         // A class this library keeps private is known to its materialization alone, as it is to
         // `is_subtype`; every other classifier is the calling compilation's.
