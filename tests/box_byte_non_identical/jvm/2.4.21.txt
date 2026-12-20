@@ -222,7 +222,6 @@ controlStructures/forInArray/forInArraySpecializedToUntil.kt
 controlStructures/forInArray/forInDoubleArrayWithUpcast.kt
 controlStructures/forInArray/forInInlineClassArrayWithUpcast.kt
 controlStructures/kt2416.kt
-controlStructures/kt3203_2.kt
 controlStructures/kt42455.kt
 controlStructures/tryCatchInExpressions/nonLocalReturnInTryFinally.kt
 controlStructures/tryCatchInExpressions/splitTry.kt
