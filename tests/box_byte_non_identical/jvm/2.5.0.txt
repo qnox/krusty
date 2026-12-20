@@ -73,10 +73,8 @@ bridges/kt74377.kt
 bridges/methodWithDefaultParameter.kt
 bridges/special.kt
 builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
-callableReference/adaptedReferences/contextFunctionAnonymous.kt
 callableReference/adaptedReferences/contextPropertyWithSam.kt
 callableReference/adaptedReferences/contextTypeWithSam.kt
-callableReference/adaptedReferences/extensionPropertyWithAnonymousContextFun.kt
 callableReference/adaptedReferences/genericVarargArrayAgainstTypeVariableCallSites.kt
 callableReference/adaptedReferences/genericVarargArrayAgainstTypeVariableJava.kt
 callableReference/adaptedReferences/genericVarargArrayAgainstTypeVariableReferencedFunctions.kt
@@ -223,7 +221,6 @@ contextParameters/callableReferences/contextual/shapes.kt
 contextParameters/callableReferences/contextual/throughInline.kt
 contextParameters/classCastException.kt
 contextParameters/contextualAnonymousFunAsAnExpression.kt
-contextParameters/contextualAnonymousFunction.kt
 contextParameters/explicitPassing.kt
 contextParameters/functionalType.kt
 contextParameters/inlineContextParameter.kt
@@ -238,8 +235,6 @@ contextParameters/kt63430.kt
 contextParameters/kt65953.kt
 contextParameters/kt66368.kt
 contextParameters/propertyCompoundAssignment.kt
-contextParameters/sameArgForContextAndExtension.kt
-contextParameters/sameNameWithOuterContext.kt
 contextParameters/suspendContextParemetersWithExtension.kt
 contextParameters/suspendContextualWithExtension.kt
 contracts/kt45236.kt
