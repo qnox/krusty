@@ -1041,7 +1041,6 @@ reified/catchParameter/tryCatchReifiedType.kt
 reified/copyToArray.kt
 reified/kt16445.kt
 reified/kt36237.kt
-reified/recursiveNewArray.kt
 reified/reifiedIntersectionTypeArgument.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 reified/reifiedTypeArgumentWithIntersectionTypeAsTypeArgument.kt

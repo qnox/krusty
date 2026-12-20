@@ -356,6 +356,14 @@ pub enum FirCallTarget {
         /// its arguments. `None` when the receiver already names the declaring class.
         declaring_receiver: Option<ResolvedTy>,
         parameters: Box<[ResolvedTy]>,
+        /// Pre-substitution source parameters aligned 1-to-1 with `parameters`, when the provider
+        /// recorded them. Includes context parameters and any extension receiver slot at
+        /// `extension_receiver_parameter`.
+        declared_parameters: Option<Box<[ResolvedTy]>>,
+        /// Per-parameter `crossinline`/`noinline` modifiers aligned 1-to-1 with `parameters`
+        /// when `inline.can_inline()` (with `None` at `extension_receiver_parameter`), or empty
+        /// when not inlineable.
+        inline_modifiers: Box<[crate::types::InlineParameterModifier]>,
         result: ResolvedTy,
         declared_result: Option<ResolvedTy>,
         /// The declared results of the declarations a suspend member overrides, nearest first, as
