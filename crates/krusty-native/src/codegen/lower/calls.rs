@@ -398,32 +398,34 @@ impl BodyLowering<'_, '_, '_> {
                     if let Some(target) = *module_target {
                         return self.module_member_call(*owner, target, receiver, args);
                     }
+                    use krusty::backend::class_tables::module_slots::DelegatedForwarderKey;
                     use krusty::fir::ResolvedFunctionOverrideTarget::Module as FnModule;
                     use krusty::fir::ResolvedPropertyOverrideTarget::Module as PropModule;
                     use krusty::ir::IrVirtualTarget::{
                         DelegatedFunction, DelegatedPropertyGetter, DelegatedPropertySetter,
                         Function, PropertyGetter, PropertySetter,
                     };
-                    // A delegated member is answered by the interface-delegation forwarder, which
-                    // the module plan numbers under its own key (it takes the slot of a class
-                    // member it replaces, but only the forwarder's key is certain to name it).
-                    let classes = self.file.module_facts.classes();
                     let key = match target {
-                        Some(Function(FnModule(callable))) => Some(PlanKey::Callable(*callable)),
-                        Some(DelegatedFunction { overridden, .. }) => {
-                            classes.delegated_function_forwarder(*owner, *overridden)
+                        Some(DelegatedFunction { member, .. }) => self
+                            .file
+                            .slot_plan
+                            .delegated_forwarder_key(DelegatedForwarderKey::Function(*member)),
+                        Some(DelegatedPropertyGetter { member, .. }) => {
+                            self.file.slot_plan.delegated_forwarder_key(
+                                DelegatedForwarderKey::PropertyGetter(*member),
+                            )
                         }
+                        Some(DelegatedPropertySetter { member, .. }) => {
+                            self.file.slot_plan.delegated_forwarder_key(
+                                DelegatedForwarderKey::PropertySetter(*member),
+                            )
+                        }
+                        Some(Function(FnModule(callable))) => Some(PlanKey::Callable(*callable)),
                         Some(PropertyGetter(PropModule(property))) => {
                             Some(PlanKey::Getter(*property))
                         }
-                        Some(DelegatedPropertyGetter { overridden, .. }) => {
-                            classes.delegated_accessor_forwarder(*owner, *overridden, false)
-                        }
                         Some(PropertySetter(PropModule(property))) => {
                             Some(PlanKey::Setter(*property))
-                        }
-                        Some(DelegatedPropertySetter { overridden, .. }) => {
-                            classes.delegated_accessor_forwarder(*owner, *overridden, true)
                         }
                         _ => None,
                     };
