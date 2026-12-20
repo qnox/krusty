@@ -4952,6 +4952,7 @@ impl<'a> Emitter<'a> {
         let Some(access) = self.checked_dispatched_accessor(operation.expression, access) else {
             return;
         };
+        let access = self.planned_overridden_write_realization(&operation, access);
         let access_owner = match &access {
             PropertyAccess::Field { owner, .. }
             | PropertyAccess::Accessor { owner, .. }

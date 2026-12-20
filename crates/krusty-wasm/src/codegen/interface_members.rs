@@ -453,6 +453,24 @@ impl FileRecorder<'_, '_, '_> {
                 )
                 .map(Some)
             }
+            InterfaceEntry::Slot(Slot::DeclaredBridge {
+                parameters,
+                result,
+                target_slot,
+                target,
+            }) => {
+                let implementation = match target_slot {
+                    Some(slot) => self.slot_function(*slot)?,
+                    None => self.slot_entry(&Slot::Function(*target))?,
+                };
+                let target = &ir.functions[*target as usize];
+                self.thunk(
+                    (parameters, *result),
+                    (&target.params, target.ret),
+                    implementation,
+                )
+                .map(Some)
+            }
             InterfaceEntry::Slot(Slot::AccessorBridge {
                 declared,
                 implemented,
