@@ -204,3 +204,39 @@ fn a_mutable_collection_base_orders_its_special_bridges_like_kotlinc() {
         );
     }
 }
+
+const MUTABLE_LIST: &str = "package inherited
+
+class Names : AbstractMutableList<String>() {
+    override val size: Int get() = 0
+    override fun get(index: Int): String = \"\"
+    override fun add(index: Int, element: String) {}
+    override fun removeAt(index: Int): String = \"\"
+    override fun set(index: Int, element: String): String = \"\"
+}
+";
+
+/// A class that declares `removeAt` itself still writes kotlinc's final `String remove(int)`, the
+/// bridge under the physical name `java.util.List.remove(int)` at the substituted result, just
+/// before its `Object removeAt(int)` override bridge. The declarations are compared in their
+/// emitted order and that bridge byte for byte; the other bridges' local names are a separate gap.
+#[test]
+fn a_mutable_list_subclass_writes_the_final_remove_by_index_bridge_like_kotlinc() {
+    let classes = common::classes_against_kotlinc_module(&[("MutableList.kt", MUTABLE_LIST)]);
+    let (reference, krusty) = classes.method_blocks("inherited/Names");
+    let declarations = |blocks: &[(String, String)]| {
+        blocks
+            .iter()
+            .map(|(declaration, _)| declaration.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(declarations(&krusty), declarations(&reference));
+    let block = |blocks: &[(String, String)]| {
+        blocks
+            .iter()
+            .find(|(declaration, _)| declaration == "public final java.lang.String remove(int);")
+            .map(|(_, body)| body.clone())
+            .expect("Names declares the final remove(int) bridge")
+    };
+    assert_eq!(block(&krusty), block(&reference));
+}

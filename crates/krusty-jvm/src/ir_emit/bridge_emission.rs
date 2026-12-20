@@ -300,6 +300,13 @@ pub(super) fn emit_bridges(
         ) {
             continue;
         }
+        for bridge in env.collection_members.inherited_bridges.before_ordinary(
+            c.fq_name_id(),
+            &b.name,
+            &descriptor,
+        ) {
+            emit_inherited_collection_bridge(ir, c, cw, env, bridge);
+        }
         emit_planned_bridge(&class, cw, bridge_index, b);
     }
     // kotlinc's bridge lowering reaches the abstract fake overrides after the class's own members,
