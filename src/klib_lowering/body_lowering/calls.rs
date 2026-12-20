@@ -1952,7 +1952,15 @@ impl BodyLowering<'_> {
                     &|owner, index| self.linker.classifier_parameter_variance(owner, index),
                 )
             })
-            .flatten();
+            .flatten()
+            .or_else(|| {
+                super::call_result_types::out_projected_arguments(
+                    ret,
+                    ty,
+                    &|owner, index| self.linker.classifier_parameter_variance(owner, index),
+                    &|left, right| self.linker.same_type(left, right),
+                )
+            });
         let ret = super::call_result_types::checked_call_result(
             callee.declared_result,
             erased_receiver_formals,

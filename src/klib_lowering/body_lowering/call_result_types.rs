@@ -43,6 +43,45 @@ pub(super) fn checked_call_result(
     }
 }
 
+/// What kotlinc writes for a result whose class arguments it approximated upward: each invariant
+/// argument it could not keep exactly is the `out` projection of the argument the applied result
+/// has. The applied result with exactly those arguments projected is `serialized`; `None` when
+/// `serialized` is not that application.
+pub(super) fn out_projected_arguments(
+    applied: Ty,
+    serialized: Ty,
+    variance: &dyn Fn(crate::types::TypeName, usize) -> crate::types::TypeVariance,
+    same_type: &dyn Fn(Ty, Ty) -> bool,
+) -> Option<Ty> {
+    use crate::types::TypeVariance;
+    match (applied.kind(), serialized.kind()) {
+        (TyKind::Nullable(applied), TyKind::Nullable(serialized)) => {
+            out_projected_arguments(applied, serialized, variance, same_type).map(Ty::nullable)
+        }
+        (TyKind::Obj(owner, applied), TyKind::Obj(serialized_owner, serialized))
+            if owner == serialized_owner && applied.len() == serialized.len() =>
+        {
+            let mut projected = false;
+            for (index, (&exact, &written)) in applied.iter().zip(&serialized).enumerate() {
+                if same_type(exact, written) {
+                    continue;
+                }
+                match written.kind() {
+                    TyKind::OutProjection(inner)
+                        if variance(owner, index) == TypeVariance::Invariant
+                            && same_type(exact, inner) =>
+                    {
+                        projected = true;
+                    }
+                    _ => return None,
+                }
+            }
+            projected.then_some(Ty::obj_args_name(owner, &serialized))
+        }
+        _ => None,
+    }
+}
+
 /// Where a type is read relative to the call's result: as the result itself or something it
 /// produces (`Out`), as something it consumes (`In`), or as an argument of an invariant parameter.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -238,6 +277,53 @@ impl BodyLowering<'_> {
 mod tests {
     use super::*;
     use crate::klib_lowering::KlibBodyDeclineReason;
+
+    #[test]
+    fn a_result_projects_only_its_invariant_arguments_it_has_exactly() {
+        use crate::types::{type_name, TypeVariance};
+        let holder = type_name("fixture/Holder");
+        let source = type_name("fixture/Source");
+        let variance = |owner: crate::types::TypeName, _: usize| {
+            if owner == source {
+                TypeVariance::Out
+            } else {
+                TypeVariance::Invariant
+            }
+        };
+        let exact_type = |left, right| left == right;
+        let any = Ty::nullable(Ty::Any);
+        let applied = Ty::obj_args_name(holder, &[any]);
+        let projected = Ty::obj_args_name(holder, &[Ty::out_projection(any)]);
+        assert_eq!(
+            out_projected_arguments(applied, projected, &variance, &exact_type),
+            Some(projected),
+        );
+        assert_eq!(
+            out_projected_arguments(
+                Ty::nullable(applied),
+                Ty::nullable(projected),
+                &variance,
+                &exact_type
+            ),
+            Some(Ty::nullable(projected)),
+        );
+        // Nothing projected, another argument, and a covariant parameter are not approximations.
+        assert_eq!(
+            out_projected_arguments(applied, applied, &variance, &exact_type),
+            None
+        );
+        let other = Ty::obj_args_name(holder, &[Ty::out_projection(Ty::String)]);
+        assert_eq!(
+            out_projected_arguments(applied, other, &variance, &exact_type),
+            None
+        );
+        let covariant = Ty::obj_args_name(source, &[any]);
+        let covariant_projected = Ty::obj_args_name(source, &[Ty::out_projection(any)]);
+        assert_eq!(
+            out_projected_arguments(covariant, covariant_projected, &variance, &exact_type),
+            None,
+        );
+    }
 
     #[test]
     fn an_erased_receiver_can_only_represent_its_declared_class_formal() {
