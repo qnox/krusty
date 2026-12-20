@@ -83,6 +83,11 @@ pub(crate) fn boxed_value_class_carrier(ir: &IrFile, classifier: TypeName) -> Op
     Some(super::erase(&underlying, &declarations))
 }
 
+/// Whether a nullable occurrence of `classifier` stays boxed rather than reusing its carrier.
+pub(crate) fn nullable_value_class_is_boxed(ir: &IrFile, classifier: TypeName) -> bool {
+    !has_native_carrier(classifier) && nullable_is_boxed(classifier, &known_underlyings(ir))
+}
+
 /// The value-class box a default stub uses for a non-null type parameter with a scalar carrier.
 pub(super) fn scalar_value_class_bound_box(parameter: Ty, under: &Under) -> Option<Ty> {
     if !parameter.is_ty_param() {
