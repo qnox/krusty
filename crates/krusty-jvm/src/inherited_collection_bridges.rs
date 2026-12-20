@@ -24,11 +24,26 @@ use krusty::types::{ty_subst, ty_subst_all, Ty, TyKind, TypeName};
 pub(super) struct InheritedCollectionBridges {
     by_class: HashMap<TypeName, Vec<InheritedCollectionBridge>>,
     replaced_ordinary: HashSet<(TypeName, String, String)>,
+    before_ordinary: HashMap<(TypeName, String, String), Vec<InheritedCollectionBridge>>,
 }
 
 impl InheritedCollectionBridges {
     pub(super) fn for_class(&self, class: TypeName) -> &[InheritedCollectionBridge] {
         self.by_class.get(&class).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// The inherited bridges kotlinc writes immediately before the ordinary bridge `name`
+    /// `descriptor`, which belongs to the same fake override.
+    pub(super) fn before_ordinary(
+        &self,
+        class: TypeName,
+        name: &str,
+        descriptor: &str,
+    ) -> &[InheritedCollectionBridge] {
+        self.before_ordinary
+            .get(&(class, name.to_string(), descriptor.to_string()))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     pub(super) fn replaces_ordinary(&self, class: TypeName, name: &str, descriptor: &str) -> bool {
@@ -116,6 +131,13 @@ pub(super) fn select(
                 .into_iter()
                 .map(|(name, descriptor)| (class, name, descriptor)),
         );
+        for ((name, descriptor), bridge) in selection.before_ordinary {
+            result
+                .before_ordinary
+                .entry((class, name, descriptor))
+                .or_default()
+                .push(bridge);
+        }
         if !selection.bridges.is_empty() {
             result.by_class.insert(class, selection.bridges);
         }
@@ -127,6 +149,9 @@ pub(super) fn select(
 struct BridgeSelection {
     bridges: Vec<InheritedCollectionBridge>,
     replaced_ordinary: Vec<(String, String)>,
+    /// Bridges that precede the ordinary bridge `(name, descriptor)` instead of following all of
+    /// them.
+    before_ordinary: Vec<((String, String), InheritedCollectionBridge)>,
 }
 
 struct ReplacedPropertyBridge {
@@ -274,6 +299,7 @@ fn synthesize(
         let member = member_bridges(ir, class, classpath, override_results, member);
         selection.bridges.extend(member.bridges);
         selection.replaced_ordinary.extend(member.replaced_ordinary);
+        selection.before_ordinary.extend(member.before_ordinary);
     }
     selection
 }
@@ -794,22 +820,43 @@ fn member_bridges(
     {
         return BridgeSelection::default();
     }
-    if declares(
+    let declared = declares(
         ir,
         class,
         override_results,
         &specialized_name,
         &specialized_descriptor,
-    ) {
-        return BridgeSelection::default();
-    }
+    );
     if inherits_final(
         classpath,
         class.superclass,
         &specification.physical_name,
         &substituted_descriptor,
-    ) {
+    ) || (declared && specialized_name == specification.physical_name)
+    {
         return BridgeSelection::default();
+    }
+    if declared {
+        // The class declares the renamed member itself (`removeAt(int): String`), and its ordinary
+        // override bridge (`Object removeAt(int)`) covers the erased slot. kotlinc still publishes
+        // the final bridge under the physical name at the substituted types
+        // (`final String remove(int)`), written just before that override bridge.
+        let bridge = checked_bridge(CheckedBridgeInput {
+            specification,
+            name: specification.physical_name.clone(),
+            parameters: substituted_parameters,
+            result: substituted_result,
+            delegate_name: &specialized_name,
+            delegate_descriptor: &specialized_descriptor,
+            delegate_result: specialized_result,
+            access: InheritedCollectionBridgeAccess::Final,
+            signature: None,
+        });
+        let erased_descriptor = member.method.descriptor.clone();
+        return BridgeSelection {
+            before_ordinary: vec![((specialized_name, erased_descriptor), bridge)],
+            ..BridgeSelection::default()
+        };
     }
     // The Java superclass's own method under the builtin's Kotlin name is an unrelated member
     // that the renamed face does not override (`CharBuffer.get(int)` beside `charAt(int)`).
@@ -960,6 +1007,7 @@ fn member_bridges(
             .map(|bridge| (bridge.name, bridge.descriptor))
             .into_iter()
             .collect(),
+        before_ordinary: Vec::new(),
     }
 }
 
