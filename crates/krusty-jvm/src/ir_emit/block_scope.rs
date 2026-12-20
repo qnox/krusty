@@ -1069,6 +1069,9 @@ impl Emitter<'_> {
             if lambda_branch {
                 self.mark_default_lambda_branch_line(statement, code);
             }
+            if is_defaulted_parameter(self.ir, statement) {
+                self.mark_callee_signature_line(statement, code);
+            }
             // The stub's call of the function itself returns to the signature line, where the
             // function's own frame marker stands.
             if matches!(
