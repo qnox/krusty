@@ -1897,6 +1897,8 @@ impl Emitter<'_> {
                 code.forget_line();
                 self.mark_expression_line(block, line, code);
             }
+            // The closing brace is an instruction of its own on the lambda's last line.
+            code.nop();
         } else {
             // kotlinc's inliner replaces the lambda's return with `nop; goto end`
             // (`MethodInliner.processReturns`), where the line in effect resumes. The jump ends the
