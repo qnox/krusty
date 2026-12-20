@@ -771,9 +771,6 @@ inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
 inlineClasses/valueClassInValueClass.kt
 inlineClasses/valueClassInstanceOfNumberAndComparableInInlineFunction.kt
 inlineEvaluationOrder/for.kt
-inlineEvaluationOrder/logicalAnd.kt
-inlineEvaluationOrder/logicalAndOrMultipleInlineCalls.kt
-inlineEvaluationOrder/logicalOr.kt
 inlineStdlib/callableRefToFunInCurrentModule.kt
 innerClass/inCallableReferenceLHSclassReference.kt
 innerClass/qualifiedThis.kt
