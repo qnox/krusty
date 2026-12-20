@@ -294,6 +294,8 @@ fn synthesize(
             });
         }
     }
+    // The members a source superclass declares keep that class's place ahead of the dependency chain.
+    let source_found = found.len();
     let chain = match (dependency_known, dependency_applied) {
         (true, Some(applied)) => java_superclass_chain(classpath, applied),
         (true, None) if sources.is_empty() => java_superclass_chain(classpath, start),
@@ -384,14 +386,7 @@ fn synthesize(
         }
     }
 
-    found.sort_by_key(|member| {
-        callable_names
-            .iter()
-            .position(|name| *name == member.specification.source_name)
-            .unwrap_or(usize::MAX)
-    });
-
-    found.sort_by_key(|member| {
+    found[source_found..].sort_by_key(|member| {
         callable_names
             .iter()
             .position(|name| *name == member.specification.source_name)
