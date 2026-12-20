@@ -1670,17 +1670,6 @@ fn lane_outcome(
                 Err(error) => return Outcome::Harness(error),
             }
         }
-        // kotlinc's own Native provider ignores the case in debug mode, so there is no answer of
-        // kotlinc-native's to reproduce: krusty answers it as Kotlin does, with every defect fixed.
-        TestTarget::Native if krusty::conformance::native_ignored_in_debug(&source) => {
-            let defects = krusty::kotlin_version::Quirk::ALL
-                .iter()
-                .filter(|quirk| quirk.kind() == krusty::kotlin_version::QuirkKind::Defect)
-                .map(|quirk| quirk.name())
-                .collect::<Vec<_>>()
-                .join(",");
-            format!("// FIX_KOTLINC_DEFECTS: {defects}\n{source}")
-        }
         TestTarget::Jvm | TestTarget::Native => source,
     };
     if krusty::conformance::contains_directive(&source, "MODULE") {
