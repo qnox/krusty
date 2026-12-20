@@ -860,8 +860,6 @@ properties/classFieldInsideLocalInSetter.kt
 properties/classFieldInsideNested.kt
 properties/classObjectProperties.kt
 properties/classPrivateArtificialFieldInsideNested.kt
-properties/companionFieldInsideLambda.kt
-properties/companionPrivateFieldInsideLambda.kt
 properties/const/intermoduleInlineConst.kt
 properties/kt1159.kt
 properties/kt4373.kt
