@@ -312,6 +312,11 @@ fn synthesize(
         )
     };
     let dependency_defaults = interface_chain(classpath, dependency_interface_seeds(&chain));
+    // kotlinc lists a member where its Kotlin name first appears among the callable names of the
+    // chain: each class's fields before its methods, the class itself before its superclasses. A
+    // renamed Java member (`keySet` for the property `keys`) is reached where its Kotlin name enters
+    // the scope instead, after the names the Java classes declare.
+    let mut callable_names: Vec<&str> = Vec::new();
     let origins = chain
         .iter()
         .map(|node| (node, false, &dependency_specifications, dependency_slots))
@@ -326,6 +331,14 @@ fn synthesize(
                 .map(|node| (node, true, &dependency_specifications, dependency_slots)),
         );
     for (node, interface, specifications, slots) in origins {
+        callable_names.extend(node.info.fields.iter().map(|field| field.name.as_str()));
+        callable_names.extend(
+            node.info
+                .methods
+                .iter()
+                .filter(|method| is_instance_api(method))
+                .map(|method| method.name.as_str()),
+        );
         for method in &node.info.methods {
             if !is_instance_api(method) || (interface && method.is_abstract()) {
                 continue;
@@ -370,6 +383,20 @@ fn synthesize(
             });
         }
     }
+
+    found.sort_by_key(|member| {
+        callable_names
+            .iter()
+            .position(|name| *name == member.specification.source_name)
+            .unwrap_or(usize::MAX)
+    });
+
+    found.sort_by_key(|member| {
+        callable_names
+            .iter()
+            .position(|name| *name == member.specification.source_name)
+            .unwrap_or(usize::MAX)
+    });
 
     // kotlinc emits the bridges in the order of the class's fake overrides. A member a Kotlin
     // superclass declares keeps that class's place in the chain; the members of its Java
