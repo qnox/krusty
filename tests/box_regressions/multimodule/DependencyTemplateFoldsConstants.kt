@@ -7,6 +7,7 @@ class Segment {
         const val SIZE = 8192
         const val LIMITED = true
         const val STEP = 3L
+        const val MASK: UInt = 4294967295u
     }
 }
 
@@ -14,7 +15,7 @@ class Buffer {
     fun writableSegment(minimumCapacity: Int): Int {
         require(minimumCapacity >= 1 && minimumCapacity <= Segment.SIZE) {
             "unexpected capacity ($minimumCapacity), should be in range [1, ${Segment.SIZE}] " +
-                "limited=${Segment.LIMITED} step=${Segment.STEP}"
+                "limited=${Segment.LIMITED} step=${Segment.STEP} mask=${Segment.MASK}"
         }
         return minimumCapacity
     }
@@ -30,6 +31,6 @@ fun box(): String {
     } catch (e: IllegalArgumentException) {
         e.message
     }
-    val expected = "unexpected capacity (0), should be in range [1, 8192] limited=true step=3"
+    val expected = "unexpected capacity (0), should be in range [1, 8192] limited=true step=3 mask=4294967295"
     return if (message == expected) "OK" else "$message"
 }
