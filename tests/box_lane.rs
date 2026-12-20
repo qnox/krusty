@@ -1749,22 +1749,6 @@ fn outcome(
     lane_outcome(lane, klib_route, scratch, file, stem, source)
 }
 
-/// The upstream corpus cases that exist to exercise a kotlinc defect, each with the defect it
-/// exercises. The Native and Wasm lanes compile such a case with that defect fixed: reproducing it
-/// would make kotlinc's own answer (an exception where Kotlin answers) the expected one, and
-/// `tests/kotlinc_defects_e2e.rs` proves both the defect in kotlinc and krusty's fix.
-const DEFECT_COVERED_CASES: &[(&str, krusty::kotlin_version::Quirk)] = &[(
-    "codegen/box/casts/objectToPrimitiveWithAssertion.kt",
-    krusty::kotlin_version::Quirk::GenericNumberAssertionChecksExactWrapper,
-)];
-
-fn quirk_covering(file: &Path) -> Option<krusty::kotlin_version::Quirk> {
-    DEFECT_COVERED_CASES
-        .iter()
-        .find(|(case, _)| file.ends_with(case))
-        .map(|&(_, quirk)| quirk)
-}
-
 /// `Some(failure)` unless `source` without its quirk keys is rejected, as the reference compiler
 /// rejected or crashed on it for `reason`.
 fn rejection_without_keys(
@@ -1798,11 +1782,22 @@ fn lane_outcome(
     if let Some(reason) = lane.harness_limitation(&source) {
         return Outcome::Harness(reason.to_string());
     }
-    let source = match quirk_covering(file) {
-        Some(quirk) if lane.test_target() != TestTarget::Jvm => {
-            format!("// FIX_KOTLINC_DEFECTS: {}\n{source}", quirk.name())
+    // A case the quirks table declares as exercising a quirk compiles with that quirk fixed:
+    // reproducing it would make kotlinc's own exception (or other defect answer) the expected one.
+    let source = match krusty::kotlin_version::Quirk::covering_corpus_case(&file.to_string_lossy())
+        .filter(|quirk| {
+            quirk
+                .platforms()
+                .contains(&lane.test_target().kotlinc_platform())
+        }) {
+        Some(quirk) => {
+            let directive = match quirk.kind() {
+                krusty::kotlin_version::QuirkKind::Defect => "FIX_KOTLINC_DEFECTS",
+                _ => "JVM_PLATFORM_BEHAVIOR",
+            };
+            format!("// {directive}: {}\n{source}", quirk.name())
         }
-        _ => source,
+        None => source,
     };
     let source = match lane.test_target() {
         TestTarget::WasmJs | TestTarget::WasmWasi => {
