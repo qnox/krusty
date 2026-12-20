@@ -864,17 +864,29 @@ impl BodyFirChecker<'_> {
         binding: ClassCaptureBinding,
     ) -> Result<FirExprKind, BodyCheckFailure> {
         let origin = self.expression_origin(expression)?;
+        self.capture_read_kind_at(
+            crate::resolve::capture_field_order::ConstructionRead::Expr(expression),
+            origin,
+            self.file.expr_span(expression),
+            binding,
+        )
+    }
+
+    pub(super) fn capture_read_kind_at(
+        &mut self,
+        read: crate::resolve::capture_field_order::ConstructionRead,
+        origin: OriginId,
+        span: Option<Span>,
+        binding: ClassCaptureBinding,
+    ) -> Result<FirExprKind, BodyCheckFailure> {
         if self
             .info
             .local_class_capture_layouts
             .construction_reads
-            .contains(&expression)
+            .contains(&read)
         {
             if !self.constructor_owns_capture(binding) {
-                return Err(self.failure(
-                    self.file.expr_span(expression),
-                    BodyCheckFailureKind::MissingStableCallTarget,
-                ));
+                return Err(self.failure(span, BodyCheckFailureKind::MissingStableCallTarget));
             }
             return Ok(FirExprKind::ConstructorCaptureRead {
                 owner: binding.owner,
@@ -957,7 +969,9 @@ impl BodyFirChecker<'_> {
             self.info
                 .local_class_capture_layouts
                 .construction_reads
-                .contains(&construction)
+                .contains(
+                    &crate::resolve::capture_field_order::ConstructionRead::Expr(construction),
+                )
         });
         if !constructed {
             return Ok(None);
@@ -1961,9 +1975,16 @@ impl BodyFirChecker<'_> {
         };
         if let Some(binding) = captured_binding {
             let kind = self.enclosing_receiver_capture_read(binding, origin, selected)?;
+            let receiver_ty = self.receiver_instance_type(
+                binding
+                    .enclosing_instance_owner
+                    .map(|owner| owner.declaration),
+                selected_ty,
+                None,
+            )?;
             let value = self.body.add_expr(FirExpr {
                 origin,
-                ty: selected_ty,
+                ty: receiver_ty,
                 kind,
             });
             return Ok(Some(FirReceiver {
@@ -2067,9 +2088,18 @@ impl BodyFirChecker<'_> {
             lexical_binding: None,
         };
         let kind = self.enclosing_receiver_capture_read(binding, origin, selected)?;
+        let receiver_ty = self.receiver_instance_type(
+            capture
+                .receiver
+                .as_ref()
+                .and_then(|receiver| receiver.enclosing_owner())
+                .map(|owner| owner.declaration),
+            selected_ty,
+            None,
+        )?;
         let value = self.body.add_expr(FirExpr {
             origin,
-            ty: selected_ty,
+            ty: receiver_ty,
             kind,
         });
         Ok(Some(FirReceiver {

@@ -11,11 +11,6 @@ use super::*;
 use krusty::ir::{ExprId, IrDebugLocalProvenance, IrExpr, IrInlineLocalRole};
 use krusty::types::TyKind;
 
-/// The JVM type of the slot a `Variable` declaration owns. A declaration always stores a value, so
-/// semantic `Unit` is the `kotlin/Unit` reference; only a callable's control-flow return is `V`.
-/// Every reader of a declaration's representation asks here: the live slot map when the slot is
-/// entered, and the body-wide declaration table ([`super::collect_body_var_types`]) once its scope has
-/// closed or before it opens.
 /// Whether `declaration` binds an omitted parameter to a copy of its default.
 pub(super) fn is_defaulted_parameter(ir: &IrFile, declaration: ExprId) -> bool {
     matches!(
@@ -27,6 +22,12 @@ pub(super) fn is_defaulted_parameter(ir: &IrFile, declaration: ExprId) -> bool {
     )
 }
 
+/// The JVM type of the slot a `Variable` declaration owns. A declaration always stores a value, so
+/// semantic `Unit` is the `kotlin/Unit` reference and semantic `Nothing` is the `java/lang/Void`
+/// reference (1 slot word each); only a callable's control-flow return is `V`. Every reader of a
+/// declaration's representation asks here: the live slot map when the slot is entered, and the
+/// body-wide declaration table ([`super::collect_body_var_types`]) once its scope has closed or
+/// before it opens.
 pub(super) fn slot_type(ir: &IrFile, declaration: ExprId, semantic: Ty) -> Ty {
     if let Some((_, _, slot)) = shared_cell_snapshot(ir, declaration) {
         return slot;
@@ -36,7 +37,11 @@ pub(super) fn slot_type(ir: &IrFile, declaration: ExprId, semantic: Ty) -> Ty {
         .get(&declaration)
         .copied()
         .unwrap_or(semantic);
-    let slot = ir_ty_to_jvm(&stored_value_ty(declared));
+    let slot = match ir_ty_to_jvm(&stored_value_ty(declared)) {
+        Ty::Unit => Ty::obj("kotlin/Unit"),
+        Ty::Nothing => Ty::obj("java/lang/Void"),
+        slot => slot,
+    };
     erased_inline_parameter_slot(ir, declaration, semantic).unwrap_or(slot)
 }
 
@@ -587,7 +592,20 @@ impl Emitter<'_> {
                             self.emit_deferred_coercion(initializer, call, code);
                             slot
                         }
-                        None => self.emit_consumed_operand(initializer, code),
+                        None => match self.conditional_distributing_to(initializer, slot_ty) {
+                            // The conditional's branches convert to the declared type where they
+                            // produce the value, so the slot takes it as it is.
+                            Some(conditional) => {
+                                self.branch_casts.insert(conditional, slot_ty);
+                                let produced = self.emit_consumed_operand(initializer, code);
+                                if self.branch_casts.remove(&conditional).is_none() {
+                                    slot_ty
+                                } else {
+                                    produced
+                                }
+                            }
+                            None => self.emit_consumed_operand(initializer, code),
+                        },
                     };
                     self.declared_try = outer_try;
                     self.leave_declared_initializer(previous);
@@ -884,4 +902,36 @@ struct PendingInitializer {
     named: bool,
     source: Ty,
     default_value: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{slot_type, slot_words};
+    use krusty::ir::{IrExpr, IrFile};
+    use krusty::types::Ty;
+
+    #[test]
+    fn unit_and_nothing_local_declarations_occupy_reference_slots() {
+        let mut ir = IrFile::default();
+        let nothing_decl = ir.add_expr(IrExpr::Variable {
+            index: 0,
+            ty: Ty::Nothing,
+            init: None,
+            named: true,
+        });
+        let unit_decl = ir.add_expr(IrExpr::Variable {
+            index: 1,
+            ty: Ty::Unit,
+            init: None,
+            named: true,
+        });
+
+        let nothing_slot = slot_type(&ir, nothing_decl, Ty::Nothing);
+        assert_eq!(nothing_slot, Ty::obj("java/lang/Void"));
+        assert_eq!(slot_words(nothing_slot), 1);
+
+        let unit_slot = slot_type(&ir, unit_decl, Ty::Unit);
+        assert_eq!(unit_slot, Ty::obj("kotlin/Unit"));
+        assert_eq!(slot_words(unit_slot), 1);
+    }
 }

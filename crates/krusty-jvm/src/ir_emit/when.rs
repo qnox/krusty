@@ -51,6 +51,8 @@ pub(super) struct Emission {
     terminal_target: Option<Label>,
     /// Whether the join's value is only popped, never read.
     discarded_join: bool,
+    /// The consumer's reference conversion each value branch applies itself.
+    branch_cast: Option<Ty>,
 }
 
 impl Emission {
@@ -68,7 +70,13 @@ impl Emission {
             end,
             terminal_target,
             discarded_join: false,
+            branch_cast: None,
         }
+    }
+
+    pub(super) fn casting_branches(mut self, target: Option<Ty>) -> Self {
+        self.branch_cast = target;
+        self
     }
 
     pub(super) fn discarding_join(mut self, discarded: bool) -> Self {
@@ -88,6 +96,50 @@ impl Emitter<'_> {
             .methodref("kotlin/NoWhenBranchMatchedException", "<init>", "()V");
         code.invokespecial(constructor, 0, 0);
         code.athrow();
+    }
+
+    /// The conditional whose branches apply a reference conversion of `expression` to `target`,
+    /// where kotlinc places it, instead of once after the join: `expression` itself, or the value
+    /// of the blocks that scope its temporaries (an elvis's checked receiver).
+    pub(super) fn conditional_distributing_to(&self, expression: u32, target: Ty) -> Option<u32> {
+        let mut conditional = expression;
+        while let IrExpr::Block {
+            value: Some(value), ..
+        } = self.ir.expr(conditional)
+        {
+            if self.ir.is_inline_copy(conditional)
+                || self.ir.is_inline_result_boundary(conditional)
+                || self.ir.external_inline_expansions.contains(&conditional)
+                || self.ir.external_frame_closes.contains_key(&conditional)
+            {
+                return None;
+            }
+            conditional = *value;
+        }
+        (matches!(self.ir.expr(conditional), IrExpr::When { .. })
+            && !self.erased_results.contains(&conditional)
+            && self.when_value_ty(conditional).is_reference()
+            && target.is_reference())
+        .then_some(conditional)
+    }
+
+    /// Emit `expression` for a consumer that converts it to `expected`. A conditional's branches
+    /// apply a reference conversion where they produce the value; answers whether they did, so
+    /// the consumer writes none.
+    pub(super) fn emit_value_distributing(
+        &mut self,
+        expression: u32,
+        expected: Ty,
+        code: &mut CodeBuilder,
+    ) -> bool {
+        let target = ir_ty_to_jvm(&expected);
+        let Some(conditional) = self.conditional_distributing_to(expression, target) else {
+            self.emit_value(expression, code);
+            return false;
+        };
+        self.branch_casts.insert(conditional, target);
+        self.emit_value(expression, code);
+        self.branch_casts.remove(&conditional).is_none()
     }
 
     /// The JVM value a `when` leaves at its end: the JVM type a backend pass realized it with,
@@ -360,13 +412,22 @@ impl Emitter<'_> {
         } else {
             self.mark_line_before_operands(expression, code);
         }
+        // kotlinc converts to the consumer's type where each branch produces its value, so the
+        // conditional's join already holds it. Only this chain of branches distributes the
+        // conversion; every other shape leaves it to the consumer.
+        let branch_cast = if is_stmt {
+            None
+        } else {
+            self.branch_casts.remove(&expression)
+        };
         if let [(Some(null_test), rhs), (None, lhs)] = branches {
             if let Some(&line) = self.ir.whens.elvises.get(&expression) {
                 self.emit_folded_elvis(
                     expression,
                     line,
                     (*null_test, *rhs, *lhs),
-                    Emission::new(is_stmt, result_ty, entry_stack.clone(), end, None),
+                    Emission::new(is_stmt, result_ty, entry_stack.clone(), end, None)
+                        .casting_branches(branch_cast),
                     code,
                 );
                 discard_joined_value(keeps_value, result_ty, code);
@@ -386,7 +447,13 @@ impl Emitter<'_> {
                         continue;
                     }
                     self.mark_line_before_converted_arm(*body, code);
-                    if !self.emit_when_arm(*body, is_stmt, keeps_value, result_ty, code) {
+                    if !self.emit_when_arm(
+                        *body,
+                        is_stmt,
+                        keeps_value,
+                        (result_ty, branch_cast),
+                        code,
+                    ) {
                         // Fall through only across empty ELSE branches. An empty conditional branch
                         // still evaluates its condition, which the selected arm must skip.
                         let nothing_follows = branches[index + 1..]
@@ -409,7 +476,13 @@ impl Emitter<'_> {
                 }
                 None => {
                     // The else is last — it falls through to `end` (no goto needed).
-                    let _ = self.emit_when_arm(*body, is_stmt, keeps_value, result_ty, code);
+                    let _ = self.emit_when_arm(
+                        *body,
+                        is_stmt,
+                        keeps_value,
+                        (result_ty, branch_cast),
+                        code,
+                    );
                 }
             }
         }
@@ -434,7 +507,7 @@ impl Emitter<'_> {
         body: u32,
         is_stmt: bool,
         discarded_join: bool,
-        result_ty: Ty,
+        (result_ty, branch_cast): (Ty, Option<Ty>),
         code: &mut CodeBuilder,
     ) -> bool {
         if is_stmt {
@@ -446,7 +519,18 @@ impl Emitter<'_> {
             self.emit_value(body, code);
             self.adapt_physical_operand_for(body, self.value_ty(body), result_ty, code);
             self.cast_reified_branch(body, result_ty, code);
-            self.diverges(body)
+            let diverges = self.diverges(body);
+            if let (Some(target), false) = (branch_cast, diverges) {
+                implicit_reference_coercion::emit(
+                    self.ir.expr(body),
+                    result_ty,
+                    target,
+                    None,
+                    self.cw,
+                    code,
+                );
+            }
+            diverges
         }
     }
 
@@ -475,7 +559,7 @@ impl Emitter<'_> {
                 lhs,
                 emission.is_stmt,
                 emission.discarded_join,
-                emission.result_ty,
+                (emission.result_ty, emission.branch_cast),
                 code,
             )
         {
@@ -491,7 +575,7 @@ impl Emitter<'_> {
             rhs,
             emission.is_stmt,
             emission.discarded_join,
-            emission.result_ty,
+            (emission.result_ty, emission.branch_cast),
             code,
         );
         self.bind(emission.end, code);

@@ -1426,6 +1426,27 @@ fn wasm_source_library_generic_superclasses_keep_constructor_and_call_frames() {
 }
 
 #[test]
+fn wasm_library_object_literal_with_an_init_block_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyObjectLiteralWithInitBlock.kt");
+    let stem = "DependencyObjectLiteralWithInitBlock";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the object literal with an init block");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "an object literal's init block on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn wasm_library_adapted_function_references_run() {
     let source = include_str!("box_regressions/multimodule/DependencyAdaptedFunctionReferences.kt");
     let stem = "DependencyAdaptedFunctionReferences";

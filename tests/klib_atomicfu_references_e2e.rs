@@ -27,6 +27,8 @@ use crate::common;
 use krusty::diag::DiagSink;
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 
+const INIT_BLOCK: &str =
+    include_str!("box_regressions/multimodule/DependencyObjectLiteralWithInitBlock.kt");
 const NULLABLE_ASSERTION: &str =
     include_str!("box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt");
 const ANONYMOUS_SET: &str =
@@ -78,6 +80,13 @@ fn dependency_atomicfu_plain_property_references_update_their_field() {
             "-XXLanguage:-IrRichCallableReferencesInKlibs",
         ],
     );
+}
+
+/// A library body builds an object literal with an `init` block, the library built by
+/// kotlinc-native like ktor's utils.
+#[test]
+fn a_dependency_builds_an_object_literal_with_an_init_block() {
+    atomicfu_consumer_runs(INIT_BLOCK, &[]);
 }
 
 /// A library body stores a `!!` read into a nullable property, which kotlinc types as the
