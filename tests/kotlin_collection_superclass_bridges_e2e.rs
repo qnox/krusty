@@ -283,3 +283,37 @@ fn a_mutable_map_subclass_sees_the_jdk_remove_with_java_reference_slots_like_kot
         }
     }
 }
+
+const JAVA_ABSTRACT_COLLECTIONS: &str = "package inherited
+
+abstract class Totals : java.util.AbstractMap<String, Int>()
+
+abstract class Rows : java.util.AbstractList<String>()
+
+class Pairs : java.util.HashMap<String, Int>() {
+    override fun get(key: String): Int? = null
+}
+";
+
+/// kotlinc lists a fake override where its Kotlin name first enters the callable names of the
+/// superclass chain, a Java class's fields before its methods: `java.util.AbstractMap` has a field
+/// `values`, so `getValues` leads the class, and `remove(Object)` follows `AbstractList.remove(int)`,
+/// which names it, ahead of `contains`. `keys` is reached last, where `Map`'s own names enter, as
+/// it is `keySet` in Java. The declarations are compared in their emitted order.
+#[test]
+fn a_java_collection_subclass_lists_its_bridges_in_kotlincs_name_order() {
+    let classes = common::classes_against_kotlinc_module(&[(
+        "JavaAbstractCollections.kt",
+        JAVA_ABSTRACT_COLLECTIONS,
+    )]);
+    for class in ["inherited/Totals", "inherited/Rows", "inherited/Pairs"] {
+        let (reference, krusty) = classes.method_blocks(class);
+        let declarations = |blocks: &[(String, String)]| {
+            blocks
+                .iter()
+                .map(|(declaration, _)| declaration.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(declarations(&krusty), declarations(&reference), "{class}");
+    }
+}
