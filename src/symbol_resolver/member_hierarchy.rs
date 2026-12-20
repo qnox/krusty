@@ -34,6 +34,19 @@ pub(crate) fn member_is_inheritable(visibility: crate::types::Visibility) -> boo
     visibility != crate::types::Visibility::Private
 }
 
+/// Whether `inheritor` inherits a member of `declaring` with `visibility`: it is inheritable
+/// ([`member_is_inheritable`]), and a Java package-private member stays in its declaring package,
+/// so a class of another package inherits it nowhere (kotlinc's `isVisibleForOverriding`).
+pub(crate) fn member_is_inherited_by(
+    visibility: crate::types::Visibility,
+    declaring: crate::types::TypeName,
+    inheritor: crate::types::TypeName,
+) -> bool {
+    member_is_inheritable(visibility)
+        && (visibility != crate::types::Visibility::PackagePrivate
+            || declaring.namespace() == inheritor.namespace())
+}
+
 /// Whether an overriding declaration's value-parameter types match one inherited declaration.
 /// Both sides are compared after replacing their declaration-owned formal identities with the
 /// same canonical coordinates. The subtype-equivalence check preserves flexible/provider types
