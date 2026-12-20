@@ -251,6 +251,12 @@ fn synthesize(
     let mut found = Vec::new();
     let mut seen = HashSet::default();
     let mut found_members = HashSet::default();
+    // A class over a source superclass with no type parameters has the superclass's own fake
+    // overrides, whose bridges that superclass already wrote; only a generic superclass's members
+    // are specialized by the subclass's type arguments.
+    let source_members_specialize = sources
+        .first()
+        .is_some_and(|nearest| !nearest.bindings.is_empty());
     for node in &sources {
         // A superclass's member implements a builtin member only where that superclass itself has
         // the builtin in its hierarchy: `GenericBase.contains(T)` is no `Collection.contains` of the
@@ -274,6 +280,9 @@ fn synthesize(
             )) {
                 continue;
             }
+            if !source_members_specialize {
+                continue;
+            }
             found.push(FoundMember {
                 specification: specification.clone(),
                 method,
@@ -294,7 +303,7 @@ fn synthesize(
     // (`java.util.Map.getOrDefault` under `kotlin.collections.AbstractMap`).
     // An abstract class leaves the defaults of its source superclasses' interfaces as they are;
     // only a concrete class's fake override of one is specialized.
-    let source_defaults = if class.is_abstract {
+    let source_defaults = if class.is_abstract || !source_members_specialize {
         Vec::new()
     } else {
         interface_chain(
