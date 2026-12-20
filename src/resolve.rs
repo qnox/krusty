@@ -38393,43 +38393,18 @@ impl<'a> Checker<'a> {
                             self.try_member_read(scope, receiver.ty, &n, self.span(e), Some(e))
                         {
                             self.mark_implicit_receiver_selection(e, receiver);
-                            // Receiver depths are relative to the current scope and shift under a
-                            // nearer receiver lambda. The binding's lexical rung is stable: every
-                            // receiver before it was already offered by the scope tower, so the first
-                            // receiver at its rung is the exact dispatch instance carrying this flow.
-                            let selected_dispatch_property = receiver.identity == receiver_identity;
-                            // The field is visible only in the class that declares it, and only
-                            // when the property does not dispatch. A nested class, and an open
-                            // override, call the getter.
-                            if self.direct_backing_field_load(
+                            let ty = self.finish_dispatch_property_read(
                                 scope,
                                 e,
-                                selected_dispatch_property,
-                                owner_storage,
-                                receiver_identity,
-                            ) {
-                                if let Some(ExprLowering::MemberPropertyRead {
+                                explicit_backing_fields::DispatchPropertyRead {
+                                    receiver,
+                                    receiver_identity,
                                     owner_storage,
-                                    ..
-                                }) = self.expr_lowers.get_mut(&e)
-                                {
-                                    *owner_storage = true;
-                                }
-                            }
-                            let ty = if selected_dispatch_property && l.ty != declared_ty {
-                                // Lookup already carries the flow type of this exact dispatch
-                                // property after a narrowing shadow changed it. Otherwise the
-                                // semantic member selection supplies the applied generic type,
-                                // narrowed by a proof about this very receiver's property.
-                                l.ty
-                            } else {
-                                self.receiver_property_narrowed_read_ty(
-                                    scope,
-                                    e,
-                                    receiver.identity,
+                                    binding_ty: l.ty,
+                                    declared_ty,
                                     selected_ty,
-                                )
-                            };
+                                },
+                            );
                             // The member selection reads the symbol table, which still holds the
                             // marker while that member's own type is being determined — and it wins
                             // over the scope binding on purpose (a nearer receiver's same-named

@@ -13,10 +13,24 @@ pub(super) struct InlineAccessState {
     /// non-public-API function inside one is rejected. An `internal` or `private` inline body is
     /// not this boundary.
     public_api_depth: u32,
+    /// How many effectively public-API inline functions or accessors are active, considering
+    /// enclosing classifier visibility and `@PublishedApi`.
+    effective_public_api_depth: u32,
+    /// How many non-private inline functions or accessors are active (bodies whose call sites may
+    /// inline outside the declaring class).
+    non_private_inline_depth: u32,
     /// Calls already reported for the public-API access rule.
     reported_public_api_calls: HashSet<ExprId>,
     /// Inline-parameter reads already reported as illegal usages.
     reported_parameter_usages: HashSet<ExprId>,
+}
+
+/// Depth flags pushed when checking an `inline` function or accessor body.
+#[derive(Clone, Copy, Default)]
+pub(super) struct InlineBodyFrame {
+    public_api_access: bool,
+    effective_public_api: bool,
+    non_private_inline: bool,
 }
 
 impl InlineAccessState {
@@ -40,36 +54,127 @@ impl Checker<'_> {
                 .any(|annotation| *annotation == crate::types::wk::published_api())
     }
 
-    pub(super) fn declaration_is_public_api_inline(
-        &self,
+    fn enclosing_classes_are_public_api(&self) -> bool {
+        self.lexical_class_context.iter().copied().all(|enclosing| {
+            let Some(class) = self.resolver().classifier(enclosing) else {
+                return false;
+            };
+            match class.access {
+                crate::libraries::ClassifierAccess::Public
+                | crate::libraries::ClassifierAccess::Protected => true,
+                crate::libraries::ClassifierAccess::Internal => class
+                    .annotations
+                    .iter()
+                    .any(|annotation| annotation.annotation == crate::types::wk::published_api()),
+                crate::libraries::ClassifierAccess::Private
+                | crate::libraries::ClassifierAccess::PackagePrivate => false,
+            }
+        })
+    }
+
+    fn enter_inline_body_with(
+        &mut self,
+        is_inline: bool,
+        visibility: Visibility,
+        annotations: &[TypeName],
+    ) -> InlineBodyFrame {
+        if !is_inline {
+            return InlineBodyFrame::default();
+        }
+        let public_api_access = Self::is_public_api_for_inline_access(visibility, annotations);
+        let effective_public_api = public_api_access && self.enclosing_classes_are_public_api();
+        let non_private_inline = visibility != Visibility::Private;
+        if public_api_access {
+            self.inline_access.public_api_depth += 1;
+        }
+        if effective_public_api {
+            self.inline_access.effective_public_api_depth += 1;
+        }
+        if non_private_inline {
+            self.inline_access.non_private_inline_depth += 1;
+        }
+        InlineBodyFrame {
+            public_api_access,
+            effective_public_api,
+            non_private_inline,
+        }
+    }
+
+    pub(super) fn enter_inline_function(
+        &mut self,
         scope: &CheckerScope<'_>,
         function: &FunDecl,
-    ) -> bool {
+    ) -> InlineBodyFrame {
+        if !function.is_inline() {
+            return InlineBodyFrame::default();
+        }
         let annotations = function
             .annotations
             .iter()
             .filter_map(|annotation| self.annotation_identity_in_scope(scope, annotation))
             .collect::<Vec<_>>();
-        function.is_inline()
-            && Self::is_public_api_for_inline_access(function.visibility, &annotations)
+        self.enter_inline_body_with(true, function.visibility, &annotations)
     }
 
-    pub(super) fn enter_public_api_inline(
+    pub(super) fn enter_inline_getter(
         &mut self,
         scope: &CheckerScope<'_>,
-        function: &FunDecl,
-    ) -> bool {
-        let entered = self.declaration_is_public_api_inline(scope, function);
-        if entered {
-            self.inline_access.public_api_depth += 1;
+        property: &PropDecl,
+    ) -> InlineBodyFrame {
+        if !property.getter_inline {
+            return InlineBodyFrame::default();
         }
-        entered
+        let annotations = property
+            .annotations
+            .iter()
+            .chain(
+                property
+                    .getter_annotations
+                    .iter()
+                    .map(|entry| &entry.annotation),
+            )
+            .filter_map(|annotation| self.annotation_identity_in_scope(scope, annotation))
+            .collect::<Vec<_>>();
+        self.enter_inline_body_with(true, property.visibility, &annotations)
     }
 
-    pub(super) fn leave_public_api_inline(&mut self, entered: bool) {
-        if entered {
+    pub(super) fn enter_inline_setter(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        property: &PropDecl,
+        setter: &PropAccessor,
+    ) -> InlineBodyFrame {
+        if !setter.is_inline {
+            return InlineBodyFrame::default();
+        }
+        let annotations = property
+            .annotations
+            .iter()
+            .chain(setter.annotations.iter().map(|entry| &entry.annotation))
+            .filter_map(|annotation| self.annotation_identity_in_scope(scope, annotation))
+            .collect::<Vec<_>>();
+        let visibility = setter.visibility.unwrap_or(property.visibility);
+        self.enter_inline_body_with(true, visibility, &annotations)
+    }
+
+    pub(super) fn leave_inline_body(&mut self, frame: InlineBodyFrame) {
+        if frame.public_api_access {
             self.inline_access.public_api_depth -= 1;
         }
+        if frame.effective_public_api {
+            self.inline_access.effective_public_api_depth -= 1;
+        }
+        if frame.non_private_inline {
+            self.inline_access.non_private_inline_depth -= 1;
+        }
+    }
+
+    pub(super) fn in_effective_public_api_inline(&self) -> bool {
+        self.inline_access.effective_public_api_depth > 0
+    }
+
+    pub(super) fn in_non_private_inline(&self) -> bool {
+        self.inline_access.non_private_inline_depth > 0
     }
 
     /// A public-API `inline` function publishes its body into every caller. A non-public-API

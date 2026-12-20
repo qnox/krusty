@@ -33,6 +33,7 @@ impl Checker<'_> {
     ) {
         let policy_depth =
             self.push_accessor_policies(scope, property, PropertyAnnotationSite::Getter);
+        let inline_frame = self.enter_inline_getter(scope, property);
         self.with_ret_field(
             result.ty,
             result.field,
@@ -64,6 +65,7 @@ impl Checker<'_> {
                 FunBody::None => {}
             },
         );
+        self.leave_inline_body(inline_frame);
         self.active_lexical_policies.truncate(policy_depth);
     }
 
@@ -79,6 +81,7 @@ impl Checker<'_> {
     ) {
         let policy_depth =
             self.push_accessor_policies(scope, property, PropertyAnnotationSite::Setter);
+        let inline_frame = self.enter_inline_setter(scope, property, setter);
         self.with_ret_field(Ty::Unit, field, property, scope, |checker| {
             let setter_scope = scope.child(ScopeKind::Function { receiver: None });
             let parameter = crate::ast::setter_param_or_value(setter.param.as_ref());
@@ -95,6 +98,7 @@ impl Checker<'_> {
                 FunBody::None => {}
             }
         });
+        self.leave_inline_body(inline_frame);
         self.active_lexical_policies.truncate(policy_depth);
     }
 
