@@ -518,8 +518,6 @@ finally/tryLoopTry.kt
 fir/functionsDifferInTypeParameterBounds3.kt
 fir/localInvokeExtension.kt
 fp/remainderMixedIntFp.kt
-fp/remainderVsModDouble.kt
-fp/remainderVsModFloat.kt
 fullValueClasses/construction.kt
 fullValueClasses/inapplicableTypes.kt
 fullValueClasses/kt70461.kt
