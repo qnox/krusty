@@ -1,5 +1,3 @@
-// TARGET_BACKEND: JVM_IR
-// PLATFORM-SPECIFIC: JVM call-site descriptor bytecode parity across diamond fake-override hierarchies.
 interface ParamBase<T> {
     fun test(p: T): String
     val T.prop: String
@@ -98,14 +96,12 @@ interface ValBase<T> {
 
 interface VarOverVal : ValBase<String> {
     override var xv: String
-}
-
-interface ValVarDiamond : ValBase<String>, VarOverVal
-class ImplValVar : ValVarDiamond {
-    override var xv: String
         get() = "xv"
         set(value) {}
 }
+
+interface ValVarDiamond : ValBase<String>, VarOverVal
+class ImplValVar : ValVarDiamond
 
 interface UnitBase<T> {
     fun u(): T
@@ -141,7 +137,7 @@ fun box(): String {
     v.y = "next"
     if (v.y != "var") return "fail var"
 
-    val vv: ValVarDiamond = ImplValVar()
+    val vv = ImplValVar()
     val vvWrite: VarOverVal = vv
     vvWrite.xv = "next"
     if (vv.xv != "xv") return "fail valVar"
