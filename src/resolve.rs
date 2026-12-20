@@ -95,6 +95,7 @@ mod call_site_publication;
 mod constructor_delegation_cycles;
 mod constructor_references;
 mod implicit_source_member_lambda;
+use implicit_source_member_lambda::{selected_postponed_plan, separate_postponed_lambda_shape};
 mod null_check_narrowing;
 use constructor_references::ReferenceReceiver;
 mod access_control;
@@ -117,13 +118,10 @@ mod backing_field_binding;
 pub(crate) mod dependency_annotation_defaults;
 mod dependency_body_call_edges;
 pub(crate) use anonymous_object_capture::discover_inline_anonymous_object_captures;
+use anonymous_object_capture::AnonymousCaptureCandidate;
 pub use anonymous_object_capture::{
     discover_anonymous_object_captures, AnonymousObjectCapture, AnonymousObjectCaptureSource,
     AnonymousObjectReceiverSource, ClassStorageSource,
-};
-use anonymous_object_capture::{
-    record_anonymous_construction_captures, AnonymousCaptureCandidate,
-    SelectedLocalCallableCaptures,
 };
 mod anonymous_receiver_labels;
 mod applied_hierarchy;
@@ -182,7 +180,7 @@ use candidate_display::{
     inaccessible_classifier_message,
 };
 mod capture_analysis;
-mod capture_field_order;
+pub(crate) mod capture_field_order;
 mod capture_storage;
 mod cast_erasure;
 mod cast_narrowing;
@@ -256,6 +254,7 @@ pub use enum_entry_properties::EnumEntryProperty;
 use enum_entry_properties::{EnumEntryPropertyBinding, EnumEntryStorage};
 mod enum_entry_method_owner;
 pub(crate) use enum_entry_method_owner::owns_storage as enum_entry_storage_owner_matches;
+mod bound_reference_selection;
 mod callable_reference_function_type;
 mod callable_reference_result;
 mod explicit_backing_fields;
@@ -264,6 +263,7 @@ mod explicit_receiver_levels;
 mod expression_qualifier_tree;
 mod expression_qualifiers;
 mod extension_reference_selection;
+use bound_reference_selection::BoundReferenceSite;
 mod misfit_callable_references;
 use misfit_callable_references::{MisfitReference, ReferenceCandidateLevels};
 mod nested_type_aliases;
@@ -424,6 +424,7 @@ mod scope_constructor_selection;
 use provider_constructor_selection::ConstructorPreselection;
 mod sam_conversion_recording;
 mod serialization_generated_members;
+mod signature_default_selection;
 mod source_constructor_type_oracle;
 mod source_fragment;
 mod source_generic_signatures;
@@ -508,6 +509,7 @@ use type_parameter_owners::ty_param_names_into;
 mod checked_source_results;
 mod cyclic_upper_bounds;
 mod equality_operand;
+mod local_overload_clash;
 mod resolved_bound_view;
 mod type_argument_arity;
 mod uninferred_call_results;
@@ -2004,6 +2006,11 @@ pub struct IteratorProtocolTarget {
     pub iterator: Box<ResolvedOperatorCall>,
     pub has_next: Box<ResolvedOperatorCall>,
     pub next: Box<ResolvedOperatorCall>,
+    /// The `next()` of the iterable's own class, selected when the loop iterates a class that
+    /// implements `Iterator` through the identity `Iterator<T>.iterator()`. kotlinc's
+    /// `ForLoopsLowering.specializeIteratorIfPossible` then stores the iterable itself as the
+    /// iterator and calls this member instead of `next`, which is selected on `Iterator<T>`.
+    pub receiver_next: Option<Box<ResolvedOperatorCall>>,
     pub iter_ty: Ty,
     pub elem_ty: Ty,
     /// Where the `iterator()` and `next()` results carry `EnhancedNullability` for this iterable.
@@ -2974,6 +2981,9 @@ pub enum ExprLowering {
         ty: Ty,
         context_params: Vec<Ty>,
         context_args: Vec<ResolvedContextArgument>,
+        /// The substitutions the selection bound for the property's own type parameters; `None`
+        /// when the property declares none.
+        type_arguments: Option<Box<SelectedGenericCall>>,
     },
     /// A bare-name read of a TOP-LEVEL property (`import pkg.plugin; plugin.tag`), resolved to its
     /// declaring facade's receiver-less static getter. The checker is the sole resolver; lowering emits
@@ -3180,6 +3190,9 @@ pub enum StmtLowering {
         ty: Ty,
         context_params: Vec<Ty>,
         context_args: Vec<ResolvedContextArgument>,
+        /// The substitutions the selection bound for the property's own type parameters; `None`
+        /// when the property declares none.
+        type_arguments: Option<Box<SelectedGenericCall>>,
     },
     /// `recv.name = value` resolved to a top-level extension property. The same selected property
     /// crosses the checker/lowerer boundary for module and dependency declarations.
@@ -4545,27 +4558,7 @@ impl<'a> Checker<'a> {
                 }
             }
             PropertyReadSelection::MemberExtension(property) => {
-                self.record_flexible_member_extension_property(expression, &property);
-                self.mark_extension_receiver_used(expression, property.dispatch_receiver);
-                self.mark_context_extension_receiver_used(
-                    scope,
-                    expression,
-                    &property.context_args,
-                );
-                self.expr_lowers.insert(
-                    expression,
-                    ExprLowering::MemberExtensionPropertyRead {
-                        stable_declaration: property.stable_declaration,
-                        getter: property.getter.map(Box::new),
-                        dispatch_receiver: self
-                            .implicit_receiver_selection(property.dispatch_receiver),
-                        owner: property.owner,
-                        receiver: property.declared_receiver,
-                        ty: property.ty,
-                        context_params: property.context_params,
-                        context_args: property.context_args,
-                    },
-                );
+                self.record_member_extension_property_read(scope, expression, *property);
             }
             PropertyReadSelection::Extension(access, postponed_receiver) => {
                 if let Some((actual, declared)) = postponed_receiver.zip(access.property.receiver) {
@@ -7163,8 +7156,12 @@ impl<'a> Checker<'a> {
                 let semantic_enclosing_receivers = self.implicit_receivers(scope);
                 let deferred_implicit_receivers = semantic_enclosing_receivers
                     .iter()
-                    .filter(|receiver| receiver.receiver_depth != usize::MAX)
                     .filter_map(|receiver| {
+                        if receiver.receiver_depth == usize::MAX
+                            || self.is_singleton_class_receiver(receiver)
+                        {
+                            return None;
+                        }
                         let depth = u32::try_from(receiver.receiver_depth).ok()?;
                         let identity = receiver.identity;
                         let extension_declaration = receiver.extension_receiver;
@@ -7298,21 +7295,7 @@ impl<'a> Checker<'a> {
                     .map(|(candidate, ..)| candidate.clone())
                     .collect::<Vec<_>>();
                 provisional_candidates.extend(candidates.iter().cloned());
-                let _ = record_anonymous_construction_captures(
-                    self.file,
-                    call,
-                    &self.anonymous_lexical_scope,
-                    &provisional_candidates,
-                    true,
-                    SelectedLocalCallableCaptures {
-                        calls: &self.resolved_calls,
-                        expressions: &self.expr_lowers,
-                        statements: &self.stmt_lowers,
-                        constructor_arguments: capture_storage::ConstructorArgumentUses::Candidates,
-                        forwarded: None,
-                    },
-                    &mut self.discovered_anonymous_captures,
-                );
+                self.record_provisional_anonymous_captures(call, &provisional_candidates);
                 self.refresh_anonymous_receiver_capture_fields(
                     declaration,
                     &provisional_candidates,
@@ -9405,11 +9388,11 @@ impl<'a> Checker<'a> {
                     } else {
                         if matches!(
                             origin,
-                            ReceiverFnValueOrigin::DispatchProperty { .. }
+                            ReceiverFnValueOrigin::Local
                                 | ReceiverFnValueOrigin::ClassStorage(_)
                                 | ReceiverFnValueOrigin::EnumEntryPropertyStorage { .. }
                         ) {
-                            // Commit a stored/property value read only after this function-value
+                            // Commit a lexical/storage value read only after this function-value
                             // candidate has not been rejected by receiver/context applicability.
                             // A later callable must inherit neither its callee read nor its argument
                             // expectations from the losing lexical value.
@@ -9628,17 +9611,19 @@ impl<'a> Checker<'a> {
                 };
                 if let Some(callable) = local_function {
                     let mut sig = callable.signature;
-                    let inferred_type_arguments = self.specialize_lexical_generic_callable(
-                        scope,
-                        call,
-                        &mut sig,
-                        local_call_applicability::LexicalCallArguments {
-                            args,
-                            names: arg_names.as_deref(),
-                            candidate_tys: candidate_arg_tys.as_ref(),
-                            callee: &fname,
-                        },
-                    );
+                    let (inferred_type_arguments, context_sources) = self
+                        .specialize_lexical_generic_callable(
+                            scope,
+                            call,
+                            &mut sig,
+                            local_call_applicability::LexicalCallArguments {
+                                args,
+                                names: arg_names.as_deref(),
+                                candidate_tys: candidate_arg_tys.as_ref(),
+                                callee: &fname,
+                                origin: callable.origin,
+                            },
+                        );
                     if let LexicalCallableOrigin::Member { receiver, owner } = callable.origin {
                         let arg_tys =
                             candidate_arg_tys.unwrap_or_else(|| self.arg_tys(scope, args));
@@ -9687,13 +9672,9 @@ impl<'a> Checker<'a> {
                     // the explicit args fill the remaining value params and every context param is
                     // satisfied by an in-scope source, resolve them and record the sources for the
                     // lowerer (mirrors the top-level context-parameter path).
-                    let ctx_count = match self.file.stmt(stmt_id) {
-                        Stmt::LocalFun(f) => f.context_count,
-                        _ => 0,
-                    };
+                    let ctx_count = self.local_function_context_count(stmt_id);
                     if ctx_count > 0 && ctx_count <= sig.params.len() {
-                        let ctx_types = &sig.params[..ctx_count];
-                        if let Some(sources) = self.select_context_arguments(scope, ctx_types) {
+                        if let Some(sources) = context_sources {
                             let value_count = sig.params.len() - ctx_count;
                             let missing_required = arg_names.is_none()
                                 && args.len() < value_count
@@ -10559,9 +10540,11 @@ impl<'a> Checker<'a> {
                             arg_names.is_some(),
                         )
                     });
-                let ordinary_this_member_lambda_shape = ordinary_this_member_lambda_shape
-                    .filter(|_| this_member_shaping.is_none())
-                    .map(|(_, shape)| shape);
+                let (ordinary_this_member_lambda_shape, ordinary_this_member_postponed) =
+                    separate_postponed_lambda_shape(
+                        ordinary_this_member_lambda_shape,
+                        this_member_shaping.is_none(),
+                    );
                 // The receiver whose invoke-operator property answered the sweep plans that invoke,
                 // so its parameter types shape the lambdas; an ambiguity there left none.
                 let implicit_property_invoke_plan = implicit_property_invoke_receiver
@@ -10574,17 +10557,11 @@ impl<'a> Checker<'a> {
                         let result = CallResultConstraint::direct(expected);
                         self.plan_property_invoke(scope, call, receiver, &fname, arguments, result)
                     });
-                let this_member_ext_lambda_plan = this_member_shaping
-                    .as_ref()
-                    .and_then(|shaping| {
-                        shaping
-                            .extension
-                            .as_ref()
-                            .filter(|shape| shape.param_types.is_some())
-                    })
-                    .or(implicit_property_invoke_plan
-                        .as_ref()
-                        .map(|plan| &plan.invoke.lambda_shape));
+                let this_member_ext_lambda_plan = selected_postponed_plan(
+                    this_member_shaping.as_ref(),
+                    implicit_property_invoke_plan.as_ref(),
+                    ordinary_this_member_postponed.as_ref(),
+                );
                 // A receiver whose extension shapes the call supplies the call's selected lambda
                 // shape; its provider expectations stand only where no extension answers.
                 let implicit_provider_member_lambda_pts = this_member_shaping
@@ -13057,22 +13034,11 @@ impl<'a> Checker<'a> {
             Stmt::Return(e, label) => self.stmt_return(scope, s, e, label),
             Stmt::While { cond, body, label } => self.stmt_while(scope, cond, body, label),
             Stmt::DoWhile { body, cond, label } => self.stmt_do_while(scope, body, cond, label),
-            Stmt::For {
-                name,
-                range,
-                body,
-                label,
-            } => self.check_loop_with_writes(scope, &[body], |checker| {
-                checker.stmt_for(scope, s, name, range, body, label)
-            }),
-            Stmt::ForEach {
-                name,
-                iterable,
-                body,
-                label,
-            } => self.check_loop_with_writes(scope, &[body], |checker| {
-                checker.stmt_for_each(scope, s, name, iterable, body, label)
-            }),
+            Stmt::For { body, .. } => {
+                self.check_loop_with_writes(scope, &[body], |checker| checker.stmt_for(scope, s))
+            }
+            Stmt::ForEach { body, .. } => self
+                .check_loop_with_writes(scope, &[body], |checker| checker.stmt_for_each(scope, s)),
             Stmt::Expr(e) => {
                 // A `kotlin.contracts.contract { … }` statement is erased metadata: it is never
                 // executed and produces no bytecode (kotlinc drops it). It is checked like any
@@ -22853,8 +22819,9 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         active_declarations,
         streamed_cache,
     } = indexes;
-    let libraries = file.fragment.map_or(syms.libraries(), |fragment| {
-        fragment.libraries(syms.libraries())
+    let compilation_libraries = syms.libraries();
+    let libraries = file.fragment.map_or(compilation_libraries, |fragment| {
+        fragment.libraries(compilation_libraries)
     });
     let imports = import_map(file);
     let function_import_scope = resolved_index.map_or_else(
@@ -22874,6 +22841,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         file,
         source_package: source_package::identity(file.package.as_deref()),
         libraries,
+        compilation_libraries,
         native_plugins: syms.native_plugins(),
         session: syms.session(),
         compilation_id: syms.compilation_id(),
@@ -22916,6 +22884,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         diags,
         selected_body_declarations: None,
         selected_stable_body_declarations: None,
+        selected_stable_default_containers: None,
         signature_defaults_only: false,
         fragment: SourceFragmentMode::Complete,
         expr_types: vec![Ty::Error; file.expr_arena.len()],
@@ -22948,6 +22917,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         resolved_unsafe_variance_occurrences: HashSet::default(),
         resolved_declaration_type_parameters: HashMap::default(),
         lexical_type_parameter_bounds: Default::default(),
+        local_overload_clashes: Default::default(),
         applied_annotations: Default::default(),
         bound_annotation_identities: HashMap::default(),
         ret_ty: Ty::Unit,
@@ -22966,7 +22936,6 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         import_levels,
         function_import_scope,
         this_unavailable: false,
-        in_property_initializer: false,
         suppress_receiver_capture_accounting: false,
         static_companion_this: None,
         static_singleton_this: None,
@@ -23577,6 +23546,8 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         active_declarations,
         selected_stable_roots,
         selected_stable_bodies,
+        selected_stable_default_containers,
+        metadata_classifiers,
         fragment,
         streamed_cache,
     } = check;
@@ -23597,6 +23568,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     );
     c.selected_body_declarations = selected_body_declarations.cloned();
     c.selected_stable_body_declarations = selected_stable_bodies.cloned();
+    c.selected_stable_default_containers = selected_stable_default_containers.cloned();
     match captures {
         CaptureDiscovery::Published => {
             c.discovered_anonymous_captures = anonymous_object_capture::published_captures(
@@ -23825,68 +23797,31 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
                     continue;
                 };
                 let class = class.clone();
-                let direct_scope = root.child(ScopeKind::Block);
-                let mut parameters = TParams::default();
-                let mut names = Vec::new();
-                let mut reified = crate::fx_hash::HashSet::default();
-                if let Some(captured) = c.active_classifier_captured_type_parameters(declaration) {
-                    for (source, semantic, bound) in captured {
-                        parameters.insert_binding(
-                            &source,
-                            Ty::ty_param(&semantic, bound),
-                            Vec::new(),
-                        );
-                        if !names.contains(&source) {
-                            names.push(source);
-                        }
-                    }
-                }
-                for owner in inline_owners {
-                    for ordinal in 0u32.. {
-                        let Some(parameter) = index.type_parameter(owner, ordinal) else {
-                            break;
-                        };
-                        let Some(header) = index.type_parameter_header(parameter) else {
-                            break;
-                        };
-                        let Some(source_name) = index.type_parameter_name(parameter) else {
-                            break;
-                        };
-                        let Some(semantic_name) = index.type_parameter_semantic_name(parameter)
-                        else {
-                            break;
-                        };
-                        let bound = header
-                            .bounds
-                            .first()
-                            .map(|bound| bound.ty.get())
-                            .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
-                        let extra_bounds = header
-                            .bounds
-                            .iter()
-                            .skip(1)
-                            .map(|bound| bound.ty.get())
-                            .collect();
-                        parameters.insert_binding(
-                            source_name,
-                            Ty::ty_param(semantic_name, bound),
-                            extra_bounds,
-                        );
-                        names.retain(|name| name != source_name);
-                        names.push(source_name.to_string());
-                        if header.flags.is_reified() {
-                            reified.insert(source_name.to_string());
-                        }
-                    }
-                }
-                direct_scope.declare_tparams(&names, &parameters, |name| reified.contains(name));
+                let direct_scope = c.enter_inline_local_classifier_scope(
+                    &root,
+                    declaration,
+                    index,
+                    &inline_owners,
+                );
                 crate::trace_compiler!(
                     "fir",
                     "Pass 2 direct inline-owned anonymous class declaration={declaration:?} span={:?}",
                     class.span,
                 );
-                c.set_anonymous_lexical_class_context(declaration);
                 c.check_class(&direct_scope, &class, declaration);
+                c.checked_local_class_declarations.insert(declaration);
+            }
+        }
+    }
+    if !capture_discovery && !fragment.publishes_annotation_metadata() {
+        if let (Some(index), Some(active)) = (resolved_index, active_declarations) {
+            if !metadata_classifiers.is_empty() {
+                c.check_unselected_local_classifier_annotations(
+                    &root,
+                    index,
+                    active,
+                    metadata_classifiers,
+                );
             }
         }
     }
@@ -24261,11 +24196,13 @@ pub(crate) struct SpanBodySelection<'a> {
     pub(crate) declarations: &'a crate::fx_hash::HashSet<Span>,
     pub(crate) bodies: &'a crate::fx_hash::HashSet<Span>,
     pub(crate) stable_bodies: &'a crate::fx_hash::HashSet<crate::fir::DeclarationId>,
+    pub(crate) metadata_classifiers: &'a [crate::fir::DeclarationId],
 }
 
 pub(crate) struct StableDefaultSelection<'a> {
     pub(crate) roots: &'a crate::fx_hash::HashSet<crate::fir::DeclarationId>,
     pub(crate) defaults: &'a crate::fx_hash::HashSet<crate::fir::DeclarationId>,
+    pub(crate) containers: &'a crate::fx_hash::HashSet<crate::fir::DeclarationId>,
 }
 
 pub(crate) fn check_preinferred_inline_declarations_at_with_index(
@@ -24290,6 +24227,8 @@ pub(crate) fn check_preinferred_inline_declarations_at_with_index(
             active_declarations: Some(active_declarations),
             selected_stable_roots: None,
             selected_stable_bodies: Some(selection.stable_bodies),
+            selected_stable_default_containers: None,
+            metadata_classifiers: selection.metadata_classifiers,
             fragment: SourceFragmentMode::InlinePreparation,
             streamed_cache: None,
         })
@@ -24319,6 +24258,8 @@ pub(crate) fn check_selected_declarations_in_pass_two(
             active_declarations: Some(active_declarations),
             selected_stable_roots: None,
             selected_stable_bodies: Some(selection.stable_bodies),
+            selected_stable_default_containers: None,
+            metadata_classifiers: selection.metadata_classifiers,
             fragment: SourceFragmentMode::Complete,
             streamed_cache: Some(streamed_cache),
         })
@@ -24350,6 +24291,8 @@ pub(crate) fn check_signature_default_declarations_at_with_index(
             active_declarations: Some(active_declarations),
             selected_stable_roots: Some(selection.roots),
             selected_stable_bodies: Some(selection.defaults),
+            selected_stable_default_containers: Some(selection.containers),
+            metadata_classifiers: &[],
             fragment: SourceFragmentMode::SignatureDefaults,
             streamed_cache: None,
         })
@@ -24606,6 +24549,8 @@ struct Checker<'a> {
     /// External declarations and platform semantics. This provider is independent of the
     /// temporary current-module signature graph and remains valid after that graph is destroyed.
     libraries: &'a dyn SemanticPlatform,
+    /// The provider before a fragment restricts visibility of external declarations.
+    compilation_libraries: &'a dyn SemanticPlatform,
     /// The compilation's native plugins, whose frontend checkers see each source class
     /// (`plugin_class_checks`).
     native_plugins: &'a crate::plugins::registry::NativePlugins,
@@ -24636,6 +24581,9 @@ struct Checker<'a> {
     /// Stable callable/classifier identities selected for Pass-1 default checking. This replaces
     /// source ranges as the authority whenever `signature_defaults_only` is active.
     selected_stable_body_declarations: Option<crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
+    /// Stable lexical containers (methods, properties, initializers, secondary constructors, enum
+    /// entries, and local classifiers) whose bodies introduce a selected Pass-1 default provider.
+    selected_stable_default_containers: Option<crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
     /// This selected Pass-1 check owns only parameter-default expressions. Finalized signatures
     /// already supply callable result types, so no ordinary body may be reopened for inference.
     ///
@@ -24759,6 +24707,7 @@ struct Checker<'a> {
     /// Local functions have no stable module header, but assignability still needs the same bound
     /// inventory while their bodies are checked.
     lexical_type_parameter_bounds: type_parameter_bounds::LexicalBoundsIndex,
+    local_overload_clashes: local_overload_clash::LocalOverloadClashes,
     applied_annotations: annotation_applications::CheckedAnnotationApplications,
     /// Exact Pass-1 binding for each annotation occurrence owned by a bounded metadata fragment.
     /// The fragment consumes this handoff directly instead of reopening the temporary module
@@ -24802,8 +24751,6 @@ struct Checker<'a> {
     function_import_scope: crate::symbol_resolver::FunctionImportScope,
     /// Implicit `this` is unavailable: constructor delegation arguments and parameter defaults.
     this_unavailable: bool,
-    /// A property initializer is being checked, including the lambdas inside it.
-    in_property_initializer: bool,
     /// Anonymous super-constructor arguments are evaluated at the construction site. Receiver
     /// selections inside them must not count as uses of the anonymous object's enclosing instance.
     suppress_receiver_capture_accounting: bool,
@@ -25264,7 +25211,6 @@ struct BodyState {
     loop_labels: Vec<String>,
     loop_depth: usize,
     this_unavailable: bool,
-    in_property_initializer: bool,
     suppress_receiver_capture_accounting: bool,
     this_extension_receiver: Option<Span>,
     static_companion_this: Option<crate::symbol_resolver::ClassifierCompanionInstance>,
@@ -25691,7 +25637,6 @@ impl<'a> Checker<'a> {
             // initialized. An enclosing constructor-header restriction still applies at the
             // construction expression, but must not leak into the classifier's member bodies.
             this_unavailable: std::mem::replace(&mut self.this_unavailable, false),
-            in_property_initializer: std::mem::replace(&mut self.in_property_initializer, false),
             suppress_receiver_capture_accounting: std::mem::replace(
                 &mut self.suppress_receiver_capture_accounting,
                 false,
@@ -25719,7 +25664,6 @@ impl<'a> Checker<'a> {
         self.loop_labels = saved.loop_labels;
         self.loop_depth = saved.loop_depth;
         self.this_unavailable = saved.this_unavailable;
-        self.in_property_initializer = saved.in_property_initializer;
         self.suppress_receiver_capture_accounting = saved.suppress_receiver_capture_accounting;
         self.this_extension_receiver = saved.this_extension_receiver;
         self.static_companion_this = saved.static_companion_this;
@@ -28965,25 +28909,6 @@ impl<'a> Checker<'a> {
                 .lookup_lexical_callable_overloads(scope, name)
                 .is_some_and(|overloads| !overloads.is_empty())
     }
-    /// Declare a local function in the CURRENT scope, appending to its overload set.
-    fn register_local_fun(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        name: &str,
-        stmt_id: StmtId,
-        sig: Signature,
-    ) {
-        let mut entries = scope
-            .own_binding(name, Ns::Function)
-            .map(|binding| binding.funs().to_vec())
-            .unwrap_or_default();
-        entries.push(LexicalCallable {
-            origin: LexicalCallableOrigin::Local(stmt_id),
-            signature: sig,
-        });
-        scope.rebind(name, Ns::Function, ScopeBinding::Funs(entries));
-    }
-
     fn register_lexical_member(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -30883,28 +30808,7 @@ impl<'a> Checker<'a> {
             self.check_supertype_usage(scope, cl, current_owner);
             // Member annotations see the classifier's own static rungs (nested classifiers and
             // its companion), which the class body scope below has not opened yet.
-            let member_rung = self.enter_annotation_class_rung(current_owner);
-            for entry in &cl.enum_entries {
-                self.check_non_property_annotation_applications_in_declaration_scope(
-                    scope,
-                    &entry.annotations,
-                    &entry.annotation_args,
-                    annotation_host_kind::AnnotationHostKind::EnumEntry,
-                );
-            }
-            self.check_secondary_constructor_annotations(scope, cl, &|_| true);
-            // Property and primary-constructor annotations are ordinary checked applications. Their
-            // selected targets and folded arguments are the same payload handed to lowering.
-            for property in cl.body_props.iter() {
-                self.check_member_property_annotation_applications(
-                    scope,
-                    property,
-                    cl.is_interface(),
-                );
-                self.check_accessor_annotations(scope, property);
-            }
-            self.check_primary_constructor_annotations(scope, cl, &|_| true);
-            self.exit_annotation_class_rung(member_rung);
+            self.check_classifier_member_declaration_annotations(scope, cl, current_owner);
             // Compiler plugins' own class rules read the applications checked just above.
             self.check_plugin_class_rules(scope, cl);
         }
@@ -31077,17 +30981,6 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        if let Some((span, superclass)) = cl.base_class_span.zip(
-            stable_classifier_header
-                .and_then(|declaration| {
-                    self.resolved_index?
-                        .classifier_header(declaration)?
-                        .superclass
-                })
-                .map(|superclass| superclass.get()),
-        ) {
-            self.record_finalized_superclass_type(span, superclass);
-        }
         if let Some(declaration) = stable_classifier_header {
             if !self.check_finalized_supertype_bounds(scope, cl, declaration)
                 && finalized_local_classifier_header
@@ -31154,7 +31047,8 @@ impl<'a> Checker<'a> {
             }
         }
         if !self.fragment.is_type_use_annotations() {
-            self.check_class_function_supertypes(cl);
+            self.check_class_context_clause(cl);
+            self.check_class_function_supertypes(cl, stable_classifier_header);
             self.check_class_missing_supertypes(cl, d, current_owner, is_anonymous_object);
         }
         self.validate_class_superclass(d, cl, current_owner, body_local_class);
@@ -32132,8 +32026,9 @@ impl<'a> Checker<'a> {
                         owner: d.0,
                         method: method_index as u32,
                     };
-                    let selected_default =
-                        self.selected_signature_default_source_member(source_member);
+                    let selected_default = self
+                        .selected_signature_default_source_member(source_member)
+                        || self.selected_signature_default_source_member_container(source_member);
                     if self.signature_defaults_only && !default_owned_class && !selected_default {
                         continue;
                     }
@@ -32241,7 +32136,10 @@ impl<'a> Checker<'a> {
                         &candidates,
                     );
                 }
-                if !self.signature_defaults_only || default_owned_class {
+                if !self.signature_defaults_only
+                    || default_owned_class
+                    || self.has_selected_signature_default_class_init_or_property(d, cl)
+                {
                     self.check_final_property_overrides(&cl.body_props, &direct_supertypes);
                 }
             }
@@ -32289,7 +32187,10 @@ impl<'a> Checker<'a> {
                         self.check_class(scope, &class, declaration);
                         self.restore_body_state(saved);
                     }
-                    if !self.signature_defaults_only || default_owned_class {
+                    if !self.signature_defaults_only
+                        || default_owned_class
+                        || self.has_selected_signature_default_class_init_or_property(d, cl)
+                    {
                         self.retry_body_local_properties_after_nested(scope, d, cl, &mut props);
                     }
                 }
@@ -32303,8 +32204,7 @@ impl<'a> Checker<'a> {
                         method: method_index as u32,
                     };
                     let selected = if self.signature_defaults_only {
-                        default_owned_class
-                            || self.selected_signature_default_source_member(source_member)
+                        true
                     } else {
                         self.selected_body_declarations
                             .as_ref()
@@ -32334,14 +32234,8 @@ impl<'a> Checker<'a> {
                     method: method_index as u32,
                 };
                 let stable_declaration = self.member_declaration(d, current_owner, method_index);
-                let selected = if self.signature_defaults_only {
-                    default_owned_class
-                        || self.selected_signature_default_source_member(source_member)
-                } else {
-                    self.selected_body_declarations
-                        .as_ref()
-                        .is_none_or(|selected| selected.contains(&m.span))
-                };
+                let selected =
+                    self.class_method_is_selected(source_member, m.span, default_owned_class);
                 if !selected {
                     self.check_unselected_method_annotation_applications(scope, m);
                     self.check_bodyless_method_bounds(scope, m, stable_declaration);
@@ -32678,14 +32572,14 @@ impl<'a> Checker<'a> {
                     .collect::<Vec<_>>(),
             );
             for (sc_index, sc) in cl.secondary_ctors.iter().enumerate() {
-                let selected_constructor = if self.signature_defaults_only {
-                    default_owned_class
-                        || self.selected_signature_default_constructor(d, Some(sc_index))
-                } else {
-                    self.selected_body_declarations
-                        .as_ref()
-                        .is_none_or(|selected| selected.contains(&sc.span))
-                };
+                let selected_constructor_container =
+                    self.selected_signature_default_constructor_container(d, Some(sc_index));
+                let selected_constructor = self.class_secondary_constructor_is_selected(
+                    d,
+                    sc_index,
+                    sc,
+                    default_owned_class,
+                );
                 if !selected_constructor {
                     continue;
                 }
@@ -32713,7 +32607,10 @@ impl<'a> Checker<'a> {
                     semantic_params,
                     stable_classifier_header,
                 );
-                if self.signature_defaults_only && !default_owned_class {
+                if self.signature_defaults_only
+                    && !default_owned_class
+                    && !selected_constructor_container
+                {
                     self.active_lexical_policies
                         .truncate(constructor_suppression_depth);
                     continue;
@@ -32849,7 +32746,10 @@ impl<'a> Checker<'a> {
                 self.active_lexical_policies
                     .truncate(constructor_suppression_depth);
             }
-            if !self.signature_defaults_only || default_owned_class {
+            if !self.signature_defaults_only
+                || default_owned_class
+                || self.has_selected_signature_default_class_init_or_property(d, cl)
+            {
                 self.validate_ctor_delegation_graph(d, cl);
             }
             // Primary-constructor parameter defaults are evaluated without a dispatch `this`, but
@@ -32878,39 +32778,16 @@ impl<'a> Checker<'a> {
                     .truncate(constructor_suppression_depth);
             }
             // A signature-owned default declared by a local classifier must be checked from the
-            // lexical expression that introduces that classifier. A class-header lambda is one
-            // such expression (`class C(x: T) : Base({ class L(val y: T = x) })`): constructor
-            // parameters are in scope, while the dispatch instance is not initialized yet. Walk
-            // the bounded header expressions now so the ordinary statement path discovers L's
-            // captures before its default becomes retained FIR. Nothing from the enclosing header
-            // is retained, and Pass 2 still checks it authoritatively as ordinary body work.
-            let selected_primary_default = self.selected_signature_default_constructor(d, None);
-            if self.signature_defaults_only {
-                crate::trace_compiler!(
-                    "fir",
-                    "Pass 1 default class context class={} parser={d:?} selected_primary={selected_primary_default}",
-                    cl.name,
-                );
-            }
-            if self.signature_defaults_only && !default_owned_class && !selected_primary_default {
-                let header_scope = scope.child(ScopeKind::Block);
-                for (parameter, &ty) in cl.props.iter().zip(&source_primary_params) {
-                    self.declare(&header_scope, &parameter.name, ty, parameter.is_var);
-                    self.record_lexical_declaration(
-                        &header_scope,
-                        &parameter.name,
-                        lexical_bindings::LexicalValueRole::Parameter(parameter.declaration_span),
-                    );
-                }
-                self.with_this_unavailable(|checker| {
-                    for &argument in &cl.base_args {
-                        checker.expr(&header_scope, argument);
-                    }
-                    for delegation in &cl.interface_delegations {
-                        checker.expr(&header_scope, delegation.value);
-                    }
-                });
-            }
+            // lexical expression that introduces that classifier (for example `class C(x: T) :
+            // Base({ class L(val y: T = x) })`). Walk the bounded header expressions in
+            // SignatureDefaults before returning to Pass 2.
+            self.check_signature_default_class_header_expressions(
+                scope,
+                d,
+                cl,
+                &source_primary_params,
+                default_owned_class,
+            );
             // Body-property initializers and `init` blocks see the properties (implicit `this`)
             // and plain primary-constructor parameters. A constructor property is still the
             // parameter in `super(…)` and interface delegation, and the property after it is stored.
@@ -32928,7 +32805,10 @@ impl<'a> Checker<'a> {
                 })
                 .map(|bp| bp.name.as_str())
                 .collect();
-            if !self.signature_defaults_only || default_owned_class {
+            if !self.signature_defaults_only
+                || default_owned_class
+                || self.has_selected_signature_default_class_init_or_property(d, cl)
+            {
                 // Dispatch properties and constructor parameters occupy separate tower rungs.
                 // Initializers see both; accessor methods start from the dispatch rung and cannot
                 // accidentally capture a constructor parameter as a local.
@@ -32963,19 +32843,24 @@ impl<'a> Checker<'a> {
                     // keeps an enclosing function local in front of a same-named constructor `val`.
                     self.declare_body_class_storage_captures(scope, d);
                 }
-                self.check_primary_constructor_arguments(
-                    scope,
-                    enclosing_declaration_scope,
-                    primary_constructor_arguments::PrimaryConstructorSite {
-                        class: cl,
-                        declaration: d,
-                        owner: current_owner,
-                        anonymous: is_anonymous_object,
-                    },
-                );
+                if !self.signature_defaults_only || default_owned_class {
+                    self.check_primary_constructor_arguments(
+                        scope,
+                        enclosing_declaration_scope,
+                        primary_constructor_arguments::PrimaryConstructorSite {
+                            class: cl,
+                            declaration: d,
+                            owner: current_owner,
+                            anonymous: is_anonymous_object,
+                        },
+                    );
+                }
                 // Interface-delegation expressions (`: I by mk(x)`) are evaluated in the constructor too,
                 // so they're typed here — with the ctor params and `this` in scope.
-                if check_primary_constructor_body && !cl.interface_delegations.is_empty() {
+                if (!self.signature_defaults_only || default_owned_class)
+                    && check_primary_constructor_body
+                    && !cl.interface_delegations.is_empty()
+                {
                     // An object expression's synthetic class is parser-hoisted, but its supertype
                     // and interface-delegate expressions are evaluated at the lexical construction
                     // site, before the anonymous dispatch instance exists. Consequently `super.m()`
@@ -33048,25 +32933,7 @@ impl<'a> Checker<'a> {
                 );
                 for (bp_index, bp) in cl.body_props.iter().enumerate() {
                     let selected_property =
-                        self.selected_body_declarations
-                            .as_ref()
-                            .is_none_or(|selected| {
-                                selected.contains(&bp.span)
-                                    || bp.getter.as_ref().is_some_and(|body| {
-                                        fun_body_expr(body)
-                                            .and_then(|root| self.file.expr_span(root))
-                                            .is_some_and(|span| selected.contains(&span))
-                                    })
-                                    || bp
-                                        .setter
-                                        .as_ref()
-                                        .and_then(|setter| setter.body.as_ref())
-                                        .is_some_and(|body| {
-                                            fun_body_expr(body)
-                                                .and_then(|root| self.file.expr_span(root))
-                                                .is_some_and(|span| selected.contains(&span))
-                                        })
-                            });
+                        self.class_body_property_is_selected(d, bp_index, bp, default_owned_class);
                     if !selected_property {
                         let declaration = self.active_declarations.and_then(|active| {
                             active.class_body_property_declaration(
@@ -33083,9 +32950,12 @@ impl<'a> Checker<'a> {
                         &bp.annotation_args,
                     );
                     let check_ordinary_property_body = self
-                        .selected_body_declarations
-                        .as_ref()
-                        .is_none_or(|selected| selected.contains(&bp.span));
+                        .class_ordinary_property_body_is_selected(
+                            d,
+                            bp_index,
+                            bp,
+                            default_owned_class,
+                        );
                     // This is the body-property ordinal, not the constructor-prefixed source
                     // ordinal. A demanded local property has already bound its complete header in
                     // Pass 1; an absent spelling marker is the sole signal that Pass 2 owns it.
@@ -33480,27 +33350,25 @@ impl<'a> Checker<'a> {
                             });
                         // An initializer has no function to return from: `return` in it is
                         // prohibited.
-                        let it = self.with_property_initializer(|c| {
-                            c.with_ret_allowed(Ty::Unit, false, |c| {
-                                match (prechecked_storage, declared) {
-                                    (Some(storage), _) => storage,
-                                    (None, Some(expected)) => {
-                                        // The declared type is the initializer's committed expected
-                                        // type: an `Int` constant expression adapts to a declared
-                                        // `Long` exactly as it does for a top-level property or a
-                                        // local.
-                                        let nominal =
-                                            c.expr_declared(&initializer_scope, init, expected);
-                                        c.recorded_expression_type_for_expected(
-                                            &initializer_scope,
-                                            init,
-                                            nominal,
-                                            expected,
-                                        )
-                                    }
-                                    (None, None) => c.expr(&initializer_scope, init),
+                        let it = self.with_ret_allowed(Ty::Unit, false, |c| {
+                            match (prechecked_storage, declared) {
+                                (Some(storage), _) => storage,
+                                (None, Some(expected)) => {
+                                    // The declared type is the initializer's committed expected
+                                    // type: an `Int` constant expression adapts to a declared
+                                    // `Long` exactly as it does for a top-level property or a
+                                    // local.
+                                    let nominal =
+                                        c.expr_declared(&initializer_scope, init, expected);
+                                    c.recorded_expression_type_for_expected(
+                                        &initializer_scope,
+                                        init,
+                                        nominal,
+                                        expected,
+                                    )
                                 }
-                            })
+                                (None, None) => c.expr(&initializer_scope, init),
+                            }
                         });
                         if declared.is_none() && it != Ty::Error {
                             let inferred = self.inferred_declaration_value_ty(init, it);
@@ -33743,16 +33611,14 @@ impl<'a> Checker<'a> {
                     self.active_lexical_policies
                         .truncate(property_suppression_depth);
                 }
-                for step in &cl.init_order {
+                for (step_index, step) in cl.init_order.iter().enumerate() {
                     if let ClassInit::Block(b) = step {
-                        let selected =
-                            self.selected_body_declarations
-                                .as_ref()
-                                .is_none_or(|selected| {
-                                    self.file
-                                        .expr_span(*b)
-                                        .is_some_and(|span| selected.contains(&span))
-                                });
+                        let selected = self.class_initializer_is_selected(
+                            d,
+                            step_index,
+                            *b,
+                            default_owned_class,
+                        );
                         if selected && self.file.script_class == Some(d) {
                             self.check_script_statement(scope, *b);
                         } else if selected {
@@ -37364,8 +37230,7 @@ impl<'a> Checker<'a> {
                             );
                             ty
                         } else {
-                            self.diags
-                                .report_error(self.span(e), unresolved_reference(&n));
+                            self.report_unresolved_this_label(e, label);
                             Ty::Error
                         }
                     }
@@ -38115,10 +37980,7 @@ impl<'a> Checker<'a> {
         nullable: bool,
     ) -> Ty {
         let t = {
-            let operand_ty = self.type_operator_operand(scope, operand, nullable);
-            let tt = self.with_unchecked_outermost_bounds(&ty, |checker| {
-                checker.runtime_type_ref_ty(scope, &ty)
-            });
+            let (operand_ty, tt) = self.type_cast_operand(scope, operand, &ty, nullable);
             if self.reject_bare_array_type_ref(&ty) {
                 return self.set(e, Ty::Error);
             }
@@ -41606,73 +41468,26 @@ impl<'a> Checker<'a> {
                     member_candidates.as_ref().is_some_and(|candidates| candidates.extension_property.is_some()),
                     member_candidates.as_ref().map_or(0, |candidates| candidates.overloads.len()),
                 );
-                if let Some(candidates) = member_candidates.as_ref() {
-                    if let Some(owner) = rty.kotlin_class_internal() {
-                        let nested = {
-                            let source = self.fed_source();
-                            crate::symbol_resolver::inherited_nested_classifier_name(
-                                &name,
-                                vec![owner],
-                                |current| {
-                                    crate::symbol_resolver::direct_supertypes(
-                                        &source,
-                                        Ty::obj_name(current),
-                                    )
-                                    .into_iter()
-                                    .filter_map(Ty::kotlin_class_internal)
-                                    .collect()
-                                },
-                                |candidate| source.classifier(candidate).is_some(),
-                            )
-                        };
-                        match nested {
-                            InheritedNestedClassifier::Found(internal) => {
-                                let bound_outer_matches = self
-                                    .fed_source()
-                                    .classifier(internal)
-                                    .and_then(|classifier| classifier.outer_instance)
-                                    .is_some_and(|outer| {
-                                        self.receiver_is_assignable(rty, Ty::obj_name(outer))
-                                    });
-                                if bound_outer_matches {
-                                    if let Some(ty) = self.constructor_reference(
-                                        scope,
-                                        e,
-                                        expected,
-                                        Ty::obj_name(internal),
-                                        ConstructorReferenceOuter::Expression(r),
-                                    ) {
-                                        return self.set(e, ty);
-                                    }
-                                }
+                let mut constructor = None;
+                if let Some(owner) = member_candidates.as_ref().and(rty.kotlin_class_internal()) {
+                    match self.inherited_nested_classifier(owner, &name) {
+                        InheritedNestedClassifier::Found(internal) => {
+                            if self.bound_receiver_is_outer_of(rty, internal) {
+                                constructor = Some(internal);
                             }
-                            InheritedNestedClassifier::Ambiguous => {
-                                self.diags.error(
-                                    self.member_name_span(e, &name),
-                                    format!(
-                                        "overload resolution ambiguity for callable reference '{name}'"
-                                    ),
-                                );
-                                return self.set(e, Ty::Error);
-                            }
-                            InheritedNestedClassifier::NotFound => {}
                         }
-                    }
-                    let expected = self.natural_reference_expectation(expected, candidates, None);
-                    if let Some(selection) = self.select_bound_callable_ref(candidates, expected) {
-                        if let Some(ty) = self.record_bound_callable_ref(
-                            e,
-                            CallableReferenceBinding::Bound,
-                            rty,
-                            selection,
-                            expected,
-                        ) {
-                            return self.set(e, ty);
+                        InheritedNestedClassifier::Ambiguous => {
+                            self.diags.error(
+                                self.member_name_span(e, &name),
+                                format!(
+                                    "overload resolution ambiguity for callable reference '{name}'"
+                                ),
+                            );
+                            return self.set(e, Ty::Error);
                         }
+                        InheritedNestedClassifier::NotFound => {}
                     }
                 }
-                let expected_function =
-                    local_extension_applicability::function_expectation(expected);
                 let extension_receiver =
                     self.expression_function_type(scope, r, rty).unwrap_or(rty);
                 let extension_candidates = if extension_receiver == rty {
@@ -41682,53 +41497,23 @@ impl<'a> Checker<'a> {
                 } else {
                     self.callable_ref_candidates(extension_receiver, &name)
                 };
-                let candidate = match self.selected_local_extension_reference(
-                    e,
-                    scope,
-                    &name,
+                let site = BoundReferenceSite {
+                    receiver: r,
+                    receiver_ty: rty,
+                    name: &name,
+                    member_candidates: member_candidates.as_ref(),
+                    extension_candidates: &extension_candidates,
                     extension_receiver,
-                    expected_function,
-                    false,
-                ) {
-                    Ok(candidate) => candidate,
-                    Err(error) => return self.set(e, error),
+                    constructor,
                 };
-                if let Some(candidate) = candidate {
-                    self.record_local_reference_diagnostic(
-                        e,
-                        candidate.statement,
-                        candidate.signature.ret,
-                        Some(extension_receiver),
-                    );
-                    self.record_local_function_reference(e, &candidate, expected_function, true);
-                    let ty = expected_function.map_or_else(
-                        || {
-                            if candidate.signature.is_suspend() {
-                                Ty::fun_suspend(candidate.parameters.clone(), candidate.ret)
-                            } else {
-                                Ty::fun(candidate.parameters.clone(), candidate.ret)
-                            }
-                        },
-                        |signature| Ty::from(TyKind::Fun(signature)),
-                    );
+                if let Some(ty) = self.resolve_bound_reference_rungs(scope, e, expected, &site) {
                     return self.set(e, ty);
                 }
-                let extension_selection = self.select_extension_callable_ref(
-                    &extension_candidates,
-                    extension_receiver,
-                    expected,
-                    CallableReferenceBinding::Bound,
-                );
-                if let Some(ty) = self.record_extension_callable_ref_selection(
-                    e,
-                    ReferenceReceiver::Expression {
-                        ty: extension_receiver,
-                        expression: r,
-                    },
-                    &name,
-                    expected,
-                    extension_selection,
-                ) {
+                let expects_function =
+                    local_extension_applicability::function_expectation(expected).is_some();
+                if let Some(ty) =
+                    self.recover_bound_misfit_reference(scope, e, expects_function, &site)
+                {
                     return self.set(e, ty);
                 }
                 // No member, extension, or nested-classifier rung applied. When NOTHING by this

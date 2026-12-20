@@ -29,8 +29,7 @@ pub(super) fn realize(
     )
 }
 
-/// Realize the calls native plugins generated, from expression `first` on, to the runtime
-/// declarations they selected at the handoff, and the file's calls to declarations a plugin's
+/// Realize the calls native plugins generated to the runtime declarations they selected at the handoff, and the file's calls to declarations a plugin's
 /// transform appended parameters to, which the plugin has now passed. The file's other dependency
 /// calls were realized at lowering; any other expression a plugin appended keeps its own
 /// realization path.
@@ -40,7 +39,6 @@ pub(super) fn realize_plugin_runtime_calls(
     classpath: &Classpath,
     callables: &krusty::backend::CheckedBackendCallables,
     default_call_operands: &mut DefaultCallOperands,
-    first: usize,
 ) -> Result<(), ExternalRealizationError> {
     realize_expressions(
         ir,
@@ -48,7 +46,7 @@ pub(super) fn realize_plugin_runtime_calls(
         classpath,
         callables,
         default_call_operands,
-        Realized::PluginRuntimeCalls { first },
+        Realized::PluginRuntimeCalls,
     )
 }
 
@@ -57,18 +55,17 @@ pub(super) fn realize_plugin_runtime_calls(
 enum Realized {
     /// Every dependency call and construction of the file.
     File,
-    /// The calls to plugin-selected runtime declarations among the expressions from `first` on,
-    /// and every call to a declaration with appended parameters.
-    PluginRuntimeCalls { first: usize },
+    /// The calls to plugin-selected runtime declarations that earlier passes left unrealized, and
+    /// every call to a declaration with appended parameters.
+    PluginRuntimeCalls,
 }
 
 impl Realized {
-    /// Whether this pass realizes `expression`, the one at `index`. A call to a declaration a
+    /// Whether this pass realizes `expression`. A call to a declaration a
     /// plugin's transform appended parameters to waits for the plugin pass, which runs after the
     /// plugin has passed them.
     fn includes(
         self,
-        index: usize,
         expression: &IrExpr,
         callables: &krusty::backend::CheckedBackendCallables,
     ) -> bool {
@@ -86,11 +83,9 @@ impl Realized {
             target.is_some_and(|target| !callables.plugin_runtime_appended(target).is_empty());
         match self {
             Self::File => !appended,
-            Self::PluginRuntimeCalls { first } => {
+            Self::PluginRuntimeCalls => {
                 appended
-                    || (index >= first
-                        && target
-                            .is_some_and(|target| callables.is_plugin_runtime_callable(target)))
+                    || target.is_some_and(|target| callables.is_plugin_runtime_callable(target))
             }
         }
     }
@@ -113,7 +108,7 @@ fn realize_expressions(
     let polymorphic_casts = super::signature_polymorphic_calls::cast_targets(ir);
     let mut realized_calls = Vec::new();
     for index in 0..expression_count {
-        if !realized.includes(index, &ir.exprs[index], callables) {
+        if !realized.includes(&ir.exprs[index], callables) {
             continue;
         }
         let expression = u32::try_from(index).expect("too many common IR expressions");

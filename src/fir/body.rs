@@ -1498,6 +1498,7 @@ pub enum FirLoopHeader {
     /// `unsigned_compare` is the comparison resolution selected for an unsigned counter.
     Range {
         variable: LocalValueId,
+        variable_ty: ResolvedTy,
         counter: FirRangeCounterKind,
         operation: FirRangeOperation,
         start: FirExprId,
@@ -1507,12 +1508,14 @@ pub enum FirLoopHeader {
     /// A counted loop over a progression built by `kotlin.ranges` or held in a value.
     Progression {
         variable: LocalValueId,
+        variable_ty: ResolvedTy,
         counter: FirRangeCounterKind,
         source: FirProgressionSource,
         unsigned_compare: Option<FirRuntimeFunction>,
     },
     Iterable {
         variable: LocalValueId,
+        element_ty: ResolvedTy,
         variable_ty: ResolvedTy,
         kind: FirBuiltinIterableKind,
         iterable: FirExprId,
@@ -1525,6 +1528,10 @@ pub enum FirLoopHeader {
         iterator: Box<FirIteratorCall>,
         has_next: Box<FirIteratorCall>,
         next: Box<FirIteratorCall>,
+        /// The `next()` of the iterable's own class, present when the iterable is itself the
+        /// iterator: kotlinc then stores the iterable instead of calling `iterator()` and reads
+        /// each element through this member (`specializeIteratorIfPossible`).
+        receiver_next: Option<Box<FirIteratorCall>>,
     },
     WithIndex(Box<FirWithIndexLoop>),
 }

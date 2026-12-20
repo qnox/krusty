@@ -91,7 +91,7 @@ mod discarding;
 use discarding::discard;
 mod diverging_value_type;
 mod emit_options;
-use krusty::jvm::emission_readiness;
+use crate::inherited_default_realization as inherited;
 pub use krusty::jvm::emission_readiness::jvm_can_emit;
 pub(super) mod enclosure;
 mod enum_entry_construction;
@@ -1044,7 +1044,7 @@ fn emit_pass(
     env.run.machine_classes.borrow_mut().clear();
     env.run.regenerated_object_names.clear();
     env.run.entries_mappings.borrow_mut().clear();
-    if let Some(reason) = emission_readiness::decline_reason(ir) {
+    if let Some(reason) = inherited::decline_reason(ir, env.dependency_callables) {
         env.run.set_emit_error(reason);
         return None;
     }
@@ -4178,7 +4178,7 @@ struct Emitter<'a> {
     /// The declarations that read a suspend lambda's parameters from their fields, in the
     /// `invokeSuspend` being emitted. Each is marked for the transformer.
     suspend_lambda_parameter_reads: HashSet<krusty::ir::ExprId>,
-    /// Invocations and block-value coercions whose consumer takes the erased `Object` as it is.
+    /// Invocations, coercions and copied bodies whose consumer takes the erased `Object` as is.
     erased_results: HashSet<krusty::ir::ExprId>,
     polymorphic_results: discarding::PolymorphicResults,
     /// Values held boxed in an erased slot whose semantic type is this built-in primitive: an
@@ -4187,6 +4187,9 @@ struct Emitter<'a> {
     /// Reads of such a value a reference consumer takes as the box the slot holds.
     boxed_scalar_reads: HashSet<krusty::ir::ExprId>,
     inline_coercions: block_scope::InlineCoercionState,
+    /// Conditionals whose consumer's reference conversion each branch applies where it produces its
+    /// value, keyed by the conditional; the target is the conversion's JVM type.
+    branch_casts: HashMap<krusty::ir::ExprId, Ty>,
     /// The next state's ordinal. A state belongs to an emission SITE, not to an expression: an
     /// inline function that invokes its lambda twice splices the same body twice, and each copy
     /// suspends on its own locals. Both passes emit the same sequence, so both number it alike.
@@ -4374,6 +4377,7 @@ impl<'a> Emitter<'a> {
             ),
             boxed_scalar_reads: HashSet::default(),
             inline_coercions: block_scope::InlineCoercionState::default(),
+            branch_casts: HashMap::default(),
             machine_next_ordinal: 0,
             machine_entered: false,
             machine_resumes: Vec::new(),
@@ -4948,6 +4952,7 @@ impl<'a> Emitter<'a> {
         let Some(access) = self.checked_dispatched_accessor(operation.expression, access) else {
             return;
         };
+        let access = self.planned_overridden_write_realization(&operation, access);
         let access_owner = match &access {
             PropertyAccess::Field { owner, .. }
             | PropertyAccess::Accessor { owner, .. }

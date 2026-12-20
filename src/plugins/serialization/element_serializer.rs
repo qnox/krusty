@@ -25,7 +25,8 @@ pub(super) enum ElementSerializerPlan {
         serializer: TypeName,
         arguments: Vec<ElementSerializerPlan>,
     },
-    Nullable(Box<ElementSerializerPlan>),
+    /// The plan of a non-null type's serializer, and that type.
+    Nullable(Box<ElementSerializerPlan>, Ty),
     /// A reference `Array<E>`: `ReferenceArraySerializer(E::class, <E's serializer>)`. The class
     /// operand is the element's checked type, which the backend realizes as its boxed class token.
     ReferenceArray {
@@ -421,7 +422,7 @@ fn contextual_property_plan_in(
         serializer_plan(ir, ctx, &nn, scope, annotated, FileContextual::Ignored).map(|own| {
             // A nullable property's fallback is its type's serializer made nullable.
             Box::new(if ty.is_nullable() {
-                ElementSerializerPlan::Nullable(Box::new(own))
+                ElementSerializerPlan::Nullable(Box::new(own), nn)
             } else {
                 own
             })
@@ -811,7 +812,7 @@ fn type_argument_serializer_plan(
     let readable = readable_type_argument(argument)?;
     let plan = element_serializer_plan_in(ir, ctx, &readable, scope, annotated)?;
     Some(if is_nullable(&readable) {
-        ElementSerializerPlan::Nullable(Box::new(plan))
+        ElementSerializerPlan::Nullable(Box::new(plan), readable.non_null())
     } else {
         plan
     })
@@ -955,10 +956,10 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
                 vec![class, serializer],
             )
         }
-        ElementSerializerPlan::Nullable(inner) => {
+        ElementSerializerPlan::Nullable(inner, serialized) => {
             let inner = emit_element_serializer(ir, *inner);
             let inner = narrow_to_kserializer(ir, inner);
-            wrap_nullable_serializer(ir, inner)
+            wrap_nullable_serializer(ir, inner, serialized)
         }
         ElementSerializerPlan::ContextualProperty {
             classifier,

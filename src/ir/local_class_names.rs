@@ -567,11 +567,13 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
             return;
         }
         IrCheckedOperation::RangeLoop {
+            variable_ty,
             counter,
             source,
             unsigned_compare,
             ..
         } => {
+            *variable_ty = ty(*variable_ty, names);
             *counter = ty(*counter, names);
             progression_source(source, names);
             if let Some(compare) = unsigned_compare {
@@ -2381,6 +2383,7 @@ mod tests {
             variable: 0,
             variable_name: None,
             destructuring_container: false,
+            variable_ty: source_ty,
             counter: source_ty,
             source: IrProgressionSource::Step {
                 nested: Box::new(IrProgressionSource::Literal {
