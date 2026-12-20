@@ -240,3 +240,46 @@ fn a_mutable_list_subclass_writes_the_final_remove_by_index_bridge_like_kotlinc(
     };
     assert_eq!(block(&krusty), block(&reference));
 }
+
+const MUTABLE_MAPS: &str = "package inherited
+
+class Counts : AbstractMutableMap<String, Int>() {
+    override val entries: MutableSet<MutableMap.MutableEntry<String, Int>>
+        get() = HashMap<String, Int>().entries
+    override fun put(key: String, value: Int): Int? = null
+}
+
+class Keyed : AbstractMutableMap<Int, String>() {
+    override val entries: MutableSet<MutableMap.MutableEntry<Int, String>>
+        get() = HashMap<Int, String>().entries
+    override fun put(key: Int, value: String): String? = null
+}
+";
+
+/// `Map.remove(key, value)` is one of the mutable-only JDK members kotlinc's mapped scope adds, so
+/// a class below `AbstractMutableMap` sees it as a Java declaration: both positions are boxed
+/// reference slots (`remove(Integer, String)` beside `getOrDefault(int, String)`), and the final
+/// `remove(Object, Object)` bridge lets a null argument through before its type test.
+#[test]
+fn a_mutable_map_subclass_sees_the_jdk_remove_with_java_reference_slots_like_kotlinc() {
+    let classes = common::classes_against_kotlinc_module(&[("MutableMaps.kt", MUTABLE_MAPS)]);
+    for class in ["inherited/Counts", "inherited/Keyed"] {
+        let (reference, krusty) = classes.method_blocks(class);
+        let declarations = |blocks: &[(String, String)]| {
+            blocks
+                .iter()
+                .map(|(declaration, _)| declaration.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(declarations(&krusty), declarations(&reference), "{class}");
+        for block in reference.iter().filter(|(declaration, _)| {
+            declaration.contains(" remove(") && declaration.contains(",")
+        }) {
+            let found = krusty
+                .iter()
+                .find(|(declaration, _)| *declaration == block.0)
+                .unwrap_or_else(|| panic!("{class} declares no `{}`", block.0));
+            assert_eq!(found, block, "{class}: `{}`", block.0);
+        }
+    }
+}

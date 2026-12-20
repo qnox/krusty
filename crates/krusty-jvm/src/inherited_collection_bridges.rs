@@ -672,6 +672,22 @@ fn builtin_bridge_members(
             if !seen_members.insert(key) {
                 continue;
             }
+            // A mutable-only JDK member the builtin declares (`MutableMap.remove(key, value)`) is a
+            // Java declaration in kotlinc's mapped scope: its positions are platform types, boxed
+            // and null-accepting whatever language the superclass is written in.
+            let jdk_origin = declaration.platform_dependent
+                && crate::read_only_collection_stubs::is_mutable_only_jdk_member(
+                    krusty::jvm::jvm_class_map::to_jvm_type_name(declaration.declaration_owner),
+                    &declaration.physical_name,
+                    &declaration.descriptor,
+                );
+            // Under a Java superclass every position already is a Java reference slot.
+            let jdk_origin = jdk_origin && slots == SlotMapping::Kotlin;
+            let slots = if jdk_origin {
+                SlotMapping::JavaReferences
+            } else {
+                slots
+            };
             members.push(BridgeMember {
                 source_name: declaration.source_name,
                 physical_name: declaration.physical_name,
@@ -681,7 +697,7 @@ fn builtin_bridge_members(
                     .generic_sig
                     .params
                     .iter()
-                    .map(|ty| specialized_slot_accepts_null(*ty, &bindings))
+                    .map(|ty| jdk_origin || specialized_slot_accepts_null(*ty, &bindings))
                     .collect(),
                 parameters: declaration
                     .generic_sig
