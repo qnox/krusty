@@ -374,6 +374,7 @@ impl BodyLowering<'_> {
                 variable: local.index,
                 variable_name: Some(name.into()),
                 destructuring_container: false,
+                variable_ty: Ty::Int,
                 counter: Ty::Int,
                 source: IrProgressionSource::Literal {
                     operation,
@@ -490,6 +491,7 @@ impl BodyLowering<'_> {
                 variable: local.index,
                 variable_name: Some(name.into()),
                 destructuring_container: false,
+                variable_ty: counter,
                 counter,
                 source: IrProgressionSource::Literal {
                     operation,

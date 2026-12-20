@@ -107,6 +107,7 @@ fn accessor_plan(
         dispatch,
         metadata_constant_read: _,
         semantic_role: _,
+        dispatch_type: _,
     } = target
     else {
         return Err(format!(

@@ -34,6 +34,9 @@ impl Checker<'_> {
             };
             let receivers = self.implicit_receivers(scope);
             self.record_dsl_context_scope_use(call, &receivers, selected);
+            if selected.singleton.is_some() {
+                continue;
+            }
             if let Some(receiver) = receivers
                 .into_iter()
                 .find(|receiver| receiver.ty == selected.ty && receiver.current == selected.current)

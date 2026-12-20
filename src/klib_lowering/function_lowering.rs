@@ -1201,7 +1201,9 @@ fn cross_check(
         }
         let selected_index = index - usize::from(receiver_index.is_some_and(|slot| index > slot));
         let chosen = &selected.params()[selected_index];
-        if selected.compiled_parameters().is_none() && ty != chosen {
+        if selected.compiled_parameters().is_none()
+            && !same_type_ignoring_type_use_annotations(*ty, *chosen)
+        {
             return Err(mismatch(format!(
                 "parameter {index} is {ty:?} serialized and {chosen:?} selected"
             )));
@@ -1225,13 +1227,21 @@ fn cross_check(
         }
         checked.push(chosen.clone());
     }
-    if ret != selected.ret() {
+    if !same_type_ignoring_type_use_annotations(ret, selected.ret()) {
         return Err(mismatch(format!(
             "the result is {ret:?} serialized and {:?} selected",
             selected.ret()
         )));
     }
     Ok(checked)
+}
+
+/// Whether a serialized type and a selected one are one type. A type-use annotation on a function
+/// type (`@DisallowComposableCalls () -> T`) is written in the metadata, but an older producer
+/// serializes the function type without it; the annotation is no part of the type's identity.
+pub(super) fn same_type_ignoring_type_use_annotations(serialized: Ty, selected: Ty) -> bool {
+    crate::types::ty_without_type_use_annotations(serialized)
+        == crate::types::ty_without_type_use_annotations(selected)
 }
 
 /// The exact classifier carried by a serialized companion-extension marker. A malformed marker

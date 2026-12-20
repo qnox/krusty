@@ -193,6 +193,44 @@ impl Checker<'_> {
         actual
     }
 
+    /// Check the operand of a cast (`as` / `as?`) and resolve the cast target it is checked against.
+    /// When the operand is a generic call whose result is a bare type parameter its arguments
+    /// cannot bind (`fun <T> f(): T` in `f() as Int?`), the cast target is the operand's expected
+    /// type, so the formal binds to it as it does for an assignment to that type.
+    pub(super) fn type_cast_operand(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        operand: ExprId,
+        target_ref: &crate::ast::TypeRef,
+        safe: bool,
+    ) -> (Ty, Ty) {
+        let mut actual = self.type_operator_operand(scope, operand, safe);
+        let target = self.with_unchecked_outermost_bounds(target_ref, |checker| {
+            checker.runtime_type_ref_ty(scope, target_ref)
+        });
+        if target.contains_error() {
+            return (actual, target);
+        }
+        if actual.non_null().is_ty_param()
+            && self
+                .selected_generic_calls
+                .get(&operand)
+                .is_some_and(|selected| !selected.arguments().iter().all(Option::is_some))
+        {
+            let expected = if safe { Ty::nullable(target) } else { target };
+            actual = self.expr_expected(scope, operand, expected);
+            if !safe {
+                self.record_unnarrowed_argument(
+                    scope,
+                    operand,
+                    actual,
+                    Ty::nullable(Ty::obj("kotlin/Any")),
+                );
+            }
+        }
+        (actual, target)
+    }
+
     /// Records the type the value read `read` has where it is used before its smart cast, or that
     /// it has none. Only a read [`Self::unnarrowed_read_path`] accepts is recorded here: any other
     /// expression's record is its receiver's.
@@ -424,5 +462,90 @@ impl Checker<'_> {
             },
             None => self.implicit_intersection_property_view(receiver, name),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ast::{Expr, ExprId};
+    use crate::diag::DiagSink;
+    use crate::types::Ty;
+
+    #[test]
+    fn cast_operand_binds_return_only_formal_for_as_and_safe_cast() {
+        let source = "\
+fun <T> take(x: Any?): T = x as T
+fun ok1(a: Any?): Int = take(a) as Int
+fun ok2(a: Any?): Int? = take(a) as Int?
+fun ok3(a: Any?): Int? = take(a) as? Int
+";
+        let mut diagnostics = DiagSink::new();
+        let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let info = info.expect("checked TypeInfo");
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+        let operands = file
+            .expr_arena
+            .iter()
+            .filter_map(|expr| {
+                let Expr::As { operand, .. } = expr else {
+                    return None;
+                };
+                matches!(
+                    file.expr(*operand),
+                    Expr::Call { callee, .. }
+                        if matches!(file.expr(*callee), Expr::Name(name) if name == "take")
+                )
+                .then_some(*operand)
+            })
+            .collect::<Vec<ExprId>>();
+        assert_eq!(operands.len(), 3);
+        let committed = operands
+            .iter()
+            .map(|operand| {
+                info.selected_generic_calls
+                    .get(operand)
+                    .map(|selected| selected.arguments().to_vec())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            committed,
+            vec![
+                Some(vec![Some(Ty::Int)]),
+                Some(vec![Some(Ty::nullable(Ty::Int))]),
+                Some(vec![Some(Ty::nullable(Ty::Int))]),
+            ]
+        );
+    }
+
+    #[test]
+    fn cast_operand_leaves_constructed_generic_cast_unbound() {
+        let source = "\
+class Box<T>
+fun <T> mk(): Box<T> = Box()
+fun bad(): Box<String> = mk() as Box<String>
+";
+        let mut diagnostics = DiagSink::new();
+        let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let info = info.expect("checked TypeInfo");
+        let mk_call = file
+            .expr_arena
+            .iter()
+            .enumerate()
+            .find_map(|(index, expr)| {
+                matches!(
+                    expr,
+                    Expr::Call { callee, .. }
+                        if matches!(file.expr(*callee), Expr::Name(name) if name == "mk")
+                )
+                .then_some(ExprId(index as u32))
+            })
+            .expect("mk call");
+        assert_eq!(
+            info.selected_generic_calls
+                .get(&mk_call)
+                .map(|selected| selected.arguments().to_vec()),
+            Some(vec![None])
+        );
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     }
 }
