@@ -178,9 +178,6 @@ impl BodyLowering<'_> {
             reflective,
             reflection_owner,
         } = reference;
-        let reflection_owner = self
-            .enum_entry_dispatch_class(dispatch_receiver)
-            .or(reflection_owner);
         if let crate::fir::FirCallableReferenceTarget::Constructor {
             target,
             classifier,
@@ -692,35 +689,8 @@ impl BodyLowering<'_> {
     ) -> Result<ExprId, FirLoweringFailure> {
         let realized =
             super::expect_realization::realized_property_reference(self.index, reference.target);
-        let mut target = realized.unwrap_or_else(|| reference.target.clone());
-        if let Some(entry_class) = self.enum_entry_dispatch_class(receivers.dispatch_receiver) {
-            match &mut target {
-                FirPropertyReferenceTarget::SpecializedModule {
-                    reflection_owner,
-                    receiver,
-                    extension_receiver: false,
-                    ..
-                } => {
-                    *reflection_owner = Some(entry_class);
-                    if receiver.is_some() {
-                        *receiver =
-                            crate::fir::ResolvedTy::new(crate::types::Ty::obj_name(entry_class))
-                                .ok();
-                    }
-                }
-                FirPropertyReferenceTarget::External {
-                    reflection_owner,
-                    extension_receiver: false,
-                    ..
-                } => {
-                    *reflection_owner =
-                        crate::fir::ResolvedTy::new(crate::types::Ty::obj_name(entry_class)).ok();
-                }
-                _ => {}
-            }
-        }
         let reference = super::property_references::CheckedPropertyReference {
-            target: &target,
+            target: realized.as_ref().unwrap_or(reference.target),
             ..reference
         };
         match reference.target {
@@ -770,21 +740,20 @@ impl BodyLowering<'_> {
                 return Ok(function);
             }
         }
-        let checked_operation = IrCheckedOperation::PropertyReference {
-            binding: reference.binding,
-            dispatch_receiver,
-            extension_receiver,
-            context_arguments,
-            mutable: reference.mutable,
-            substitutions: lower_substitutions(reference.substitutions),
-            adaptation: reference.adaptation.cloned().map(Box::new),
-            function_type: Some(reference.reference_ty),
-            target,
-            delegated: false,
-        };
-        Ok(self
-            .ir
-            .add_expr(IrExpr::Checked(Box::new(checked_operation))))
+        Ok(self.ir.add_expr(IrExpr::Checked(Box::new(
+            IrCheckedOperation::PropertyReference {
+                target: reference.target.clone(),
+                delegated: false,
+                binding: reference.binding,
+                dispatch_receiver,
+                extension_receiver,
+                context_arguments,
+                mutable: reference.mutable,
+                substitutions: lower_substitutions(reference.substitutions),
+                adaptation: reference.adaptation.cloned().map(Box::new),
+                function_type: Some(reference.reference_ty),
+            },
+        ))))
     }
 
     /// The declaration and substitutions a library serializes for a primitive that lowering

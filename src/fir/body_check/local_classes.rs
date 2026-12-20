@@ -1960,9 +1960,16 @@ impl BodyFirChecker<'_> {
         };
         if let Some(binding) = captured_binding {
             let kind = self.enclosing_receiver_capture_read(binding, origin, selected)?;
+            let receiver_ty = self.receiver_instance_type(
+                binding
+                    .enclosing_instance_owner
+                    .map(|owner| owner.declaration),
+                selected_ty,
+                None,
+            )?;
             let value = self.body.add_expr(FirExpr {
                 origin,
-                ty: selected_ty,
+                ty: receiver_ty,
                 kind,
             });
             return Ok(Some(FirReceiver {
@@ -2066,9 +2073,18 @@ impl BodyFirChecker<'_> {
             lexical_binding: None,
         };
         let kind = self.enclosing_receiver_capture_read(binding, origin, selected)?;
+        let receiver_ty = self.receiver_instance_type(
+            capture
+                .receiver
+                .as_ref()
+                .and_then(|receiver| receiver.enclosing_owner())
+                .map(|owner| owner.declaration),
+            selected_ty,
+            None,
+        )?;
         let value = self.body.add_expr(FirExpr {
             origin,
-            ty: selected_ty,
+            ty: receiver_ty,
             kind,
         });
         Ok(Some(FirReceiver {
