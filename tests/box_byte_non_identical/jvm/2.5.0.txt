@@ -931,7 +931,6 @@ regressions/NullFunctionValueSuspendConversion.kt
 regressions/NullableFunctionValueSuspendConversion.kt
 regressions/ReceiverLifetimeContrast.kt
 regressions/anonymousInterfaceDelegateOperands.kt
-regressions/anonymousObjectInConstructorBesideNestedClass.kt
 regressions/anyMembersOfLibraryDeclarations.kt
 regressions/arrayElementWriteOrder.kt
 regressions/arrayFactoriesAreOrdinaryCalls.kt

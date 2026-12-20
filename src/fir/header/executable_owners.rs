@@ -121,6 +121,31 @@ struct OwnerSearchContext<'a> {
     local: Span,
 }
 
+pub(super) fn intern_enum_entry_anchor(
+    source: SourceFileId,
+    ids: &mut DeclarationIds,
+    class_id: DeclarationId,
+    entries: &[AstEnumEntry],
+    entry_index: usize,
+) -> DeclarationId {
+    // Intern every entry in source order so `owned_declarations(class_id)` preserves entry
+    // ordinals even when a classifier inside a later entry is anchored before the enum's stubs.
+    let mut selected = None;
+    for (sibling, entry) in entries.iter().enumerate() {
+        let id = ids.intern(DeclarationAnchor {
+            source,
+            range: entry.span,
+            owner: Some(class_id),
+            kind: DeclarationKind::EnumEntry,
+            sibling: u32::try_from(sibling).expect("too many enum entries"),
+        });
+        if sibling == entry_index {
+            selected = Some(id);
+        }
+    }
+    selected.expect("enum entry index must exist in enclosing class")
+}
+
 impl OwnerSearchContext<'_> {
     fn contains(&self, outer: Span) -> bool {
         outer.lo <= self.local.lo && self.local.hi <= outer.hi
@@ -141,16 +166,10 @@ impl OwnerSearchContext<'_> {
         &self,
         ids: &mut DeclarationIds,
         class_id: DeclarationId,
+        entries: &[AstEnumEntry],
         entry_index: usize,
-        entry: &AstEnumEntry,
     ) -> DeclarationId {
-        ids.intern(DeclarationAnchor {
-            source: self.source,
-            range: entry.span,
-            owner: Some(class_id),
-            kind: DeclarationKind::EnumEntry,
-            sibling: u32::try_from(entry_index).expect("too many enum entries"),
-        })
+        intern_enum_entry_anchor(self.source, ids, class_id, entries, entry_index)
     }
 }
 
@@ -198,7 +217,7 @@ fn collect_class_property_owners(
         }
     }
     for (entry_index, entry) in matching_entries {
-        let entry_id = ctx.enum_entry_anchor(ids, class_id, entry_index, entry);
+        let entry_id = ctx.enum_entry_anchor(ids, class_id, &class.enum_entries, entry_index);
         for (property_sibling, property) in entry.props.iter().enumerate() {
             if let Some(found) = anonymous_property_owner(
                 ctx.file,
@@ -219,6 +238,7 @@ fn collect_enum_entry_executable_owners(
     ctx: &OwnerSearchContext<'_>,
     ids: &mut DeclarationIds,
     class_id: DeclarationId,
+    entries: &[AstEnumEntry],
     entry_index: usize,
     entry: &AstEnumEntry,
     out: &mut Vec<(u32, DeclarationId)>,
@@ -254,7 +274,7 @@ fn collect_enum_entry_executable_owners(
     if methods.is_empty() && initializers.is_empty() {
         return;
     }
-    let entry_id = ctx.enum_entry_anchor(ids, class_id, entry_index, entry);
+    let entry_id = ctx.enum_entry_anchor(ids, class_id, entries, entry_index);
     for (order, range) in initializers {
         out.push((
             range.hi - range.lo,
@@ -402,7 +422,15 @@ fn collect_class_executable_owners(
     }
     if has_enum_entry_match {
         for (entry_index, entry) in class.enum_entries.iter().enumerate() {
-            collect_enum_entry_executable_owners(ctx, ids, class_id, entry_index, entry, out);
+            collect_enum_entry_executable_owners(
+                ctx,
+                ids,
+                class_id,
+                &class.enum_entries,
+                entry_index,
+                entry,
+                out,
+            );
         }
     }
 }

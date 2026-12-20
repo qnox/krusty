@@ -345,10 +345,21 @@ impl Checker<'_> {
                     checker.declare_scoped_property(entry_scope, property, false);
                 }
                 let label_depth = checker.this_labels.len();
+                let active_entry_depth = checker.active_enum_entry_receivers.len();
                 if let Some(this_ty) = scope.this_ty() {
                     checker
                         .this_labels
                         .push((entry.name.clone(), this_ty, false, None));
+                }
+                if let (Some(enum_owner), Some(receiver_identity)) = (
+                    current_owner,
+                    entry_scope.innermost_class_receiver_identity(),
+                ) {
+                    checker.active_enum_entry_receivers.push((
+                        enum_owner,
+                        u32::try_from(entry_index).expect("too many enum entries"),
+                        receiver_identity,
+                    ));
                 }
                 let entry_receiver = scope
                     .this_ty()
@@ -727,6 +738,9 @@ impl Checker<'_> {
                         checker.check_initializer_block(&entry_init_scope, body);
                     }
                 }
+                checker
+                    .active_enum_entry_receivers
+                    .truncate(active_entry_depth);
                 checker.this_labels.truncate(label_depth);
             });
         }
@@ -1031,6 +1045,20 @@ impl Checker<'_> {
     pub(super) fn record_enum_entry(&mut self, expression: ExprId, owner: TypeName, name: &str) {
         let ordinal = self.classifier_enum_entry_ordinal(owner, name);
         if let Some(ordinal) = ordinal.and_then(|ordinal| u32::try_from(ordinal).ok()) {
+            if !self.suppress_receiver_capture_accounting {
+                if let Some(&(_, _, receiver_identity)) = self
+                    .active_enum_entry_receivers
+                    .last()
+                    .filter(|&&(entry_owner, entry_ordinal, _)| {
+                        entry_owner == owner && entry_ordinal == ordinal
+                    })
+                {
+                    self.implicit_receiver_identity_uses.record(
+                        receiver_identity,
+                        super::receiver_uses::ReceiverUseSite::Expression(expression),
+                    );
+                }
+            }
             let declaration = self.resolved_index.and_then(|index| {
                 let classifier = index.classifier_declaration(owner)?;
                 index.owned_declaration(classifier, crate::fir::DeclarationKind::EnumEntry, ordinal)

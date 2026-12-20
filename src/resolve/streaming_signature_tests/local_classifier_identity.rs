@@ -92,7 +92,9 @@ open class Outer(
     }
 }
 enum class E(val s: Signal) {
-    ONE(object : Signal { override fun fire() = 6 }) {
+    ONE(object : Signal { override fun fire() = 6 }),
+    TWO(object : Signal { override fun fire() = 9 }) {
+        val bodyProp: Signal = object : Signal { override fun fire() = 10 }
         fun bodySignal() = object : Signal { override fun fire() = 8 }
     };
     class Nested {
@@ -116,11 +118,17 @@ enum class E(val s: Signal) {
         .expect("the module headers must finalize in Pass 1");
     let (index, _, _, _) = streamed.module.into_parts();
     let mut anonymous_owners = Vec::new();
+    let mut enum_class = None;
     for raw in 0..index.declaration_count() {
         let declaration = crate::fir::DeclarationId::from_raw(raw as u32);
         let Some(header) = index.declaration_header(declaration) else {
             continue;
         };
+        if header.kind == crate::fir::DeclarationKind::Classifier
+            && index.declaration_name(declaration) == Some("E")
+        {
+            enum_class = Some(declaration);
+        }
         if header.kind == crate::fir::DeclarationKind::Classifier
             && header
                 .flags
@@ -137,7 +145,27 @@ enum class E(val s: Signal) {
             anonymous_owners.push(owner_kind);
         }
     }
-    assert_eq!(anonymous_owners.len(), 6, "{anonymous_owners:?}");
+    let enum_class = enum_class.expect("enum class E must be indexed");
+    let entry_names = index
+        .owned_declarations(enum_class)
+        .iter()
+        .copied()
+        .filter(|declaration| {
+            index
+                .declaration_anchor(*declaration)
+                .is_some_and(|anchor| anchor.kind == crate::fir::DeclarationKind::EnumEntry)
+        })
+        .filter_map(|entry| {
+            let anchor = index.declaration_anchor(entry)?;
+            Some((anchor.sibling, index.declaration_name(entry)?.to_owned()))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        entry_names,
+        vec![(0, "ONE".to_string()), (1, "TWO".to_string())],
+        "enum entries must preserve source ordinal order even when a later entry has body members"
+    );
+    assert_eq!(anonymous_owners.len(), 8, "{anonymous_owners:?}");
     assert_eq!(
         anonymous_owners
             .iter()
@@ -151,7 +179,7 @@ enum class E(val s: Signal) {
             .iter()
             .filter(|kind| **kind == crate::fir::DeclarationKind::Classifier)
             .count(),
-        1,
+        2,
         "{anonymous_owners:?}"
     );
     assert_eq!(
@@ -159,7 +187,7 @@ enum class E(val s: Signal) {
             .iter()
             .filter(|kind| **kind == crate::fir::DeclarationKind::EnumEntry)
             .count(),
-        1,
+        2,
         "{anonymous_owners:?}"
     );
 }

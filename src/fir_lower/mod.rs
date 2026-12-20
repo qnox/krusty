@@ -606,6 +606,17 @@ fn root_enclosure(
             ordinal: anchor.sibling,
         }),
         DeclarationKind::Initializer => classifier().map(crate::ir::IrEnclosure::ClassInitializer),
+        DeclarationKind::EnumEntry => ir
+            .checked_enum_entry_classes
+            .get(&declaration)
+            .copied()
+            .map(crate::ir::IrEnclosure::ClassInitializer)
+            .or_else(|| {
+                anchor
+                    .owner
+                    .and_then(|owner| initialized_class(index, ir, owner))
+                    .map(crate::ir::IrEnclosure::Classifier)
+            }),
         _ => None,
     }
 }

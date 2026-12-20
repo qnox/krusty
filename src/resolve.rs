@@ -22941,6 +22941,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         this_extension_receiver: None,
         this_narrow: None,
         this_labels: Vec::new(),
+        active_enum_entry_receivers: Vec::new(),
         lexical_class_context: Vec::new(),
         classifier_header: None,
         annotated_classifier: None,
@@ -24761,6 +24762,8 @@ struct Checker<'a> {
     this_narrow: Option<ReceiverNarrowing>,
     /// Labeled receivers in scope, innermost last.
     this_labels: Vec<ReceiverLabel>,
+    /// Enclosing enum entries whose body is currently being checked: `(enum_class, ordinal, receiver_identity)`.
+    active_enum_entry_receivers: Vec<(TypeName, u32, (usize, usize))>,
     /// Source class owners of a hoisted anonymous-object declaration, nearest first. They contribute
     /// lexical classifier scope but are not implicit runtime receivers (captures remain a separate ABI).
     lexical_class_context: Vec<TypeName>,
