@@ -1782,6 +1782,23 @@ fn lane_outcome(
     if let Some(reason) = lane.harness_limitation(&source) {
         return Outcome::Harness(reason.to_string());
     }
+    // A case the quirks table declares as exercising a quirk compiles with that quirk fixed:
+    // reproducing it would make kotlinc's own exception (or other defect answer) the expected one.
+    let source = match krusty::kotlin_version::Quirk::covering_corpus_case(&file.to_string_lossy())
+        .filter(|quirk| {
+            quirk
+                .platforms()
+                .contains(&lane.test_target().kotlinc_platform())
+        }) {
+        Some(quirk) => {
+            let directive = match quirk.kind() {
+                krusty::kotlin_version::QuirkKind::Defect => "FIX_KOTLINC_DEFECTS",
+                _ => "JVM_PLATFORM_BEHAVIOR",
+            };
+            format!("// {directive}: {}\n{source}", quirk.name())
+        }
+        None => source,
+    };
     let source = match lane.test_target() {
         TestTarget::WasmJs | TestTarget::WasmWasi => {
             match krusty::conformance::with_wasm_additional_sources(&source, file) {
