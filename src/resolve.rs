@@ -209,7 +209,9 @@ mod constructor_arguments;
 mod constructor_commitment;
 mod declined_header_receiver;
 pub(crate) use constructor_commitment::ConstructorCaptureSource;
-pub use constructor_commitment::{ConstructorCapturePlan, ResolvedAnnotationConstruction};
+pub use constructor_commitment::{
+    ConstructorCapturePlan, ResolvedAnnotationConstruction, ResolvedConstructor,
+};
 mod context_argument_selection;
 mod context_capture;
 mod context_receiver_priority;
@@ -1787,79 +1789,6 @@ impl ResolvedCall {
             Self::Companion(member) => member.owner,
             Self::MemberExtension { owner, .. } => Some(*owner),
             Self::LocalFunction(_) => None,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub enum ResolvedConstructor {
-    Source {
-        owner: TypeName,
-        stable_declaration: Option<crate::fir::DeclarationId>,
-        /// Explicit enclosing instance for `outer.Inner(...)`; implicit enclosing instances remain
-        /// in the checker's ordinary implicit-receiver selection table.
-        outer: Option<ExprId>,
-        primary: bool,
-        /// Already-selected implicit values for the constructor's leading context parameters.
-        context_args: Vec<ResolvedContextArgument>,
-        /// Declaration-owned parameter shapes before classifier type-argument substitution.
-        /// Value enhancement consumes these with `argument_bindings`; it never reconstructs the
-        /// constructor mapping from source syntax.
-        declaration_params: Vec<Ty>,
-        params: Vec<Ty>,
-        argument_slots: Vec<usize>,
-        /// Exact written-argument mapping selected by the frontend, including whether an argument
-        /// is one expanded vararg element or the complete vararg array.
-        argument_bindings: Vec<SelectedArgumentBinding>,
-        argument_types: Vec<Ty>,
-        omitted: Vec<usize>,
-        vararg: Option<usize>,
-        default_masks: Vec<i32>,
-    },
-    Plain {
-        owner: TypeName,
-        outer: Option<ExprId>,
-        member: crate::libraries::LibraryMember,
-        /// Present only for a selected annotation-class constructor. This declaration-owned shape
-        /// must cross into checked FIR because common lowering cannot query the symbol provider.
-        annotation: Option<ResolvedAnnotationConstruction>,
-        context_args: Vec<ResolvedContextArgument>,
-        args: Vec<ExprId>,
-    },
-    PlainSlots {
-        owner: TypeName,
-        outer: Option<ExprId>,
-        member: crate::libraries::LibraryMember,
-        annotation: Option<ResolvedAnnotationConstruction>,
-        context_args: Vec<ResolvedContextArgument>,
-        slots: Vec<Option<ExprId>>,
-    },
-    Synthetic {
-        owner: TypeName,
-        outer: Option<ExprId>,
-        ctor: crate::symbol_resolver::SyntheticCtorCall,
-        annotation: Option<ResolvedAnnotationConstruction>,
-        context_args: Vec<ResolvedContextArgument>,
-        args: Vec<ExprId>,
-    },
-}
-
-impl ResolvedConstructor {
-    pub(crate) fn owner(&self) -> TypeName {
-        match self {
-            Self::Source { owner, .. }
-            | Self::Plain { owner, .. }
-            | Self::PlainSlots { owner, .. }
-            | Self::Synthetic { owner, .. } => *owner,
-        }
-    }
-
-    fn bind_outer(&mut self, expression: ExprId) {
-        match self {
-            Self::Source { outer, .. }
-            | Self::Plain { outer, .. }
-            | Self::PlainSlots { outer, .. }
-            | Self::Synthetic { outer, .. } => *outer = Some(expression),
         }
     }
 }
