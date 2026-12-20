@@ -180,6 +180,7 @@ impl BodyFirChecker<'_> {
                             extension_receiver: None,
                             context_arguments: Box::new([]),
                             substitutions: Box::new([]),
+                            delegated_forwarder: None,
                         });
                     }
                     self.index
@@ -207,6 +208,7 @@ impl BodyFirChecker<'_> {
                             extension_receiver: None,
                             context_arguments: Box::new([]),
                             substitutions: Box::new([]),
+                            delegated_forwarder: None,
                         });
                     }
                     let declaration = member.member.external_identity.ok_or_else(|| {
@@ -482,6 +484,7 @@ impl BodyFirChecker<'_> {
             parameter_types: Box::new([]),
             arguments: Box::new([]),
             substitutions,
+            delegated_forwarder: None,
         }))
     }
 

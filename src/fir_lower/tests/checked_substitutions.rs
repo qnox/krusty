@@ -50,6 +50,7 @@ fn external_call_keeps_checked_type_substitutions_until_provider_realization() {
                 reified_runtime: resolved(Ty::String),
                 additional_bounds: Box::new([]),
             }]),
+            delegated_forwarder: None,
         }),
     });
     let statement = body.add_statement(FirStatement {

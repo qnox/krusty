@@ -707,7 +707,6 @@ fn realize_adapter_reference(
                 class,
                 reference.adapter,
                 function_type,
-                adapter_owner,
                 parameters,
             );
         }
@@ -964,7 +963,6 @@ fn realize_own_invoke(
     class: krusty::ir::ClassId,
     adapter: krusty::ir::FunId,
     function_type: &krusty::types::FnSig,
-    adapter_owner: Option<krusty::types::TypeName>,
     parameters: OwnInvokeParameters,
 ) {
     let OwnInvokeParameters {
@@ -1345,15 +1343,7 @@ fn realize_own_invoke(
     ir.facts_mut(adapter).debug_locals = true;
     // kotlinc writes no nullability annotations on a reference carrier's `invoke`.
     ir.jvm_nullability_unannotated_methods.insert(adapter);
-    if let Some(owner) = adapter_owner {
-        if let Some(owner) = ir
-            .classes
-            .iter_mut()
-            .find(|candidate| candidate.fq_name == owner)
-        {
-            owner.methods.retain(|&method| method != adapter);
-        }
-    }
+    ir.detach_class_method(adapter);
     let carrier = &mut ir.classes[class as usize];
     carrier.methods.push(adapter);
     let reference = carrier

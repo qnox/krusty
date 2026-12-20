@@ -37,6 +37,7 @@ pub use origins::{Origin, OriginStore, SyntheticOriginKind};
 mod branches;
 pub use branches::{FirCatch, FirWhenBranch, FirWhenCondition, FirWhenSubjectNumericEquality};
 mod call_storage;
+mod delegated_forwarders;
 mod expression_storage;
 mod ranges;
 pub use ranges::{
@@ -491,6 +492,7 @@ pub struct FirCall {
     pub parameter_types: Box<[ResolvedTy]>,
     pub arguments: Box<[FirCallArgument]>,
     pub substitutions: Box<[FirTypeSubstitution]>,
+    pub delegated_forwarder: Option<super::ResolvedDelegatedMemberId>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1189,6 +1191,7 @@ pub enum FirExprKind {
         extension_receiver: Option<FirReceiver>,
         context_arguments: Box<[FirReceiver]>,
         substitutions: Box<[FirTypeSubstitution]>,
+        delegated_forwarder: Option<super::ResolvedDelegatedMemberId>,
     },
     PropertyWrite {
         target: FirPropertyTarget,
@@ -1198,6 +1201,7 @@ pub enum FirExprKind {
         value: FirExprId,
         conversion: Option<FirConversion>,
         substitutions: Box<[FirTypeSubstitution]>,
+        delegated_forwarder: Option<super::ResolvedDelegatedMemberId>,
     },
     /// The accessor soft-keyword `field`, bound by the checker to its stable property declaration.
     /// Raw read of a `lateinit` backing field for `::v.isInitialized`. Distinct from

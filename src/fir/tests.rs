@@ -2018,6 +2018,7 @@ fn fir_nodes_can_only_embed_publishable_types_and_stable_targets() {
                 conversion: None,
             }]),
             substitutions: Box::new([]),
+            delegated_forwarder: None,
         }),
     });
     let statement = body.add_statement(FirStatement {

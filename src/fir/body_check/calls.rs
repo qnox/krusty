@@ -164,6 +164,7 @@ impl BodyFirChecker<'_> {
                 None,
             )?,
             substitutions: Box::new([]),
+            delegated_forwarder: None,
         }))
     }
 
@@ -399,6 +400,7 @@ impl BodyFirChecker<'_> {
                         target.extension_parameter,
                     )?,
                     substitutions: target.substitutions,
+                    delegated_forwarder: None,
                 }))
             }
             Some(ResolvedCall::LocalFunction(local)) => {
@@ -475,6 +477,7 @@ impl BodyFirChecker<'_> {
                     target.extension_parameter,
                 )?,
                 substitutions: target.substitutions,
+                delegated_forwarder: None,
             }));
         }
         if let Some(ResolvedCall::Extension(extension)) =
@@ -684,6 +687,7 @@ impl BodyFirChecker<'_> {
                 extension_parameter,
             )?,
             substitutions,
+            delegated_forwarder: None,
         }))
     }
 
@@ -1627,6 +1631,7 @@ impl BodyFirChecker<'_> {
                 )?,
             )?,
             substitutions,
+            delegated_forwarder: None,
         }))
     }
 
@@ -1903,6 +1908,7 @@ impl BodyFirChecker<'_> {
                 extension_receiver: None,
                 parameter_types,
                 substitutions: Box::new([]),
+                delegated_forwarder: None,
             }));
         }
         if selected.member.realization
@@ -1977,6 +1983,7 @@ impl BodyFirChecker<'_> {
                 )?,
             )?,
             substitutions,
+            delegated_forwarder: None,
         }))
     }
 
@@ -2088,6 +2095,7 @@ impl BodyFirChecker<'_> {
             parameter_types: self.published_parameter_types(span, &parameters)?,
             arguments: arguments.into_boxed_slice(),
             substitutions,
+            delegated_forwarder: None,
         }))
     }
 
@@ -2307,6 +2315,7 @@ impl BodyFirChecker<'_> {
                 target.extension_parameter,
             )?,
             substitutions: target.substitutions,
+            delegated_forwarder: None,
         })
     }
 
@@ -2380,6 +2389,7 @@ impl BodyFirChecker<'_> {
                 .published_parameter_types(self.file.expr_span(expression), &parameters)?,
             arguments,
             substitutions,
+            delegated_forwarder: None,
         })
     }
 
@@ -2594,6 +2604,7 @@ impl BodyFirChecker<'_> {
                 parameter_types,
                 arguments: arguments.into_boxed_slice(),
                 substitutions,
+                delegated_forwarder: None,
             };
             self.guard_operator_extension_receiver(receiver_source, &mut call)?;
             return Ok(call);
@@ -2605,6 +2616,7 @@ impl BodyFirChecker<'_> {
             parameter_types,
             arguments: arguments.into_boxed_slice(),
             substitutions,
+            delegated_forwarder: None,
         };
         self.guard_operator_extension_receiver(receiver_source, &mut call)?;
         Ok(call)
@@ -2713,6 +2725,7 @@ impl BodyFirChecker<'_> {
                 parameter_types,
                 arguments: arguments.into_boxed_slice(),
                 substitutions,
+                delegated_forwarder: None,
             });
         }
         Ok(FirCall {
@@ -2722,6 +2735,7 @@ impl BodyFirChecker<'_> {
             parameter_types,
             arguments: arguments.into_boxed_slice(),
             substitutions,
+            delegated_forwarder: None,
         })
     }
 

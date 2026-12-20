@@ -56,6 +56,7 @@ impl BodyFirChecker<'_> {
                 )?,
             )?,
             substitutions: Box::new([]),
+            delegated_forwarder: None,
         }))
     }
 
@@ -149,6 +150,7 @@ impl BodyFirChecker<'_> {
                 )?,
             )?,
             substitutions,
+            delegated_forwarder: None,
         }))
     }
 }

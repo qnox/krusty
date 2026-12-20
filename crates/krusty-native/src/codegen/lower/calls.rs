@@ -398,11 +398,34 @@ impl BodyLowering<'_, '_, '_> {
                     if let Some(target) = *module_target {
                         return self.module_member_call(*owner, target, receiver, args);
                     }
-                    use krusty::fir::ResolvedPropertyOverrideTarget::Module;
-                    use krusty::ir::IrVirtualTarget::{PropertyGetter, PropertySetter};
+                    use krusty::fir::ResolvedFunctionOverrideTarget::Module as FnModule;
+                    use krusty::fir::ResolvedPropertyOverrideTarget::Module as PropModule;
+                    use krusty::ir::IrVirtualTarget::{
+                        DelegatedFunction, DelegatedPropertyGetter, DelegatedPropertySetter,
+                        Function, PropertyGetter, PropertySetter,
+                    };
                     let key = match target {
-                        Some(PropertyGetter(Module(property))) => Some(PlanKey::Getter(*property)),
-                        Some(PropertySetter(Module(property))) => Some(PlanKey::Setter(*property)),
+                        Some(
+                            Function(FnModule(callable))
+                            | DelegatedFunction {
+                                overridden: FnModule(callable),
+                                ..
+                            },
+                        ) => Some(PlanKey::Callable(*callable)),
+                        Some(
+                            PropertyGetter(PropModule(property))
+                            | DelegatedPropertyGetter {
+                                overridden: PropModule(property),
+                                ..
+                            },
+                        ) => Some(PlanKey::Getter(*property)),
+                        Some(
+                            PropertySetter(PropModule(property))
+                            | DelegatedPropertySetter {
+                                overridden: PropModule(property),
+                                ..
+                            },
+                        ) => Some(PlanKey::Setter(*property)),
                         _ => None,
                     };
                     if let Some(key) = key {
