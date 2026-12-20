@@ -18,6 +18,30 @@ impl Emitter<'_> {
         true
     }
 
+    /// Emit a discarded `&&`/`||`: jump past the right operand when the left operand already
+    /// short-circuits the operator, otherwise evaluate and discard the right operand.
+    pub(super) fn emit_discarded_short_circuit(
+        &mut self,
+        expression: u32,
+        code: &mut CodeBuilder,
+    ) -> bool {
+        let Some((first, second, kind)) = self.short_circuit_operands(expression) else {
+            return false;
+        };
+        self.mark_line_before_operands(first, code);
+        let skip_when = matches!(kind, krusty::ir::IrShortCircuitKind::Or);
+        let base = code.stack_snapshot();
+        let skip = code.new_label();
+        if !self.emit_short_circuit_operand(first, skip, skip_when, code) {
+            self.emit_discarded_boolean_operand(second, code);
+        }
+        self.bind(skip, code);
+        if !code.is_dead() {
+            code.restore_stack(&base);
+        }
+        true
+    }
+
     /// Emit a conditional jump to `target`, taken exactly when `cond` evaluates to `jump_when_true`.
     /// When `cond` is a primitive/reference comparison it is FUSED into the branch (`if_icmpge`,
     /// `ifnull`, `if_acmpeq`, `lcmp;ifge`, …) instead of materializing a 0/1 boolean and testing it

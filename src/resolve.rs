@@ -95,6 +95,7 @@ mod call_site_publication;
 mod constructor_delegation_cycles;
 mod constructor_references;
 mod implicit_source_member_lambda;
+use implicit_source_member_lambda::{selected_postponed_plan, separate_postponed_lambda_shape};
 mod null_check_narrowing;
 use constructor_references::ReferenceReceiver;
 mod access_control;
@@ -256,6 +257,7 @@ pub use enum_entry_properties::EnumEntryProperty;
 use enum_entry_properties::{EnumEntryPropertyBinding, EnumEntryStorage};
 mod enum_entry_method_owner;
 pub(crate) use enum_entry_method_owner::owns_storage as enum_entry_storage_owner_matches;
+mod bound_reference_selection;
 mod callable_reference_function_type;
 mod callable_reference_result;
 mod explicit_backing_fields;
@@ -264,6 +266,7 @@ mod explicit_receiver_levels;
 mod expression_qualifier_tree;
 mod expression_qualifiers;
 mod extension_reference_selection;
+use bound_reference_selection::BoundReferenceSite;
 mod misfit_callable_references;
 use misfit_callable_references::{MisfitReference, ReferenceCandidateLevels};
 mod nested_type_aliases;
@@ -2974,6 +2977,9 @@ pub enum ExprLowering {
         ty: Ty,
         context_params: Vec<Ty>,
         context_args: Vec<ResolvedContextArgument>,
+        /// The substitutions the selection bound for the property's own type parameters; `None`
+        /// when the property declares none.
+        type_arguments: Option<Box<SelectedGenericCall>>,
     },
     /// A bare-name read of a TOP-LEVEL property (`import pkg.plugin; plugin.tag`), resolved to its
     /// declaring facade's receiver-less static getter. The checker is the sole resolver; lowering emits
@@ -3180,6 +3186,9 @@ pub enum StmtLowering {
         ty: Ty,
         context_params: Vec<Ty>,
         context_args: Vec<ResolvedContextArgument>,
+        /// The substitutions the selection bound for the property's own type parameters; `None`
+        /// when the property declares none.
+        type_arguments: Option<Box<SelectedGenericCall>>,
     },
     /// `recv.name = value` resolved to a top-level extension property. The same selected property
     /// crosses the checker/lowerer boundary for module and dependency declarations.
@@ -4545,27 +4554,7 @@ impl<'a> Checker<'a> {
                 }
             }
             PropertyReadSelection::MemberExtension(property) => {
-                self.record_flexible_member_extension_property(expression, &property);
-                self.mark_extension_receiver_used(expression, property.dispatch_receiver);
-                self.mark_context_extension_receiver_used(
-                    scope,
-                    expression,
-                    &property.context_args,
-                );
-                self.expr_lowers.insert(
-                    expression,
-                    ExprLowering::MemberExtensionPropertyRead {
-                        stable_declaration: property.stable_declaration,
-                        getter: property.getter.map(Box::new),
-                        dispatch_receiver: self
-                            .implicit_receiver_selection(property.dispatch_receiver),
-                        owner: property.owner,
-                        receiver: property.declared_receiver,
-                        ty: property.ty,
-                        context_params: property.context_params,
-                        context_args: property.context_args,
-                    },
-                );
+                self.record_member_extension_property_read(scope, expression, *property);
             }
             PropertyReadSelection::Extension(access, postponed_receiver) => {
                 if let Some((actual, declared)) = postponed_receiver.zip(access.property.receiver) {
@@ -7163,8 +7152,12 @@ impl<'a> Checker<'a> {
                 let semantic_enclosing_receivers = self.implicit_receivers(scope);
                 let deferred_implicit_receivers = semantic_enclosing_receivers
                     .iter()
-                    .filter(|receiver| receiver.receiver_depth != usize::MAX)
                     .filter_map(|receiver| {
+                        if receiver.receiver_depth == usize::MAX
+                            || self.is_singleton_class_receiver(receiver)
+                        {
+                            return None;
+                        }
                         let depth = u32::try_from(receiver.receiver_depth).ok()?;
                         let identity = receiver.identity;
                         let extension_declaration = receiver.extension_receiver;
@@ -9628,17 +9621,19 @@ impl<'a> Checker<'a> {
                 };
                 if let Some(callable) = local_function {
                     let mut sig = callable.signature;
-                    let inferred_type_arguments = self.specialize_lexical_generic_callable(
-                        scope,
-                        call,
-                        &mut sig,
-                        local_call_applicability::LexicalCallArguments {
-                            args,
-                            names: arg_names.as_deref(),
-                            candidate_tys: candidate_arg_tys.as_ref(),
-                            callee: &fname,
-                        },
-                    );
+                    let (inferred_type_arguments, context_sources) = self
+                        .specialize_lexical_generic_callable(
+                            scope,
+                            call,
+                            &mut sig,
+                            local_call_applicability::LexicalCallArguments {
+                                args,
+                                names: arg_names.as_deref(),
+                                candidate_tys: candidate_arg_tys.as_ref(),
+                                callee: &fname,
+                                origin: callable.origin,
+                            },
+                        );
                     if let LexicalCallableOrigin::Member { receiver, owner } = callable.origin {
                         let arg_tys =
                             candidate_arg_tys.unwrap_or_else(|| self.arg_tys(scope, args));
@@ -9687,13 +9682,9 @@ impl<'a> Checker<'a> {
                     // the explicit args fill the remaining value params and every context param is
                     // satisfied by an in-scope source, resolve them and record the sources for the
                     // lowerer (mirrors the top-level context-parameter path).
-                    let ctx_count = match self.file.stmt(stmt_id) {
-                        Stmt::LocalFun(f) => f.context_count,
-                        _ => 0,
-                    };
+                    let ctx_count = self.local_function_context_count(stmt_id);
                     if ctx_count > 0 && ctx_count <= sig.params.len() {
-                        let ctx_types = &sig.params[..ctx_count];
-                        if let Some(sources) = self.select_context_arguments(scope, ctx_types) {
+                        if let Some(sources) = context_sources {
                             let value_count = sig.params.len() - ctx_count;
                             let missing_required = arg_names.is_none()
                                 && args.len() < value_count
@@ -10559,9 +10550,11 @@ impl<'a> Checker<'a> {
                             arg_names.is_some(),
                         )
                     });
-                let ordinary_this_member_lambda_shape = ordinary_this_member_lambda_shape
-                    .filter(|_| this_member_shaping.is_none())
-                    .map(|(_, shape)| shape);
+                let (ordinary_this_member_lambda_shape, ordinary_this_member_postponed) =
+                    separate_postponed_lambda_shape(
+                        ordinary_this_member_lambda_shape,
+                        this_member_shaping.is_none(),
+                    );
                 // The receiver whose invoke-operator property answered the sweep plans that invoke,
                 // so its parameter types shape the lambdas; an ambiguity there left none.
                 let implicit_property_invoke_plan = implicit_property_invoke_receiver
@@ -10574,17 +10567,11 @@ impl<'a> Checker<'a> {
                         let result = CallResultConstraint::direct(expected);
                         self.plan_property_invoke(scope, call, receiver, &fname, arguments, result)
                     });
-                let this_member_ext_lambda_plan = this_member_shaping
-                    .as_ref()
-                    .and_then(|shaping| {
-                        shaping
-                            .extension
-                            .as_ref()
-                            .filter(|shape| shape.param_types.is_some())
-                    })
-                    .or(implicit_property_invoke_plan
-                        .as_ref()
-                        .map(|plan| &plan.invoke.lambda_shape));
+                let this_member_ext_lambda_plan = selected_postponed_plan(
+                    this_member_shaping.as_ref(),
+                    implicit_property_invoke_plan.as_ref(),
+                    ordinary_this_member_postponed.as_ref(),
+                );
                 // A receiver whose extension shapes the call supplies the call's selected lambda
                 // shape; its provider expectations stand only where no extension answers.
                 let implicit_provider_member_lambda_pts = this_member_shaping
@@ -13057,22 +13044,11 @@ impl<'a> Checker<'a> {
             Stmt::Return(e, label) => self.stmt_return(scope, s, e, label),
             Stmt::While { cond, body, label } => self.stmt_while(scope, cond, body, label),
             Stmt::DoWhile { body, cond, label } => self.stmt_do_while(scope, body, cond, label),
-            Stmt::For {
-                name,
-                range,
-                body,
-                label,
-            } => self.check_loop_with_writes(scope, &[body], |checker| {
-                checker.stmt_for(scope, s, name, range, body, label)
-            }),
-            Stmt::ForEach {
-                name,
-                iterable,
-                body,
-                label,
-            } => self.check_loop_with_writes(scope, &[body], |checker| {
-                checker.stmt_for_each(scope, s, name, iterable, body, label)
-            }),
+            Stmt::For { body, .. } => {
+                self.check_loop_with_writes(scope, &[body], |checker| checker.stmt_for(scope, s))
+            }
+            Stmt::ForEach { body, .. } => self
+                .check_loop_with_writes(scope, &[body], |checker| checker.stmt_for_each(scope, s)),
             Stmt::Expr(e) => {
                 // A `kotlin.contracts.contract { … }` statement is erased metadata: it is never
                 // executed and produces no bytecode (kotlinc drops it). It is checked like any
@@ -22966,7 +22942,6 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         import_levels,
         function_import_scope,
         this_unavailable: false,
-        in_property_initializer: false,
         suppress_receiver_capture_accounting: false,
         static_companion_this: None,
         static_singleton_this: None,
@@ -24802,8 +24777,6 @@ struct Checker<'a> {
     function_import_scope: crate::symbol_resolver::FunctionImportScope,
     /// Implicit `this` is unavailable: constructor delegation arguments and parameter defaults.
     this_unavailable: bool,
-    /// A property initializer is being checked, including the lambdas inside it.
-    in_property_initializer: bool,
     /// Anonymous super-constructor arguments are evaluated at the construction site. Receiver
     /// selections inside them must not count as uses of the anonymous object's enclosing instance.
     suppress_receiver_capture_accounting: bool,
@@ -25264,7 +25237,6 @@ struct BodyState {
     loop_labels: Vec<String>,
     loop_depth: usize,
     this_unavailable: bool,
-    in_property_initializer: bool,
     suppress_receiver_capture_accounting: bool,
     this_extension_receiver: Option<Span>,
     static_companion_this: Option<crate::symbol_resolver::ClassifierCompanionInstance>,
@@ -25691,7 +25663,6 @@ impl<'a> Checker<'a> {
             // initialized. An enclosing constructor-header restriction still applies at the
             // construction expression, but must not leak into the classifier's member bodies.
             this_unavailable: std::mem::replace(&mut self.this_unavailable, false),
-            in_property_initializer: std::mem::replace(&mut self.in_property_initializer, false),
             suppress_receiver_capture_accounting: std::mem::replace(
                 &mut self.suppress_receiver_capture_accounting,
                 false,
@@ -25719,7 +25690,6 @@ impl<'a> Checker<'a> {
         self.loop_labels = saved.loop_labels;
         self.loop_depth = saved.loop_depth;
         self.this_unavailable = saved.this_unavailable;
-        self.in_property_initializer = saved.in_property_initializer;
         self.suppress_receiver_capture_accounting = saved.suppress_receiver_capture_accounting;
         self.this_extension_receiver = saved.this_extension_receiver;
         self.static_companion_this = saved.static_companion_this;
@@ -31154,6 +31124,7 @@ impl<'a> Checker<'a> {
             }
         }
         if !self.fragment.is_type_use_annotations() {
+            self.check_class_context_clause(cl);
             self.check_class_function_supertypes(cl);
             self.check_class_missing_supertypes(cl, d, current_owner, is_anonymous_object);
         }
@@ -33480,27 +33451,25 @@ impl<'a> Checker<'a> {
                             });
                         // An initializer has no function to return from: `return` in it is
                         // prohibited.
-                        let it = self.with_property_initializer(|c| {
-                            c.with_ret_allowed(Ty::Unit, false, |c| {
-                                match (prechecked_storage, declared) {
-                                    (Some(storage), _) => storage,
-                                    (None, Some(expected)) => {
-                                        // The declared type is the initializer's committed expected
-                                        // type: an `Int` constant expression adapts to a declared
-                                        // `Long` exactly as it does for a top-level property or a
-                                        // local.
-                                        let nominal =
-                                            c.expr_declared(&initializer_scope, init, expected);
-                                        c.recorded_expression_type_for_expected(
-                                            &initializer_scope,
-                                            init,
-                                            nominal,
-                                            expected,
-                                        )
-                                    }
-                                    (None, None) => c.expr(&initializer_scope, init),
+                        let it = self.with_ret_allowed(Ty::Unit, false, |c| {
+                            match (prechecked_storage, declared) {
+                                (Some(storage), _) => storage,
+                                (None, Some(expected)) => {
+                                    // The declared type is the initializer's committed expected
+                                    // type: an `Int` constant expression adapts to a declared
+                                    // `Long` exactly as it does for a top-level property or a
+                                    // local.
+                                    let nominal =
+                                        c.expr_declared(&initializer_scope, init, expected);
+                                    c.recorded_expression_type_for_expected(
+                                        &initializer_scope,
+                                        init,
+                                        nominal,
+                                        expected,
+                                    )
                                 }
-                            })
+                                (None, None) => c.expr(&initializer_scope, init),
+                            }
                         });
                         if declared.is_none() && it != Ty::Error {
                             let inferred = self.inferred_declaration_value_ty(init, it);
@@ -37364,8 +37333,7 @@ impl<'a> Checker<'a> {
                             );
                             ty
                         } else {
-                            self.diags
-                                .report_error(self.span(e), unresolved_reference(&n));
+                            self.report_unresolved_this_label(e, label);
                             Ty::Error
                         }
                     }
@@ -38115,10 +38083,7 @@ impl<'a> Checker<'a> {
         nullable: bool,
     ) -> Ty {
         let t = {
-            let operand_ty = self.type_operator_operand(scope, operand, nullable);
-            let tt = self.with_unchecked_outermost_bounds(&ty, |checker| {
-                checker.runtime_type_ref_ty(scope, &ty)
-            });
+            let (operand_ty, tt) = self.type_cast_operand(scope, operand, &ty, nullable);
             if self.reject_bare_array_type_ref(&ty) {
                 return self.set(e, Ty::Error);
             }
@@ -41606,73 +41571,26 @@ impl<'a> Checker<'a> {
                     member_candidates.as_ref().is_some_and(|candidates| candidates.extension_property.is_some()),
                     member_candidates.as_ref().map_or(0, |candidates| candidates.overloads.len()),
                 );
-                if let Some(candidates) = member_candidates.as_ref() {
-                    if let Some(owner) = rty.kotlin_class_internal() {
-                        let nested = {
-                            let source = self.fed_source();
-                            crate::symbol_resolver::inherited_nested_classifier_name(
-                                &name,
-                                vec![owner],
-                                |current| {
-                                    crate::symbol_resolver::direct_supertypes(
-                                        &source,
-                                        Ty::obj_name(current),
-                                    )
-                                    .into_iter()
-                                    .filter_map(Ty::kotlin_class_internal)
-                                    .collect()
-                                },
-                                |candidate| source.classifier(candidate).is_some(),
-                            )
-                        };
-                        match nested {
-                            InheritedNestedClassifier::Found(internal) => {
-                                let bound_outer_matches = self
-                                    .fed_source()
-                                    .classifier(internal)
-                                    .and_then(|classifier| classifier.outer_instance)
-                                    .is_some_and(|outer| {
-                                        self.receiver_is_assignable(rty, Ty::obj_name(outer))
-                                    });
-                                if bound_outer_matches {
-                                    if let Some(ty) = self.constructor_reference(
-                                        scope,
-                                        e,
-                                        expected,
-                                        Ty::obj_name(internal),
-                                        ConstructorReferenceOuter::Expression(r),
-                                    ) {
-                                        return self.set(e, ty);
-                                    }
-                                }
+                let mut constructor = None;
+                if let Some(owner) = member_candidates.as_ref().and(rty.kotlin_class_internal()) {
+                    match self.inherited_nested_classifier(owner, &name) {
+                        InheritedNestedClassifier::Found(internal) => {
+                            if self.bound_receiver_is_outer_of(rty, internal) {
+                                constructor = Some(internal);
                             }
-                            InheritedNestedClassifier::Ambiguous => {
-                                self.diags.error(
-                                    self.member_name_span(e, &name),
-                                    format!(
-                                        "overload resolution ambiguity for callable reference '{name}'"
-                                    ),
-                                );
-                                return self.set(e, Ty::Error);
-                            }
-                            InheritedNestedClassifier::NotFound => {}
                         }
-                    }
-                    let expected = self.natural_reference_expectation(expected, candidates, None);
-                    if let Some(selection) = self.select_bound_callable_ref(candidates, expected) {
-                        if let Some(ty) = self.record_bound_callable_ref(
-                            e,
-                            CallableReferenceBinding::Bound,
-                            rty,
-                            selection,
-                            expected,
-                        ) {
-                            return self.set(e, ty);
+                        InheritedNestedClassifier::Ambiguous => {
+                            self.diags.error(
+                                self.member_name_span(e, &name),
+                                format!(
+                                    "overload resolution ambiguity for callable reference '{name}'"
+                                ),
+                            );
+                            return self.set(e, Ty::Error);
                         }
+                        InheritedNestedClassifier::NotFound => {}
                     }
                 }
-                let expected_function =
-                    local_extension_applicability::function_expectation(expected);
                 let extension_receiver =
                     self.expression_function_type(scope, r, rty).unwrap_or(rty);
                 let extension_candidates = if extension_receiver == rty {
@@ -41682,53 +41600,23 @@ impl<'a> Checker<'a> {
                 } else {
                     self.callable_ref_candidates(extension_receiver, &name)
                 };
-                let candidate = match self.selected_local_extension_reference(
-                    e,
-                    scope,
-                    &name,
+                let site = BoundReferenceSite {
+                    receiver: r,
+                    receiver_ty: rty,
+                    name: &name,
+                    member_candidates: member_candidates.as_ref(),
+                    extension_candidates: &extension_candidates,
                     extension_receiver,
-                    expected_function,
-                    false,
-                ) {
-                    Ok(candidate) => candidate,
-                    Err(error) => return self.set(e, error),
+                    constructor,
                 };
-                if let Some(candidate) = candidate {
-                    self.record_local_reference_diagnostic(
-                        e,
-                        candidate.statement,
-                        candidate.signature.ret,
-                        Some(extension_receiver),
-                    );
-                    self.record_local_function_reference(e, &candidate, expected_function, true);
-                    let ty = expected_function.map_or_else(
-                        || {
-                            if candidate.signature.is_suspend() {
-                                Ty::fun_suspend(candidate.parameters.clone(), candidate.ret)
-                            } else {
-                                Ty::fun(candidate.parameters.clone(), candidate.ret)
-                            }
-                        },
-                        |signature| Ty::from(TyKind::Fun(signature)),
-                    );
+                if let Some(ty) = self.resolve_bound_reference_rungs(scope, e, expected, &site) {
                     return self.set(e, ty);
                 }
-                let extension_selection = self.select_extension_callable_ref(
-                    &extension_candidates,
-                    extension_receiver,
-                    expected,
-                    CallableReferenceBinding::Bound,
-                );
-                if let Some(ty) = self.record_extension_callable_ref_selection(
-                    e,
-                    ReferenceReceiver::Expression {
-                        ty: extension_receiver,
-                        expression: r,
-                    },
-                    &name,
-                    expected,
-                    extension_selection,
-                ) {
+                let expects_function =
+                    local_extension_applicability::function_expectation(expected).is_some();
+                if let Some(ty) =
+                    self.recover_bound_misfit_reference(scope, e, expects_function, &site)
+                {
                     return self.set(e, ty);
                 }
                 // No member, extension, or nested-classifier rung applied. When NOTHING by this

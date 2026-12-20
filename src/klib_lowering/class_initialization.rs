@@ -488,13 +488,6 @@ fn superclass_delegation(
             semantic_type(header.arena, &header.types, argument)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let applied = |owner| {
-        if type_arguments.is_empty() {
-            Ty::obj_name(owner)
-        } else {
-            Ty::obj_args_name(owner, &type_arguments)
-        }
-    };
     let KlibIrSignature::Public(signature) = &access.symbol.signature else {
         return Ok(None);
     };
@@ -559,6 +552,38 @@ fn superclass_delegation(
                 "a superclass constructor delegation omits a parameter without a declared default",
             ));
         }
+        // An inner superclass's type applies its outer class's type arguments after its own; the
+        // delegation passes only its own, and the outer ones are those the class's supertype
+        // applies.
+        let type_arguments = if constructor.enclosing_instance {
+            let declared = header
+                .class
+                .supertypes
+                .iter()
+                .filter_map(|&supertype| semantic_type(header.arena, &header.types, supertype).ok())
+                .find(|supertype| supertype.obj_internal() == Some(owner))
+                .ok_or_else(|| {
+                    mismatch("an inner superclass is not among the class's supertypes")
+                })?;
+            let applied = declared.type_args();
+            if applied.len() < type_arguments.len()
+                || applied[..type_arguments.len()] != type_arguments[..]
+            {
+                return Err(mismatch(
+                    "an inner superclass delegation is typed apart from its type arguments",
+                ));
+            }
+            applied.to_vec()
+        } else {
+            type_arguments.clone()
+        };
+        let applied = |owner| {
+            if type_arguments.is_empty() {
+                Ty::obj_name(owner)
+            } else {
+                Ty::obj_args_name(owner, &type_arguments)
+            }
+        };
         let applied_params =
             constructor.instantiate(&type_arguments, applied(owner), |argument, bound| {
                 callees.constructor_bound(&header.types, argument, bound)

@@ -2200,6 +2200,72 @@ fn nullable_primitive_equality_negated_inequality_and_narrow_zero_match_kotlinc(
 }
 
 #[test]
+fn value_class_collection_overrides_call_mangled_targets() {
+    let source = include_str!("box_regressions/valueClassCollectionOverrides.kt")
+        .replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
+    let classes =
+        common::classes_against_kotlinc_module(&[("ValueClassCollectionOverrides.kt", &source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    common::expect_box_ok_with_stdlib(&source, "valueClassCollectionOverrides");
+}
+
+#[test]
+fn value_class_collection_overrides_across_files_match_kotlinc() {
+    let source = include_str!("box_regressions/valueClassCollectionOverridesAcrossFiles.kt")
+        .replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
+    let (files, java) = krusty::conformance::split_files(&source).expect("the whole program");
+    assert!(java.is_empty());
+    let named: Vec<(String, &str)> = files
+        .iter()
+        .map(|(name, text)| {
+            let file = if name.ends_with(".kt") {
+                name.clone()
+            } else {
+                format!("{name}.kt")
+            };
+            (file, text.as_str())
+        })
+        .collect();
+    let sources: Vec<(&str, &str)> = named
+        .iter()
+        .map(|(name, text)| (name.as_str(), *text))
+        .collect();
+    let classes = common::classes_against_kotlinc_module(&sources);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    common::expect_box_ok_files_with_stdlib(&sources, "valueClassCollectionOverridesSibling");
+}
+
+#[test]
+fn value_class_collection_overrides_through_a_library_match_kotlinc() {
+    let source =
+        include_str!("box_regressions/multimodule/valueClassCollectionOverridesLibrary.kt")
+            .replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
+    let modules = krusty::conformance::split_modules(&source).expect("a library and its consumer");
+    let [library, main] = modules.as_slice() else {
+        panic!("one library and its consumer")
+    };
+    let [(_, library)] = library.files.as_slice() else {
+        panic!("the library file")
+    };
+    let [(_, main)] = main.files.as_slice() else {
+        panic!("the consumer file")
+    };
+    let classes = common::classes_against_kotlinc_lib(
+        "value_class_collection_overrides_jar",
+        &[("Lib.kt", library)],
+        main,
+    )
+    .expect("reference toolchain is provisioned");
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    let result = common::expect_box_run_against_kotlinc(library, main)
+        .expect("reference toolchain is provisioned");
+    assert_eq!(result, "OK");
+}
+
+#[test]
 fn boxed_value_class_string_template_matches_kotlinc() {
     let source = include_str!("box_regressions/boxedValueClassStringTemplate.kt")
         .replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
@@ -2266,4 +2332,35 @@ fn default_parameter_value_class_interface_boxing_matches_kotlinc() {
     )]);
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+#[test]
+fn explicit_loop_variable_types_are_byte_identical_to_kotlinc() {
+    let source = include_str!("box_regressions/explicitLoopVariableTypes.kt");
+    let classes =
+        common::classes_against_kotlinc_module(&[("ExplicitLoopVariableTypes.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+#[test]
+fn explicit_loop_variable_type_rejections_match_kotlinc() {
+    let programs = [
+        (
+            "nullable_range",
+            "fun bad() {\n    for (i: Int? in 1..3) {\n        val a: Int = i\n    }\n}\n",
+        ),
+        (
+            "mismatched_range",
+            "fun badRange() {\n    for (i: String in 1..3) {}\n}\n",
+        ),
+        (
+            "mismatched_list",
+            "open class Base\nclass Derived : Base()\nfun badList(xs: List<Base>) {\n    for (d: Derived in xs) {}\n}\n",
+        ),
+    ];
+    for (tag, source) in programs {
+        let result = common::compiler_diagnostics(&[("Loop.kt", source)], &[common::stdlib_jar()]);
+        common::expect_identical_rejection(&result, tag);
+    }
 }

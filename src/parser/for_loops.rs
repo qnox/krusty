@@ -91,17 +91,13 @@ impl Parser<'_> {
         } else {
             None
         };
-        let name = match &destructure {
-            Some(_) => format!("$dest${}", start.lo),
+        let (name, name_span, ty) = match &destructure {
+            Some(_) => (format!("$dest${}", start.lo), start, None),
             None => {
                 let n = self.ident_or_error("loop variable");
-                // An explicit loop-variable type — `for (i: Int in xs)`. The variable's type is the
-                // iterable's element type; the annotation only widens it (`for (c: Char? in str)`), so
-                // parse and discard it, mirroring the destructuring path above.
-                if self.eat(TokenKind::Colon) {
-                    let _ = self.parse_type();
-                }
-                n
+                let name_span = self.declaration_name_span;
+                let ty = self.eat(TokenKind::Colon).then(|| self.parse_type());
+                (n, name_span, ty)
             }
         };
         self.expect(TokenKind::KwIn, "'in'");
@@ -158,6 +154,8 @@ impl Parser<'_> {
             return self.finish_loop(
                 Stmt::ForEach {
                     name,
+                    name_span,
+                    ty,
                     iterable: rstart,
                     body,
                     label,
@@ -229,6 +227,8 @@ impl Parser<'_> {
             return self.finish_loop(
                 Stmt::ForEach {
                     name,
+                    name_span,
+                    ty,
                     iterable,
                     body,
                     label,
@@ -243,6 +243,8 @@ impl Parser<'_> {
         self.finish_loop(
             Stmt::For {
                 name,
+                name_span,
+                ty,
                 range: ForRange {
                     start: rstart,
                     end: rend,
