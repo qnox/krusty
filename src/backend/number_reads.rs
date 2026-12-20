@@ -25,17 +25,17 @@ pub enum NumberReads {
 /// conversion called on the reference cast to `Number`. Where the policy leaves a read to the
 /// reproduced exact-wrapper check of kotlinc's target
 /// ([`crate::kotlin_version::Quirk::GenericNumberAssertionChecksExactWrapper`]), the read stays.
-pub fn realize(ir: &mut IrFile, policy: NumberReads) {
+pub fn realize(ir: &mut IrFile, policy: NumberReads) -> Result<(), String> {
     let exact_wrapper = ir
         .reference
         .has(crate::kotlin_version::Quirk::GenericNumberAssertionChecksExactWrapper);
     let (asserted, non_null) = match policy {
-        NumberReads::Off => return,
+        NumberReads::Off => return Ok(()),
         NumberReads::UnderFix => (!exact_wrapper, !exact_wrapper),
         NumberReads::NonNullAlways => (!exact_wrapper, true),
     };
     if !asserted && !non_null {
-        return;
+        return Ok(());
     }
     let number = Ty::obj_name(crate::types::wk::number());
     for expression in 0..ir.exprs.len() {
@@ -45,8 +45,12 @@ pub fn realize(ir: &mut IrFile, policy: NumberReads) {
         if check.is_some() && !asserted || check.is_none() && !non_null {
             continue;
         }
+        // The checker selects every conversion; a missing one is a compiler inconsistency, not a
+        // program that keeps the read the fix replaces.
         let Some(conversion) = ir.number_runtime.conversion(target).cloned() else {
-            continue;
+            return Err(format!(
+                "no `kotlin.Number` conversion was selected for a read as `{target:?}`"
+            ));
         };
         let value = match check {
             Some(check) => {
@@ -73,6 +77,7 @@ pub fn realize(ir: &mut IrFile, policy: NumberReads) {
             ir.call_declared_ret.insert(expression as ExprId, result);
         }
     }
+    Ok(())
 }
 
 /// The erased generic result a numeric read at `expression` consumes, the numeric type it reads
