@@ -78,3 +78,51 @@ fn a_member_of_a_file_private_class_names_the_constructors_of_its_class() {
     );
     std::fs::remove_dir_all(work).unwrap();
 }
+
+#[test]
+fn the_constructor_chain_of_a_file_private_class_reaches_the_public_superclass() {
+    let Some(root) = distribution_root() else {
+        return;
+    };
+    let (libraries, work) = private_class_library(&root, "private-class-chain");
+    let bodies = libraries.declaration_bodies();
+    let mut chains: Vec<(Vec<String>, Vec<Vec<String>>)> = Vec::new();
+    for member in leaf_description_callables(&libraries) {
+        for constructor in
+            std::iter::once(member.clone()).chain(bodies.declaring_class_constructors(&member))
+        {
+            let chain = crate::klib_lowering::delegated_constructor_chain(bodies, &constructor);
+            if !chain.is_empty() {
+                chains.push((
+                    segments(&constructor.declaration),
+                    chain
+                        .iter()
+                        .map(|link| segments(&link.declaration))
+                        .collect(),
+                ));
+            }
+        }
+    }
+    chains.sort();
+    chains.dedup();
+    // `Mid` is private to its file, so its constructor is a file-local declaration of the
+    // library: the chain walks from it through the public `Base` to `Any`.
+    let path = |names: [&str; 2]| names.map(str::to_owned).to_vec();
+    // The slot is numbered by the Kotlin compiler that built the fixture, so it differs between
+    // the supported compilers: the constructor is identified as the one file-local declaration.
+    let [(constructor, chain)] = chains.as_slice() else {
+        panic!("one constructor chain: {chains:?}")
+    };
+    let [slot] = constructor.as_slice() else {
+        panic!("a file-local constructor has one segment: {constructor:?}")
+    };
+    assert!(
+        slot.starts_with("FileLocal { file: 0, slot: "),
+        "the private class's constructor is file-local: {slot}"
+    );
+    assert_eq!(
+        chain,
+        &vec![path(["Base", "<init>"]), path(["Any", "<init>"])]
+    );
+    std::fs::remove_dir_all(work).unwrap();
+}
