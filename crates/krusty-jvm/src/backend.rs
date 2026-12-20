@@ -393,6 +393,7 @@ fn run_backend_passes_after_plugins(
             ir,
             classpath,
             &facts.override_results,
+            &abstract_overrides,
         )?,
         read_only_stubs: crate::read_only_collection_stubs::select(
             ir,
