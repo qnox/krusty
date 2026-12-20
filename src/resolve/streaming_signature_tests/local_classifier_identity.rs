@@ -92,7 +92,9 @@ open class Outer(
     }
 }
 enum class E(val s: Signal) {
-    ONE(object : Signal { override fun fire() = 6 });
+    ONE(object : Signal { override fun fire() = 6 }) {
+        fun bodySignal() = object : Signal { override fun fire() = 8 }
+    };
     class Nested {
         fun tag(): Int = 7
     }
@@ -135,13 +137,21 @@ enum class E(val s: Signal) {
             anonymous_owners.push(owner_kind);
         }
     }
-    assert_eq!(anonymous_owners.len(), 5, "{anonymous_owners:?}");
+    assert_eq!(anonymous_owners.len(), 6, "{anonymous_owners:?}");
     assert_eq!(
         anonymous_owners
             .iter()
             .filter(|kind| **kind == crate::fir::DeclarationKind::Constructor)
             .count(),
         4,
+        "{anonymous_owners:?}"
+    );
+    assert_eq!(
+        anonymous_owners
+            .iter()
+            .filter(|kind| **kind == crate::fir::DeclarationKind::Classifier)
+            .count(),
+        1,
         "{anonymous_owners:?}"
     );
     assert_eq!(

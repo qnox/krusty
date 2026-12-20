@@ -87,14 +87,35 @@ open class PrimaryDelegateShape(name: String) : Helper by object : Helper {
     }
 }
 
-enum class EnumEntryArgShape(val signal: Signal) {
-    ONE(object : Signal {
-        override fun fire(): String = "enum-arg"
-    });
+enum class EnumEntryArgShape(val label: String, val signal: Signal) {
+    ONE(
+        "enum-arg",
+        object : Signal {
+            override fun fire(): String = ONE.label
+        },
+    ),
+    TWO(
+        "enum-body",
+        object : Signal {
+            override fun fire(): String = TWO.label
+        },
+    ) {
+        val extra: Signal = object : Signal {
+            override fun fire(): String = "${TWO.label}:prop"
+        }
+
+        fun makeExtra(): Signal = object : Signal {
+            override fun fire(): String = "${TWO.label}:fn"
+        }
+
+        override fun readBodySignals(): String = "${extra.fire()}|${makeExtra().fire()}"
+    };
 
     class Nested {
         fun tag(): String = "enum-nested"
     }
+
+    open fun readBodySignals(): String = ""
 }
 
 open class MethodBesidePrimaryDefaultShape(
@@ -174,8 +195,14 @@ fun box(): String {
     if (pd.ping() != "prim-del:d" || PrimaryDelegateShape.Nested().tag() != "nested") {
         return "fail-primdel"
     }
-    if (EnumEntryArgShape.ONE.signal.fire() != "enum-arg" || EnumEntryArgShape.Nested().tag() != "enum-nested") {
+    if (EnumEntryArgShape.ONE.signal.fire() != "enum-arg"
+        || EnumEntryArgShape.TWO.signal.fire() != "enum-body"
+        || EnumEntryArgShape.Nested().tag() != "enum-nested"
+    ) {
         return "fail-enum"
+    }
+    if (EnumEntryArgShape.TWO.readBodySignals() != "enum-body:prop|enum-body:fn") {
+        return "fail-enum-read:${EnumEntryArgShape.TWO.readBodySignals()}"
     }
     val methPrim = MethodBesidePrimaryDefaultShape("mp")
     if (methPrim.signal.fire() != "meth-prim:mp" || methPrim.helper(4) != 5 || MethodBesidePrimaryDefaultShape.Nested().tag() != "meth-nested") {

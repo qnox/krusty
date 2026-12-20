@@ -248,10 +248,13 @@ fn collect_enum_entry_executable_owners(
     if methods.is_empty() && initializers.is_empty() && args.is_empty() {
         return;
     }
-    let entry_id = ctx.enum_entry_anchor(ids, class_id, entry_index, entry);
     for range in args {
-        out.push((range.hi - range.lo, entry_id));
+        out.push((range.hi - range.lo, class_id));
     }
+    if methods.is_empty() && initializers.is_empty() {
+        return;
+    }
+    let entry_id = ctx.enum_entry_anchor(ids, class_id, entry_index, entry);
     for (order, range) in initializers {
         out.push((
             range.hi - range.lo,
