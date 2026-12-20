@@ -3297,7 +3297,6 @@ compiler/testData/diagnostics/tests/jvm/contextParameters/intersectionContextVal
 compiler/testData/diagnostics/tests/jvm/contextParameters/intersectionExtensionValueContext.kt
 compiler/testData/diagnostics/tests/jvm/contextParameters/intersectionExtensionValueContextJava.kt
 compiler/testData/diagnostics/tests/jvm/contextParameters/kt59590WithContextParameters.kt
-compiler/testData/diagnostics/tests/jvm/contextParameters/valueAndContextParameter.kt
 compiler/testData/diagnostics/tests/jvm/contextParameters/valueAndContextParametersWithJava.kt
 compiler/testData/diagnostics/tests/jvm/dataClassNonPublicConstructor/dataClassNonPublicConstructorIrrelevantCopyFunctions.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/accidentalOverrides/accidentalOverrideFromGrandparent.kt

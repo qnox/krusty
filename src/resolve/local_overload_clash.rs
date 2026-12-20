@@ -313,4 +313,86 @@ fun outer() {
             ]
         );
     }
+
+    #[test]
+    fn context_parameter_and_value_and_extension_overloads_do_not_conflict() {
+        let src = r#"
+class A
+fun outer() {
+    context(a: A) fun f(): Int = 1
+    fun f(a: A): Int = 2
+    fun A.f(): Int = 3
+}
+"#;
+        let diags = analyze_local_diagnostics(src);
+        assert_eq!(diags, Vec::new());
+    }
+
+    #[test]
+    fn context_parameter_and_zero_arg_local_overloads_do_not_conflict() {
+        let src = r#"
+class A
+fun outer() {
+    context(a: A) fun f(): Int = 1
+    fun f(): Int = 2
+}
+"#;
+        let diags = analyze_local_diagnostics(src);
+        assert_eq!(diags, Vec::new());
+    }
+
+    #[test]
+    fn reordered_local_context_parameters_report_conflicting_overloads() {
+        let src = r#"
+class A
+class B
+fun outer() {
+    context(a: A, b: B) fun f(): Int = 1
+    context(b: B, a: A) fun f(): Int = 2
+}
+"#;
+        let diags = analyze_local_diagnostics(src);
+        assert_eq!(
+            diags,
+            vec![
+                (
+                    Some(names::CONFLICTING_OVERLOADS),
+                    "Conflicting overloads:\ncontext(b: B, a: A) fun f(): Int".to_string(),
+                    "fun f(): Int".to_string(),
+                ),
+                (
+                    Some(names::CONFLICTING_OVERLOADS),
+                    "Conflicting overloads:\ncontext(a: A, b: B) fun f(): Int".to_string(),
+                    "fun f(): Int".to_string(),
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn duplicate_type_local_context_parameters_report_conflicting_overloads() {
+        let src = r#"
+class A
+fun outer() {
+    context(a: A, a2: A) fun f(): Int = 1
+    context(a: A) fun f(): Int = 2
+}
+"#;
+        let diags = analyze_local_diagnostics(src);
+        assert_eq!(
+            diags,
+            vec![
+                (
+                    Some(names::CONFLICTING_OVERLOADS),
+                    "Conflicting overloads:\ncontext(a: A) fun f(): Int".to_string(),
+                    "fun f(): Int".to_string(),
+                ),
+                (
+                    Some(names::CONFLICTING_OVERLOADS),
+                    "Conflicting overloads:\ncontext(a: A, a2: A) fun f(): Int".to_string(),
+                    "fun f(): Int".to_string(),
+                ),
+            ]
+        );
+    }
 }
