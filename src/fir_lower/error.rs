@@ -69,6 +69,7 @@ pub enum FirLoweringFailure {
         field: u32,
     },
     MissingEnumClassifier(crate::types::TypeName),
+    MissingEnumEntryClass(crate::fir::DeclarationId),
     UnsupportedPropertyReferenceTarget,
     MissingParameter {
         target: CallableId,

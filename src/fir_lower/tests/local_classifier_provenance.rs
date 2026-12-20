@@ -261,3 +261,66 @@ fn interface_delegation_initializer_reads_enclosing_instance_after_super() {
         "post-super interface delegation field initializer must read this$0 from this"
     );
 }
+
+#[test]
+fn enum_entry_root_enclosure_requires_checked_body_class_without_falling_back() {
+    let mut diagnostics = crate::diag::DiagSink::new();
+    let mut analysis = crate::frontend::analyze_source_set_in(
+        &[crate::source::SourceInput::kotlin(
+            "enum class Entries {\n\
+             \x20   PLAIN,\n\
+             \x20   WITH_BODY { fun marker() = 1 };\n\
+             }\n",
+        )
+        .with_file_stem("Entries")],
+        crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
+        &Session::default(),
+        &mut diagnostics,
+    );
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+    let streamed = analysis.streamed.take().expect("Pass 1 must finalize");
+    let (index, ..) = streamed.module.into_parts();
+
+    let enum_decl = index
+        .classifier_declaration(crate::types::type_name("Entries"))
+        .expect("enum declaration");
+    let mut plain_entry = None;
+    let mut body_entry = None;
+    for declaration in index.owned_declarations(enum_decl).iter().copied() {
+        if index
+            .declaration_anchor(declaration)
+            .is_none_or(|anchor| anchor.kind != crate::fir::DeclarationKind::EnumEntry)
+        {
+            continue;
+        }
+        if index.enum_entry_has_body(declaration) {
+            body_entry = Some(declaration);
+        } else {
+            plain_entry = Some(declaration);
+        }
+    }
+    let plain_entry = plain_entry.expect("plain enum entry");
+    let body_entry = body_entry.expect("body enum entry");
+
+    let mut ir = IrFile::default();
+    let enum_class = ir.add_class(crate::ir::IrClass::synthetic(crate::types::type_name(
+        "Entries",
+    )));
+    assert!(matches!(
+        crate::fir_lower::root_enclosure(&index, &ir, plain_entry),
+        Ok(Some(crate::ir::IrEnclosure::Classifier(class))) if class == enum_class
+    ));
+    assert!(matches!(
+        crate::fir_lower::root_enclosure(&index, &ir, body_entry),
+        Err(crate::fir_lower::FirLoweringFailure::MissingEnumEntryClass(decl)) if decl == body_entry
+    ));
+
+    let body_class = ir.add_class(crate::ir::IrClass::synthetic(crate::types::type_name(
+        "Entries$WITH_BODY",
+    )));
+    ir.checked_enum_entry_classes.insert(body_entry, body_class);
+    assert!(matches!(
+        crate::fir_lower::root_enclosure(&index, &ir, body_entry),
+        Ok(Some(crate::ir::IrEnclosure::ClassInitializer(class))) if class == body_class
+    ));
+}

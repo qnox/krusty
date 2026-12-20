@@ -25,6 +25,35 @@ pub(super) struct EnumEntryCheckContext<'a> {
     pub(super) method_check_index: &'a mut usize,
 }
 
+/// Enclosing enum entries whose body is currently being checked.
+#[derive(Default)]
+pub(super) struct ActiveEnumEntryReceivers {
+    entries: Vec<(TypeName, u32, (usize, usize))>,
+}
+
+impl ActiveEnumEntryReceivers {
+    fn depth(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn push(&mut self, owner: TypeName, ordinal: u32, receiver_identity: (usize, usize)) {
+        self.entries.push((owner, ordinal, receiver_identity));
+    }
+
+    fn truncate(&mut self, depth: usize) {
+        self.entries.truncate(depth);
+    }
+
+    fn innermost_receiver(&self, owner: TypeName, ordinal: u32) -> Option<(usize, usize)> {
+        self.entries
+            .last()
+            .filter(|&&(entry_owner, entry_ordinal, _)| {
+                entry_owner == owner && entry_ordinal == ordinal
+            })
+            .map(|&(_, _, receiver_identity)| receiver_identity)
+    }
+}
+
 struct EnumEntryMemberSignature<'a> {
     entry_owner: TypeName,
     entry_tparams: &'a TParams,
@@ -345,7 +374,7 @@ impl Checker<'_> {
                     checker.declare_scoped_property(entry_scope, property, false);
                 }
                 let label_depth = checker.this_labels.len();
-                let active_entry_depth = checker.active_enum_entry_receivers.len();
+                let active_entry_depth = checker.active_enum_entry_receivers.depth();
                 if let Some(this_ty) = scope.this_ty() {
                     checker
                         .this_labels
@@ -355,11 +384,11 @@ impl Checker<'_> {
                     current_owner,
                     entry_scope.innermost_class_receiver_identity(),
                 ) {
-                    checker.active_enum_entry_receivers.push((
+                    checker.active_enum_entry_receivers.push(
                         enum_owner,
                         u32::try_from(entry_index).expect("too many enum entries"),
                         receiver_identity,
-                    ));
+                    );
                 }
                 let entry_receiver = scope
                     .this_ty()
@@ -1046,12 +1075,9 @@ impl Checker<'_> {
         let ordinal = self.classifier_enum_entry_ordinal(owner, name);
         if let Some(ordinal) = ordinal.and_then(|ordinal| u32::try_from(ordinal).ok()) {
             if !self.suppress_receiver_capture_accounting {
-                if let Some(&(_, _, receiver_identity)) = self
+                if let Some(receiver_identity) = self
                     .active_enum_entry_receivers
-                    .last()
-                    .filter(|&&(entry_owner, entry_ordinal, _)| {
-                        entry_owner == owner && entry_ordinal == ordinal
-                    })
+                    .innermost_receiver(owner, ordinal)
                 {
                     self.implicit_receiver_identity_uses.record(
                         receiver_identity,

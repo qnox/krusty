@@ -1950,18 +1950,18 @@ pub(super) fn record_lifting_sites(
     body: &FirBody,
     index: &crate::fir::ResolvedModuleIndex,
     ir: &mut crate::ir::IrFile,
-) {
+) -> Result<(), super::FirLoweringFailure> {
     let declaration = crate::fir::DeclarationId::from_raw(body.owner().raw());
     let Some(source) = index
         .declaration_anchor(declaration)
         .map(|anchor| anchor.source)
     else {
-        return;
+        return Ok(());
     };
     let Some(source_order) = index.source_order(declaration) else {
-        return;
+        return Ok(());
     };
-    let container = super::root_enclosure(index, ir, declaration);
+    let container = super::root_enclosure(index, ir, declaration)?;
     let mut sites = Vec::new();
     body.collect_lifting_sites(&mut sites);
     for site in sites {
@@ -1994,6 +1994,7 @@ pub(super) fn record_lifting_sites(
             },
         );
     }
+    Ok(())
 }
 
 /// What a checked local callable reference binds at its own site.
