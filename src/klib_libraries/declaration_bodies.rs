@@ -1874,12 +1874,17 @@ impl KlibDeclarationBodies {
                     let resolved = inherited(&symbol.signature);
                     declaration_signature(resolved.as_ref().unwrap_or(&symbol.signature))
                 })
-                .filter_map(
-                    |declaration| match self.linked_origin(module, &declaration) {
+                .filter_map(|declaration| {
+                    // A member of an external class private to its file is the host's operation,
+                    // not a linked body: its declaring class classifies it before any lookup.
+                    if let Some(member) = self.external_class_member(module, &declaration) {
+                        return Some(member);
+                    }
+                    match self.linked_origin(module, &declaration) {
                         KlibCalleeOrigin::Exact(callee) => Some(callee),
                         KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                    },
-                )
+                    }
+                })
                 .collect()
         };
         let mut callables = resolve(&identity.module, inventory.callables, inherited);
@@ -1968,6 +1973,33 @@ impl KlibDeclarationBodies {
             super_callables,
             superclass_delegations,
             inherited_defaults: inventory.inherited_defaults,
+        })
+    }
+
+    /// The constructor or method of a class private to its file that the host implements, as the
+    /// member `declaration` names in `module`'s own serialization. Such a class is never
+    /// materialized: its members are the operations a body calls.
+    fn external_class_member(
+        &self,
+        module: &str,
+        declaration: &KlibDeclarationSignature,
+    ) -> Option<KlibDependencyCallable> {
+        let KlibDeclarationSignature::FileLocal { .. } = declaration else {
+            return None;
+        };
+        if !self.is_wasm_js_module(module) {
+            return None;
+        }
+        let signature = ir_signature(declaration);
+        let (arena, class) = self.module_class_declaring(module, &signature)?;
+        (crate::metadata::semantic::class_is_external(class.base.flags)
+            && class.members.iter().any(|member| {
+                matches!(member, KlibIrMember::Function(id)
+                    if arena.function(*id).base.symbol.signature == signature)
+            }))
+        .then(|| KlibDependencyCallable {
+            module: module.to_owned(),
+            declaration: declaration.clone(),
         })
     }
 

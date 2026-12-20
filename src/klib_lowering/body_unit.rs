@@ -1412,6 +1412,21 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.declare_inherited_members(ir, signature, owner)
     }
 
+    fn link_js_external_constructor(
+        &mut self,
+        ir: &mut IrFile,
+        callee: &KlibIrSignature,
+    ) -> Result<Option<LinkedCallee>, KlibBodyDeclineReason> {
+        let &KlibIrSignature::FileLocal { file, slot } = callee else {
+            return Ok(None);
+        };
+        let identity = KlibDependencyCallable {
+            module: self.active_module.clone(),
+            declaration: KlibDeclarationSignature::FileLocal { file, slot },
+        };
+        Ok(self.js_external(ir, &identity))
+    }
+
     fn link_local_constructor(
         &mut self,
         ir: &mut IrFile,
@@ -1446,6 +1461,14 @@ impl<'s> CallLinker for Linker<'_, 's> {
             return self.link_local_member(ir, callee);
         };
         let signature = KlibDeclarationSignature::FileLocal { file, slot };
+        // A method of an external class private to this file is the host's operation.
+        let external = KlibDependencyCallable {
+            module: self.active_module.clone(),
+            declaration: signature.clone(),
+        };
+        if let Some(linked) = self.js_external(ir, &external) {
+            return Ok(linked);
+        }
         // A top-level function private to its file is the declaration of its own tree; every
         // other file-local function the library serializes is a member of a file-local class.
         match self.file_local_origin(file, slot) {
