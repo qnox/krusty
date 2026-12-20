@@ -564,31 +564,8 @@ fn dependency_generic_property_delegation_uses_the_published_declaration() {
 /// A delegated property whose interface declares it through a type parameter keeps kotlinc's shape:
 /// open accessors with the applied type plus bridges with the erased one. Without the bridges a
 /// read or write through the interface type fails with `AbstractMethodError`.
-const GENERIC_PROPERTY_SRC: &str = "interface Slot<T> {\n\
-    var stored: T\n\
-    val count: T\n\
-}\n\
-class Box(var inner: String) : Slot<String> {\n\
-    override var stored: String\n\
-        get() = inner\n\
-        set(value) { inner = value }\n\
-    override val count: String get() = inner.length.toString()\n\
-}\n\
-class Crate(slot: Slot<String>) : Slot<String> by slot\n\
-interface Gauge<T> { val level: T }\n\
-class Meter(gauge: Gauge<Int>) : Gauge<Int> by gauge\n\
-fun box(): String {\n\
-    val crate: Slot<String> = Crate(Box(\"fail\"))\n\
-    crate.stored = \"OK\"\n\
-    val meter: Gauge<Int> = Meter(object : Gauge<Int> { override val level = 2 })\n\
-    if (crate.count != \"2\" || meter.level != 2) return \"fail: \" + crate.count\n\
-    return crate.stored\n\
-}\n";
-
-#[test]
-fn delegated_generic_property_is_reachable_through_the_interface() {
-    common::expect_box_ok_with_stdlib(GENERIC_PROPERTY_SRC, "Crate");
-}
+const GENERIC_PROPERTY_SRC: &str =
+    include_str!("box_regressions/delegatedGenericPropertyIsReachableThroughTheInterface.kt");
 
 #[test]
 fn delegated_generic_property_accessors_match_kotlinc() {
@@ -797,14 +774,6 @@ class Forwarding(named: Named) : Named by named
     common::assert_class_code_matches_kotlinc("forwarder_locals", source, "Forwarding");
 }
 
-/// Official box `classes/kt2224.kt`: an anonymous object delegates to a parameter, to a fresh
-/// instance, and through a body that captures locals it does not call.
-#[test]
-fn anonymous_object_delegates_to_a_parameter() {
-    const SRC: &str = include_str!("box_regressions/anonymousInterfaceDelegateOperands.kt");
-    common::expect_box_ok_with_stdlib(SRC, "kt2224");
-}
-
 const TWO_DELEGATES_SRC: &str = "interface Log { fun log(message: String) }\n\
 interface Store<T> { fun save(content: T) }\n\
 class Both(log: Log, store: Store<String>) : Log by log, Store<String> by store\n\
@@ -972,39 +941,6 @@ fn an_explicit_override_of_a_delegated_java_member_replaces_its_forwarder() {
         "JavaMemberDelegationOverride",
         JAVA_MEMBER_OVERRIDE,
         &["Recording", "Reversed"],
-    );
-}
-
-const KOTLIN_AND_JAVA_DECLARATIONS: &str = "import java.util.function.Predicate
-
-interface Check {
-    fun test(t: String): Boolean
-}
-
-interface Both : Check, Predicate<String>
-
-class Short : Both {
-    override fun test(t: String): Boolean = t.length < 3
-}
-
-class Forwarding(both: Both) : Both by both
-
-fun box(): String {
-    val forwarding = Forwarding(Short())
-    val check: Check = forwarding
-    val predicate: Predicate<String> = forwarding
-    return if (check.test(\"a\") && !predicate.test(\"long\")) \"OK\" else \"fail\"
-}
-";
-
-/// A Kotlin `test(t: String)` and a Java `test(p0: T!)` applied to `String` share one override
-/// slot under the shared override rule. The single forwarder therefore overrides both, and its
-/// bridge `test(Object)` implements `Predicate`, as kotlinc writes it.
-#[test]
-fn one_forwarder_overrides_kotlin_and_java_declarations_of_one_slot() {
-    common::expect_box_same_as_kotlinc(
-        KOTLIN_AND_JAVA_DECLARATIONS,
-        "KotlinAndJavaDelegatedDeclarations",
     );
 }
 

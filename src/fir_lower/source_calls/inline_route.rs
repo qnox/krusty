@@ -5,6 +5,8 @@
 //! for compiled bodies ([`SameModuleInlining::CompiledBodies`]) receives the calls whose shape it
 //! inlines that way; every other call is expanded in IR, for a named reason.
 
+mod parameter_uses;
+
 use super::super::BodyLowering;
 use crate::fir::{
     CallableId, DeclarationFlags, FirBody, FirCapture, FirCaptureSource, LocalValueId,
@@ -34,15 +36,17 @@ pub(in super::super) enum ExpansionReason {
     /// function's inline parameters. A caller that expands the function's template splices its
     /// own literal for that parameter, which reaches the literal only through an expanded body.
     InlineParameterInLiteral,
-    /// The callee is a suspend function, or the call is written in a suspend inline function.
-    /// Such a function's template is expanded in IR at its call sites, and the calls it holds are
-    /// expanded with it.
+    /// The callee is a suspend function that is not private, or the call is written in a suspend
+    /// inline function. Such a function's template is expanded in IR at its call sites, and the
+    /// calls it holds are expanded with it.
     SuspendCallee,
     /// The call omits an argument that has a default.
     DefaultArguments,
     /// A parameter (or the receiver) of the callee that is itself inlined has a suspend function
-    /// type, whose lambdas suspend inside the caller's state machine. A `noinline` one is only
-    /// passed on as a value, so its call keeps to the compiled body.
+    /// type, whose lambdas suspend inside the caller's state machine, and the callee's compiled
+    /// body does not place them: it is not a private suspend function that only invokes the
+    /// parameter. A `noinline` one is only passed on as a value, so its call keeps to the compiled
+    /// body.
     SuspendFunctionParameter,
     /// The callee has no body of its own in this file's IR.
     NoTemplate,
@@ -74,6 +78,26 @@ impl BodyLowering<'_> {
         }
     }
 
+    /// Whether `argument`, a literal written in the inline function being lowered, hands one of
+    /// that function's `crossinline` parameters to a suspend lambda, directly or through the
+    /// lambdas written around it. kotlinc regenerates such a lambda around the literal a call
+    /// binds to the parameter, so a call taking `argument` is inlined from the callee's compiled
+    /// body as in any suspend caller, and the calls it holds are kept with it.
+    pub(super) fn regenerates_crossinline_parameter(&self, argument: ExprId) -> bool {
+        let Some(function) = self.inline_declaration.and_then(|inline| {
+            let callable = self.index.callable_for_declaration(inline.declaration)?;
+            self.ir
+                .checked_callable_functions
+                .get(&callable.id)
+                .copied()
+        }) else {
+            return false;
+        };
+        let crossinline = crossinline_parameter_values(self.ir, function);
+        !crossinline.is_empty()
+            && reaches_suspend_lambda(self.ir, argument, &crossinline, &mut HashSet::default())
+    }
+
     fn compiled_body_exclusion(
         &mut self,
         target: CallableId,
@@ -92,6 +116,10 @@ impl BodyLowering<'_> {
         if self
             .inline_declaration
             .is_some_and(|inline| suspend(inline.declaration))
+            && !inline_lambdas
+                .iter()
+                .flatten()
+                .any(|&lambda| self.regenerates_crossinline_parameter(lambda))
         {
             return Some(ExpansionReason::SuspendCallee);
         }
@@ -114,7 +142,14 @@ impl BodyLowering<'_> {
         let Some(header) = self.index.declaration_header(declaration) else {
             return Some(ExpansionReason::NoTemplate);
         };
-        if header.flags.has(DeclarationFlags::SUSPEND) {
+        // A private `suspend inline` function is only ever inlined: kotlinc writes no state
+        // machine for it, so its compiled body is the one method, with the suspension markers
+        // kotlinc's inliner places. Every other suspend callee stays an expansion until its
+        // compiled body reaches parity.
+        let suspend_callee = header.flags.has(DeclarationFlags::SUSPEND);
+        if suspend_callee
+            && !function.is_some_and(|function| self.ir.method_visibility(function).is_private())
+        {
             return Some(ExpansionReason::SuspendCallee);
         }
         let suspend_function =
@@ -126,18 +161,33 @@ impl BodyLowering<'_> {
             return Some(ExpansionReason::NoTemplate);
         };
         let modifiers = self.ir.declared_inline_modifiers(function);
-        if signature
+        let inlined_suspend_parameters: Vec<usize> = signature
             .parameters
             .iter()
             .enumerate()
-            .any(|(index, parameter)| {
+            .filter(|&(index, parameter)| {
                 suspend_function(parameter.get())
                     && modifiers.get(index) != Some(&InlineParameterModifier::Noinline)
             })
-            || callable
-                .shape
-                .extension_receiver
-                .is_some_and(|receiver| suspend_function(receiver.get()))
+            .map(|(index, _)| index)
+            .collect();
+        let suspend_receiver = callable
+            .shape
+            .extension_receiver
+            .is_some_and(|receiver| suspend_function(receiver.get()));
+        // A suspend lambda a non-suspend callee inlines suspends inside the caller's machine, which
+        // the expansion builds. A suspend callee's compiled body places the lambda at the invokes
+        // it holds, or inside the object it regenerates for a suspend lambda that captures it, as kotlinc's
+        // inliner does, when it does nothing else with it.
+        let places_in_compiled_body = suspend_callee
+            && !suspend_receiver
+            && parameter_uses::places_each_in_compiled_body(
+                self.ir,
+                function,
+                callable.shape.extension_receiver.is_some(),
+                &inlined_suspend_parameters,
+            );
+        if !places_in_compiled_body && (suspend_receiver || !inlined_suspend_parameters.is_empty())
         {
             return Some(ExpansionReason::SuspendFunctionParameter);
         }
@@ -215,6 +265,94 @@ impl BodyLowering<'_> {
                 .insert(call, type_arguments);
         }
     }
+}
+
+/// The values of `function` that hold a `crossinline` parameter.
+fn crossinline_parameter_values(ir: &crate::ir::IrFile, function: FunId) -> HashSet<u32> {
+    ir.crossinline_parameter_values(function)
+        .into_iter()
+        .collect()
+}
+
+/// How a body uses the inline parameters among its values.
+#[derive(Default)]
+struct ParameterUses {
+    /// A suspend lambda the body builds captures one.
+    retained: bool,
+    /// The body invokes one in its own frame.
+    invoked: bool,
+}
+
+impl ParameterUses {
+    fn merge(&mut self, other: Self) {
+        self.retained |= other.retained;
+        self.invoked |= other.invoked;
+    }
+}
+
+/// How `body`, which numbers its own values, uses the values `tainted`.
+fn parameter_uses(
+    ir: &crate::ir::IrFile,
+    body: ExprId,
+    tainted: &HashSet<u32>,
+    seen: &mut HashSet<(ExprId, Vec<u32>)>,
+) -> ParameterUses {
+    let mut uses = ParameterUses::default();
+    let mut key: Vec<u32> = tainted.iter().copied().collect();
+    key.sort_unstable();
+    if !seen.insert((body, key)) {
+        return uses;
+    }
+    let mut pending = vec![body];
+    while let Some(expression) = pending.pop() {
+        if let IrExpr::Lambda {
+            impl_fn,
+            captures,
+            inline_body,
+            ..
+        } = ir.expr(expression)
+        {
+            let inner: HashSet<u32> = captures
+                .iter()
+                .enumerate()
+                .filter(|(_, &capture)| {
+                    matches!(ir.expr(capture), IrExpr::GetValue(value) if tainted.contains(value))
+                })
+                .map(|(position, _)| position as u32)
+                .collect();
+            pending.extend(captures.iter().copied());
+            if inner.is_empty() {
+                continue;
+            }
+            if ir.suspend_funs.contains(impl_fn) {
+                uses.retained = true;
+                continue;
+            }
+            if let Some(lambda_body) = inline_body.or(ir.functions[*impl_fn as usize].body) {
+                uses.merge(parameter_uses(ir, lambda_body, &inner, seen));
+            }
+            continue;
+        }
+        if let IrExpr::InvokeFunction { func, .. } = ir.expr(expression) {
+            if matches!(ir.expr(*func), IrExpr::GetValue(value) if tainted.contains(value)) {
+                uses.invoked = true;
+            }
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    uses
+}
+
+/// Whether `body` captures one of `tainted` in a suspend lambda without also invoking it: the
+/// compiled-body inliner places a parameter either as invoked or as retained, not as both.
+fn reaches_suspend_lambda(
+    ir: &crate::ir::IrFile,
+    body: ExprId,
+    tainted: &HashSet<u32>,
+    seen: &mut HashSet<(ExprId, Vec<u32>)>,
+) -> bool {
+    let uses = parameter_uses(ir, body, tainted, seen);
+    uses.retained && !uses.invoked
 }
 
 /// The values of a body that hold an inline parameter of the inline function it is written in:

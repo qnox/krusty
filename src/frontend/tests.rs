@@ -108,6 +108,7 @@ fn settled_conversions_take_sequence_positions_and_number_per_callable() {
         converted: values.iter().copied().collect(),
         contract_descriptions: Default::default(),
         name_reads: Default::default(),
+        released_syntax: false,
     };
     let settled = settle_generated_class_names(&file, resolved);
 
@@ -225,4 +226,98 @@ class Properties {
             ),
         ]
     );
+}
+
+fn compacted_file_with_conversion_and_contract(
+) -> (crate::ast::File, crate::ast::ExprId, crate::ast::ExprId) {
+    let source = r#"
+class Holder(val s: String) {
+    val field = s.length
+    init {
+        val local = field + 1
+        consume(local)
+    }
+    constructor(a: Int, b: Int) : this(a.toString()) {
+        val unused = b
+        consume(unused)
+    }
+    fun makeObject(): Any = object {}
+}
+
+inline fun runContract(block: () -> Unit) {
+    contract { callsInPlace(block) }
+    block()
+}
+
+inline fun forward(noinline f: () -> String) {
+    sink(f)
+}
+"#;
+    let mut diagnostics = crate::diag::DiagSink::new();
+    let mut file = parse_source(source, &LangFeatures::new(), &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{:#?}", diagnostics.diags);
+    record_local_class_name_provenance(&mut file);
+    super::retained_syntax::compact(&mut file);
+    let converted = (0..file.expr_arena.len())
+        .map(|raw| crate::ast::ExprId(raw as u32))
+        .find(|expression| {
+            matches!(file.expr(*expression), crate::ast::Expr::Name(name) if name == "f")
+        })
+        .expect("compacted file retains inline forward body and its `f` argument");
+    let contract_call = (0..file.expr_arena.len())
+        .map(|raw| crate::ast::ExprId(raw as u32))
+        .find(|expression| {
+            matches!(
+                file.expr(*expression),
+                crate::ast::Expr::Call { callee, .. }
+                    if matches!(file.expr(*callee), crate::ast::Expr::Name(name) if name == "contract")
+            )
+        })
+        .expect("compacted file retains inline runContract body and its contract call");
+    (file, converted, contract_call)
+}
+
+#[test]
+fn settled_conversions_and_contracts_skip_compacted_siblings() {
+    let (file, converted, contract_call) = compacted_file_with_conversion_and_contract();
+    let settled = settle_generated_class_names(
+        &file,
+        super::ResolvedNamingFacts {
+            converted: [converted].into_iter().collect(),
+            contract_descriptions: [contract_call].into_iter().collect(),
+            name_reads: Default::default(),
+            released_syntax: true,
+        },
+    );
+    assert_eq!(
+        settled.conversions.get(&converted),
+        Some(&local_class_names::FunctionValueConversionName {
+            provenance: crate::ast::LocalClassNameProvenance {
+                lexical_owner: None,
+                segments: vec!["forward".to_string()],
+                ordinal: Some(1),
+                parents: vec![
+                    crate::enclosing_declarations::EnclosingDeclaration::Function(
+                        "forward".to_string()
+                    ),
+                ],
+            },
+            ordinal: 0,
+        })
+    );
+}
+
+#[test]
+#[should_panic(expected = "index out of bounds")]
+fn settle_generated_class_names_stays_fail_closed_without_released_syntax() {
+    let (file, converted, contract_call) = compacted_file_with_conversion_and_contract();
+    drop(settle_generated_class_names(
+        &file,
+        super::ResolvedNamingFacts {
+            converted: [converted].into_iter().collect(),
+            contract_descriptions: [contract_call].into_iter().collect(),
+            name_reads: Default::default(),
+            released_syntax: false,
+        },
+    ));
 }

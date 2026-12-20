@@ -1063,6 +1063,93 @@ fn canonical_f64_bits(value: f64) -> u64 {
     }
 }
 
+fn ir_const_as_evaluated(
+    ir: &crate::ir::IrFile,
+    expression: crate::ir::ExprId,
+    ty: Ty,
+) -> Option<EvaluatedConstant> {
+    let crate::ir::IrExpr::Const(constant) = ir.expr(expression) else {
+        return None;
+    };
+    let ty = ty.canonical_semantic();
+    let value = match constant {
+        crate::ir::IrConst::Boolean(value) => FirConstant::Boolean(*value),
+        crate::ir::IrConst::Byte(value) => FirConstant::Int(i64::from(*value)),
+        crate::ir::IrConst::Short(value) => FirConstant::Int(i64::from(*value)),
+        crate::ir::IrConst::Int(value) => FirConstant::Int(i64::from(*value)),
+        crate::ir::IrConst::Long(value) => FirConstant::Long(*value),
+        crate::ir::IrConst::UByte(value) => FirConstant::UInt(i64::from(*value)),
+        crate::ir::IrConst::UShort(value) => FirConstant::UInt(i64::from(*value)),
+        crate::ir::IrConst::UInt(value) => FirConstant::UInt(i64::from(*value)),
+        crate::ir::IrConst::ULong(value) => FirConstant::ULong(*value as i64),
+        crate::ir::IrConst::Float(value) => FirConstant::Float(*value),
+        crate::ir::IrConst::Double(value) => FirConstant::Double(*value),
+        crate::ir::IrConst::Char(value) => FirConstant::Char(*value),
+        crate::ir::IrConst::String(value) => FirConstant::String(value.clone()),
+        crate::ir::IrConst::Null => FirConstant::Null,
+    };
+    let semantic_ty = if matches!(value, FirConstant::Null) {
+        ty
+    } else {
+        ty.non_null()
+    };
+    Some(EvaluatedConstant {
+        value,
+        ty: semantic_ty,
+    })
+}
+
+/// Folds a binary operation over lowered constant IR operands with the same release rules as
+/// [`ConstantEvaluation::fold`].
+pub(super) fn fold_ir_binary(
+    ir: &crate::ir::IrFile,
+    operation: FirBinaryOperation,
+    lhs: (crate::ir::ExprId, Ty, Ty),
+    rhs: (crate::ir::ExprId, Ty, Ty),
+    ty: Ty,
+) -> Option<crate::ir::IrConst> {
+    let evaluation = ConstantEvaluation::for_body(ir);
+    let mut lhs_val = ir_const_as_evaluated(ir, lhs.0, lhs.1)?;
+    let mut rhs_val = ir_const_as_evaluated(ir, rhs.0, rhs.1)?;
+    if ty.non_null() != Ty::String {
+        if lhs_val.ty != lhs.2 {
+            lhs_val = numeric(&lhs_val, lhs.2.non_null())?;
+        }
+        if rhs_val.ty != rhs.2 {
+            rhs_val = numeric(&rhs_val, rhs.2.non_null())?;
+        }
+        if !evaluation.folds_numeric_operands(&lhs_val, std::slice::from_ref(&rhs_val)) {
+            return None;
+        }
+    }
+    let folded =
+        binary(operation, lhs_val, rhs_val, ty, evaluation.text).filter(|f| evaluation.folds(f))?;
+    super::expression::lower_constant(&folded.value, folded.ty, crate::fir::OriginId::from_raw(0))
+        .ok()
+}
+
+/// Folds a unary operation over a lowered constant IR operand with the same release rules as
+/// [`ConstantEvaluation::fold`].
+pub(super) fn fold_ir_unary(
+    ir: &crate::ir::IrFile,
+    operation: FirUnaryOperation,
+    operand: (crate::ir::ExprId, Ty),
+    ty: Ty,
+) -> Option<crate::ir::IrConst> {
+    let evaluation = ConstantEvaluation::for_body(ir);
+    let mut operand_val = ir_const_as_evaluated(ir, operand.0, operand.1)?;
+    if matches!(
+        operation,
+        FirUnaryOperation::Identity | FirUnaryOperation::Negate
+    ) && operand_val.ty != ty.non_null()
+    {
+        operand_val = numeric(&operand_val, ty.non_null())?;
+    }
+    let folded = unary(operation, operand_val, ty).filter(|f| evaluation.folds(f))?;
+    super::expression::lower_constant(&folded.value, folded.ty, crate::fir::OriginId::from_raw(0))
+        .ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -250,3 +250,36 @@ fn a_cross_file_expansion_records_the_declaring_callable_in_every_file() {
         "the imported copy names the declaring callable"
     );
 }
+
+const PRIVATE_SUSPEND_CALLEES: &str = r#"private suspend fun <T> scoped(block: suspend () -> T): T = block()
+
+private suspend inline fun <T> retains(crossinline step: suspend () -> T): T = scoped { step() }
+
+private suspend inline fun <T> invokes(crossinline step: suspend () -> T): T = step()
+
+private suspend inline fun <T> both(crossinline step: suspend () -> T): T {
+    step()
+    return scoped { step() }
+}
+
+suspend fun retainer(): String = retains { "a" }
+
+suspend fun invoker(): String = invokes { "b" }
+
+suspend fun mixed(): String = both { "m" }
+"#;
+
+// A private suspend inline function keeps its call for the compiled-body inliner when it places
+// each suspend parameter one way: invoked in its own frame, or handed to a suspend lambda that
+// kotlinc regenerates around the call's literal. A parameter it both invokes and hands to a
+// suspend lambda has no single placement there, so that call stays an expansion.
+#[test]
+fn a_private_suspend_callee_is_inlined_from_its_compiled_body_when_it_places_each_parameter_one_way(
+) {
+    let ir = lowered_for_compiled_bodies(PRIVATE_SUSPEND_CALLEES);
+    let (compiled, expanded) = routed_bodies(&ir);
+    assert_eq!(
+        (compiled, expanded),
+        (vec!["retainer", "invoker"], vec!["mixed"])
+    );
+}

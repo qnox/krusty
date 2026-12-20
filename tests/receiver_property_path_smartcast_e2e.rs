@@ -16,7 +16,6 @@
 //! the single-segment case; a longer path now walks on from the same decision.
 
 use super::common;
-use super::diagnostics_parity_support::expected_unsafe_call;
 
 const DECLARATIONS: &str = "data class Config(val path: String?, val label: String)\n\n";
 
@@ -36,8 +35,8 @@ fn both_compilers_reject_unstable_path(main: &str, line: usize, reference_messag
         [common::CompilerError {
             file: "Main.kt".to_string(),
             line,
-            column: 31,
-            message: expected_unsafe_call("String?"),
+            column: 20,
+            message: reference_message.to_string(),
         }]
     );
     assert_eq!(

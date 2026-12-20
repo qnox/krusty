@@ -417,7 +417,13 @@ impl Checker<'_> {
                 .provider_member_lambda_arg_kinds(
                     scope,
                     call,
-                    self.value_member_family(receiver_ty, CALLABLE_INVOKE_OPERATOR),
+                    ProviderMemberFamily {
+                        result_constraint: CallResultConstraint::None,
+                        receiver: receiver_ty,
+                        members: self
+                            .resolver()
+                            .member_overloads(receiver_ty, CALLABLE_INVOKE_OPERATOR),
+                    },
                     CALLABLE_INVOKE_OPERATOR,
                     args,
                     &[],
@@ -1753,8 +1759,17 @@ impl Checker<'_> {
         // A bare local call selects the receiver value and its function signature together. Publish
         // that committed semantic type on the callee expression; checked FIR consumes the same
         // decision instead of recovering from an earlier placeholder or re-reading storage type.
+        // A safe-call receiver (`receiver?.invoke(...)`) stays nullable before the guard so lowerers
+        // do not emit a non-null declaration-result cast ahead of the null check.
         if semantic_receiver_ty.is_fun() && matches!(self.file.expr(receiver), Expr::Name(_)) {
-            self.set(receiver, semantic_receiver_ty);
+            let published = if matches!(self.file.expr(call), Expr::SafeCall { .. })
+                && self.expr_types[receiver.0 as usize].is_nullable()
+            {
+                Ty::nullable(semantic_receiver_ty)
+            } else {
+                semantic_receiver_ty
+            };
+            self.set(receiver, published);
         }
         self.expr_lowers.insert(
             call,
