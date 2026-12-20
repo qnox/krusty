@@ -41,7 +41,16 @@ pub fn realize(ir: &mut IrFile) {
         let cast = ir.add_expr(IrExpr::type_op(IrTypeOp::CastNonNull, value, number));
         ir.set_logical_type(cast, number);
         let call = super::counted_loops::member_call(ir, &conversion, cast);
+        // The call takes the place of the read: the facts keyed by the read's node move with it.
         ir.exprs[expression] = ir.exprs[call as usize].clone();
+        ir.declaration_result_coercions
+            .remove(&(expression as ExprId));
+        if let Some(params) = ir.call_declared_params.remove(&call) {
+            ir.call_declared_params.insert(expression as ExprId, params);
+        }
+        if let Some(result) = ir.call_declared_ret.remove(&call) {
+            ir.call_declared_ret.insert(expression as ExprId, result);
+        }
     }
 }
 
@@ -90,8 +99,7 @@ fn declaration_number(ir: &IrFile, coercion: ExprId, nullable: bool) -> Option<(
     if !primitive.is_numeric() {
         return None;
     }
-    ir.call_declared_ret
-        .get(arg)
+    ir.declared_call_result(*arg)
         .is_some_and(|declared| declared.non_null().is_ty_param())
         .then_some((*arg, primitive))
 }
