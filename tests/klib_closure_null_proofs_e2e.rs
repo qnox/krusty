@@ -90,9 +90,13 @@ fn a_closure_invokes_the_nullable_function_its_enclosing_code_proved_non_null() 
         target,
     )
     .unwrap();
-    let output =
-        common::native_backend::run_native_image(&image, "NullableFunctionInvokedInClosure", &[], &[])
-            .unwrap_or_else(|failure| panic!("Native consumer: {}", failure.as_failure()));
+    let output = common::native_backend::run_native_image(
+        &image,
+        "NullableFunctionInvokedInClosure",
+        &[],
+        &[],
+    )
+    .unwrap_or_else(|failure| panic!("Native consumer: {}", failure.as_failure()));
     assert!(
         output.status.success(),
         "Native consumer: {}",
