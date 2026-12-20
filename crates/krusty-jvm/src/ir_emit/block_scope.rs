@@ -1596,8 +1596,14 @@ impl Emitter<'_> {
                 self.copied_operand_binding = Some(statement);
             } else if opening.receiver_anchor == Some(index) && !code.is_dead() {
                 // In a direct lambda expansion, the receiver load starts the call's line.
+                // A value class local is stored into the receiver through the box coercion the
+                // inliner erases, so the line starts at that store.
                 if let Some(line) = opening.line {
-                    self.mark_expression_line(opening.block, line, code);
+                    if self.receiver_stores_value_class_local(statement) {
+                        self.operand_lines.value_class_receiver_line = Some((opening.block, line));
+                    } else {
+                        self.mark_expression_line(opening.block, line, code);
+                    }
                 }
             }
             return;
