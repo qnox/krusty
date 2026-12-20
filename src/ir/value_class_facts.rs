@@ -17,6 +17,24 @@ impl IrFile {
         self.external_value_classes.insert(internal, underlying);
     }
 
+    /// Record the direct supertypes of `class`, a non-public class of a library that no provider
+    /// publishes and this file does not lower.
+    pub fn insert_library_local_class_supertypes(
+        &mut self,
+        class: TypeName,
+        supertypes: Vec<TypeName>,
+    ) {
+        self.library_local_class_supertypes
+            .insert(class, supertypes.into_boxed_slice());
+    }
+
+    /// The direct supertypes recorded for the library-local class `class`.
+    pub fn library_local_class_supertypes(&self, class: TypeName) -> Option<&[TypeName]> {
+        self.library_local_class_supertypes
+            .get(&class)
+            .map(|supertypes| &**supertypes)
+    }
+
     /// Forget the underlying type recorded for the value class `internal`.
     pub fn remove_external_value_class_name(&mut self, internal: TypeName) {
         self.external_value_classes.remove(&internal);

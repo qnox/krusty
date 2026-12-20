@@ -2469,6 +2469,11 @@ pub struct IrFile {
     /// native scalar (the unsigned integers) is recorded like any other; its representation is the
     /// backend's question.
     external_value_classes: crate::fx_hash::HashMap<TypeName, Ty>,
+    /// The direct supertypes of each non-public class of a library that this file names but does
+    /// not lower, as the library declares them (a class private to its file, used only as a type
+    /// argument). A backend that carries a class by its ancestors reads the hierarchy here, since
+    /// no provider publishes such a class.
+    library_local_class_supertypes: crate::fx_hash::HashMap<TypeName, Box<[TypeName]>>,
     /// The declarations of [`Self::external_value_classes`] as their providers published them: the
     /// underlying type over the declaration's own type parameters.
     external_value_class_declarations:

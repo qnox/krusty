@@ -667,7 +667,7 @@ fn constructor_root_exports_allocation_with_exact_parameters_and_declared_self_t
     // The class's primary constructor allocates it.
     assert_eq!(constructor.secondary, None);
     let class = constructor.class;
-    let mut ir = unit.into_ir();
+    let mut ir = unit.into_ir(&f.bodies);
     let owner = type_name("demo/Act");
     assert_eq!(
         ir.declared_class_self_type(owner),
@@ -755,7 +755,7 @@ fn constructor_allocation_export_does_not_guess_a_missing_self_type() {
     .unwrap();
     let (_, constructor) = unit.allocating_constructors().next().unwrap();
     assert_eq!(constructor.secondary, None);
-    let mut ir = unit.into_ir();
+    let mut ir = unit.into_ir(&f.bodies);
     ir.restore_declared_class_self_type_owners(&Default::default());
     let before = (ir.exprs.len(), ir.functions.len());
     let mut exports = DependencyExportSignatures::default();

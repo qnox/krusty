@@ -34,6 +34,8 @@ pub struct ValueClassInventory {
     declarations: UnderlyingTypes,
     /// The value classes this module's sources declare, in this file or another.
     module_declared: HashSet<TypeName>,
+    /// The classes each carried class directly extends, as its carrier recorded them.
+    carried_supertypes: crate::fx_hash::HashMap<TypeName, Vec<TypeName>>,
 }
 
 /// The KLIB backends' answer to the one question the shared traversal leaves to a backend:
@@ -63,6 +65,30 @@ pub struct CarriedClass {
     pub underlying: Ty,
     /// The classes it directly extends.
     pub ancestors: Vec<TypeName>,
+}
+
+/// `classifier` as a carried class when its library declares it as a class `ir` names without
+/// lowering and one of its direct supertypes is carried, itself or through such a class.
+fn carried_through_library_local_supertypes(
+    ir: &IrFile,
+    carried: &dyn Fn(TypeName) -> Option<CarriedClass>,
+    classifier: TypeName,
+    depth: usize,
+) -> Option<CarriedClass> {
+    // A supertype chain this long is a cycle in the recorded hierarchy.
+    if depth > 64 {
+        return None;
+    }
+    let ancestors = ir.library_local_class_supertypes(classifier)?;
+    let underlying = ancestors.iter().find_map(|ancestor| {
+        carried(*ancestor)
+            .or_else(|| carried_through_library_local_supertypes(ir, carried, *ancestor, depth + 1))
+            .map(|class| class.underlying)
+    })?;
+    Some(CarriedClass {
+        underlying,
+        ancestors: ancestors.to_vec(),
+    })
 }
 
 impl ValueClassInventory {
@@ -130,6 +156,13 @@ impl ValueClassInventory {
         pending.extend(ir.classes.iter().filter_map(|class| {
             (class.is_value && class.ctor_param_count == 1).then_some(class.fq_name)
         }));
+        // A library's file-private class this file names but never lowers has no published
+        // declaration; the hierarchy its library declares, recorded on the IR, says whether it
+        // extends a carried class, and so is carried the same way.
+        let carried_with_library_local = |classifier| {
+            carried(classifier)
+                .or_else(|| carried_through_library_local_supertypes(ir, carried, classifier, 0))
+        };
         Self::probe(
             pending,
             |classifier| ir.external_value_class_name(classifier).copied(),
@@ -139,7 +172,7 @@ impl ValueClassInventory {
                 })
             },
             facts,
-            carried,
+            &carried_with_library_local,
         )
     }
 
@@ -208,7 +241,12 @@ impl ValueClassInventory {
             inventory.declarations.insert(classifier, underlying);
             // The classes a carried class extends are carried too: a type parameter bounded by
             // one is the same address in every file, whichever of them names the bound.
-            pending.extend(carried_class.into_iter().flat_map(|class| class.ancestors));
+            if let Some(class) = carried_class {
+                pending.extend(class.ancestors.iter().copied());
+                inventory
+                    .carried_supertypes
+                    .insert(classifier, class.ancestors);
+            }
             crate::ir::referenced_classifiers::collect_classifier_names(underlying, &mut pending);
         }
         if !declarations_are_acyclic(&inventory.declarations) {
@@ -244,6 +282,28 @@ impl ValueClassInventory {
         let classifier = ty.non_null().obj_internal()?;
         (self.declarations.contains_key(&classifier) && self.project(ty) != ty)
             .then_some(classifier)
+    }
+
+    /// Whether `ancestor` is the carried class `class` or one of the carried classes it extends,
+    /// transitively.
+    pub fn is_carried_subclass(&self, class: TypeName, ancestor: TypeName) -> bool {
+        let mut pending = vec![class];
+        let mut seen = HashSet::default();
+        while let Some(next) = pending.pop() {
+            if next == ancestor {
+                return true;
+            }
+            if seen.insert(next) {
+                pending.extend(
+                    self.carried_supertypes
+                        .get(&next)
+                        .into_iter()
+                        .flatten()
+                        .copied(),
+                );
+            }
+        }
+        false
     }
 
     /// Whether `classifier` is a value class.

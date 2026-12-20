@@ -1175,7 +1175,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             anchor.source.raw()
         );
         let mut support = CheckedIrFile {
-            ir: unit.into_ir(),
+            ir: unit.into_ir(bodies),
             kind: CheckedIrUnitKind::DependencySupport,
             source: anchor.source,
             classifiers: CheckedBackendClassifiers::new(module_facts, platform),
