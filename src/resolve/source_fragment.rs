@@ -84,6 +84,34 @@ impl SourceFragmentMode {
             Self::DeclarationAnnotations | Self::TypeUseAnnotations
         )
     }
+
+    /// Whether neighboring ordinary declaration syntax may already have been compacted or dropped.
+    pub(crate) fn has_released_syntax(self) -> bool {
+        !matches!(self, Self::Complete)
+    }
+
+    /// Settle generated class names under this fragment's syntax-retention guarantee.
+    pub(in crate::resolve) fn settle_generated_class_names(
+        self,
+        file: &crate::ast::File,
+        selected_function_value_conversions: &crate::fx_hash::HashMap<
+            crate::ast::ExprId,
+            (crate::types::Ty, crate::types::Ty, bool),
+        >,
+        contract_descriptions: crate::fx_hash::HashSet<crate::ast::ExprId>,
+        expr_lowers: &crate::fx_hash::HashMap<crate::ast::ExprId, super::ExprLowering>,
+    ) -> crate::frontend::SettledGeneratedClassNames {
+        let naming = crate::frontend::ResolvedNamingFacts {
+            converted: selected_function_value_conversions
+                .keys()
+                .copied()
+                .collect(),
+            contract_descriptions,
+            name_reads: super::constant_evaluation::reference_name_reads(file, expr_lowers),
+            released_syntax: self.has_released_syntax(),
+        };
+        crate::frontend::settle_generated_class_names(file, naming)
+    }
 }
 
 #[cfg(test)]

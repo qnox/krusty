@@ -69,10 +69,40 @@ pub(in crate::resolve) fn publish_captured_callable(
     if let Some(captures) = captures {
         callable.ret = captures.published_result(callable.ret);
         for parameter in &mut callable.params {
-            *parameter = parameter.approximate_captures();
+            *parameter = parameter.approximate_lambda_captures();
         }
     }
     callable
+}
+
+/// Select a constructor declaration while capturing projected arguments for the duration of the
+/// call, then approximate solver-local captures out of the returned declaration so no capture
+/// leaks past the call.
+pub(in crate::resolve) fn constructor_declaration_with_captured_arguments(
+    resolver: &crate::symbol_resolver::SymbolResolver<'_>,
+    classifier: TypeName,
+    arguments: &[CallArgKind],
+    type_arguments: &[Ty],
+) -> Option<crate::symbol_resolver::SelectedConstructorDeclaration> {
+    if !arguments.iter().any(|argument| is_projected(argument.ty())) {
+        return resolver.select_constructor_declaration_with_type_arguments(
+            classifier,
+            arguments,
+            type_arguments,
+        );
+    }
+    let captures = CallCaptures::new(resolver.source());
+    let captured = captured_kinds(Some(&captures), arguments.to_vec());
+    let mut selected = resolver.select_constructor_declaration_with_type_arguments(
+        classifier,
+        &captured,
+        type_arguments,
+    )?;
+    selected.declaration.ret = captures.published_result(selected.declaration.ret);
+    for parameter in &mut selected.declaration.params {
+        *parameter = parameter.approximate_lambda_captures();
+    }
+    Some(selected)
 }
 
 pub(in crate::resolve) fn is_projected(ty: Ty) -> bool {
@@ -331,7 +361,7 @@ pub(in crate::resolve) fn published_parameters(
     match captures {
         Some(_) => parameters
             .into_iter()
-            .map(Ty::approximate_captures)
+            .map(Ty::approximate_lambda_captures)
             .collect(),
         None => parameters,
     }

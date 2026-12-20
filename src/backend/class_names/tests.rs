@@ -1,5 +1,5 @@
 use super::*;
-use crate::ir::{IrClass, IrLocalClassNameProvenance};
+use crate::ir::{IrClass, IrLocalClassNameProvenance, IrLocalClassOwner};
 use crate::types::type_name;
 
 /// Declaration names published for a nested classifier and its owner, nothing else.

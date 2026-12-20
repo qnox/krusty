@@ -1773,8 +1773,8 @@ impl BodyFirChecker<'_> {
                 ));
             }
             let cause = self.expression_origin(expression)?;
-            let target =
-                ResolvedTy::new(selected.ret.canonical_semantic().non_null()).map_err(|error| {
+            let target = ResolvedTy::new(selected.receiver.canonical_semantic().non_null())
+                .map_err(|error| {
                     self.failure(
                         self.file.expr_span(expression),
                         BodyCheckFailureKind::UnpublishableType(error),
@@ -2234,6 +2234,7 @@ impl BodyFirChecker<'_> {
             return self.local_operator_call_on_value(
                 self.file.expr_span(expression),
                 cause,
+                crate::resolve::capture_field_order::CaptureReadSite::Expr(expression),
                 &selected,
                 dispatch_receiver,
                 operands,
@@ -2743,6 +2744,7 @@ impl BodyFirChecker<'_> {
             return self.local_operator_call_on_value(
                 self.file.expr_span(expression),
                 cause,
+                crate::resolve::capture_field_order::CaptureReadSite::Expr(expression),
                 &selected,
                 value,
                 &[],
@@ -2768,6 +2770,7 @@ impl BodyFirChecker<'_> {
             return self.local_operator_call_on_value(
                 self.file.stmt_spans.get(statement.0 as usize).copied(),
                 cause,
+                crate::resolve::capture_field_order::CaptureReadSite::Stmt(statement),
                 &selected,
                 receiver,
                 &[],

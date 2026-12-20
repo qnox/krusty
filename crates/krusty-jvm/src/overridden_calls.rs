@@ -93,6 +93,41 @@ fn function_candidates(
     candidates
 }
 
+/// The signature the receiver class gives a member it forwards to an interface delegate. The
+/// forwarder is the class's own declaration of the member, with the type arguments its supertype
+/// applies (`get(int): String` for `List<String> by delegate`), so kotlinc calls it rather than the
+/// erased declaration the call selected.
+pub(crate) fn delegated_forwarder_realization(
+    ir: &IrFile,
+    override_results: &crate::override_results::OverrideResults,
+    receiver: TypeName,
+    target: ResolvedFunctionOverrideTarget,
+) -> Option<OverriddenCallRealization> {
+    std::iter::once(receiver)
+        .chain(ir.superclass_chain(receiver).iter().copied())
+        .find_map(|class| {
+            ir.function_overrides.get(&class)?.iter().find(|edge| {
+                edge.overridden == target
+                    && !edge.suspend
+                    // A type-safe collection member's forwarder takes the erased checked parameter,
+                    // which its own signature policy realizes.
+                    && edge.collection_barrier.is_none()
+                    && edge.implementation_function.is_some_and(|function| {
+                        !ir.value_class_mangle_suffixes.contains_key(&function)
+                    })
+            })
+        })
+        .and_then(|edge| {
+            let function = edge.implementation_function?;
+            Some(OverriddenCallRealization {
+                kind: OverriddenCallKind::DelegatedForwarder,
+                declaration_owner: edge.overridden_owner,
+                physical_name: edge.name.clone(),
+                descriptor: crate::ir_emit::function_descriptor(ir, override_results, function),
+            })
+        })
+}
+
 fn property_getter_candidates(
     ir: &IrFile,
     callables: &CheckedBackendCallables,
@@ -142,12 +177,48 @@ fn select(
     Ok(None)
 }
 
+fn function_is_value_class_mangled(
+    ir: &IrFile,
+    callables: &CheckedBackendCallables,
+    target: ResolvedFunctionOverrideTarget,
+) -> bool {
+    match target {
+        ResolvedFunctionOverrideTarget::Module(callable) => {
+            ir.checked_callable_functions.get(&callable).map_or_else(
+                || {
+                    ir.referenced_module_callables
+                        .get(&callable)
+                        .is_some_and(|declaration| {
+                            crate::value_classes::member_signature_is_mangled(
+                                ir,
+                                declaration.parameters.iter(),
+                                &declaration.result,
+                            )
+                        })
+                },
+                |function| ir.value_class_mangle_suffixes.contains_key(function),
+            )
+        }
+        ResolvedFunctionOverrideTarget::External(external) => {
+            callables.callable(external).is_some_and(|fact| {
+                fact.visibility != krusty::types::Visibility::Internal
+                    && crate::value_classes::member_signature_is_mangled(
+                        ir,
+                        fact.source_receiver.iter().chain(&fact.params),
+                        &fact.ret,
+                    )
+            })
+        }
+    }
+}
+
 /// Select dependency call-site realizations after JVM transforms have finalized call owners.
 pub(super) fn realize(
     ir: &mut IrFile,
     classifiers: &dyn krusty::backend::BackendClassifierSource,
     callables: &CheckedBackendCallables,
     property_realizations: &crate::property_realizations::PropertyRealizations,
+    override_results: &crate::override_results::OverrideResults,
 ) -> Result<(), MissingClassifier> {
     let dispatch = CheckedDispatchClassifiers::new(ir, classifiers);
     let source_callables = ir
@@ -164,9 +235,12 @@ pub(super) fn realize(
                 ..
             } if let Callee::Virtual { owner, target, .. } = &**call_callee => {
                 let candidates = match target {
-                    Some(IrVirtualTarget::Function(target)) => {
+                    Some(IrVirtualTarget::Function(target))
+                        if !function_is_value_class_mangled(ir, callables, *target) =>
+                    {
                         function_candidates(ir, callables, *target)
                     }
+                    Some(IrVirtualTarget::Function(_)) => Vec::new(),
                     Some(IrVirtualTarget::PropertyGetter(target)) => {
                         property_getter_candidates(ir, callables, *target)
                     }
@@ -183,6 +257,9 @@ pub(super) fn realize(
                 let Some(function) = declaration.methods.get(*index as usize) else {
                     continue;
                 };
+                if ir.value_class_mangle_suffixes.contains_key(function) {
+                    continue;
+                }
                 let Some(target) = source_callables.get(function) else {
                     continue;
                 };
@@ -193,15 +270,18 @@ pub(super) fn realize(
                     ir.dispatch_classes.get(&id).copied(),
                 )?
                 .0;
-                (
-                    id,
+                let mut candidates = function_candidates(
+                    ir,
+                    callables,
+                    ResolvedFunctionOverrideTarget::Module(*target),
+                );
+                candidates.extend(delegated_forwarder_realization(
+                    ir,
+                    override_results,
                     owner,
-                    function_candidates(
-                        ir,
-                        callables,
-                        ResolvedFunctionOverrideTarget::Module(*target),
-                    ),
-                )
+                    ResolvedFunctionOverrideTarget::Module(*target),
+                ));
+                (id, owner, candidates)
             }
             IrExpr::PropertyRead {
                 owner,

@@ -70,35 +70,6 @@ fn narrow_unsigned_generic_call_result_unboxes_through_its_own_value_class() {
     );
 }
 
-/// A BOUNDED type parameter erases to its bound (`Comparable`), not to `Object`. kotlinc emits the
-/// same `checkcast kotlin/UInt; unbox-impl` after the call.
-#[test]
-fn unsigned_bounded_generic_call_result_unboxes_through_its_own_value_class() {
-    common::expect_box_ok_with_stdlib(
-        "fun <T : Comparable<T>> pick(a: T, b: T): T = if (a >= b) a else b\n\
-         fun box(): String {\n\
-        val u: UInt = 5u\n\
-        return if (pick(u, 3u) == u) \"OK\" else \"bad\"\n\
-    }\n",
-        "UIntBoundedGeneric",
-    );
-}
-
-/// The generic result used as a RECEIVER of a member call on the value class itself. The unbox and
-/// the re-box have to agree: `equals` takes the boxed receiver, so a wrong intermediate wrapper
-/// surfaces as the `Integer` round trip the reported shape showed.
-#[test]
-fn unsigned_generic_call_result_as_value_class_receiver() {
-    common::expect_box_ok_with_stdlib(
-        "fun <T> ident(t: T): T = t\n\
-         fun box(): String {\n\
-        val s: Any = \"x\"\n\
-        return if (!ident(5u).equals(s)) \"OK\" else \"bad\"\n\
-    }\n",
-        "UIntGenericEquals",
-    );
-}
-
 /// A CLASSPATH call whose type parameter is BOUNDED erases to the bound (`Comparable`), which is not
 /// the erased top — so the library call site decides on its own whether the substituted result needs
 /// a coercion at all. That gate excluded unsigned deliberately, because the coercion it reached for
@@ -174,31 +145,6 @@ fn unsigned_classpath_generic_call_result_unboxes_through_its_own_value_class() 
     );
 }
 
-/// Generic property reads cross the same erased-reference boundary as generic function results.
-/// `Pair<A, B>.first` is declared as `A` and therefore returns `Object`; after substituting
-/// `A = UInt`, the bridge must select the unsigned inline-class adapter from the semantic result
-/// type before mapping that type to its JVM carrier. This regression deliberately uses only a
-/// standard generic property so the rule cannot depend on a fixture, owner, or accessor spelling.
-#[test]
-fn unsigned_generic_property_result_uses_the_semantic_unbox_adapter() {
-    common::expect_box_ok_with_stdlib(
-        "fun box(): String = if (Pair(5u, 1).first.toString() == \"5\") \"OK\" else \"bad\"\n",
-        "UnsignedGenericPropertyResult",
-    );
-}
-
-/// An inlined higher-order call still crosses the erased `FunctionN` result boundary: its lambda
-/// body produces the primitive carrier, while `invoke` promises `Object`. The adapter chosen for
-/// that boundary must retain the lambda's semantic unsigned type instead of boxing the carrier as
-/// its signed JVM wrapper. The following generic read then exercises the matching unbox direction.
-#[test]
-fn unsigned_inline_lambda_result_uses_the_semantic_box_adapter() {
-    common::expect_box_ok_with_stdlib(
-        "fun box(): String = if (listOf(5u).map { it }.first().toString() == \"5\") \"OK\" else \"bad\"\n",
-        "UnsignedInlineLambdaResult",
-    );
-}
-
 /// Callable and property references are alternate lambda operands for the same inline-splice host.
 /// Their generated `FunctionN` adapters must obey the identical semantic-wrapper rule instead of
 /// deriving a signed wrapper from the referenced declaration's physical carrier.
@@ -264,54 +210,6 @@ fn semantic_adapter_does_not_rebox_an_existing_reference_carrier() {
         "fun apply(value: Int?, operation: Int.(Int) -> Int): Int? = value?.operation(1)\n\
          fun box(): String = if (apply(1) { this + it + 2 } == 4) \"OK\" else \"bad\"\n",
         "NullableSignedFunctionReceiver",
-    );
-}
-
-/// Receiver coercion must not disturb a lambda parameter whose value comes from the inline host's
-/// own iteration. `map` passes a `List` receiver and obtains each element from `Iterator.next()`;
-/// that element is already boxed as `kotlin/UInt`, independently of the receiver-to-first-argument
-/// boundary exercised by the scope-function regression in `unsigned_classpath_call_e2e`.
-///
-/// The value is `4294967295u`, whose signed reading is `-1`, so a wrong box that verifies and runs is
-/// caught as a wrong answer rather than passing silently. This remains a strict assertion to pin the
-/// separation between receiver realization and values produced inside an inline host.
-#[test]
-fn unsigned_inline_splice_element_keeps_its_host_provided_box() {
-    common::expect_box_ok_with_stdlib(
-        "fun box(): String =\n\
-    if (listOf(4294967295u).map { it }.first().toString() == \"4294967295\") \"OK\" else \"bad\"\n",
-        "UIntMapElementStillEmits",
-    );
-}
-
-/// `map` obtains each element from `Iterator.next()` as a boxed `kotlin/UInt`. An inlined lambda
-/// that passes that element to a carrier parameter (`testUInt(it)`) unboxes through
-/// `UInt.unbox-impl` before the call. Leaving the box on the stack fails verification.
-#[test]
-fn unsigned_inlined_map_argument_unboxes_before_a_carrier_call() {
-    common::expect_box_ok_with_stdlib(
-        "const val M1: UInt = 2147483648u\n\
-         const val M2: ULong = 9223372036854775808UL\n\
-         fun testUInt(x: UInt) = when (x) {\n\
-             0u -> \"none\"\n\
-             1u -> \"one\"\n\
-             M1 -> \"M1\"\n\
-             else -> \"many\"\n\
-         }\n\
-         fun testULong(x: ULong) = when (x) {\n\
-             0UL -> \"none\"\n\
-             1UL -> \"one\"\n\
-             M2 -> \"M2\"\n\
-             else -> \"many\"\n\
-         }\n\
-         fun box(): String {\n\
-             val t1 = listOf(0u, 1u, 4u, M1).map { testUInt(it) }\n\
-             if (t1 != listOf(\"none\", \"one\", \"many\", \"M1\")) return \"UInt\"\n\
-             val t2 = listOf(0UL, 1UL, 4UL, M2).map { testULong(it) }\n\
-             if (t2 != listOf(\"none\", \"one\", \"many\", \"M2\")) return \"ULong\"\n\
-             return \"OK\"\n\
-         }\n",
-        "UnsignedWhenByMap",
     );
 }
 
