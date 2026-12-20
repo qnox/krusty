@@ -103,6 +103,7 @@ mod when_expressions;
 mod when_sam_tests;
 mod with_index;
 
+pub(crate) use calls::{ExternalParameterSignature, ExternalReceiverParameter};
 pub(crate) use driver::check_and_dispatch_active_body_in_session;
 pub(crate) use driver::check_and_dispatch_signature_defaults_in_session;
 pub use driver::{
@@ -713,9 +714,11 @@ impl BodyFirChecker<'_> {
             | FirExprKind::LateinitRead { .. }
             | FirExprKind::ClassStorageRead { .. }
             | FirExprKind::ConstructorCaptureRead { .. }
+            | FirExprKind::ClassStorageCaptureRead { .. }
             | FirExprKind::ConstructorContextRead { .. }
             | FirExprKind::ClassStorageSharedRead { .. }
             | FirExprKind::ClassStorageSharedWrite { .. }
+            | FirExprKind::ClassStorageCaptureSharedWrite { .. }
             | FirExprKind::ConstructorCaptureSharedWrite { .. }
             | FirExprKind::EnclosingClassStorageRead { .. }
             | FirExprKind::CapturedClassStorageRead { .. }
