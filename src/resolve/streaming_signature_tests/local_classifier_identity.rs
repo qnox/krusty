@@ -75,3 +75,154 @@ fun make(): A {
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
+
+#[test]
+fn constructor_and_enum_entry_anonymous_objects_take_executable_owners() {
+    let source = r#"
+interface Signal { fun fire(): Int }
+open class Base(val s: Signal)
+open class Outer(
+    val p: Signal = object : Signal { override fun fire() = 1 },
+) : Base(object : Signal { override fun fire() = 2 }) {
+    constructor(a: Int, b: Signal = object : Signal { override fun fire() = a }) : this(b) {
+        val c = object : Signal { override fun fire() = 4 }
+    }
+    class Nested {
+        fun tag(): Int = 5
+    }
+}
+enum class E(val s: Signal) {
+    ONE(object : Signal { override fun fire() = 6 });
+    class Nested {
+        fun tag(): Int = 7
+    }
+}
+"#;
+    let inputs = [SourceInput::kotlin(source).with_file_stem("ConstructorAndEnumAnonymousOwners")];
+    let mut diagnostics = DiagSink::new();
+    let mut analysis = crate::frontend::analyze_source_set_in(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        &crate::features::Session::default(),
+        &mut diagnostics,
+    );
+    assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);
+
+    let streamed = analysis
+        .streamed
+        .take()
+        .expect("the module headers must finalize in Pass 1");
+    let (index, _, _, _) = streamed.module.into_parts();
+    let mut anonymous_owners = Vec::new();
+    for raw in 0..index.declaration_count() {
+        let declaration = crate::fir::DeclarationId::from_raw(raw as u32);
+        let Some(header) = index.declaration_header(declaration) else {
+            continue;
+        };
+        if header.kind == crate::fir::DeclarationKind::Classifier
+            && header
+                .flags
+                .has(crate::fir::DeclarationFlags::ANONYMOUS_OBJECT)
+        {
+            let owner = index
+                .declaration_anchor(declaration)
+                .and_then(|anchor| anchor.owner)
+                .expect("anonymous object must have an executable owner anchor");
+            let owner_kind = index
+                .declaration_anchor(owner)
+                .expect("owner must have an anchor")
+                .kind;
+            anonymous_owners.push(owner_kind);
+        }
+    }
+    assert_eq!(anonymous_owners.len(), 5, "{anonymous_owners:?}");
+    assert_eq!(
+        anonymous_owners
+            .iter()
+            .filter(|kind| **kind == crate::fir::DeclarationKind::Constructor)
+            .count(),
+        4,
+        "{anonymous_owners:?}"
+    );
+    assert_eq!(
+        anonymous_owners
+            .iter()
+            .filter(|kind| **kind == crate::fir::DeclarationKind::EnumEntry)
+            .count(),
+        1,
+        "{anonymous_owners:?}"
+    );
+}
+
+#[test]
+fn nested_class_pass_two_root_skips_enclosing_classifier_local_declarations() {
+    // An outer classifier with a nested class and a secondary constructor anonymous object must
+    // keep the nested class's checked local-signature publication disjoint from the constructor's.
+    let source = r#"
+interface Signal { fun fire(): Int }
+open class Outer {
+    class Nested {
+        fun read(): Int = 1
+    }
+    constructor()
+    constructor(x: Int) : this() {
+        val local = object : Signal { override fun fire() = x }
+    }
+}
+"#;
+    let inputs = [SourceInput::kotlin(source).with_file_stem("NestedRootDisjointFromOuter")];
+    let mut diagnostics = DiagSink::new();
+    let mut analysis = crate::frontend::analyze_source_set_in(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        &crate::features::Session::default(),
+        &mut diagnostics,
+    );
+    assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);
+    let source_id = crate::fir::SourceFileId::from_raw(0);
+    let streamed = analysis
+        .streamed
+        .take()
+        .expect("the module headers must finalize in Pass 1");
+    let (mut index, _, _, _) = streamed.module.into_parts();
+    let active = crate::fir::ActiveSourceDeclarations::bind_complete_source(
+        &analysis.files[0],
+        source_id,
+        &index,
+    )
+    .expect("active bindings");
+    let nested_root = (0..index.declaration_count())
+        .map(|raw| crate::fir::DeclarationId::from_raw(raw as u32))
+        .find(|declaration| {
+            active
+                .class(&analysis.files[0], *declaration)
+                .is_some_and(|(_, class)| class.name.rsplit('.').next() == Some("Nested"))
+        })
+        .expect("stable Nested classifier");
+    let nested_body = index
+        .owned_declaration(nested_root, crate::fir::DeclarationKind::Constructor, 0)
+        .expect("Nested primary constructor");
+    let nested_bodies = crate::fx_hash::HashSet::from_iter([nested_body]);
+    let checked_info = analysis.types[0]
+        .as_ref()
+        .expect("Pass 2 checked local declarations");
+    crate::resolve::publish_checked_local_signatures_in_active_root(
+        &analysis.files[0],
+        &active,
+        source_id,
+        &analysis.symbols,
+        checked_info,
+        &mut index,
+        nested_root,
+        &nested_bodies,
+    )
+    .expect("checking Nested's active root must not pull Outer's local declarations");
+    crate::resolve::publish_checked_local_signatures(
+        &analysis.files[0],
+        source_id,
+        &analysis.symbols,
+        checked_info,
+        &mut index,
+    )
+    .expect("checked local signatures must publish");
+}

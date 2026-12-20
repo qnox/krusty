@@ -13,6 +13,19 @@ impl Checker<'_> {
         source_member: Option<crate::libraries::SourceMember>,
         stable_declaration: Option<crate::fir::DeclarationId>,
     ) {
+        self.with_scoped_capture_identities(|checker| {
+            checker.check_method_impl(scope, f, props, source_member, stable_declaration);
+        });
+    }
+
+    fn check_method_impl(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        f: &FunDecl,
+        props: &[ScopedProperty],
+        source_member: Option<crate::libraries::SourceMember>,
+        stable_declaration: Option<crate::fir::DeclarationId>,
+    ) {
         let public_api_inline = self.enter_public_api_inline(scope, f);
         let selected_default_method = source_member
             .is_some_and(|member| self.selected_signature_default_source_member(member));
@@ -445,13 +458,15 @@ impl Checker<'_> {
                 }
             }
             let defaults_scope = scope.parameter_child();
-            self.check_parameter_defaults(
-                &defaults_scope,
-                f.params.iter().map(DeclaredParameter::from),
-                &parameter_types,
-                stable_declaration,
-                ParameterDefaultFlow::Member(f),
-            );
+            self.with_scoped_capture_identities(|checker| {
+                checker.check_parameter_defaults(
+                    &defaults_scope,
+                    f.params.iter().map(DeclaredParameter::from),
+                    &parameter_types,
+                    stable_declaration,
+                    ParameterDefaultFlow::Member(f),
+                );
+            });
             let params_scope = scope.parameter_child();
             let scope = &params_scope;
             let inherited_equality_bound = (f.name == "equals")
@@ -1015,14 +1030,15 @@ impl Checker<'_> {
                     &context_receivers,
                 ),
             };
-            let scope = &defaults_scope;
-            self.check_parameter_defaults(
-                scope,
-                f.params.iter().map(DeclaredParameter::from),
-                &parameter_types,
-                stable_declaration,
-                ParameterDefaultFlow::Function(f),
-            );
+            self.with_scoped_capture_identities(|checker| {
+                checker.check_parameter_defaults(
+                    &defaults_scope,
+                    f.params.iter().map(DeclaredParameter::from),
+                    &parameter_types,
+                    stable_declaration,
+                    ParameterDefaultFlow::Function(f),
+                );
+            });
         }
         {
             let params_scope = match companion_classifier {
@@ -1194,7 +1210,7 @@ impl Checker<'_> {
         scope.declare_tparams(&f.type_params, &type_parameters, |name| {
             f.reified_type_params.contains(name)
         });
-        self.check_fun(scope, f, Some(d));
+        self.with_scoped_capture_identities(|checker| checker.check_fun(scope, f, Some(d)));
     }
 
     /// Check one top-level property declaration in `scope`.
