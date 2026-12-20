@@ -1056,6 +1056,42 @@ impl BodyFirChecker<'_> {
         crate::fir::FirConstructorCaptureSite::Captured { enclosing_depth }
     }
 
+    /// Whether the read is a callable nested in a local class's member body reading one of that
+    /// class's own capture fields. kotlinc's closure analysis hands such a callable the field's
+    /// value, loaded where the callable is created, instead of the instance to read it from.
+    fn member_lambda_reads_own_field(&self, binding: ClassCaptureBinding) -> bool {
+        self.nested_body_depth > 0
+            && !self.constructor_prefix_capture_access
+            && binding.enclosing_depth == 0
+            && self.current_storage_owner() == Some(binding.owner)
+            && self
+                .index
+                .declaration_anchor(DeclarationId::from_raw(self.body.owner().raw()))
+                .is_some_and(|anchor| {
+                    matches!(
+                        anchor.kind,
+                        DeclarationKind::Function | DeclarationKind::Accessor
+                    )
+                })
+    }
+
+    /// Carry the member's field value into this nested callable as one more capture, and answer
+    /// the depth of the body whose capture table holds it.
+    fn capture_member_field(&mut self, binding: ClassCaptureBinding, origin: OriginId) -> u32 {
+        let enclosing_depth = self.nested_body_depth - 1;
+        self.body.add_capture(FirCapture {
+            origin,
+            enclosing_depth,
+            source: FirCaptureSource::ClassStorage {
+                owner: binding.owner,
+                field: binding.field,
+            },
+            ty: binding.ty,
+            shared_cell: binding.shared_cell,
+        });
+        enclosing_depth
+    }
+
     pub(super) fn class_storage_read_kind(
         &mut self,
         binding: ClassCaptureBinding,
@@ -1068,6 +1104,15 @@ impl BodyFirChecker<'_> {
                 field: binding.field,
                 shared_cell: binding.shared_cell,
                 site,
+            });
+        }
+        if self.member_lambda_reads_own_field(binding) {
+            let enclosing_depth = self.capture_member_field(binding, origin);
+            return Ok(FirExprKind::ClassStorageCaptureRead {
+                owner: binding.owner,
+                field: binding.field,
+                shared_cell: binding.shared_cell,
+                enclosing_depth,
             });
         }
         if let Some((receiver, path)) = self.captured_class_storage_receiver(binding, origin)? {
@@ -1124,6 +1169,17 @@ impl BodyFirChecker<'_> {
                 value,
                 conversion,
                 site,
+            });
+        }
+        if self.member_lambda_reads_own_field(binding) {
+            let enclosing_depth = self.capture_member_field(binding, origin);
+            return Ok(FirExprKind::ClassStorageCaptureSharedWrite {
+                owner: binding.owner,
+                field: binding.field,
+                element: binding.ty,
+                value,
+                conversion,
+                enclosing_depth,
             });
         }
         if let Some((receiver, path)) = self.captured_class_storage_receiver(binding, origin)? {
@@ -1975,9 +2031,16 @@ impl BodyFirChecker<'_> {
         };
         if let Some(binding) = captured_binding {
             let kind = self.enclosing_receiver_capture_read(binding, origin, selected)?;
+            let receiver_ty = self.receiver_instance_type(
+                binding
+                    .enclosing_instance_owner
+                    .map(|owner| owner.declaration),
+                selected_ty,
+                None,
+            )?;
             let value = self.body.add_expr(FirExpr {
                 origin,
-                ty: selected_ty,
+                ty: receiver_ty,
                 kind,
             });
             return Ok(Some(FirReceiver {
@@ -2081,9 +2144,18 @@ impl BodyFirChecker<'_> {
             lexical_binding: None,
         };
         let kind = self.enclosing_receiver_capture_read(binding, origin, selected)?;
+        let receiver_ty = self.receiver_instance_type(
+            capture
+                .receiver
+                .as_ref()
+                .and_then(|receiver| receiver.enclosing_owner())
+                .map(|owner| owner.declaration),
+            selected_ty,
+            None,
+        )?;
         let value = self.body.add_expr(FirExpr {
             origin,
-            ty: selected_ty,
+            ty: receiver_ty,
             kind,
         });
         Ok(Some(FirReceiver {

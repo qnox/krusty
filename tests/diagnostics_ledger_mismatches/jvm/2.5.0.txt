@@ -3296,7 +3296,6 @@ compiler/testData/diagnostics/tests/jvm/contextParameters/intersectionContextVal
 compiler/testData/diagnostics/tests/jvm/contextParameters/intersectionExtensionValueContext.kt
 compiler/testData/diagnostics/tests/jvm/contextParameters/intersectionExtensionValueContextJava.kt
 compiler/testData/diagnostics/tests/jvm/contextParameters/kt59590WithContextParameters.kt
-compiler/testData/diagnostics/tests/jvm/contextParameters/valueAndContextParameter.kt
 compiler/testData/diagnostics/tests/jvm/contextParameters/valueAndContextParametersWithJava.kt
 compiler/testData/diagnostics/tests/jvm/dataClassNonPublicConstructor/dataClassNonPublicConstructorIrrelevantCopyFunctions.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/accidentalOverrides/accidentalOverrideFromGrandparent.kt
@@ -3495,7 +3494,6 @@ compiler/testData/diagnostics/tests/missingAbstractSuperCall.kt
 compiler/testData/diagnostics/tests/missingAbstractSuperCallWithClass.kt
 compiler/testData/diagnostics/tests/missingAbstractSuperCallWithObject.kt
 compiler/testData/diagnostics/tests/missingCapturedTypeProcessingInEquals.kt
-compiler/testData/diagnostics/tests/missingConflictingOverloads.kt
 compiler/testData/diagnostics/tests/missingIteratorMissing.kt
 compiler/testData/diagnostics/tests/missingMultipleDefaultsOnTransitiveInheritance1.kt
 compiler/testData/diagnostics/tests/missingMultipleDefaultsOnTransitiveInheritance2.kt
@@ -5323,7 +5321,6 @@ compiler/testData/diagnostics/tests/typealias/typeAliasConstructor.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorCrazyProjections.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorForInterface.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorForProjection.kt
-compiler/testData/diagnostics/tests/typealias/typeAliasConstructorForProjectionInSupertypes.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorInferenceInSupertypesList.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorTypeArgumentsInference.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorTypeArgumentsInferenceWithPhantomTypes.kt

@@ -230,50 +230,45 @@ impl<'a> BodyLowering<'a> {
                     .contains_key(&self.function.function),
             )? {
                 parameter
+            } else if let Some((ty, receiver)) = self.outer_instance_capture(&symbol)? {
+                // An inner class's member reads its outer class's `this` from a field; a closure
+                // in it captures that instance as the enclosing class's receiver.
+                CaptureParameter {
+                    symbol: symbol.clone(),
+                    ty,
+                    identity: IrParameterIdentity::captured_receiver(0),
+                    receiver: Some(receiver),
+                }
             } else if let Some(field) = self.captures.get(&symbol).copied() {
                 let class = &self.ir.classes[field.class as usize];
                 let ty = class.fields[field.index as usize].ty;
-                let (identity, receiver) = if field.outer_instance {
-                    let classifier = ty
-                        .kotlin_class_internal()
-                        .ok_or_else(|| mismatch("an outer instance has no declared classifier"))?;
-                    (
-                        IrParameterIdentity::captured_receiver(0),
-                        Some(crate::ir::IrCapturedReceiver::Enclosing {
-                            owner: None,
-                            classifier,
-                        }),
-                    )
-                } else {
-                    // The object's capture fields and constructor capture prefix share an index.
-                    let capture = class
-                        .ctor_args
-                        .get(field.index as usize)
-                        .filter(|argument| argument.field_index == Some(field.index))
-                        .and_then(|argument| argument.capture.as_ref())
-                        .ok_or_else(|| mismatch("an object's capture field has no declaration"))?;
-                    let declaration = match symbol.kind {
-                        KlibIrSymbolKind::ValueParameter | KlibIrSymbolKind::ReceiverParameter => {
-                            IrCapturedDeclaration::Parameter
-                        }
-                        _ => IrCapturedDeclaration::Variable,
-                    };
-                    let identity = IrParameterIdentity::captured_value(
-                        Some(capture.source_name.to_string()),
-                        ordinal,
-                        IrValueCapture {
-                            declaration,
-                            capturer,
-                            crossinline_parameter: capture.crossinline_parameter,
-                        },
-                    );
-                    (identity, capture.receiver.clone())
+                // The object's capture fields and constructor capture prefix share an index.
+                let capture = class
+                    .ctor_args
+                    .get(field.index as usize)
+                    .filter(|argument| argument.field_index == Some(field.index))
+                    .and_then(|argument| argument.capture.as_ref())
+                    .ok_or_else(|| mismatch("an object's capture field has no declaration"))?;
+                let declaration = match symbol.kind {
+                    KlibIrSymbolKind::ValueParameter | KlibIrSymbolKind::ReceiverParameter => {
+                        IrCapturedDeclaration::Parameter
+                    }
+                    _ => IrCapturedDeclaration::Variable,
                 };
+                let identity = IrParameterIdentity::captured_value(
+                    Some(capture.source_name.to_string()),
+                    ordinal,
+                    IrValueCapture {
+                        declaration,
+                        capturer,
+                        crossinline_parameter: capture.crossinline_parameter,
+                    },
+                );
                 CaptureParameter {
                     symbol: symbol.clone(),
                     ty,
                     identity,
-                    receiver,
+                    receiver: capture.receiver.clone(),
                 }
             } else if let Some((_, initializer)) = self.compiler_alias(&symbol) {
                 CaptureParameter {
