@@ -404,28 +404,27 @@ impl BodyLowering<'_, '_, '_> {
                         DelegatedFunction, DelegatedPropertyGetter, DelegatedPropertySetter,
                         Function, PropertyGetter, PropertySetter,
                     };
+                    // A delegated member is answered by the interface-delegation forwarder, which
+                    // the module plan numbers under its own key (it takes the slot of a class
+                    // member it replaces, but only the forwarder's key is certain to name it).
+                    let classes = self.file.module_facts.classes();
                     let key = match target {
-                        Some(
-                            Function(FnModule(callable))
-                            | DelegatedFunction {
-                                overridden: FnModule(callable),
-                                ..
-                            },
-                        ) => Some(PlanKey::Callable(*callable)),
-                        Some(
-                            PropertyGetter(PropModule(property))
-                            | DelegatedPropertyGetter {
-                                overridden: PropModule(property),
-                                ..
-                            },
-                        ) => Some(PlanKey::Getter(*property)),
-                        Some(
-                            PropertySetter(PropModule(property))
-                            | DelegatedPropertySetter {
-                                overridden: PropModule(property),
-                                ..
-                            },
-                        ) => Some(PlanKey::Setter(*property)),
+                        Some(Function(FnModule(callable))) => Some(PlanKey::Callable(*callable)),
+                        Some(DelegatedFunction { overridden, .. }) => {
+                            classes.delegated_function_forwarder(*owner, *overridden)
+                        }
+                        Some(PropertyGetter(PropModule(property))) => {
+                            Some(PlanKey::Getter(*property))
+                        }
+                        Some(DelegatedPropertyGetter { overridden, .. }) => {
+                            classes.delegated_accessor_forwarder(*owner, *overridden, false)
+                        }
+                        Some(PropertySetter(PropModule(property))) => {
+                            Some(PlanKey::Setter(*property))
+                        }
+                        Some(DelegatedPropertySetter { overridden, .. }) => {
+                            classes.delegated_accessor_forwarder(*owner, *overridden, true)
+                        }
                         _ => None,
                     };
                     if let Some(key) = key {

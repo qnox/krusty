@@ -357,6 +357,60 @@ impl ModuleClasses {
         None
     }
 
+    /// The interface-delegation forwarder that answers a call to the function `target` on
+    /// `class`: the one of the nearest class, `class` itself or a superclass of the module, whose
+    /// delegations generate a forwarder realizing it. The key is the one the module plan numbers
+    /// that forwarder under, so every file reaches it at the same slot, whether or not a class
+    /// member it replaces is still keyed under its own declaration.
+    pub fn delegated_function_forwarder(
+        &self,
+        class: TypeName,
+        target: ResolvedFunctionOverrideTarget,
+    ) -> Option<super::module_slots::PlanKey> {
+        self.delegated_forwarder(
+            class,
+            |member| matches!(member, ForwardedMember::Function(realized) if realized == target),
+        )
+    }
+
+    /// As [`Self::delegated_function_forwarder`], for the getter, or with `setter` the setter, of
+    /// the property `target`.
+    pub fn delegated_accessor_forwarder(
+        &self,
+        class: TypeName,
+        target: ResolvedPropertyOverrideTarget,
+        setter: bool,
+    ) -> Option<super::module_slots::PlanKey> {
+        self.delegated_forwarder(class, |member| match member {
+            ForwardedMember::Getter(realized) => !setter && realized == target,
+            ForwardedMember::Setter(realized) => setter && realized == target,
+            ForwardedMember::Function(_) => false,
+        })
+    }
+
+    fn delegated_forwarder(
+        &self,
+        class: TypeName,
+        realizes: impl Fn(ForwardedMember) -> bool,
+    ) -> Option<super::module_slots::PlanKey> {
+        let mut at = Some(class);
+        while let Some(name) = at {
+            let declared = self.classes.get(&name)?;
+            if let Some(ordinal) = declared
+                .forwarders
+                .iter()
+                .position(|forwarder| forwarder.realizes.iter().any(|member| realizes(*member)))
+            {
+                return Some(super::module_slots::PlanKey::Forwarder {
+                    class: name,
+                    ordinal: u32::try_from(ordinal).expect("too many forwarders"),
+                });
+            }
+            at = declared.superclass;
+        }
+        None
+    }
+
     /// The named classes of the module whose declared superclass is `superclass`.
     pub fn subclasses_of(&self, superclass: TypeName) -> impl Iterator<Item = TypeName> + '_ {
         self.classes
