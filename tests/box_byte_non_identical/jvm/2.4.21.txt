@@ -497,12 +497,8 @@ extensionProperties/extensionPropertyWithInline.kt
 extensionProperties/genericContextOverride.kt
 extensionProperties/kt9897.kt
 extensionProperties/kt9897_topLevel.kt
-finally/kt3867.kt
-finally/loopAndFinally.kt
-finally/notChainCatch.kt
 finally/returnNullFromInlined.kt
 finally/someStuff.kt
-finally/tryLoopTry.kt
 fir/functionsDifferInTypeParameterBounds3.kt
 fir/localInvokeExtension.kt
 fp/remainderMixedIntFp.kt
@@ -1076,7 +1072,6 @@ suspendConversion/suspendConversionWithFunInterfaces.kt
 syntheticAccessors/inline.kt
 traits/doubleGenericDiamond.kt
 traits/receiverOfIntersectionType.kt
-try/finally12.kt
 try/finally9.kt
 try/returnsDifferentTypes.kt
 typeErasure/funWithTypeParameterAndContextParameter.kt

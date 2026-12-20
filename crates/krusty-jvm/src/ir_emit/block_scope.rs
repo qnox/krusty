@@ -2560,28 +2560,36 @@ pub(super) struct OpenLocal {
     /// Where the range ends when that is before its block does: a `do…while` body's local that the
     /// condition does not read ends where the condition starts.
     pub(super) explicit_end: Option<u16>,
+    pub(super) finally: super::try_emission::FinallyLocalState,
 }
 
 impl OpenLocal {
     /// Record the closed range in the method's `LocalVariableTable` with its inline-frame
     /// ownership, so marker order does not depend on lexical scope-close timing.
     pub(super) fn record(self, length: Option<u16>, code: &mut CodeBuilder) {
-        let entry = (self.start, length, self.slot, self.name, self.descriptor);
-        if self.opens_inline_frame {
-            let frame = self
-                .inline_frame
-                .expect("an inline frame marker has a frame identity");
-            code.insert_inline_frame_marker(frame, self.precedes_recorded_locals, entry);
-        } else if let Some(frame) = self.inline_frame {
-            if self.destructured_parameter_component {
-                code.add_inline_frame_parameter_component(frame, entry);
-            } else if self.inline_operand {
-                code.add_inline_frame_operand(frame, entry);
+        let ranges = self.finally.split(self.start, length, code.bytes.len());
+        for (start, seg_len) in ranges {
+            let entry = (
+                start,
+                seg_len,
+                self.slot,
+                self.name.clone(),
+                self.descriptor.clone(),
+            );
+            if self.opens_inline_frame {
+                let frame = self.inline_frame.expect("marker frame");
+                code.insert_inline_frame_marker(frame, self.precedes_recorded_locals, entry);
+            } else if let Some(frame) = self.inline_frame {
+                if self.destructured_parameter_component {
+                    code.add_inline_frame_parameter_component(frame, entry);
+                } else if self.inline_operand {
+                    code.add_inline_frame_operand(frame, entry);
+                } else {
+                    code.add_inline_frame_local(frame, entry);
+                }
             } else {
-                code.add_inline_frame_local(frame, entry);
+                code.add_local_entry(entry.0, entry.1, entry.2, &entry.3, &entry.4);
             }
-        } else {
-            code.add_local_entry(entry.0, entry.1, entry.2, &entry.3, &entry.4);
         }
     }
 }
