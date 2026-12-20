@@ -1320,6 +1320,15 @@ fn native_official_dependency_reads_the_name_of_a_function_reference_runs() {
     );
 }
 
+/// A library member passes a reference to a generic class's constructor as an initializer.
+#[test]
+fn native_official_dependency_references_a_generic_class_constructor_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyReferencesGenericConstructor.kt"),
+        "DependencyReferencesGenericConstructor",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //
