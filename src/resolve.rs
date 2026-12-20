@@ -118,13 +118,10 @@ mod backing_field_binding;
 pub(crate) mod dependency_annotation_defaults;
 mod dependency_body_call_edges;
 pub(crate) use anonymous_object_capture::discover_inline_anonymous_object_captures;
+use anonymous_object_capture::AnonymousCaptureCandidate;
 pub use anonymous_object_capture::{
     discover_anonymous_object_captures, AnonymousObjectCapture, AnonymousObjectCaptureSource,
     AnonymousObjectReceiverSource, ClassStorageSource,
-};
-use anonymous_object_capture::{
-    record_anonymous_construction_captures, AnonymousCaptureCandidate,
-    SelectedLocalCallableCaptures,
 };
 mod anonymous_receiver_labels;
 mod applied_hierarchy;
@@ -183,7 +180,7 @@ use candidate_display::{
     inaccessible_classifier_message,
 };
 mod capture_analysis;
-mod capture_field_order;
+pub(crate) mod capture_field_order;
 mod capture_storage;
 mod cast_erasure;
 mod cast_narrowing;
@@ -7296,21 +7293,7 @@ impl<'a> Checker<'a> {
                     .map(|(candidate, ..)| candidate.clone())
                     .collect::<Vec<_>>();
                 provisional_candidates.extend(candidates.iter().cloned());
-                let _ = record_anonymous_construction_captures(
-                    self.file,
-                    call,
-                    &self.anonymous_lexical_scope,
-                    &provisional_candidates,
-                    true,
-                    SelectedLocalCallableCaptures {
-                        calls: &self.resolved_calls,
-                        expressions: &self.expr_lowers,
-                        statements: &self.stmt_lowers,
-                        constructor_arguments: capture_storage::ConstructorArgumentUses::Candidates,
-                        forwarded: None,
-                    },
-                    &mut self.discovered_anonymous_captures,
-                );
+                self.record_provisional_anonymous_captures(call, &provisional_candidates);
                 self.refresh_anonymous_receiver_capture_fields(
                     declaration,
                     &provisional_candidates,
@@ -9403,11 +9386,11 @@ impl<'a> Checker<'a> {
                     } else {
                         if matches!(
                             origin,
-                            ReceiverFnValueOrigin::DispatchProperty { .. }
+                            ReceiverFnValueOrigin::Local
                                 | ReceiverFnValueOrigin::ClassStorage(_)
                                 | ReceiverFnValueOrigin::EnumEntryPropertyStorage { .. }
                         ) {
-                            // Commit a stored/property value read only after this function-value
+                            // Commit a lexical/storage value read only after this function-value
                             // candidate has not been rejected by receiver/context applicability.
                             // A later callable must inherit neither its callee read nor its argument
                             // expectations from the losing lexical value.
@@ -22834,8 +22817,9 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         active_declarations,
         streamed_cache,
     } = indexes;
-    let libraries = file.fragment.map_or(syms.libraries(), |fragment| {
-        fragment.libraries(syms.libraries())
+    let compilation_libraries = syms.libraries();
+    let libraries = file.fragment.map_or(compilation_libraries, |fragment| {
+        fragment.libraries(compilation_libraries)
     });
     let imports = import_map(file);
     let function_import_scope = resolved_index.map_or_else(
@@ -22855,6 +22839,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         file,
         source_package: source_package::identity(file.package.as_deref()),
         libraries,
+        compilation_libraries,
         native_plugins: syms.native_plugins(),
         session: syms.session(),
         compilation_id: syms.compilation_id(),
@@ -23557,6 +23542,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         active_declarations,
         selected_stable_roots,
         selected_stable_bodies,
+        metadata_classifiers,
         fragment,
         streamed_cache,
     } = check;
@@ -23805,68 +23791,31 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
                     continue;
                 };
                 let class = class.clone();
-                let direct_scope = root.child(ScopeKind::Block);
-                let mut parameters = TParams::default();
-                let mut names = Vec::new();
-                let mut reified = crate::fx_hash::HashSet::default();
-                if let Some(captured) = c.active_classifier_captured_type_parameters(declaration) {
-                    for (source, semantic, bound) in captured {
-                        parameters.insert_binding(
-                            &source,
-                            Ty::ty_param(&semantic, bound),
-                            Vec::new(),
-                        );
-                        if !names.contains(&source) {
-                            names.push(source);
-                        }
-                    }
-                }
-                for owner in inline_owners {
-                    for ordinal in 0u32.. {
-                        let Some(parameter) = index.type_parameter(owner, ordinal) else {
-                            break;
-                        };
-                        let Some(header) = index.type_parameter_header(parameter) else {
-                            break;
-                        };
-                        let Some(source_name) = index.type_parameter_name(parameter) else {
-                            break;
-                        };
-                        let Some(semantic_name) = index.type_parameter_semantic_name(parameter)
-                        else {
-                            break;
-                        };
-                        let bound = header
-                            .bounds
-                            .first()
-                            .map(|bound| bound.ty.get())
-                            .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
-                        let extra_bounds = header
-                            .bounds
-                            .iter()
-                            .skip(1)
-                            .map(|bound| bound.ty.get())
-                            .collect();
-                        parameters.insert_binding(
-                            source_name,
-                            Ty::ty_param(semantic_name, bound),
-                            extra_bounds,
-                        );
-                        names.retain(|name| name != source_name);
-                        names.push(source_name.to_string());
-                        if header.flags.is_reified() {
-                            reified.insert(source_name.to_string());
-                        }
-                    }
-                }
-                direct_scope.declare_tparams(&names, &parameters, |name| reified.contains(name));
+                let direct_scope = c.enter_inline_local_classifier_scope(
+                    &root,
+                    declaration,
+                    index,
+                    &inline_owners,
+                );
                 crate::trace_compiler!(
                     "fir",
                     "Pass 2 direct inline-owned anonymous class declaration={declaration:?} span={:?}",
                     class.span,
                 );
-                c.set_anonymous_lexical_class_context(declaration);
                 c.check_class(&direct_scope, &class, declaration);
+                c.checked_local_class_declarations.insert(declaration);
+            }
+        }
+    }
+    if !capture_discovery && !fragment.publishes_annotation_metadata() {
+        if let (Some(index), Some(active)) = (resolved_index, active_declarations) {
+            if !metadata_classifiers.is_empty() {
+                c.check_unselected_local_classifier_annotations(
+                    &root,
+                    index,
+                    active,
+                    metadata_classifiers,
+                );
             }
         }
     }
@@ -24241,6 +24190,7 @@ pub(crate) struct SpanBodySelection<'a> {
     pub(crate) declarations: &'a crate::fx_hash::HashSet<Span>,
     pub(crate) bodies: &'a crate::fx_hash::HashSet<Span>,
     pub(crate) stable_bodies: &'a crate::fx_hash::HashSet<crate::fir::DeclarationId>,
+    pub(crate) metadata_classifiers: &'a [crate::fir::DeclarationId],
 }
 
 pub(crate) struct StableDefaultSelection<'a> {
@@ -24270,6 +24220,7 @@ pub(crate) fn check_preinferred_inline_declarations_at_with_index(
             active_declarations: Some(active_declarations),
             selected_stable_roots: None,
             selected_stable_bodies: Some(selection.stable_bodies),
+            metadata_classifiers: selection.metadata_classifiers,
             fragment: SourceFragmentMode::InlinePreparation,
             streamed_cache: None,
         })
@@ -24299,6 +24250,7 @@ pub(crate) fn check_selected_declarations_in_pass_two(
             active_declarations: Some(active_declarations),
             selected_stable_roots: None,
             selected_stable_bodies: Some(selection.stable_bodies),
+            metadata_classifiers: selection.metadata_classifiers,
             fragment: SourceFragmentMode::Complete,
             streamed_cache: Some(streamed_cache),
         })
@@ -24330,6 +24282,7 @@ pub(crate) fn check_signature_default_declarations_at_with_index(
             active_declarations: Some(active_declarations),
             selected_stable_roots: Some(selection.roots),
             selected_stable_bodies: Some(selection.defaults),
+            metadata_classifiers: &[],
             fragment: SourceFragmentMode::SignatureDefaults,
             streamed_cache: None,
         })
@@ -24586,6 +24539,8 @@ struct Checker<'a> {
     /// External declarations and platform semantics. This provider is independent of the
     /// temporary current-module signature graph and remains valid after that graph is destroyed.
     libraries: &'a dyn SemanticPlatform,
+    /// The provider before a fragment restricts visibility of external declarations.
+    compilation_libraries: &'a dyn SemanticPlatform,
     /// The compilation's native plugins, whose frontend checkers see each source class
     /// (`plugin_class_checks`).
     native_plugins: &'a crate::plugins::registry::NativePlugins,
@@ -30858,28 +30813,7 @@ impl<'a> Checker<'a> {
             self.check_supertype_usage(scope, cl, current_owner);
             // Member annotations see the classifier's own static rungs (nested classifiers and
             // its companion), which the class body scope below has not opened yet.
-            let member_rung = self.enter_annotation_class_rung(current_owner);
-            for entry in &cl.enum_entries {
-                self.check_non_property_annotation_applications_in_declaration_scope(
-                    scope,
-                    &entry.annotations,
-                    &entry.annotation_args,
-                    annotation_host_kind::AnnotationHostKind::EnumEntry,
-                );
-            }
-            self.check_secondary_constructor_annotations(scope, cl, &|_| true);
-            // Property and primary-constructor annotations are ordinary checked applications. Their
-            // selected targets and folded arguments are the same payload handed to lowering.
-            for property in cl.body_props.iter() {
-                self.check_member_property_annotation_applications(
-                    scope,
-                    property,
-                    cl.is_interface(),
-                );
-                self.check_accessor_annotations(scope, property);
-            }
-            self.check_primary_constructor_annotations(scope, cl, &|_| true);
-            self.exit_annotation_class_rung(member_rung);
+            self.check_classifier_member_declaration_annotations(scope, cl, current_owner);
             // Compiler plugins' own class rules read the applications checked just above.
             self.check_plugin_class_rules(scope, cl);
         }
@@ -31052,17 +30986,6 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        if let Some((span, superclass)) = cl.base_class_span.zip(
-            stable_classifier_header
-                .and_then(|declaration| {
-                    self.resolved_index?
-                        .classifier_header(declaration)?
-                        .superclass
-                })
-                .map(|superclass| superclass.get()),
-        ) {
-            self.record_finalized_superclass_type(span, superclass);
-        }
         if let Some(declaration) = stable_classifier_header {
             if !self.check_finalized_supertype_bounds(scope, cl, declaration)
                 && finalized_local_classifier_header
@@ -31130,7 +31053,7 @@ impl<'a> Checker<'a> {
         }
         if !self.fragment.is_type_use_annotations() {
             self.check_class_context_clause(cl);
-            self.check_class_function_supertypes(cl);
+            self.check_class_function_supertypes(cl, stable_classifier_header);
             self.check_class_missing_supertypes(cl, d, current_owner, is_anonymous_object);
         }
         self.validate_class_superclass(d, cl, current_owner, body_local_class);

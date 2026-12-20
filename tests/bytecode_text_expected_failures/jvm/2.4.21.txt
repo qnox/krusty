@@ -7,7 +7,6 @@ assert/jvmCrossinlineAssertInLambda.kt
 assert/jvmInline.kt
 assert/jvmInlineLambda.kt
 assert/jvmNestedClass.kt
-boxingOptimization/checkcastAndInstanceOf.kt
 boxingOptimization/checkcastAndInstanceOf_before.kt
 callableReference/kt39612.kt
 capturedVarsOptimization/capturedValInLambdaInitializedOutside.kt

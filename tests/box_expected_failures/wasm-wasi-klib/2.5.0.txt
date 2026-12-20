@@ -42,7 +42,6 @@ casts/asForConstants.kt
 casts/asToNothing.kt
 casts/kt65197.kt
 casts/wasmCastMessages.kt
-classDelegation/multipleModules.kt
 classes/kt2566_2.kt
 classes/nestedInitBlocksWithLambda.kt
 closures/captureInSuperConstructorCall/kt4174a.kt
@@ -84,7 +83,6 @@ delegatedProperty/genericDelegateUncheckedCast1.kt
 delegatedProperty/genericDelegateUncheckedCast2.kt
 delegatedProperty/local/localDelegatedPropertyCall.kt
 delegatedProperty/valByMapDelegatedProperty.kt
-delegation/delegationDifferentModule.kt
 delegation/kt30102_comparable.kt
 enum/defaultCtor/noPrimaryConstructor.kt
 extensionProperties/genericContextOverride.kt

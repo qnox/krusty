@@ -1023,6 +1023,10 @@ fn record_class_function_exports(
                             declaration.name
                         )
                     })?,
+                // The forwarder common lowering generates for an `interface by` delegate is a
+                // declaration of the class like any other: the metadata publishes it, and its
+                // body is code this module emits for a caller in another module to reach.
+                FunctionOrigin::Delegation(function) => *function,
                 // The `equals`, `hashCode` and `toString` common lowering generates are
                 // declarations of the class like any other: the metadata publishes them.
                 FunctionOrigin::DataMember(role) => ir
