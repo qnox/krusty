@@ -260,8 +260,10 @@ pub(super) fn authenticate_private_member<'a, 'b>(
 
 /// The raw header of the private primary constructor of `class`, an object or an enum class,
 /// which no provider records: the class's own declaration creates every instance of it. The
-/// constructor must be a direct member of that exact class header and private; an object's takes
-/// no value.
+/// constructor must be a direct member of that exact class header; an enum class's is private and
+/// an object's takes no value. A compiler plugin may add an object whose constructor is public, as
+/// the Compose compiler does for its `ComposableSingletons` classes, so an object's visibility is
+/// the declaration's own.
 pub(super) fn authenticate_declared_instances_constructor<'a, 'b>(
     class: &'a KlibBodyClassContract,
     bodies: &'b KlibDeclarationBodies,
@@ -291,14 +293,20 @@ pub(super) fn authenticate_declared_instances_constructor<'a, 'b>(
         return Ok(None);
     };
     let object = class.kind == crate::libraries::TypeKind::Object;
-    if member.class.base.symbol.kind != KlibIrSymbolKind::Class
-        || !member.function.constructor
-        || crate::metadata::semantic::declaration_visibility(member.function.base.flags)
+    if member.class.base.symbol.kind != KlibIrSymbolKind::Class || !member.function.constructor {
+        return Err(mismatch(
+            "a primary constructor is not a constructor of its class",
+        ));
+    }
+    if object && !member.function.regular_parameters.is_empty() {
+        return Err(mismatch("an object's primary constructor takes a value"));
+    }
+    if !object
+        && crate::metadata::semantic::declaration_visibility(member.function.base.flags)
             != crate::types::Visibility::Private
-        || (object && !member.function.regular_parameters.is_empty())
     {
         return Err(mismatch(
-            "a primary constructor is not its class's private constructor, taking no value for an object",
+            "an enum class's primary constructor is not private",
         ));
     }
     let (types, formals, outer) = bind_class_parameters(class, bodies, member.arena, member.class)?;
