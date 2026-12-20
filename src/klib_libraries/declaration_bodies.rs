@@ -2483,6 +2483,7 @@ fn read_local_object<'a>(
 pub(crate) mod tests {
     mod direct_member_slots;
     mod inherited_implementations;
+    mod language_function_overrides;
     mod metadata_class_inheritance;
     pub(crate) mod parameter_default_errors;
     mod stable_property_getter;
