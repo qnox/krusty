@@ -1239,6 +1239,15 @@ fn an_eager_initialization_property_initializes_its_file_at_start() {
     assert_eq!(outcome, Outcome::Pass, "{stem}");
 }
 
+/// A library body's string template holds constants of other types than `String`.
+#[test]
+fn native_official_dependency_template_folds_constants_of_other_types_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyTemplateFoldsConstants.kt"),
+        "DependencyTemplateFoldsConstants",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //

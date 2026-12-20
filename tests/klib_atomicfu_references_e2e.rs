@@ -27,6 +27,8 @@ use crate::common;
 use krusty::diag::DiagSink;
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 
+const TEMPLATE_CONSTANTS: &str =
+    include_str!("box_regressions/multimodule/DependencyTemplateFoldsConstants.kt");
 const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
 const NESTED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNestedLambdas.kt");
@@ -74,6 +76,11 @@ fn dependency_atomicfu_plain_property_references_update_their_field() {
             "-XXLanguage:-IrRichCallableReferencesInKlibs",
         ],
     );
+}
+
+#[test]
+fn a_dependency_template_folds_constants_of_other_types() {
+    atomicfu_consumer_runs(TEMPLATE_CONSTANTS, &[]);
 }
 
 #[test]
