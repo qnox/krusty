@@ -1502,3 +1502,41 @@ fn streamed_emission_rejects_misaligned_source_metadata() {
         )]
     );
 }
+
+#[test]
+fn annotated_anonymous_object_inside_inline_lowers_with_checked_annotations() {
+    let source = r#"
+annotation class Marker
+annotation class ParameterMarker
+
+abstract class Pointer<out S> {
+    abstract fun restore(x: Int): S?
+}
+
+inline fun <S> symbolPointer(crossinline get: (Int) -> S?): Pointer<S> =
+    object : Pointer<S>() {
+        @Marker
+        override fun restore(@ParameterMarker x: Int): S? = get(x)
+    }
+"#;
+    let mut diags = DiagSink::new();
+    let inputs = [SourceInput::kotlin(source).with_file_stem("InlineAnonAnn")];
+    let analysis = analyze_source_set_in(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        &Session::default(),
+        &mut diags,
+    );
+    assert_eq!(emitted_diagnostics(&diags), []);
+    let outputs = emit_analyzed(
+        analysis,
+        &["InlineAnonAnn".to_string()],
+        &MemberAnnotationRecordingBackend,
+        &mut diags,
+    );
+    assert_eq!(emitted_diagnostics(&diags), []);
+    assert_eq!(
+        outputs,
+        [("member-annotations.out".to_string(), b"3".to_vec())]
+    );
+}
