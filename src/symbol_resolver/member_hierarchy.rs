@@ -1877,22 +1877,31 @@ fn retain_covariant_inherited_overrides(
                 std::cell::LazyCell::new(|| function_result_refines(source, &candidate, existing));
             let existing_result_refines_candidate =
                 std::cell::LazyCell::new(|| function_result_refines(source, existing, &candidate));
-            // A provider-normalized concrete class slot implements the matching abstract interface
-            // slot even when the interface is reached at a shallower receiver depth. Keep the
-            // ordinary rank rule for two classes so a nearer abstract class can still re-abstract
-            // a concrete superclass member.
-            let candidate_class_implements_interface = same_provider_slot
-                && !candidate.flags.is_abstract
-                && existing.flags.is_abstract
-                && !owner_is_interface(&candidate)
-                && owner_is_interface(existing)
-                && *candidate_result_refines_existing;
-            let existing_class_implements_interface = same_provider_slot
-                && !existing.flags.is_abstract
-                && candidate.flags.is_abstract
-                && !owner_is_interface(existing)
-                && owner_is_interface(&candidate)
-                && *existing_result_refines_candidate;
+            // A concrete class member implements a matching abstract interface member even when
+            // the interface is reached at a shallower receiver depth, provided the interface does
+            // not itself override that class (e.g., an interface declaring a `kotlin/Any` member).
+            // Keep the ordinary rank rule for two classes so a nearer abstract class can still
+            // re-abstract a concrete superclass member.
+            let class_implements_interface = |class_fn: &FunctionInfo, iface_fn: &FunctionInfo| {
+                !class_fn.flags.is_abstract
+                    && iface_fn.flags.is_abstract
+                    && !owner_is_interface(class_fn)
+                    && owner_is_interface(iface_fn)
+                    && (iface_fn.callable.owner == class_fn.callable.owner
+                        || !resolution_subtype(
+                            source,
+                            Ty::obj_name(iface_fn.callable.owner),
+                            Ty::obj_name(class_fn.callable.owner),
+                        ))
+                    && (same_provider_slot
+                        || function_input_shapes_match(source, iface_fn, class_fn))
+            };
+            let candidate_class_implements_interface =
+                class_implements_interface(&candidate, existing)
+                    && *candidate_result_refines_existing;
+            let existing_class_implements_interface =
+                class_implements_interface(existing, &candidate)
+                    && *existing_result_refines_candidate;
             if candidate_class_implements_interface {
                 shadowed.push(index);
                 continue;
@@ -2444,5 +2453,138 @@ mod tests {
             shape(&implicit),
             shape(&explicit_top),
         ));
+    }
+
+    #[test]
+    fn inherited_concrete_class_member_implements_shallower_abstract_interface_member() {
+        struct HierarchySource(
+            crate::fx_hash::HashMap<TypeName, std::sync::Arc<crate::libraries::LibraryType>>,
+        );
+
+        impl SymbolSource for HierarchySource {
+            fn classifier(
+                &self,
+                owner: TypeName,
+            ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+                self.0.get(&owner).cloned()
+            }
+        }
+
+        let mut classifiers = crate::fx_hash::HashMap::default();
+        for (name, kind, superclass) in [
+            ("sample/Iface", crate::libraries::TypeKind::Interface, None),
+            ("sample/BaseClass", crate::libraries::TypeKind::Class, None),
+            (
+                "sample/MidAbstractClass",
+                crate::libraries::TypeKind::Class,
+                Some("sample/BaseClass"),
+            ),
+            (
+                "sample/ResultSuper",
+                crate::libraries::TypeKind::Interface,
+                None,
+            ),
+            (
+                "sample/ResultSub",
+                crate::libraries::TypeKind::Class,
+                Some("sample/ResultSuper"),
+            ),
+        ] {
+            let mut ty = crate::libraries::LibraryType::declaration_header();
+            ty.kind = kind;
+            if let Some(superclass) = superclass {
+                ty.supertypes = vec![superclass.to_string()].into();
+            }
+            classifiers.insert(crate::types::type_name(name), std::sync::Arc::new(ty));
+        }
+        let source = HierarchySource(classifiers);
+
+        let typed_member = |owner: &str, rank: u32, ret: Ty, is_abstract: bool| {
+            let mut fn_info = member(owner, rank, Vec::new(), None);
+            fn_info.callable.ret = ret;
+            fn_info.flags.is_abstract = is_abstract;
+            fn_info
+        };
+
+        let interface_member = typed_member("sample/Iface", 1, Ty::obj("sample/ResultSuper"), true);
+        let concrete_super =
+            typed_member("sample/BaseClass", 2, Ty::obj("sample/ResultSub"), false);
+
+        // Concrete superclass member shadows shallower abstract interface member regardless of
+        // collection order, without requiring a provider override slot.
+        let mut forward = FunctionSet {
+            overloads: vec![interface_member.clone(), concrete_super.clone()],
+        };
+        retain_covariant_inherited_overrides(&source, &mut forward, None);
+        assert_eq!(forward.overloads.len(), 1);
+        assert_eq!(
+            forward.overloads[0].callable.owner,
+            crate::types::type_name("sample/BaseClass")
+        );
+
+        let mut reverse = FunctionSet {
+            overloads: vec![concrete_super.clone(), interface_member.clone()],
+        };
+        retain_covariant_inherited_overrides(&source, &mut reverse, None);
+        assert_eq!(reverse.overloads.len(), 1);
+        assert_eq!(
+            reverse.overloads[0].callable.owner,
+            crate::types::type_name("sample/BaseClass")
+        );
+
+        // A shallower abstract class still re-abstracts a deeper concrete superclass member.
+        let abstract_mid = typed_member(
+            "sample/MidAbstractClass",
+            1,
+            Ty::obj("sample/ResultSub"),
+            true,
+        );
+        let mut reabstracted = FunctionSet {
+            overloads: vec![abstract_mid, concrete_super],
+        };
+        retain_covariant_inherited_overrides(&source, &mut reabstracted, None);
+        assert_eq!(reabstracted.overloads.len(), 1);
+        assert_eq!(
+            reabstracted.overloads[0].callable.owner,
+            crate::types::type_name("sample/MidAbstractClass")
+        );
+
+        // A concrete superclass member with a non-refining return type must not shadow a narrower
+        // abstract interface member.
+        let wide_concrete = typed_member("sample/BaseClass", 2, Ty::obj("kotlin/Any"), false);
+        let mut interface_wins = FunctionSet {
+            overloads: vec![interface_member.clone(), wide_concrete],
+        };
+        retain_covariant_inherited_overrides(&source, &mut interface_wins, None);
+        assert_eq!(interface_wins.overloads.len(), 1);
+        assert_eq!(
+            interface_wins.overloads[0].callable.owner,
+            crate::types::type_name("sample/Iface")
+        );
+
+        let unrelated_concrete =
+            typed_member("sample/BaseClass", 2, Ty::obj("sample/OtherResult"), false);
+        let mut incomparable = FunctionSet {
+            overloads: vec![interface_member, unrelated_concrete],
+        };
+        retain_covariant_inherited_overrides(&source, &mut incomparable, None);
+        assert_eq!(incomparable.overloads.len(), 2);
+
+        // When the interface overrides a class (such as `kotlin/Any`), the interface override wins
+        // rather than being shadowed by the deeper concrete superclass method.
+        let any_member = typed_member("kotlin/Any", 1, Ty::Boolean, false);
+        let iface_overriding_any = typed_member("sample/Iface", 0, Ty::Boolean, true);
+        for overloads in [
+            vec![iface_overriding_any.clone(), any_member.clone()],
+            vec![any_member, iface_overriding_any],
+        ] {
+            let mut set = FunctionSet { overloads };
+            retain_covariant_inherited_overrides(&source, &mut set, None);
+            assert_eq!(set.overloads.len(), 1);
+            assert_eq!(
+                set.overloads[0].callable.owner,
+                crate::types::type_name("sample/Iface")
+            );
+        }
     }
 }
