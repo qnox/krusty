@@ -893,6 +893,7 @@ impl Emitter<'_> {
             || self.transformed_result(initializer).is_some()
             || self.machine_suspensions.contains_key(&initializer)
             || self.ir.evaluated_result_end_line(initializer).is_some()
+            || self.yields_unit_switch(*effect)
         {
             return None;
         }

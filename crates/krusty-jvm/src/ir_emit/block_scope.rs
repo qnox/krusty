@@ -290,6 +290,10 @@ impl Emitter<'_> {
         value: Option<u32>,
         code: &mut CodeBuilder,
     ) {
+        if let Some(effect) = self.unit_switch_materialization_effect(block, stmts, value) {
+            self.emit_value(effect, code);
+            return;
+        }
         // External inline plans record only their semantic boundary in common IR. When evaluation
         // begins with caller operands already live, the finished-method FixStack pass derives and
         // restores their complete JVM representation from these markers.

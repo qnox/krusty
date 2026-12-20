@@ -166,6 +166,17 @@ impl Emitter<'_> {
         Ty::Unit
     }
 
+    /// The JVM value a `when` leaves on the stack in value position: `kotlin/Unit` for an
+    /// exhaustive `Unit` switch (whose arms materialize `Unit.INSTANCE` themselves), else the
+    /// `when`'s recorded result type.
+    pub(super) fn when_emitted_value_ty(&self, expression: u32) -> Ty {
+        if self.is_unit_switch(expression) {
+            Ty::obj("kotlin/Unit")
+        } else {
+            self.when_value_ty(expression)
+        }
+    }
+
     /// A safe call's guard laid out as kotlinc writes it: `ifnull` to the null path, the selector
     /// falling through — `aload t; ifnull N; <selector>; goto E; N: <null result>; E:`. A guard
     /// inside a chain (see `link_safe_call_chain`) jumps to the chain's null exit and leaves
@@ -314,6 +325,57 @@ impl Emitter<'_> {
             && self.switch_plan(expression, branches).is_some()
     }
 
+    pub(super) fn yields_unit_switch(&self, expression: u32) -> bool {
+        if self.is_unit_switch(expression) {
+            return true;
+        }
+        let IrExpr::Block {
+            stmts,
+            value: Some(inner),
+        } = self.ir.expr(expression)
+        else {
+            return false;
+        };
+        !stmts.is_empty()
+            && !self.ir.is_inline_copy(expression)
+            && !self.ir.is_inline_result_boundary(expression)
+            && !self.ir.external_inline_expansions.contains(&expression)
+            && !self.ir.external_frame_closes.contains_key(&expression)
+            && !self.ir.inline_regions.contains(&expression)
+            && self.transformed_result(expression).is_none()
+            && !self.machine_suspensions.contains_key(&expression)
+            && self.yields_unit_switch(*inner)
+    }
+
+    pub(super) fn unit_switch_materialization_effect(
+        &self,
+        block: u32,
+        stmts: &[u32],
+        value: Option<u32>,
+    ) -> Option<u32> {
+        let [effect] = stmts else {
+            return None;
+        };
+        let unit = value?;
+        if !matches!(self.ir.expr(unit), IrExpr::UnitInstance)
+            || self.ir.source_line(unit).is_some()
+            || self.ir.start_line(unit).is_some()
+            || self.ir.retains_inline_unit_line(unit)
+            || self.ir.is_inline_copy(block)
+            || self.ir.is_inline_result_boundary(block)
+            || self.ir.external_inline_expansions.contains(&block)
+            || self.ir.external_frame_closes.contains_key(&block)
+            || self.ir.inline_regions.contains(&block)
+            || self.transformed_result(block).is_some()
+            || self.machine_suspensions.contains_key(&block)
+            || self.ir.evaluated_result_end_line(block).is_some()
+            || !self.yields_unit_switch(*effect)
+        {
+            return None;
+        }
+        Some(*effect)
+    }
+
     /// A statement [`Self::is_unit_switch`] `when` that leaves its joined `Unit` on the stack: the
     /// last statement of a block, whose `Unit` value kotlinc discards after the block's locals
     /// end.
@@ -338,6 +400,9 @@ impl Emitter<'_> {
         let entry_stack = code.stack_snapshot();
         let has_else = branches.iter().any(|(c, _)| c.is_none());
         let exhaustive_result = self.ir.whens.exhaustive.get(&expression).copied();
+        if branches.is_empty() && exhaustive_result.is_none() {
+            return;
+        }
         // A no-`else` or `Unit` `when` is a statement, so nothing reaches the stack at `end`.
         let result_ty = self.when_value_ty(expression);
         let is_stmt =
@@ -373,12 +438,19 @@ impl Emitter<'_> {
             // supply their own values, including null.
             let coerces_to_unit = result_ty == Ty::Unit
                 || self.ir.when_result_type(expression) == Some(krusty::types::Ty::Unit);
-            let (is_stmt, result_ty, keeps_value, terminal_target) =
-                if discarded && exhaustive && result_ty == Ty::Unit {
-                    (false, Ty::obj("kotlin/Unit"), !keeps_unit, None)
-                } else {
-                    (is_stmt, result_ty, keeps_value, terminal_target)
-                };
+            let (is_stmt, result_ty, keeps_value, terminal_target) = if exhaustive
+                && result_ty == Ty::Unit
+                && !self.machine_suspensions.contains_key(&expression)
+            {
+                (
+                    false,
+                    Ty::obj("kotlin/Unit"),
+                    discarded && !keeps_unit,
+                    None,
+                )
+            } else {
+                (is_stmt, result_ty, keeps_value, terminal_target)
+            };
             if !has_else && exhaustive_result.is_some() {
                 plan.no_branch_matched = Some(self.ir.whens.source_lines.get(&expression).copied());
             }
