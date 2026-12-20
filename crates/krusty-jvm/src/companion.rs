@@ -519,25 +519,13 @@ pub(super) fn lower_companion_properties(
     for expression in 0..original_expression_count {
         let replacement = match ir.exprs[expression].clone() {
             IrExpr::GetField {
-                receiver,
+                receiver: _,
                 class,
                 index,
             } if static_for_field.contains_key(&(class, index)) => {
-                let read = IrExpr::GetStatic(static_for_field[&(class, index)]);
-                // A canonical companion singleton read still triggers its class initialization
-                // before the static access. An arbitrary expression written as the receiver is a
-                // lookup coordinate for a companion property and is not evaluated by kotlinc.
-                if redundant_companion_receiver(ir, class, receiver)
-                    && !krusty::ir::expr_runs_no_code(ir, receiver)
-                {
-                    let read = ir.add_expr(read);
-                    Some(IrExpr::Block {
-                        stmts: vec![receiver],
-                        value: Some(read),
-                    })
-                } else {
-                    Some(read)
-                }
+                // Like `SetField` below, kotlinc's `RemapObjectFieldAccesses` drops the companion
+                // receiver when redirecting a hoisted backing-field read to the outer static.
+                Some(IrExpr::GetStatic(static_for_field[&(class, index)]))
             }
             IrExpr::SetField {
                 receiver: _,
@@ -554,26 +542,12 @@ pub(super) fn lower_companion_properties(
                 })
             }
             IrExpr::LateinitInitialized {
-                receiver,
+                receiver: _,
                 class,
                 index,
             } if static_for_field.contains_key(&(class, index)) => {
-                let read = IrExpr::GetStatic(static_for_field[&(class, index)]);
-                // Keep the raw-read identity when the canonical singleton still has to trigger
-                // companion initialization. The nested read, rather than its wrapping block, is
-                // the expression emitted as getstatic and therefore owns the no-guard marker.
-                if redundant_companion_receiver(ir, class, receiver)
-                    && !krusty::ir::expr_runs_no_code(ir, receiver)
-                {
-                    let read = ir.add_expr(read);
-                    ir.lateinit_initialization_probes.insert(read);
-                    Some(IrExpr::Block {
-                        stmts: vec![receiver],
-                        value: Some(read),
-                    })
-                } else {
-                    Some(read)
-                }
+                // Remapping in place keeps `expression` in `ir.lateinit_initialization_probes`.
+                Some(IrExpr::GetStatic(static_for_field[&(class, index)]))
             }
             _ => None,
         };
@@ -1320,4 +1294,101 @@ pub(super) fn outer_runs_source_companion_initializer(
                     })
             })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lower_companion_properties;
+    use krusty::ir::{
+        IrAccessorLines, IrClass, IrExpr, IrField, IrFile, IrProperty, IrPropertyOrigin,
+    };
+    use krusty::types::{type_name, Ty, Visibility};
+
+    fn companion_property(name: &str, backing_field: u32, is_var: bool) -> IrProperty {
+        IrProperty {
+            name: name.to_string(),
+            origin: IrPropertyOrigin::Declaration,
+            declaration_span: None,
+            diagnostic_span: None,
+            getter_diagnostic_span: None,
+            setter_diagnostic_span: None,
+            context_params: Vec::new(),
+            source_order: backing_field,
+            decl_line: 0,
+            accessor_lines: IrAccessorLines::default(),
+            ty: Ty::String,
+            type_params: Vec::new(),
+            visibility: Visibility::Public,
+            return_value_status: Default::default(),
+            annotations: Box::new([]),
+            initializer: None,
+            has_constant_initializer: false,
+            storage_ty: None,
+            backing_field: Some(backing_field),
+            is_var,
+            is_open: false,
+            dispatched: false,
+            modifiers: Default::default(),
+            delegate_field: None,
+            is_private: false,
+            setter_visibility: Visibility::Public,
+            getter: None,
+            setter: None,
+            needs_access_bridge: false,
+            accessor_annotations: Default::default(),
+        }
+    }
+
+    #[test]
+    fn hoisted_companion_field_reads_and_lateinit_probes_drop_companion_receiver() {
+        let mut ir = IrFile::default();
+        let outer_name = type_name("Outer");
+        let companion_name = type_name("Outer$Companion");
+
+        let mut outer = IrClass::synthetic(outer_name);
+        outer.companion_class = Some(companion_name);
+        ir.add_class(outer);
+
+        let mut companion = IrClass::synthetic(companion_name);
+        companion.is_companion = true;
+        companion
+            .fields
+            .push(IrField::new("value".into(), Ty::String));
+        let mut late_field = IrField::new("late".into(), Ty::String);
+        late_field.flags = late_field.flags.with_is_lateinit(true);
+        companion.fields.push(late_field);
+        companion
+            .properties
+            .push(companion_property("value", 0, false));
+        companion
+            .properties
+            .push(companion_property("late", 1, true));
+        let companion_id = ir.add_class(companion);
+
+        let get_recv = ir.add_expr(IrExpr::SingletonValue {
+            classifier: companion_name,
+        });
+        let get_expr = ir.add_expr(IrExpr::GetField {
+            receiver: get_recv,
+            class: companion_id,
+            index: 0,
+        });
+        let probe_recv = ir.add_expr(IrExpr::SingletonValue {
+            classifier: companion_name,
+        });
+        let probe_expr = ir.add_expr(IrExpr::LateinitInitialized {
+            receiver: probe_recv,
+            class: companion_id,
+            index: 1,
+        });
+        ir.lateinit_initialization_probes.insert(probe_expr);
+
+        let realizations = Default::default();
+        let mut top_ordinals = Default::default();
+        lower_companion_properties(&mut ir, &realizations, &mut top_ordinals);
+
+        assert!(matches!(ir.expr(get_expr), IrExpr::GetStatic(0)));
+        assert!(matches!(ir.expr(probe_expr), IrExpr::GetStatic(1)));
+        assert!(ir.lateinit_initialization_probes.contains(&probe_expr));
+    }
 }
