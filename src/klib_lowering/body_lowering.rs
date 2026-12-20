@@ -1273,6 +1273,14 @@ impl<'a> BodyLowering<'a> {
         if actual.is_nullable() && !expected.is_nullable() {
             return false;
         }
+        // A serialized type of such a class applies the type parameters of the declaration it is
+        // local to, which the class itself does not declare: it names the same class.
+        if self.local_class(actual).is_some()
+            && actual.non_null().kotlin_class_internal()
+                == expected.non_null().kotlin_class_internal()
+        {
+            return true;
+        }
         let parameters = self.header.type_parameters();
         self.local_class_supertypes(actual)
             .is_some_and(|mut supertypes| {
@@ -1329,6 +1337,30 @@ impl<'a> BodyLowering<'a> {
             || self
                 .linker
                 .is_subtype(self.header.type_parameters(), subtype, supertype)
+            || self.function_subtype(subtype, supertype)
+    }
+
+    /// Whether the function type `subtype` is one of the function type `supertype` through a
+    /// class declared in this body: its parameters accept the supertype's, which the classifier
+    /// model the call's linker proves cannot see, and its result is one of the supertype's.
+    fn function_subtype(&self, subtype: Ty, supertype: Ty) -> bool {
+        use crate::types::TyKind;
+        let (TyKind::Fun(sub), TyKind::Fun(sup)) =
+            (subtype.non_null().kind(), supertype.non_null().kind())
+        else {
+            return false;
+        };
+        (!subtype.is_nullable() || supertype.is_nullable())
+            && sub.params.len() == sup.params.len()
+            && sub.context_count == sup.context_count
+            && sub.has_receiver == sup.has_receiver
+            && sub.suspend == sup.suspend
+            && sup
+                .params
+                .iter()
+                .zip(&sub.params)
+                .all(|(wanted, accepted)| self.is_supertype_of(*accepted, *wanted))
+            && self.is_supertype_of(sup.ret, sub.ret)
     }
 
     /// Lower `id` as a value used where `expected` is. The serialized body states every

@@ -37,6 +37,8 @@ const FUNCTION_REFERENCE_NAME: &str =
     include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt");
 const GENERIC_CONSTRUCTOR_REFERENCE: &str =
     include_str!("box_regressions/multimodule/DependencyReferencesGenericConstructor.kt");
+const PRIVATE_SETUP: &str =
+    include_str!("box_regressions/multimodule/DependencyBuildsAnObjectLiteralThroughAPrivateSetup.kt");
 const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
 const NESTED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNestedLambdas.kt");
@@ -113,6 +115,11 @@ fn a_dependency_reads_the_name_of_a_function_reference() {
 #[test]
 fn a_dependency_references_a_generic_class_constructor() {
     atomicfu_consumer_runs(GENERIC_CONSTRUCTOR_REFERENCE, &[]);
+}
+
+#[test]
+fn a_dependency_builds_an_object_literal_through_a_private_setup() {
+    atomicfu_consumer_runs(PRIVATE_SETUP, &[]);
 }
 
 #[test]
