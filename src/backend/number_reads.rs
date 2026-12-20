@@ -125,6 +125,11 @@ fn declaration_number(ir: &IrFile, coercion: ExprId, nullable: bool) -> Option<(
     if !primitive.is_numeric() {
         return None;
     }
+    // A suspension point's result is resumed by the state machine, which peels its own result
+    // wrappers; the read of it is not this pass's to rewrite.
+    if suspends(ir, *arg) {
+        return None;
+    }
     ir.declared_call_result(*arg)
         .is_some_and(|declared| declared.non_null().is_ty_param())
         .then_some((*arg, primitive))
@@ -153,4 +158,19 @@ fn widened_reads(ir: &IrFile) -> crate::fx_hash::HashSet<ExprId> {
             _ => None,
         })
         .collect()
+}
+
+/// Whether `expression`, looking through argument-ordering blocks, is a suspension point.
+fn suspends(ir: &IrFile, mut expression: ExprId) -> bool {
+    loop {
+        if ir.suspend_calls.contains_key(&expression) {
+            return true;
+        }
+        match ir.expr(expression) {
+            IrExpr::Block {
+                value: Some(value), ..
+            } => expression = *value,
+            _ => return false,
+        }
+    }
 }
