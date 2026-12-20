@@ -888,6 +888,16 @@ fn a_source_call_of_size_of_reads_the_companion_of_its_type_argument() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", SIZE_OF_CONSUMER),
+        "OK\n",
+        "kotlinc-native answers the sizes this regression expects"
+    );
     let objects = compile_consumer(target, &[stdlib], SIZE_OF_CONSUMER)
         .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
     assert_eq!(
