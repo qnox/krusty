@@ -78,6 +78,7 @@ impl crate::fir::CheckedBodySink for DefaultArgumentSink {
 struct DefaultCheckSelection {
     roots: Vec<crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
     bodies: Vec<crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
+    containers: Vec<crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
 }
 
 fn default_check_selection(
@@ -88,6 +89,7 @@ fn default_check_selection(
 ) -> Option<DefaultCheckSelection> {
     let mut roots = vec![crate::fx_hash::HashSet::default(); source_count];
     let mut bodies = vec![crate::fx_hash::HashSet::default(); source_count];
+    let mut containers = vec![crate::fx_hash::HashSet::default(); source_count];
     for work in providers {
         let Some(provider) = index.declaration_anchor(work.provider) else {
             crate::trace_compiler!(
@@ -117,8 +119,54 @@ fn default_check_selection(
         selected_bodies.insert(work.target);
         let selected_roots = roots.get_mut(root.source.raw() as usize)?;
         selected_roots.insert(root_id);
+
+        let selected_containers = containers.get_mut(root.source.raw() as usize)?;
+        let mut seen = crate::fx_hash::HashSet::default();
+        let mut reached_root = work.provider == root_id;
+        let mut current = provider.owner;
+        while let Some(declaration) = current {
+            if !seen.insert(declaration) {
+                return None;
+            }
+            let Some(anchor) = index.declaration_anchor(declaration) else {
+                crate::trace_compiler!(
+                    "fir",
+                    "Pass 1 default container has no finalized anchor: {declaration:?}",
+                );
+                return None;
+            };
+            if anchor.source != provider.source {
+                return None;
+            }
+            if declaration == root_id {
+                reached_root = true;
+                let non_local_classifier = anchor.kind == crate::fir::DeclarationKind::Classifier
+                    && index.declaration_header(declaration).is_none_or(|header| {
+                        !header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
+                    });
+                if !non_local_classifier {
+                    selected_containers.insert(declaration);
+                }
+                break;
+            }
+            selected_containers.insert(declaration);
+            current = anchor.owner;
+        }
+        if !reached_root {
+            crate::trace_compiler!(
+                "fir",
+                "Pass 1 default provider {:?} owner chain did not reach lexical root {:?}",
+                work.provider,
+                root_id,
+            );
+            return None;
+        }
     }
-    Some(DefaultCheckSelection { roots, bodies })
+    Some(DefaultCheckSelection {
+        roots,
+        bodies,
+        containers,
+    })
 }
 
 /// Check every signature-owned default immediately after signature finalization, while the
@@ -386,6 +434,7 @@ fn check_default_source(
             crate::resolve::StableDefaultSelection {
                 roots: &selection.roots[raw_source],
                 defaults: &selection.bodies[raw_source],
+                containers: &selection.containers[raw_source],
             },
             symbols,
             index,
