@@ -88,9 +88,10 @@ fn reload(body: &Body, from: Option<NodeId>, slot: u16) -> Option<(NodeId, Optio
 
 /// Every jump to the instruction `target` stands in front of, or `None` when something besides
 /// jumps reaches it: a switch, a protected range, or the fall-through of the instruction in front
-/// of it. Also that instruction. A transformed coroutine's generated safe-call temporary may put a
-/// physical return directly before the target; unlike kotlinc's pre-transform input, it has no dead
-/// `nop` fall-through there.
+/// of it. Also that instruction. A return is followed by kotlinc's dead `nop`, which counts as the
+/// fall-through into the target, unless the constant-condition analysis already deleted it
+/// (`allow_return_termination`); a transformed coroutine's generated safe-call temporary has no such
+/// `nop` either, unlike kotlinc's pre-transform input.
 fn only_jumps_to(
     body: &Body,
     target: LabelId,
@@ -119,6 +120,23 @@ fn only_jumps_to(
         }
     }
     Some((start, jumps))
+}
+
+/// The labels kotlinc's label normalization merges into `target`: those directly after it with only
+/// labels between. A line number or a local range's node ends the run, and a label after it stays
+/// apart, landing after the `pop`.
+fn labels_merged_into(body: &Body, start: NodeId, target: LabelId) -> Vec<LabelId> {
+    let mut merged = Vec::new();
+    let mut inside = false;
+    for at in body.run_before(start) {
+        match body.list.node(at) {
+            Node::Label(label) if *label == target => inside = true,
+            Node::Label(label) if inside => merged.push(*label),
+            _ if inside => break,
+            _ => {}
+        }
+    }
+    merged
 }
 
 /// Whether a label retained from unreachable code remains an intervening predecessor of `target`.
@@ -154,6 +172,7 @@ pub(super) fn fold(
     body: &mut Body,
     preserved_unreachable_labels: &BTreeSet<LabelId>,
     post_coroutine: bool,
+    dead_code_removed: bool,
 ) -> Option<Folds> {
     let loads: Vec<NodeId> = body
         .instructions()
@@ -191,7 +210,9 @@ pub(super) fn fold(
             continue;
         };
         let generated_receiver = post_coroutine && generated_receiver_temporary(body, jump, slot);
-        let Some((start, jumps)) = only_jumps_to(body, target, generated_receiver) else {
+        let Some((start, jumps)) =
+            only_jumps_to(body, target, generated_receiver || dead_code_removed)
+        else {
             continue;
         };
         if op == IFNONNULL {
@@ -223,6 +244,7 @@ pub(super) fn fold(
         if preserved_boundary_intervenes(body, start, target, preserved_unreachable_labels) {
             continue;
         }
+        let merged = labels_merged_into(body, start, target);
         let mut to_own = Vec::new();
         let mut foreign = false;
         for &other in &jumps {
@@ -231,6 +253,14 @@ pub(super) fn fold(
             };
             match rank(label) {
                 Some(rank) if rank == own => to_own.push(other),
+                // A conditional jump to a label directly after the target reaches the merged label,
+                // which then has a predecessor that is no safe-call part.
+                Some(_)
+                    if merged.contains(label)
+                        && !matches!(body.insn(other), Insn::Jump { op: GOTO, .. }) =>
+                {
+                    to_own.push(other)
+                }
                 Some(rank) if rank > own => {}
                 _ => foreign = true,
             }
@@ -283,7 +313,13 @@ pub(super) fn fold(
     let remaining = body.instructions();
     if remaining.iter().any(|&load| {
         candidate(body, load).is_some()
-            && kotlinc_could_rewrite(body, load, preserved_unreachable_labels, post_coroutine)
+            && kotlinc_could_rewrite(
+                body,
+                load,
+                preserved_unreachable_labels,
+                post_coroutine,
+                dead_code_removed,
+            )
     }) {
         return None;
     }
@@ -307,6 +343,7 @@ fn kotlinc_could_rewrite(
     load: NodeId,
     preserved_unreachable_labels: &BTreeSet<LabelId>,
     post_coroutine: bool,
+    dead_code_removed: bool,
 ) -> bool {
     let part = |jump: NodeId| {
         let Some(checked) = body.prev_insn(jump) else {
@@ -341,7 +378,8 @@ fn kotlinc_could_rewrite(
         return false;
     };
     let generated_receiver = post_coroutine && generated_receiver_temporary(body, jump, slot);
-    let Some((start, jumps)) = only_jumps_to(body, target, generated_receiver) else {
+    let Some((start, jumps)) = only_jumps_to(body, target, generated_receiver || dead_code_removed)
+    else {
         return body.protected_bound_at(target);
     };
     if op == IFNULL

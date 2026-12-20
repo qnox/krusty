@@ -479,7 +479,13 @@ fn a_label_beside_a_reached_jump_target_is_not_retained_from_deleted_code() {
         ),
     )
     .expect("analysis succeeds");
-    assert_eq!(result, Elimination::default());
+    assert_eq!(
+        result,
+        Elimination {
+            dead_code_removed: true,
+            ..Elimination::default()
+        }
+    );
     assert_eq!(method.nodes, unchanged.nodes);
 }
 
@@ -506,6 +512,37 @@ fn a_label_after_a_throw_beside_a_reached_jump_target_stays_retained() {
         ),
     )
     .expect("analysis succeeds");
+    assert_eq!(
+        result.preserved_unreachable_labels,
+        BTreeSet::from([labels[0]])
+    );
+}
+
+#[test]
+fn a_label_after_a_return_where_no_dead_code_was_dropped_is_not_retained() {
+    // Where the builder dropped nothing after the `ireturn`, kotlinc has no dead continuation
+    // there: label 0 and the jump target, label 1, are one reached position.
+    let source = [
+        Var(ILOAD, 0),
+        Jump(IFEQ, 1),
+        Op(ICONST_1),
+        Op(IRETURN),
+        At(0),
+        At(1),
+        Op(ICONST_2),
+        Op(IRETURN),
+    ];
+    let profile = crate::kotlin_version::ReferenceProfile::of_release(
+        crate::kotlin_version::KotlinVersion::newest(),
+    );
+    let (mut method, labels) = body("(I)I", 1, &source);
+    method
+        .labels_without_dropped_dead_code
+        .extend([labels[0], labels[1]]);
+    let result = eliminate(&mut method, "T", profile).expect("analysis succeeds");
+    assert_eq!(result.preserved_unreachable_labels, BTreeSet::new());
+    let (mut method, labels) = body("(I)I", 1, &source);
+    let result = eliminate(&mut method, "T", profile).expect("analysis succeeds");
     assert_eq!(
         result.preserved_unreachable_labels,
         BTreeSet::from([labels[0]])

@@ -1,6 +1,7 @@
 //! The node types: ASM's tree API reduced to what a method body needs.
 
 use crate::kt_string::KtString;
+use std::collections::BTreeSet;
 
 /// A position in a [`MethodNode`]'s instruction list. It is placed by a [`Node::Label`] and named
 /// by jumps, switches, line numbers, try/catch ranges and local-variable ranges. Ids are only
@@ -177,6 +178,10 @@ pub struct MethodNode {
     pub(crate) marker_ends: Vec<LabelId>,
     /// Targets of dead jumps recorded during emission, kept as arrivals for temporary cleanup.
     pub(crate) dead_arrival_labels: Vec<LabelId>,
+    /// The labels standing where the builder dropped no dead instruction. A body without that
+    /// provenance leaves this empty, which keeps every label as one kotlinc may have retained
+    /// from deleted dead code.
+    pub(crate) labels_without_dropped_dead_code: BTreeSet<LabelId>,
     pub max_stack: u16,
     pub max_locals: u16,
     pub(super) label_count: u32,
@@ -195,6 +200,7 @@ impl MethodNode {
             inline_local_ranges: Vec::new(),
             marker_ends: Vec::new(),
             dead_arrival_labels: Vec::new(),
+            labels_without_dropped_dead_code: BTreeSet::new(),
             max_stack: 0,
             max_locals: 0,
             label_count: 0,

@@ -167,6 +167,22 @@ impl ClassWriter {
         }
         nodes.extend(extra(index, true));
         node.nodes = nodes;
+        if bytes == source.builder.bytes {
+            // The offsets are the builder's: say where it dropped no dead instruction.
+            let mut index = 0;
+            for entry in &node.nodes {
+                match entry {
+                    Node::Insn(_) => index += 1,
+                    Node::Label(label) => {
+                        let offset = offsets.get(index).copied().unwrap_or(code_len);
+                        if !source.builder.dropped_dead_instruction_at(offset) {
+                            node.labels_without_dropped_dead_code.insert(*label);
+                        }
+                    }
+                    Node::Line { .. } => {}
+                }
+            }
+        }
         place_dead_lines(&mut node, &dead_lines, &offsets);
         if bytes == source.builder.bytes && source.builder.has_copied_line_starts(&method.lnt) {
             source
