@@ -1,6 +1,7 @@
 // A dependency constructor's property initializer is an object literal whose members return early
-// (ktor's `SuspendFunctionGun.continuation`: `resumeWith` returns from inside an `if`, and a
-// getter returns a `when`): on Native and Wasm the constructor is lowered from the library's KLIB.
+// (ktor's `SuspendFunctionGun.continuation`: `resumeWith` returns out of an inline `onFailure`
+// lambda, and a getter returns from inside a loop): on Native and Wasm the constructor is lowered
+// from the library's KLIB.
 // MODULE: lib
 interface Sink {
     val name: String
@@ -24,7 +25,7 @@ class Gun(private val seen: MutableList<String>, private val steps: Array<String
             }
 
         override fun accept(value: Result<Int>) {
-            if (value.isFailure) {
+            value.onFailure {
                 seen.add("failed")
                 return
             }

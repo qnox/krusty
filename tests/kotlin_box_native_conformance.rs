@@ -3760,3 +3760,13 @@ fn native_official_dependency_declares_a_local_suspend_function() {
         "DependencyBodyDeclaresALocalSuspendFunction",
     );
 }
+
+/// A library constructor initializes a property with an object literal whose member returns out of
+/// an inline lambda.
+#[test]
+fn native_official_dependency_constructor_literal_returns_early_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyConstructorLiteralReturns.kt"),
+        "DependencyConstructorLiteralReturns",
+    );
+}
