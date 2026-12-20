@@ -91,7 +91,15 @@ impl IrFile {
             SameModuleInlining::CompiledBodies
         );
         let operands = match self.expr(call) {
-            IrExpr::Call { args, .. } => args.len(),
+            // A call that omits arguments passes only the supplied ones; the omitted ones are
+            // named by its defaults list.
+            IrExpr::Call { callee, args, .. } => {
+                args.len()
+                    + match &**callee {
+                        crate::ir::Callee::LocalWithDefaults { defaults, .. } => defaults.len(),
+                        _ => 0,
+                    }
+            }
             IrExpr::MethodCall { args, .. } => args.len(),
             _ => panic!(
                 "expression {call} inlines function {function}'s compiled body but is no call"

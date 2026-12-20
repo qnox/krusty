@@ -529,6 +529,7 @@ fn realize_local_default_arguments(
 pub(super) fn realize_default_calls(
     ir: &mut IrFile,
     file_classes: &FileClasses,
+    facade: TypeName,
     default_call_operands: &mut DefaultCallOperands,
 ) -> Result<(), ModuleRealizationTarget> {
     for raw in 0..ir.exprs.len() {
@@ -540,6 +541,21 @@ pub(super) fn realize_default_calls(
             } if let Callee::LocalWithDefaults { function, defaults } = &**call_callee => {
                 let (_, args, plan) =
                     realize_local_default_arguments(ir, *function, defaults, args)?;
+                // A top-level call that inlines the function's compiled body passes the masks of
+                // its `$default` stub, which is the body kotlinc inlines.
+                if ir.compiled_inline_call(raw as ExprId).is_some() {
+                    ir.record_default_stub_call(raw as ExprId, false);
+                    let declared = &ir.functions[*function as usize];
+                    let declaration = DefaultedDeclaration {
+                        owner: facade,
+                        name: declared.name.clone(),
+                        descriptor: krusty::jvm::method_descriptors::ir_method_desc(
+                            &declared.params,
+                            &declared.ret,
+                        ),
+                    };
+                    default_call_operands.record_declaration(raw as ExprId, declaration);
+                }
                 Some((
                     IrExpr::Call {
                         callee: Box::new(Callee::LocalDefault(*function)),

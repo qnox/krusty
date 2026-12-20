@@ -179,7 +179,11 @@ fn names_compiled_callee(ir: &IrFile, call: u32, function: u32) -> bool {
             dispatch_receiver: None,
             ..
         } if let Callee::Local(callee)
+        | Callee::LocalDefault(callee)
         | Callee::ClassStatic {
+            function: callee, ..
+        }
+        | Callee::ClassStaticDefault {
             function: callee, ..
         } = &**call_callee =>
         {
@@ -282,21 +286,42 @@ fn compile_callee(
     if body.default_stub {
         // The stub a call that omits arguments inlines, with the masks it passes: a member's takes
         // its receiver as the first parameter, so no slot 0 is `this`.
-        let (declaration, defaults) = crate::default_wrappers::member_function(ir, function)
-            .ok_or("a compiled inline callee has no default stub to inline")?;
-        method_defaults::emit_default_stub(
-            method_defaults::DefaultStubSource {
-                ir,
-                fid: declaration,
-                defaults,
-            },
-            Some(StaticOwner::of(declaring_class)),
-            &owner,
-            facade,
-            &mut cw,
-            env,
-            false,
-        );
+        match declaring_class {
+            Some(class) => {
+                let (declaration, defaults) =
+                    crate::default_wrappers::member_function(ir, function)
+                        .ok_or("a compiled inline callee has no default stub to inline")?;
+                method_defaults::emit_default_stub(
+                    method_defaults::DefaultStubSource {
+                        ir,
+                        fid: declaration,
+                        defaults,
+                    },
+                    Some(StaticOwner::of(Some(class))),
+                    &owner,
+                    facade,
+                    &mut cw,
+                    env,
+                    false,
+                );
+            }
+            None => {
+                let defaults = crate::default_wrappers::top_level_function(ir, function)
+                    .ok_or("a compiled inline callee has no default stub to inline")?;
+                method_defaults::emit_facade_default_stub(
+                    method_defaults::DefaultStubSource {
+                        ir,
+                        fid: function,
+                        defaults,
+                    },
+                    StaticOwner::Facade,
+                    &owner,
+                    &mut cw,
+                    env,
+                    Ty::obj("java/lang/Object"),
+                );
+            }
+        }
     } else {
         emit_method_inner(
             ir,
@@ -404,10 +429,18 @@ impl Emitter<'_> {
             else {
                 unreachable!("a default stub call is a call");
             };
-            let Callee::CrossFile { params, .. } = &**call_callee else {
-                unreachable!("a default stub call is a cross-file call");
+            // A member's stub call names its physical parameters; a top-level function's is a
+            // call of the facade's own stub, whose compiled descriptor lists them.
+            let physical = match &**call_callee {
+                Callee::CrossFile { params, .. } => params.clone(),
+                Callee::LocalDefault(_) => {
+                    krusty::jvm::physical_type::method_operand_tys(&callee.descriptor)
+                        .map(|(params, _)| params)
+                        .unwrap_or_default()
+                }
+                _ => unreachable!("a default stub call is a cross-file or facade call"),
             };
-            match self.default_bridge_masks(call_expression, &args, leading, params) {
+            match self.default_bridge_masks(call_expression, &args, leading, &physical) {
                 Ok(Some(masks)) => Some(masks),
                 Ok(None) => {
                     self.run
