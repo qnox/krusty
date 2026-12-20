@@ -300,7 +300,7 @@ pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
             .then_some(LambdaParent::Elided),
         })
         .collect::<Vec<_>>();
-        let parents = realized_parents(ir, class, &provenance.parents, enclosure, lambdas);
+        let parents = realized_parents(ir, &provenance.parents, enclosure, lambdas);
         let updated_owner = lexical_owner.and_then(|owner| updated.get(&owner));
         if updated_owner.is_none() && parents.is_none() {
             continue;
@@ -342,7 +342,6 @@ struct LiftedParent<'a> {
 /// belong to the `$default` stub rather than the body function.
 fn realized_parents(
     ir: &IrFile,
-    class: TypeName,
     source: &[EnclosingDeclaration],
     enclosure: Option<IrEnclosure>,
     lambdas: Vec<LambdaParent<'_>>,
@@ -352,20 +351,14 @@ fn realized_parents(
     while let Some(IrEnclosure::Lambda(function)) = unwrapped {
         unwrapped = ir.lambda_enclosures.get(&function).copied();
     }
-    let mut in_default_wrapper = false;
-    if let Some(IrEnclosure::Function(function)) = unwrapped {
+    let in_default_wrapper = matches!(unwrapped, Some(IrEnclosure::DefaultFunction(_)));
+    if let Some(IrEnclosure::Function(function) | IrEnclosure::DefaultFunction(function)) =
+        unwrapped
+    {
         if let Some((_, site)) = ir.lifted_functions.get(&function) {
             if let Some(written) = site.path.last().and_then(|step| step.name.as_deref()) {
                 named = ir.lifted_names.get(&function).map(|name| (written, name));
             }
-        }
-        if let Some(original_enclosure) = enclosure {
-            in_default_wrapper = crate::ir_emit::enclosure::is_declared_in_function_default_wrapper(
-                ir,
-                class,
-                original_enclosure,
-                function,
-            );
         }
     }
     let lambda_count = source
@@ -456,9 +449,9 @@ mod tests {
     use super::realize_lifted_declaration_paths;
     use krusty::fir::SourceFileId;
     use krusty::ir::{
-        Callee, EnclosingDeclaration, FnParamInfo, IrCallableReference, IrClass, IrEnclosure,
-        IrExpr, IrFile, IrFunction, IrLocalClassNameProvenance, IrLocalClassNameRoot,
-        IrLocalClassOwner, IrModuleSource,
+        Callee, EnclosingDeclaration, IrCallableReference, IrClass, IrEnclosure, IrExpr, IrFile,
+        IrFunction, IrLocalClassNameProvenance, IrLocalClassNameRoot, IrLocalClassOwner,
+        IrModuleSource,
     };
     use krusty::types::{type_name, InlineParameterModifier, Ty};
 
@@ -517,10 +510,6 @@ mod tests {
             reflective_classifiers: None,
         })));
         let body_expr = ir.add_expr(IrExpr::UnitInstance);
-        ir.facts_mut(fid).params = Some(FnParamInfo::source_defaults(
-            vec!["x".to_string()],
-            vec![Some(default_expr)],
-        ));
 
         let provenance = |segments: Vec<String>| IrLocalClassNameProvenance {
             source: source_root(),
@@ -537,7 +526,7 @@ mod tests {
             .insert(default_expr, default_ref_name);
         ir.callable_reference_names.insert(body_expr, body_ref_name);
         ir.callable_reference_enclosures
-            .insert(default_expr, IrEnclosure::Function(fid));
+            .insert(default_expr, IrEnclosure::DefaultFunction(fid));
         ir.callable_reference_enclosures
             .insert(body_expr, IrEnclosure::Function(fid));
         ir.declaration_paths.insert(

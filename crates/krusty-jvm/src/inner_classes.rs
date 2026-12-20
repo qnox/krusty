@@ -582,7 +582,9 @@ fn enclosing_function(
 ) -> Option<krusty::ir::FunId> {
     use krusty::ir::IrEnclosure;
     let function = match scope {
-        IrEnclosure::Function(function) if !declares(function) => {
+        IrEnclosure::Function(function) | IrEnclosure::DefaultFunction(function)
+            if !declares(function) =>
+        {
             // A method of a local, anonymous or lambda class is code of the scope its class is
             // declared in.
             let class = ir
@@ -591,13 +593,16 @@ fn enclosing_function(
                 .find(|class| class.methods.contains(&function))?;
             return enclosing_function(ir, class.enclosure?, declares);
         }
-        IrEnclosure::Function(function) | IrEnclosure::VersionWrapper { function, .. } => function,
+        IrEnclosure::Function(function)
+        | IrEnclosure::DefaultFunction(function)
+        | IrEnclosure::VersionWrapper { function, .. } => function,
         IrEnclosure::Lambda(function) => {
             return enclosing_function(ir, *ir.lambda_enclosures.get(&function)?, declares);
         }
         IrEnclosure::ClassInitializer(class)
         | IrEnclosure::Classifier(class)
-        | IrEnclosure::Constructor { class, .. } => {
+        | IrEnclosure::Constructor { class, .. }
+        | IrEnclosure::DefaultConstructor { class, .. } => {
             return enclosing_function(ir, ir.classes[class as usize].enclosure?, declares);
         }
         IrEnclosure::PropertyAccessor { property, setter } => {
@@ -757,6 +762,7 @@ fn enclosure_reaches_inline(ir: &IrFile, start: Option<krusty::ir::IrEnclosure>)
         };
         match scope {
             krusty::ir::IrEnclosure::Function(function)
+            | krusty::ir::IrEnclosure::DefaultFunction(function)
             | krusty::ir::IrEnclosure::VersionWrapper { function, .. }
             | krusty::ir::IrEnclosure::Lambda(function) => {
                 if !functions.insert(function) {
@@ -783,6 +789,7 @@ fn enclosure_reaches_inline(ir: &IrFile, start: Option<krusty::ir::IrEnclosure>)
                 pending.push(Some(krusty::ir::IrEnclosure::Function(function)));
             }
             krusty::ir::IrEnclosure::Constructor { class, .. }
+            | krusty::ir::IrEnclosure::DefaultConstructor { class, .. }
             | krusty::ir::IrEnclosure::ClassInitializer(class)
             | krusty::ir::IrEnclosure::Classifier(class) => {
                 if classes.insert(class) {

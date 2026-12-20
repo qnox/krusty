@@ -26,193 +26,7 @@ pub(crate) fn class_enclosure(
     c: &krusty::ir::IrClass,
     facade: &str,
 ) -> Option<(String, Option<(String, String)>)> {
-    let enclosure = c.enclosure?;
-    let (owner, method) = scope_enclosure(ir, override_results, enclosure, facade)?;
-    let method = declared_in_default_wrapper(ir, c.fq_name, enclosure, &owner).or(method);
-    Some((owner, method))
-}
-
-pub(crate) fn is_declared_in_function_default_wrapper(
-    ir: &IrFile,
-    target: TypeName,
-    enclosure: krusty::ir::IrEnclosure,
-    fid: u32,
-) -> bool {
-    let Some(defaults) = ir.declared_param_defaults(fid) else {
-        return false;
-    };
-    defaults_reference_class(ir, defaults, target, enclosure)
-}
-
-fn declared_in_default_wrapper(
-    ir: &IrFile,
-    target: TypeName,
-    enclosure: krusty::ir::IrEnclosure,
-    owner: &str,
-) -> Option<(String, String)> {
-    let mut current = enclosure;
-    while let krusty::ir::IrEnclosure::Lambda(lambda_fn) = current {
-        current = *ir.lambda_enclosures.get(&lambda_fn)?;
-    }
-    match current {
-        krusty::ir::IrEnclosure::Function(fid) => {
-            if !is_declared_in_function_default_wrapper(ir, target, enclosure, fid) {
-                return None;
-            }
-            Some(super::method_defaults::default_stub_method(ir, fid, owner))
-        }
-        krusty::ir::IrEnclosure::Constructor { class, ordinal } => {
-            let declaration = ir.classes.get(class as usize)?;
-            let defaults = if ordinal == 0 {
-                crate::default_wrappers::primary_constructor(ir, declaration)?
-            } else {
-                let constructor = declaration.secondary_ctors.get((ordinal - 1) as usize)?;
-                crate::default_wrappers::secondary_constructor(constructor)?
-            };
-            if !defaults_reference_class(ir, defaults, target, enclosure) {
-                return None;
-            }
-            constructor_default_stub_method(ir, declaration, ordinal)
-        }
-        _ => None,
-    }
-}
-
-fn constructor_enclosure_params(
-    ir: &IrFile,
-    declaration: &krusty::ir::IrClass,
-    ordinal: u32,
-) -> (Vec<Ty>, usize) {
-    let (mut parameters, real_param_count) = if ordinal == 0 {
-        let parameters = class_ctor_jvm_tys(ir, declaration);
-        let real_param_count = parameters
-            .len()
-            .saturating_sub(declaration.constructor_prefix_count as usize);
-        (parameters, real_param_count)
-    } else {
-        let constructor = declaration
-            .secondary_ctors
-            .get(ordinal.saturating_sub(1) as usize)
-            .unwrap_or_else(|| panic!("constructor enclosure has no declared constructor"));
-        let mut parameters = secondary_prefix_jvm_tys(ir, declaration, constructor);
-        let real_param_count = constructor.params.len();
-        parameters.extend(jvm_tys(&constructor.params));
-        (parameters, real_param_count)
-    };
-    if declaration.is_enum {
-        parameters.splice(0..0, [Ty::String, Ty::Int]);
-    }
-    (parameters, real_param_count)
-}
-
-fn constructor_default_stub_method(
-    ir: &IrFile,
-    declaration: &krusty::ir::IrClass,
-    ordinal: u32,
-) -> Option<(String, String)> {
-    let (mut parameters, real_param_count) = constructor_enclosure_params(ir, declaration, ordinal);
-    parameters.extend(std::iter::repeat_n(
-        Ty::Int,
-        super::default_mask_count(real_param_count),
-    ));
-    parameters.push(Ty::obj("kotlin/jvm/internal/DefaultConstructorMarker"));
-    Some((
-        "<init>".to_string(),
-        method_descriptor(&parameters, Ty::Unit),
-    ))
-}
-
-fn unwrap_lambda_enclosure(
-    ir: &IrFile,
-    enclosure: Option<krusty::ir::IrEnclosure>,
-) -> Option<krusty::ir::IrEnclosure> {
-    let mut current = enclosure?;
-    while let krusty::ir::IrEnclosure::Lambda(lambda_fn) = current {
-        current = *ir.lambda_enclosures.get(&lambda_fn)?;
-    }
-    Some(current)
-}
-
-fn defaults_reference_class(
-    ir: &IrFile,
-    defaults: &[Option<krusty::ir::ExprId>],
-    target: TypeName,
-    enclosure: krusty::ir::IrEnclosure,
-) -> bool {
-    let unwrapped_target_enclosure = unwrap_lambda_enclosure(ir, Some(enclosure));
-    let mut pending: Vec<krusty::ir::ExprId> = defaults.iter().flatten().copied().collect();
-    let mut seen_exprs = krusty::fx_hash::HashSet::default();
-    let mut seen_fns = krusty::fx_hash::HashSet::default();
-    let matches_target_or_subclass = |mut candidate: TypeName| -> bool {
-        let mut depth = 0;
-        loop {
-            if candidate == target {
-                return true;
-            }
-            let Some(cid) = ir.class_id_by_name(candidate) else {
-                return false;
-            };
-            let class = &ir.classes[cid as usize];
-            if unwrap_lambda_enclosure(ir, class.enclosure) != unwrapped_target_enclosure
-                || depth > ir.classes.len()
-            {
-                return false;
-            }
-            candidate = class.superclass;
-            depth += 1;
-        }
-    };
-    while let Some(expr) = pending.pop() {
-        if !seen_exprs.insert(expr) {
-            continue;
-        }
-        if ir
-            .callable_reference_names
-            .get(&expr)
-            .is_some_and(|&name| matches_target_or_subclass(name))
-        {
-            return true;
-        }
-        match &ir.exprs[expr as usize] {
-            krusty::ir::IrExpr::New { internal, .. } if matches_target_or_subclass(*internal) => {
-                return true;
-            }
-            krusty::ir::IrExpr::StaticInstance { ty, .. }
-                if matches_target_or_subclass(ir.classes[*ty as usize].fq_name) =>
-            {
-                return true;
-            }
-            krusty::ir::IrExpr::SingletonValue { classifier }
-                if matches_target_or_subclass(*classifier) =>
-            {
-                return true;
-            }
-            krusty::ir::IrExpr::Lambda {
-                impl_fn,
-                inline_body,
-                ..
-            } => {
-                if ir
-                    .lambda_class_names
-                    .get(impl_fn)
-                    .is_some_and(|&name| matches_target_or_subclass(name))
-                {
-                    return true;
-                }
-                if seen_fns.insert(*impl_fn) {
-                    if let Some(body) = ir.functions.get(*impl_fn as usize).and_then(|f| f.body) {
-                        pending.push(body);
-                    }
-                }
-                if let Some(body) = inline_body {
-                    pending.push(*body);
-                }
-            }
-            _ => {}
-        }
-        krusty::ir::for_each_child(&ir.exprs, expr, &mut |child| pending.push(child));
-    }
-    false
+    scope_enclosure(ir, override_results, c.enclosure?, facade)
 }
 
 /// The scope the lambda implemented by `function` is written in, realized as for a class it
@@ -303,6 +117,7 @@ pub(super) fn start_inline_body_source_map(
         class.enclosure,
         Some(
             krusty::ir::IrEnclosure::Constructor { .. }
+                | krusty::ir::IrEnclosure::DefaultConstructor { .. }
                 | krusty::ir::IrEnclosure::ClassInitializer(_)
                 | krusty::ir::IrEnclosure::Classifier(_)
         )
@@ -359,9 +174,9 @@ pub(crate) fn enclosing_functions(
     use krusty::ir::IrEnclosure;
     std::iter::from_fn(move || loop {
         let function = match enclosure.take()? {
-            IrEnclosure::Function(function) | IrEnclosure::VersionWrapper { function, .. } => {
-                function
-            }
+            IrEnclosure::Function(function)
+            | IrEnclosure::DefaultFunction(function)
+            | IrEnclosure::VersionWrapper { function, .. } => function,
             IrEnclosure::PropertyAccessor { property, setter } => {
                 realized_property_accessor(ir, property, setter)?
             }
@@ -370,6 +185,7 @@ pub(crate) fn enclosing_functions(
                 continue;
             }
             IrEnclosure::Constructor { class, .. }
+            | IrEnclosure::DefaultConstructor { class, .. }
             | IrEnclosure::ClassInitializer(class)
             | IrEnclosure::Classifier(class) => {
                 enclosure = ir.classes[class as usize].enclosure;
@@ -404,6 +220,9 @@ pub(crate) fn scope_enclosure(
     match enclosure {
         krusty::ir::IrEnclosure::Function(function) => {
             function_enclosure(ir, override_results, function, facade)
+        }
+        krusty::ir::IrEnclosure::DefaultFunction(function) => {
+            default_function_enclosure(ir, function, facade)
         }
         krusty::ir::IrEnclosure::VersionWrapper { function, wrapper } => {
             let (owner, _) = function_enclosure(ir, override_results, function, facade)?;
@@ -446,7 +265,24 @@ pub(crate) fn scope_enclosure(
         ),
         krusty::ir::IrEnclosure::Constructor { class, ordinal } => {
             let declaration = &ir.classes[class as usize];
-            let (parameters, _) = constructor_enclosure_params(ir, declaration, ordinal);
+            let (parameters, _) = constructor_parameters(ir, declaration, ordinal);
+            Some((
+                declaration.fq_name(),
+                Some((
+                    "<init>".to_string(),
+                    method_descriptor(&parameters, Ty::Unit),
+                )),
+            ))
+        }
+        krusty::ir::IrEnclosure::DefaultConstructor { class, ordinal } => {
+            let declaration = &ir.classes[class as usize];
+            let (mut parameters, logical_source_count) =
+                constructor_parameters(ir, declaration, ordinal);
+            parameters.extend(std::iter::repeat_n(
+                Ty::Int,
+                super::default_mask_count(logical_source_count),
+            ));
+            parameters.push(Ty::obj("kotlin/jvm/internal/DefaultConstructorMarker"));
             Some((
                 declaration.fq_name(),
                 Some((
@@ -496,17 +332,40 @@ pub(crate) fn scope_enclosure(
     }
 }
 
-fn function_enclosure(
+fn constructor_parameters(
     ir: &IrFile,
-    override_results: &crate::override_results::OverrideResults,
-    function: krusty::ir::FunId,
-    facade: &str,
-) -> Option<(String, Option<(String, String)>)> {
+    declaration: &krusty::ir::IrClass,
+    ordinal: u32,
+) -> (Vec<Ty>, usize) {
+    let (mut parameters, logical_source_count) = if ordinal == 0 {
+        let parameters = class_ctor_jvm_tys(ir, declaration);
+        let logical_source_count = parameters
+            .len()
+            .saturating_sub(declaration.constructor_prefix_count as usize);
+        (parameters, logical_source_count)
+    } else {
+        let constructor = declaration
+            .secondary_ctors
+            .get(ordinal.saturating_sub(1) as usize)
+            .unwrap_or_else(|| panic!("constructor enclosure has no declared constructor"));
+        let mut parameters = secondary_prefix_jvm_tys(ir, declaration, constructor);
+        let source_params = jvm_tys(&constructor.params);
+        let logical_source_count = source_params.len();
+        parameters.extend(source_params);
+        (parameters, logical_source_count)
+    };
+    if declaration.is_enum {
+        parameters.splice(0..0, [Ty::String, Ty::Int]);
+    }
+    (parameters, logical_source_count)
+}
+
+fn function_owner(ir: &IrFile, function: krusty::ir::FunId, facade: &str) -> String {
     let declaration = &ir.functions[function as usize];
     // A suspend member whose body moved to its static `$suspendImpl` keeps the member's class.
     // A value class's static `constructor-impl` has no receiver; its owner is the class that
     // declares the member.
-    let owner = declaration
+    declaration
         .dispatch_receiver
         .or_else(|| {
             ir.jvm_suspend_impl_bodies
@@ -525,9 +384,51 @@ fn function_enclosure(
             ir.foreign_template_facade(function)
                 .map(|owner| krusty::jvm::names::classfile_internal_name_of(owner).to_owned())
         })
-        .unwrap_or_else(|| facade.to_string());
+        .unwrap_or_else(|| facade.to_string())
+}
+
+fn function_enclosure(
+    ir: &IrFile,
+    override_results: &crate::override_results::OverrideResults,
+    function: krusty::ir::FunId,
+    facade: &str,
+) -> Option<(String, Option<(String, String)>)> {
+    let declaration = &ir.functions[function as usize];
+    let owner = function_owner(ir, function, facade);
     let descriptor = function_descriptor(ir, override_results, function);
     Some((owner, Some((declaration.name.clone(), descriptor))))
+}
+
+fn default_function_enclosure(
+    ir: &IrFile,
+    function: krusty::ir::FunId,
+    facade: &str,
+) -> Option<(String, Option<(String, String)>)> {
+    let declaration = &ir.functions[function as usize];
+    let owner = function_owner(ir, function, facade);
+    let member_owner = declaration.dispatch_receiver.is_some()
+        || ir
+            .classes
+            .iter()
+            .any(|class| class.methods.contains(&function));
+    let descriptor = if declaration.is_static || !member_owner {
+        let marker = if member_owner {
+            super::method_defaults::static_default_stub_marker(ir, function)
+        } else {
+            Ty::obj("java/lang/Object")
+        };
+        super::method_defaults::default_stub_descriptor(ir, function, marker)
+    } else {
+        let owner_ty = Ty::obj(&owner);
+        let singleton = super::jvm_static_members::singleton_static_owner(ir, function);
+        let parameters = super::method_defaults::default_stub_params(ir, function, owner_ty);
+        let parameters = &parameters[usize::from(singleton.is_some())..];
+        method_descriptor(parameters, super::jvm_declared_ty(&declaration.ret))
+    };
+    Some((
+        owner,
+        Some((format!("{}$default", declaration.name), descriptor)),
+    ))
 }
 
 #[cfg(test)]
@@ -535,25 +436,12 @@ mod tests {
     use super::class_enclosure;
     use crate::override_results::OverrideResults;
     use krusty::ir::{
-        CtorDelegateTarget, FnParamInfo, IrClass, IrCtorArg, IrEnclosure, IrExpr, IrFile,
-        IrFunction, IrGeneratedDeclarationDebug, IrSecondaryCtor,
+        CtorDelegateTarget, IrClass, IrCtorArg, IrEnclosure, IrFile, IrFunction,
+        IrGeneratedDeclarationDebug, IrSecondaryCtor,
     };
     use krusty::types::{type_name, Visibility};
 
     use super::Ty;
-
-    fn new_expr(ir: &mut IrFile, internal: krusty::types::TypeName) -> u32 {
-        ir.add_expr(IrExpr::New {
-            internal,
-            args: Vec::new(),
-            ctor_params: None,
-            declared_params: None,
-            ctor_desc: None,
-            external_target: None,
-            defaults: Box::new([]),
-            default_prefix_count: 0,
-        })
-    }
 
     fn ctor_arg(ty: Ty) -> IrCtorArg {
         IrCtorArg {
@@ -594,14 +482,8 @@ mod tests {
         });
         ir.classes[owner_id as usize].methods.push(fid);
 
-        let default_new = new_expr(&mut ir, default_class_name);
-        ir.facts_mut(fid).params = Some(FnParamInfo::source_defaults(
-            vec!["x".to_string()],
-            vec![Some(default_new)],
-        ));
-
         let mut default_class = IrClass::synthetic(default_class_name);
-        default_class.enclosure = Some(IrEnclosure::Function(fid));
+        default_class.enclosure = Some(IrEnclosure::DefaultFunction(fid));
         let default_class_id = ir.add_class(default_class);
 
         let mut body_class = IrClass::synthetic(body_class_name);
@@ -646,15 +528,13 @@ mod tests {
         let body_class_name = type_name("sample/CtorOwner$2");
 
         let mut owner = IrClass::synthetic(owner_name);
-        let default_new = new_expr(&mut ir, default_class_name);
         owner.has_primary_ctor = true;
         owner.ctor_args = vec![ctor_arg(Ty::obj("java/lang/Object"))];
         owner.ctor_param_count = 1;
         let owner_id = ir.add_class(owner);
-        ir.insert_class_ctor_defaults_name(owner_name, vec![Some(default_new)]);
 
         let mut default_class = IrClass::synthetic(default_class_name);
-        default_class.enclosure = Some(IrEnclosure::Constructor {
+        default_class.enclosure = Some(IrEnclosure::DefaultConstructor {
             class: owner_id,
             ordinal: 0,
         });
@@ -705,7 +585,6 @@ mod tests {
         let default_class_name = type_name("sample/SecOwner$1");
         let body_class_name = type_name("sample/SecOwner$2");
 
-        let default_new = new_expr(&mut ir, default_class_name);
         let secondary = IrSecondaryCtor {
             annotations: Default::default(),
             parameter_annotations: Vec::new(),
@@ -719,7 +598,7 @@ mod tests {
             return_value_status: Default::default(),
             generated_debug: IrGeneratedDeclarationDebug::None,
             vararg_index: None,
-            defaults: vec![Some(default_new)],
+            defaults: vec![None],
             delegate_prelude: Vec::new(),
             delegate_args: Vec::new(),
             default_parameters: Vec::new(),
@@ -739,7 +618,7 @@ mod tests {
         let owner_id = ir.add_class(owner);
 
         let mut default_class = IrClass::synthetic(default_class_name);
-        default_class.enclosure = Some(IrEnclosure::Constructor {
+        default_class.enclosure = Some(IrEnclosure::DefaultConstructor {
             class: owner_id,
             ordinal: 1,
         });
