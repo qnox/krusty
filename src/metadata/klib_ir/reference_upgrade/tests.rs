@@ -309,6 +309,178 @@ fn a_reference_that_is_not_plain_keeps_its_serialized_form() {
     assert_eq!(upgrade(&mut arena, None, &plain, None, &mut locals()), None);
 }
 
+/// The block a producer older than Kotlin 2.3 wrote for an adapted reference to `target` of the
+/// function type `Function1<Int, Int>`: its adapter function, then a reference to that adapter.
+fn adapted_block(
+    arena: &mut KlibIrArena,
+    target: &KlibIrSymbol,
+    function_type: KlibIrTypeId,
+    bound: Option<KlibIrExprId>,
+    block_origin: &str,
+) -> (KlibIrExprKind, KlibIrFunctionId) {
+    let adapter_symbol = KlibIrSymbol {
+        kind: KlibIrSymbolKind::Function,
+        signature: KlibIrSignature::FileLocal { file: 9, slot: 1 },
+    };
+    let int = arena.push_type(KlibIrType::Simple {
+        classifier: class("kotlin/Int"),
+        nullability: KlibIrNullability::NotSpecified,
+        arguments: Vec::new(),
+        annotations: Vec::new(),
+        abbreviation: None,
+    });
+    let adapter = KlibIrFunctionId(u32::try_from(arena.functions.len()).unwrap());
+    arena.functions.push(KlibIrFunction {
+        base: base(adapter_symbol.clone(), "ADAPTER_FOR_CALLABLE_REFERENCE"),
+        name: "step".to_owned(),
+        constructor: false,
+        type_parameters: Vec::new(),
+        dispatch_receiver: None,
+        context_parameters: Vec::new(),
+        extension_receiver: None,
+        regular_parameters: Vec::new(),
+        return_type: int,
+        overridden: Vec::new(),
+        companion_extension_class: None,
+        prepared_inline_file: None,
+        body: Some(KlibIrBody::Block(Vec::new())),
+    });
+    let mut reference = access(&adapter_symbol, split(None, None, vec![None]));
+    reference.origin = Some("ADAPTED_FUNCTION_REFERENCE".to_owned());
+    if let Some(bound) = bound {
+        reference.arguments = split(Some(bound), None, vec![None]);
+    }
+    let reference = arena.push_expr(
+        Some(function_type),
+        KlibIrExprKind::FunctionReference {
+            access: reference,
+            reflection_target: Some(target.clone()),
+        },
+    );
+    (
+        KlibIrExprKind::Block {
+            statements: vec![
+                KlibIrStatement::Function(adapter),
+                KlibIrStatement::Expression(reference),
+            ],
+            origin: Some(block_origin.to_owned()),
+        },
+        adapter,
+    )
+}
+
+#[test]
+fn an_adapted_block_becomes_a_rich_reference_invoking_its_adapter() {
+    let Fixture {
+        mut arena,
+        target,
+        int,
+        ..
+    } = fixture("KFunction", 1);
+    let function_type = simple(
+        &mut arena,
+        "kotlin/Function1",
+        vec![argument(int), argument(int)],
+    );
+    let (block, adapter) = adapted_block(
+        &mut arena,
+        &target,
+        function_type,
+        None,
+        "ADAPTED_FUNCTION_REFERENCE",
+    );
+    assert_eq!(
+        upgrade_adapted_block(&arena, Some(function_type), &block),
+        Some(KlibIrExprKind::RichFunctionReference {
+            bound_values: Vec::new(),
+            reflection_target: Some(target.clone()),
+            overridden: invoke_member(1, "kotlin/Function1"),
+            invoke: adapter,
+            flags: 0,
+            origin: Some("ADAPTED_FUNCTION_REFERENCE".to_owned()),
+        })
+    );
+}
+
+#[test]
+fn an_adapted_block_with_a_bound_receiver_keeps_it_as_the_bound_value() {
+    let Fixture {
+        mut arena,
+        target,
+        int,
+        ..
+    } = fixture("KFunction", 1);
+    let function_type = simple(
+        &mut arena,
+        "kotlin/Function1",
+        vec![argument(int), argument(int)],
+    );
+    let receiver = arena.push_expr(
+        Some(int),
+        KlibIrExprKind::Error {
+            description: "receiver".to_owned(),
+        },
+    );
+    let (block, adapter) = adapted_block(
+        &mut arena,
+        &target,
+        function_type,
+        Some(receiver),
+        "ADAPTED_FUNCTION_REFERENCE",
+    );
+    assert_eq!(
+        upgrade_adapted_block(&arena, Some(function_type), &block),
+        Some(KlibIrExprKind::RichFunctionReference {
+            bound_values: vec![receiver],
+            reflection_target: Some(target.clone()),
+            overridden: invoke_member(1, "kotlin/Function1"),
+            invoke: adapter,
+            flags: 0,
+            origin: Some("ADAPTED_FUNCTION_REFERENCE".to_owned()),
+        })
+    );
+}
+
+#[test]
+fn a_block_that_is_not_a_plain_adapted_reference_keeps_its_serialized_form() {
+    let Fixture {
+        mut arena,
+        target,
+        int,
+        reference,
+    } = fixture("KFunction", 1);
+    let function_type = simple(
+        &mut arena,
+        "kotlin/Function1",
+        vec![argument(int), argument(int)],
+    );
+    let suspend_type = simple(
+        &mut arena,
+        "kotlin/coroutines/SuspendFunction1",
+        vec![argument(int), argument(int)],
+    );
+    let (other_origin, _) = adapted_block(&mut arena, &target, function_type, None, "WHEN");
+    let (adapted, _) = adapted_block(
+        &mut arena,
+        &target,
+        function_type,
+        None,
+        "ADAPTED_FUNCTION_REFERENCE",
+    );
+    for (case, block, ty) in [
+        ("another block origin", &other_origin, function_type),
+        ("a reflective type", &adapted, reference),
+        ("a suspend type", &adapted, suspend_type),
+    ] {
+        assert_eq!(
+            upgrade_adapted_block(&arena, Some(ty), block),
+            None,
+            "{case}"
+        );
+    }
+    assert_eq!(upgrade_adapted_block(&arena, None, &adapted), None);
+}
+
 /// Kotlin 2.4 serializes references in the rich form itself. Upgrading the plain reference an
 /// older producer would have written for each of them yields the same reference: the same bound
 /// values, reflected declaration and implemented `invoke` member, and an `invoke` function of the
