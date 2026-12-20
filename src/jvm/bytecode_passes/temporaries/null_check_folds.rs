@@ -254,10 +254,12 @@ pub(super) fn fold(
             match rank(label) {
                 Some(rank) if rank == own => to_own.push(other),
                 // A conditional jump to a label directly after the target reaches the merged label,
-                // which then has a predecessor that is no safe-call part.
+                // which then has a predecessor that is no safe-call part. Another `ifnull` check
+                // is one: it keeps its own label after the `pop`, as it did before.
                 Some(_)
                     if merged.contains(label)
-                        && !matches!(body.insn(other), Insn::Jump { op: GOTO, .. }) =>
+                        && !matches!(body.insn(other), Insn::Jump { op: GOTO, .. })
+                        && !matches!(null_jump(body.insn(other)), Some((IFNULL, _))) =>
                 {
                     to_own.push(other)
                 }
