@@ -237,7 +237,6 @@ controlStructures/kt2416.kt
 controlStructures/kt2597.kt
 controlStructures/kt3203_2.kt
 controlStructures/kt42455.kt
-controlStructures/tryCatchInExpressions/kt9644try.kt
 controlStructures/tryCatchInExpressions/nonLocalReturnInTryFinally.kt
 controlStructures/tryCatchInExpressions/splitTry.kt
 controlflow/for_loops_array_nullable.kt
@@ -549,8 +548,6 @@ functions/delegatedPropertyWithMultipleOverriddens_generics.kt
 functions/functionExpression/functionExpression.kt
 functions/functionExpression/functionLiteralExpression.kt
 functions/functionNtoString.kt
-functions/invoke/implicitInvokeInCompanionObjectWithFunctionalArgument.kt
-functions/invoke/implicitInvokeWithFunctionLiteralArgument.kt
 functions/invoke/invoke.kt
 functions/invoke/kt3190.kt
 functions/kt1413.kt
@@ -1057,7 +1054,6 @@ reified/copyToArray.kt
 reified/kt16445.kt
 reified/kt36237.kt
 reified/recursiveNewArray.kt
-reified/reifiedIntersectionType.kt
 reified/reifiedIntersectionTypeArgument.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 reified/reifiedTypeArgumentWithIntersectionTypeAsTypeArgument.kt
