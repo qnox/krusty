@@ -2186,7 +2186,7 @@ fn official_klib_calls_of_materialized_suspend_members_record_their_source_resul
             .filter_map(|(&call, &result)| {
                 let function = match ir.expr(call) {
                     crate::ir::IrExpr::Call { callee, .. } => match &**callee {
-                        crate::ir::Callee::Local(function) => *function,
+                        crate::ir::Callee::Local { function, .. } => *function,
                         _ => return None,
                     },
                     crate::ir::IrExpr::MethodCall { class, index, .. } => {
