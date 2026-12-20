@@ -22817,8 +22817,9 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         active_declarations,
         streamed_cache,
     } = indexes;
-    let libraries = file.fragment.map_or(syms.libraries(), |fragment| {
-        fragment.libraries(syms.libraries())
+    let compilation_libraries = syms.libraries();
+    let libraries = file.fragment.map_or(compilation_libraries, |fragment| {
+        fragment.libraries(compilation_libraries)
     });
     let imports = import_map(file);
     let function_import_scope = resolved_index.map_or_else(
@@ -22838,6 +22839,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         file,
         source_package: source_package::identity(file.package.as_deref()),
         libraries,
+        compilation_libraries,
         native_plugins: syms.native_plugins(),
         session: syms.session(),
         compilation_id: syms.compilation_id(),
@@ -24569,6 +24571,8 @@ struct Checker<'a> {
     /// External declarations and platform semantics. This provider is independent of the
     /// temporary current-module signature graph and remains valid after that graph is destroyed.
     libraries: &'a dyn SemanticPlatform,
+    /// The provider before a fragment restricts visibility of external declarations.
+    compilation_libraries: &'a dyn SemanticPlatform,
     /// The compilation's native plugins, whose frontend checkers see each source class
     /// (`plugin_class_checks`).
     native_plugins: &'a crate::plugins::registry::NativePlugins,
@@ -31035,17 +31039,6 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        if let Some((span, superclass)) = cl.base_class_span.zip(
-            stable_classifier_header
-                .and_then(|declaration| {
-                    self.resolved_index?
-                        .classifier_header(declaration)?
-                        .superclass
-                })
-                .map(|superclass| superclass.get()),
-        ) {
-            self.record_finalized_superclass_type(span, superclass);
-        }
         if let Some(declaration) = stable_classifier_header {
             if !self.check_finalized_supertype_bounds(scope, cl, declaration)
                 && finalized_local_classifier_header
@@ -31113,7 +31106,7 @@ impl<'a> Checker<'a> {
         }
         if !self.fragment.is_type_use_annotations() {
             self.check_class_context_clause(cl);
-            self.check_class_function_supertypes(cl);
+            self.check_class_function_supertypes(cl, stable_classifier_header);
             self.check_class_missing_supertypes(cl, d, current_owner, is_anonymous_object);
         }
         self.validate_class_superclass(d, cl, current_owner, body_local_class);
