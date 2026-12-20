@@ -157,8 +157,6 @@ classes/kt633.kt
 classes/kt723.kt
 classes/kt8011a.kt
 classes/nestedInitBlocksWithLambda.kt
-classes/privateOuterFunctions.kt
-classes/privateOuterProperty.kt
 classes/typedDelegation.kt
 closures/captureExtensionReceiver.kt
 closures/captureInSuperConstructorCall/constructorParameterAndLocalCapturedInLambdaInLocalClass.kt
@@ -249,7 +247,6 @@ controlStructures/forInArray/forInArraySpecializedToUntil.kt
 controlStructures/forInArray/forInDoubleArrayWithUpcast.kt
 controlStructures/forInArray/forInInlineClassArrayWithUpcast.kt
 controlStructures/kt2416.kt
-controlStructures/kt2597.kt
 controlStructures/kt3203_2.kt
 controlStructures/kt42455.kt
 controlStructures/tryCatchInExpressions/nonLocalReturnInTryFinally.kt
@@ -378,8 +375,6 @@ coroutines/multiModule/inlineMultiModuleOverride.kt
 coroutines/multiModule/inlineMultiModuleWithController.kt
 coroutines/multiModule/inlineMultiModuleWithInnerInlining.kt
 coroutines/multiModule/inlineTailCall.kt
-coroutines/multipleInvokeCallsInsideInlineLambda2.kt
-coroutines/multipleInvokeCallsInsideInlineLambda3.kt
 coroutines/nestedTryCatch.kt
 coroutines/overrideDefaultArgument.kt
 coroutines/recursiveSuspend.kt
@@ -458,7 +453,6 @@ delegatedProperty/kt4138.kt
 delegatedProperty/local/kt16864.kt
 delegatedProperty/local/kt21085.kt
 delegatedProperty/local/kt23117.kt
-delegatedProperty/optimizedDelegatedProperties/kt42253.kt
 delegatedProperty/provideDelegate/delegatedPropertyWithIdProvideDelegate.kt
 delegatedProperty/provideDelegate/kt39588.kt
 delegatedProperty/referenceEnclosingClassFieldInReceiver2.kt
@@ -580,13 +574,10 @@ functions/functionNtoString.kt
 functions/invoke/invoke.kt
 functions/invoke/kt3190.kt
 functions/kt1413.kt
-functions/kt2481.kt
 functions/kt47449.kt
 functions/kt47527.kt
 functions/localFunctions/callBetweenLocalFunctions.kt
-functions/localFunctions/kt2895.kt
 functions/localFunctions/localFunctionVsLocalVariable.kt
-functions/localFunctions/overloadedLocalFunction3.kt
 ieee754/asComparableToDouble.kt
 ieee754/asComparableToDouble_properIeeeComparisons.kt
 ieee754/equalsDouble_properIeeeComparisons.kt
@@ -774,8 +765,6 @@ inlineClasses/nullableWrapperEquality.kt
 inlineClasses/nullableWrapperEqualityGeneric.kt
 inlineClasses/nullableWrapperEqualityGeneric2.kt
 inlineClasses/privateConstructorFunInterfaceMultiModuleGeneric.kt
-inlineClasses/propertyDelegation/captureLocalVarDelegatedToInlineClass.kt
-inlineClasses/propertyDelegation/captureLocalVarDelegatedToInlineClassGeneric.kt
 inlineClasses/propertyDelegation/delegateCompanionVarToInlineClass.kt
 inlineClasses/propertyDelegation/delegateCompanionVarToInlineClassGeneric.kt
 inlineClasses/propertyDelegation/delegatePrivateCompanionVarToInlineClass.kt
@@ -828,7 +817,6 @@ ktype/ktype1_basics1.kt
 ktype/nonReified_class.kt
 ktype/nonReified_fun.kt
 ktype/nonReified_reifiedUpperBound.kt
-labels/propertyAccessorFunctionLiteral.kt
 lambda/lambda10.kt
 lambda/lambda4.kt
 lambda/lambda8.kt
@@ -882,7 +870,6 @@ multiplatform/k2/migratedOldTests/remap_expect_property_ref.kt
 nonLocalReturns/returnInsideTwoLambdas.kt
 nonLocalReturns/suspendConversion.kt
 objectExpression/expr2.kt
-objects/anonymousObjectPropertyInitialization.kt
 objects/compoundAssignmentToArrayAccessToExtensionPropertyImportedFromObject.kt
 objects/flist.kt
 objects/interfaceCompanionObjectReference.kt
@@ -1176,7 +1163,6 @@ typealias/nestedTypeAliasesAndTypeArguments.kt
 typealias/typeAliasInAnonymousObjectType.kt
 unit/kt4265.kt
 unit/kt56723.kt
-unit/sillyThings.kt
 unitConversion/unitConversionWithKotlinSam.kt
 unitConversion/unitConversionWithSamSubtype.kt
 unsignedTypes/boxedUnsignedEqualsZero.kt
