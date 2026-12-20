@@ -109,8 +109,8 @@ pub(crate) use generic_inference::*;
 pub(crate) use hierarchy_projection::{
     applied_hierarchy, apply_subtype_arguments_from_supertype, classifier_bindings,
     classifier_companion_instance, classifier_value_receiver, direct_supertypes,
-    inherited_classifier_shape, member_scope_receiver, projected_supertypes,
-    supports_member_lookup, ClassifierCompanionInstance,
+    inherited_classifier_shape, member_scope_receiver, projected_supertypes, superclass_chain,
+    superclass_chain_through, supports_member_lookup, ClassifierCompanionInstance,
 };
 use hierarchy_projection::{receiver_hierarchy, supertype_with_classifier};
 pub use lambda_call_shape::LambdaCallShape;
@@ -1342,27 +1342,6 @@ impl<'a> SymbolResolver<'a> {
             TopLevelSelection::Selected(selected) => Some(selected),
             TopLevelSelection::None | TopLevelSelection::Ambiguous(_) => None,
         }
-    }
-
-    /// Normalize a Kotlin function type or SAM classifier to the callable shape used to check a
-    /// postponed lambda. Candidate selection still retains the nominal SAM target separately; this
-    /// operation exposes only its semantic input/result contract.
-    pub(crate) fn functional_expectation(&self, target: Ty) -> Option<Ty> {
-        let target = target.non_null();
-        if target.is_fun() {
-            return Some(target);
-        }
-        if let Some(function) = declared_function_type(&self.src, target) {
-            return Some(function);
-        }
-        let sam = semantic_sam_signature(&self.src, target)?;
-        Some(Ty::fun_with_shape(
-            sam.params,
-            sam.ret,
-            sam.context_count,
-            sam.has_receiver,
-            sam.suspend,
-        ))
     }
 
     pub(crate) fn select_symbol(

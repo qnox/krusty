@@ -46,6 +46,10 @@ impl FailureKind {
 pub struct WorkFailure {
     pub kind: FailureKind,
     pub report: String,
+    /// What the compilation printed before it failed: its warnings and notes. A response that
+    /// fails the request shows them before the report; a handed-off request leaves them out,
+    /// because the builder it is handed to compiles the target again and prints its own.
+    pub printed: String,
 }
 
 impl WorkFailure {
@@ -53,7 +57,14 @@ impl WorkFailure {
         Self {
             kind,
             report: report.into(),
+            printed: String::new(),
         }
+    }
+
+    /// This failure of a compilation that had printed `printed` by then.
+    pub fn after(mut self, printed: String) -> Self {
+        self.printed = printed;
+        self
     }
 }
 
@@ -514,7 +525,9 @@ mod tests {
         )
         .unwrap();
         let mut builder = JpsBuilder::default();
-        let failure = WorkFailure::new(FailureKind::Errors, "e\n");
+        // The builder compiles the target again and prints its own warnings, so the ones krusty
+        // printed before it failed are left out.
+        let failure = WorkFailure::new(FailureKind::Errors, "e\n").after("warning: w\n".into());
         let build = |builder: &mut JpsBuilder| {
             handoff.compile(builder, &request(&[], &[], 0), None, &failure, "")
         };

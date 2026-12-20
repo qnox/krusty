@@ -11,12 +11,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use super::archives::KlibLibrariesOpenError;
 use super::inventory::{DeclaredSignatures, SignedPackage};
+use super::resident_budget::cache_budget;
 use super::shared_libraries::RecordKey;
-use crate::lru::LruCache;
-
-/// Archives whose signed fragments stay resident: the platform stdlib and the dependencies of
-/// recent compilations.
-const RESIDENT_ARCHIVES: usize = 32;
+use crate::weighted_lru::WeightedLru;
 
 /// One archive's fragments, signed, with the signatures they published.
 pub(super) struct SignedArchive {
@@ -29,7 +26,7 @@ pub(super) struct SignedArchive {
 type SigningSlot = Arc<Mutex<Option<Arc<SignedArchive>>>>;
 
 pub(super) struct SharedSignedArchives {
-    signed: Mutex<LruCache<RecordKey, SigningSlot>>,
+    signed: Mutex<WeightedLru<RecordKey, SigningSlot>>,
 }
 
 impl SharedSignedArchives {
@@ -37,15 +34,17 @@ impl SharedSignedArchives {
     pub(super) fn process() -> &'static Self {
         static PROCESS: OnceLock<SharedSignedArchives> = OnceLock::new();
         PROCESS.get_or_init(|| Self {
-            signed: Mutex::new(LruCache::new_fixed(RESIDENT_ARCHIVES)),
+            signed: Mutex::new(WeightedLru::new(cache_budget())),
         })
     }
 
-    /// The signed fragments of the archive `key` names, signed once per generation and role. A
-    /// failed signing is not kept, so the next open reports it again.
+    /// The signed fragments of the archive `key` names, signed once per generation and role, kept
+    /// while the archives used since fit the budget at `weight` estimated bytes each. A failed
+    /// signing is not kept, so the next open reports it again.
     pub(super) fn get_or_sign(
         &self,
         key: RecordKey,
+        weight: usize,
         sign: impl FnOnce() -> Result<SignedArchive, KlibLibrariesOpenError>,
     ) -> Result<Arc<SignedArchive>, KlibLibrariesOpenError> {
         let slot = {
@@ -57,7 +56,7 @@ impl SharedSignedArchives {
                 Some(slot) => Arc::clone(slot),
                 None => {
                     let slot = SigningSlot::default();
-                    signed.insert(key, Arc::clone(&slot));
+                    signed.insert(key, Arc::clone(&slot), weight);
                     slot
                 }
             }
@@ -111,7 +110,7 @@ mod tests {
 
     fn store() -> SharedSignedArchives {
         SharedSignedArchives {
-            signed: std::sync::Mutex::new(crate::lru::LruCache::new_fixed(4)),
+            signed: std::sync::Mutex::new(crate::weighted_lru::WeightedLru::new(4)),
         }
     }
 
@@ -121,10 +120,10 @@ mod tests {
         let signings = AtomicUsize::new(0);
         let role = DependencyBodyProviderRole::Dependency;
         let first = shared
-            .get_or_sign(key("stdlib", 1, role), || empty(&signings))
+            .get_or_sign(key("stdlib", 1, role), 1, || empty(&signings))
             .unwrap();
         let again = shared
-            .get_or_sign(key("stdlib", 1, role), || empty(&signings))
+            .get_or_sign(key("stdlib", 1, role), 1, || empty(&signings))
             .unwrap();
         assert!(Arc::ptr_eq(&first, &again));
         assert_eq!(signings.load(Ordering::SeqCst), 1);
@@ -136,13 +135,13 @@ mod tests {
         let signings = AtomicUsize::new(0);
         let role = DependencyBodyProviderRole::Dependency;
         shared
-            .get_or_sign(key("lib", 1, role), || empty(&signings))
+            .get_or_sign(key("lib", 1, role), 1, || empty(&signings))
             .unwrap();
         shared
-            .get_or_sign(key("lib", 2, role), || empty(&signings))
+            .get_or_sign(key("lib", 2, role), 1, || empty(&signings))
             .unwrap();
         shared
-            .get_or_sign(key("lib", 1, DependencyBodyProviderRole::Friend), || {
+            .get_or_sign(key("lib", 1, DependencyBodyProviderRole::Friend), 1, || {
                 empty(&signings)
             })
             .unwrap();
@@ -154,7 +153,7 @@ mod tests {
         let shared = store();
         let signings = AtomicUsize::new(0);
         let role = DependencyBodyProviderRole::Dependency;
-        let failed = shared.get_or_sign(key("lib", 1, role), || {
+        let failed = shared.get_or_sign(key("lib", 1, role), 1, || {
             signings.fetch_add(1, Ordering::SeqCst);
             Err(KlibLibrariesOpenError::MissingUniqueName {
                 library: "lib.klib".into(),
@@ -162,7 +161,7 @@ mod tests {
         });
         assert!(failed.is_err());
         shared
-            .get_or_sign(key("lib", 1, role), || empty(&signings))
+            .get_or_sign(key("lib", 1, role), 1, || empty(&signings))
             .unwrap();
         assert_eq!(signings.load(Ordering::SeqCst), 2);
     }
@@ -180,6 +179,7 @@ mod tests {
                         shared
                             .get_or_sign(
                                 key("lib", 1, DependencyBodyProviderRole::Dependency),
+                                1,
                                 || empty(&signings),
                             )
                             .unwrap()

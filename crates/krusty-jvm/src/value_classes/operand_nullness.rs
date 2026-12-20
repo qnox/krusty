@@ -96,6 +96,11 @@ fn operand_nonnull(
         IrExpr::Block { value: Some(v), .. } => {
             operand_nonnull(exprs, rets, fields, slots, constructs_value_class, *v)
         }
+        IrExpr::When { branches, .. } if !branches.is_empty() => {
+            branches.iter().all(|(_, body)| {
+                operand_nonnull(exprs, rets, fields, slots, constructs_value_class, *body)
+            })
+        }
         _ => false,
     }
 }

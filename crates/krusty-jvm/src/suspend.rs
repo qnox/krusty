@@ -37,7 +37,7 @@ mod call_operand_realization;
 mod cps_bridges;
 pub(crate) use cps_bridges::finalize_suspend_bridges;
 mod cps_returns;
-use cps_returns::{box_returns, ensure_tail_return};
+use cps_returns::{box_returns, ensure_fallthrough_return, ensure_tail_return};
 pub(crate) mod cps;
 pub(crate) use cps::{EmitTimeMachines, SuspendLambdaClass, TransformedMachine};
 mod debug_metadata;
@@ -591,7 +591,7 @@ pub(crate) fn lower_suspend(
             if !box_returns(ir, b) {
                 return false;
             }
-            let _ = ensure_tail_return(ir, b, orig_rets[fid as usize] == Ty::Unit);
+            ensure_fallthrough_return(ir, fid, b, orig_rets[fid as usize] == Ty::Unit);
             // The standalone `invoke` of each such lambda is not emitted: it has no continuation of
             // its own to pass, and every call to it is spliced.
             for implementation in cps::spliced_suspension_lambda_impls(ir, b, &suspend_set) {
@@ -607,7 +607,7 @@ pub(crate) fn lower_suspend(
                     return false;
                 }
                 let unit_ret = orig_rets[fid as usize] == Ty::Unit;
-                let _ = ensure_tail_return(ir, b, unit_ret);
+                ensure_fallthrough_return(ir, fid, b, unit_ret);
             }
         } else {
             let unit_ret = orig_rets[fid as usize] == Ty::Unit;

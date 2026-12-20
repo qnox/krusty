@@ -12,12 +12,25 @@ use krusty::types::Ty;
 ///
 /// Returns every synthesized `Unit.INSTANCE` so the caller can give each physical return the
 /// function's closing source line.
+/// Synthesize a trailing return when `body` falls through, and mark any synthesized
+/// `Unit.INSTANCE` returns with `fid`'s closing line as fallthrough returns.
+pub(super) fn ensure_fallthrough_return(ir: &mut IrFile, fid: u32, body: ExprId, unit_ret: bool) {
+    let returns = ensure_tail_return(ir, body, unit_ret);
+    if let Some(close) = ir.function_position(fid).close_line {
+        for returned in returns {
+            ir.mark_fallthrough_return_line(returned, close);
+        }
+    }
+}
+
+/// Returns the `ExprId`s of any synthesized `Unit.INSTANCE` returns so callers can mark their
+/// fallthrough closing line.
 pub(super) fn ensure_tail_return(ir: &mut IrFile, body: ExprId, unit_ret: bool) -> Vec<ExprId> {
     let IrExpr::Block { stmts, value } = ir.exprs[body as usize].clone() else {
         return Vec::new();
     };
     let mut stmts = stmts;
-    let mut added_units = Vec::new();
+    let mut added_returns = Vec::new();
     match value {
         Some(v) if !unit_ret => {
             let boxed = ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, v, object_ty()));
@@ -27,42 +40,44 @@ pub(super) fn ensure_tail_return(ir: &mut IrFile, body: ExprId, unit_ret: bool) 
             // A terminal safe call keeps its selected arm through the physical return. kotlinc
             // writes one `Unit.INSTANCE; areturn` after the selector and another after the null
             // arm instead of joining them ahead of a shared return.
-            if let Some(units) = return_unit_from_safe_call_arms(ir, v) {
+            if let Some(returns) = return_unit_from_safe_call_arms(ir, v) {
                 stmts.push(v);
-                added_units.extend(units);
+                added_returns.extend(returns);
                 ir.exprs[body as usize] = IrExpr::Block { stmts, value: None };
-                return added_units;
+                return added_returns;
             }
             // Every other `Unit` tail runs for effect, then returns the singleton once.
             stmts.push(v);
             let unit = ir.add_expr(IrExpr::UnitInstance);
-            stmts.push(ir.add_expr(IrExpr::Return(Some(unit))));
-            added_units.push(unit);
+            let returned = ir.add_expr(IrExpr::Return(Some(unit)));
+            stmts.push(returned);
+            added_returns.push(returned);
         }
         None => {
             // A block-bodied `Unit` function records its final safe call as the last statement,
             // rather than as the block value handled above. It has the same terminal-arm layout.
-            if let Some(units) = stmts
+            if let Some(returns) = stmts
                 .last()
                 .copied()
                 .and_then(|tail| return_unit_from_safe_call_arms(ir, tail))
             {
-                added_units.extend(units);
+                added_returns.extend(returns);
                 ir.exprs[body as usize] = IrExpr::Block { stmts, value: None };
-                return added_units;
+                return added_returns;
             }
             // Statement body. If it doesn't already terminate, return `Unit.INSTANCE` (a leaf suspend fn
             // with a `Unit`/no-value body).
             let terminates = stmts.last().is_some_and(|&s| stmt_diverges(ir, s));
             if !terminates {
                 let unit = ir.add_expr(IrExpr::UnitInstance);
-                stmts.push(ir.add_expr(IrExpr::Return(Some(unit))));
-                added_units.push(unit);
+                let returned = ir.add_expr(IrExpr::Return(Some(unit)));
+                stmts.push(returned);
+                added_returns.push(returned);
             }
         }
     }
     ir.exprs[body as usize] = IrExpr::Block { stmts, value: None };
-    added_units
+    added_returns
 }
 
 /// Put a `Unit` return into each live arm of a terminal safe call.
@@ -85,7 +100,7 @@ fn return_unit_from_safe_call_arms(ir: &mut IrFile, mut expression: ExprId) -> O
     let IrExpr::When { branches, origin } = ir.exprs[expression as usize].clone() else {
         return None;
     };
-    let mut units = Vec::with_capacity(branches.len());
+    let mut returns = Vec::with_capacity(branches.len());
     let branches = branches
         .into_iter()
         .map(|(condition, branch)| {
@@ -93,8 +108,8 @@ fn return_unit_from_safe_call_arms(ir: &mut IrFile, mut expression: ExprId) -> O
                 return (condition, branch);
             }
             let unit = ir.add_expr(IrExpr::UnitInstance);
-            units.push(unit);
             let returned = ir.add_expr(IrExpr::Return(Some(unit)));
+            returns.push(returned);
             let branch = match ir.exprs[branch as usize].clone() {
                 IrExpr::Block { mut stmts, value } => {
                     stmts.extend(value);
@@ -110,7 +125,7 @@ fn return_unit_from_safe_call_arms(ir: &mut IrFile, mut expression: ExprId) -> O
         })
         .collect();
     ir.exprs[expression as usize] = IrExpr::When { branches, origin };
-    Some(units)
+    Some(returns)
 }
 
 /// Wrap the value of every `Return` reachable from `e` in an `ImplicitCoercion` to `Object`.

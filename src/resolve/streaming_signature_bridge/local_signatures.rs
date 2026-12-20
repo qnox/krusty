@@ -646,18 +646,23 @@ fn publish_checked_local_signatures_selected(
         let Some(root) = index.classifier_self_type(declaration) else {
             return false;
         };
-        let hierarchy = {
+        let (hierarchy, superclass_chain) = {
             let module = crate::fir::StreamedModuleSymbols::for_file(index, source.raw());
             let symbols = crate::symbol_source::CompositeSource::new(vec![
                 &module as &dyn crate::symbol_source::SymbolSource,
                 platform as &dyn crate::symbol_source::SymbolSource,
             ]);
-            crate::symbol_resolver::applied_hierarchy(&symbols, root)
+            let hierarchy = crate::symbol_resolver::applied_hierarchy(&symbols, root);
+            let superclass_chain = root
+                .obj_internal()
+                .map(|classifier| crate::symbol_resolver::superclass_chain(&symbols, classifier))
+                .unwrap_or_default();
+            (hierarchy, superclass_chain)
         };
         if hierarchy.is_empty() {
             return false;
         }
-        index.publish_classifier_hierarchy(declaration, hierarchy);
+        index.publish_classifier_hierarchy(declaration, hierarchy, superclass_chain);
         true
     }
 

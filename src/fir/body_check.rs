@@ -1045,21 +1045,33 @@ impl BodyFirChecker<'_> {
         mutable: bool,
         lateinit: bool,
     ) -> LocalValueId {
+        self.bind_variable_with_declared_type(name, ty, ty, mutable, lateinit)
+    }
+
+    fn bind_variable_with_declared_type(
+        &mut self,
+        name: &str,
+        ty: ResolvedTy,
+        declared_ty: ResolvedTy,
+        mutable: bool,
+        lateinit: bool,
+    ) -> LocalValueId {
         let local = self.allocate_local();
-        self.bind_allocated(local, name, ty, mutable, lateinit);
+        self.bind_allocated_with_declared_type(local, name, ty, declared_ty, mutable, lateinit);
         local
     }
 
     /// Bind `name` to an already allocated immutable value.
     fn bind_value(&mut self, local: LocalValueId, name: &str, ty: ResolvedTy) {
-        self.bind_allocated(local, name, ty, false, false);
+        self.bind_allocated_with_declared_type(local, name, ty, ty, false, false);
     }
 
-    fn bind_allocated(
+    fn bind_allocated_with_declared_type(
         &mut self,
         local: LocalValueId,
         name: &str,
         ty: ResolvedTy,
+        declared_ty: ResolvedTy,
         mutable: bool,
         lateinit: bool,
     ) {
@@ -1075,6 +1087,7 @@ impl BodyFirChecker<'_> {
                 LocalBinding {
                     value: local,
                     ty,
+                    declared_ty,
                     mutable,
                     lateinit,
                 },
@@ -1191,6 +1204,35 @@ impl BodyFirChecker<'_> {
             RangeKind::Until => FirRangeOperation::Until,
             RangeKind::DownTo => FirRangeOperation::DownTo,
         }
+    }
+
+    fn block_result_type(
+        &self,
+        expression: ExprId,
+        kind: &FirExprKind,
+    ) -> Result<ResolvedTy, BodyCheckFailure> {
+        let declared = self.expression_type(expression)?;
+        if declared.get().canonical_semantic() == Ty::Unit
+            || declared.get().non_null() == Ty::Nothing
+        {
+            return Ok(declared);
+        }
+        let FirExprKind::Block {
+            result: Some(result),
+            ..
+        } = kind
+        else {
+            return Ok(declared);
+        };
+        let Some(trailing) = self.body.expr(*result) else {
+            return Ok(declared);
+        };
+        if matches!(trailing.ty.get(), Ty::Nothing | Ty::Null)
+            || trailing.ty.get().canonical_semantic() == Ty::Unit
+        {
+            return Ok(declared);
+        }
+        Ok(trailing.ty)
     }
 
     fn safe_selector_type(&self, expression: ExprId) -> Option<Ty> {
@@ -1437,7 +1479,17 @@ impl BodyFirChecker<'_> {
                             },
                         );
                     } else if let Some(binding) = self.active_class_storage_read(expression)? {
-                        self.capture_read_kind(expression, binding)?
+                        let kind = self.capture_read_kind(expression, binding)?;
+                        if binding.ty != binding.declared_ty {
+                            return self.checked_storage_read_with_declared_type(
+                                expression,
+                                binding.ty,
+                                binding.declared_ty,
+                                kind,
+                                None,
+                            );
+                        }
+                        kind
                     } else if let Some(ExprLowering::SingletonValue(singleton)) =
                         self.info.expr_lowers.get(&expression)
                     {
@@ -1460,9 +1512,10 @@ impl BodyFirChecker<'_> {
                                 return self.delegated_read(expression, enclosing_depth, *binding);
                             }
                             outer_values::LexicalBinding::Local(local) => {
-                                return self.checked_storage_read_with_lateinit(
+                                return self.checked_storage_read_with_declared_type(
                                     expression,
                                     local.ty,
+                                    local.declared_ty,
                                     FirExprKind::ValueRead(local.value),
                                     local.lateinit.then_some(name.as_str()),
                                 );
@@ -1479,9 +1532,10 @@ impl BodyFirChecker<'_> {
                                     ty: binding.ty,
                                     shared_cell: false,
                                 });
-                                return self.checked_storage_read_with_lateinit(
+                                return self.checked_storage_read_with_declared_type(
                                     expression,
                                     binding.ty,
+                                    binding.declared_ty,
                                     FirExprKind::CapturedValueRead {
                                         enclosing_depth,
                                         source: binding.value,
@@ -1491,7 +1545,13 @@ impl BodyFirChecker<'_> {
                             }
                             outer_values::LexicalBinding::ClassValue(binding) => {
                                 let kind = self.capture_read_kind(expression, binding)?;
-                                return self.checked_storage_read(expression, binding.ty, kind);
+                                return self.checked_storage_read_with_declared_type(
+                                    expression,
+                                    binding.ty,
+                                    binding.declared_ty,
+                                    kind,
+                                    None,
+                                );
                             }
                         }
                     } else if let Some((owner, parameter, ty)) =
@@ -1535,8 +1595,11 @@ impl BodyFirChecker<'_> {
                     for part in parts {
                         values.push(match part {
                             TemplatePart::Expr(source) => {
-                                let value_type = self.expression_type(*source)?;
                                 let value = self.expression(*source)?;
+                                let value_type = match self.body.expr(value) {
+                                    Some(checked) => checked.ty,
+                                    None => self.expression_type(*source)?,
+                                };
                                 if value_type.get().is_unsigned() {
                                     let origin = self.origins.synthetic(
                                         cause,
@@ -1775,7 +1838,11 @@ impl BodyFirChecker<'_> {
                     then_branch,
                     else_branch,
                 } => self.conditional(expression, *cond, *then_branch, *else_branch)?,
-                Expr::Block { stmts, trailing } => self.block(expression, stmts, *trailing)?,
+                Expr::Block { stmts, trailing } => {
+                    let kind = self.block(expression, stmts, *trailing)?;
+                    let ty = self.block_result_type(expression, &kind)?;
+                    return self.add_expression_with_type(expression, ty, kind);
+                }
                 Expr::When { subject, arms, .. } => {
                     self.when_expression(expression, *subject, arms)?
                 }
@@ -2228,6 +2295,7 @@ impl BodyFirChecker<'_> {
                     LocalBinding {
                         value: variable,
                         ty: variable_ty,
+                        declared_ty: variable_ty,
                         mutable: false,
                         lateinit: false,
                     },
@@ -2837,6 +2905,7 @@ impl BodyFirChecker<'_> {
                         LocalBinding {
                             value: variable,
                             ty: variable_ty,
+                            declared_ty: variable_ty,
                             mutable: false,
                             lateinit: false,
                         },

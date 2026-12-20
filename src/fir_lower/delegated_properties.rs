@@ -469,8 +469,9 @@ pub(super) fn materialize_member_delegate(
         attach_accessor_type_parameters(ir, function, &type_params);
     }
     let property_index = ir.classes[class_id as usize].properties.len() as u32;
-    let dispatched = super::properties::member_property_modifiers(property.flags, false)
-        .dispatches(ir.classes[class_id as usize].is_value, property.visibility);
+    let dispatched =
+        super::properties::member_property_modifiers(property.flags, property.visibility, false)
+            .dispatches(ir.classes[class_id as usize].is_value, property.visibility);
     ir.classes[class_id as usize].properties.push(IrProperty {
         origin: crate::ir::IrPropertyOrigin::Declaration,
         name: property.name.clone(),
@@ -493,7 +494,11 @@ pub(super) fn materialize_member_delegate(
         is_var: property.flags.has(DeclarationFlags::MUTABLE),
         is_open: property.flags.has(DeclarationFlags::OPEN),
         dispatched,
-        modifiers: super::properties::member_property_modifiers(property.flags, false),
+        modifiers: super::properties::member_property_modifiers(
+            property.flags,
+            property.visibility,
+            false,
+        ),
         delegate_field: Some(delegate_field),
         has_constant_initializer: false,
         is_private: property.visibility.is_private(),
@@ -772,7 +777,11 @@ pub(super) fn materialize_member_extension_delegate(
             context_params: Vec::new(),
             is_var: property.flags.has(DeclarationFlags::MUTABLE),
             is_abstract: false,
-            modifiers: super::properties::member_property_modifiers(property.flags, false),
+            modifiers: super::properties::member_property_modifiers(
+                property.flags,
+                property.visibility,
+                false,
+            ),
             delegate_field: Some(delegate_field),
             getter,
             setter,
@@ -801,8 +810,12 @@ pub(super) fn materialize_member_extension_delegate(
             receiver: extension_receiver,
             ty: property.ty,
             context_parameters,
-            dispatched: super::properties::member_property_modifiers(property.flags, false)
-                .dispatches(ir.classes[class_id as usize].is_value, property.visibility),
+            dispatched: super::properties::member_property_modifiers(
+                property.flags,
+                property.visibility,
+                false,
+            )
+            .dispatches(ir.classes[class_id as usize].is_value, property.visibility),
         },
     );
     stamp_generated_property_nodes(ir, first_generated, cause);

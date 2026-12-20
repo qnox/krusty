@@ -603,7 +603,7 @@ fn run_persistent_worker(startup: &[String]) {
 /// Compile one work request. A panic inside the compiler must fail ONE request, not the worker
 /// process: bazel would otherwise lose the worker mid-build and report it as a crash rather than
 /// as this target's failure. `compile` has `expect`s, and a compiler does panic in the field.
-fn serve_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<(), WorkFailure> {
+fn serve_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<String, WorkFailure> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compile_work_unit(unit)))
         .unwrap_or_else(|payload| {
             let detail = payload
@@ -618,8 +618,23 @@ fn serve_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<(), WorkFailure
         })
 }
 
-/// Run one translated work request: compile, then satisfy the outputs bazel declared for the action.
-fn compile_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<(), WorkFailure> {
+/// Run one translated work request and answer with what its compilation printed. The warnings and
+/// notes a command line writes to standard error belong to this request alone, and the worker's
+/// standard error is shared by every request it is serving, so they go back in the response.
+fn compile_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<String, WorkFailure> {
+    let mut printed = String::new();
+    match build_work_unit(unit, &mut printed) {
+        Ok(()) => Ok(printed),
+        Err(failure) => Err(failure.after(printed)),
+    }
+}
+
+/// Compile one translated work request, then satisfy the outputs bazel declared for the action.
+/// `printed` takes what the compilation would write to a command line's standard error.
+fn build_work_unit(
+    unit: krusty_cli::worker::WorkUnit,
+    printed: &mut String,
+) -> Result<(), WorkFailure> {
     let argv = unit.compiler_arguments();
     let failed = |report: String| WorkFailure::new(FailureKind::Errors, report);
 
@@ -650,7 +665,7 @@ fn compile_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<(), WorkFailu
                 format!("krusty: {}\n", errors.join("; ")),
             ));
         }
-        compile(&opts, &mut |text| eprint!("{text}")).map_err(|error| {
+        compile(&opts, &mut |text| printed.push_str(&text.to_string())).map_err(|error| {
             let kind = if error.plugin_refusal {
                 FailureKind::Unimplemented
             } else {

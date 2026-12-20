@@ -723,6 +723,7 @@ pub(super) fn artifacts(
                     &file.package,
                     (&file.file_name, Component::Main),
                     module,
+                    release,
                 )
             })
             .collect();
@@ -747,6 +748,7 @@ pub(super) fn artifacts(
                         &file.package,
                         (&file.file_name, Component::Prepared),
                         module,
+                        release,
                     )
                 })
             })
@@ -768,6 +770,7 @@ pub(super) fn artifacts(
                 &[],
                 (PREPARED_ROOT_FILE, Component::LegacyPrepared),
                 module,
+                release,
             );
             artifacts.extend(component_entries(vec![tables], Component::LegacyPrepared));
         }
@@ -806,9 +809,13 @@ fn file_tables(
     package: &[String],
     (file_name, component): (&str, Component),
     module: &std::rc::Rc<ModuleFunctions>,
+    release: KotlinVersion,
 ) -> FileTables {
     let mut writer = FileWriter::default();
     writer.tables.module = std::rc::Rc::clone(module);
+    writer.tables.marks_reference_adapter_parameters =
+        crate::kotlin_version::ReferenceProfile::of_release(release)
+            .has(crate::kotlin_version::Quirk::KlibReferenceAdapterParametersHaveAdapterOrigin);
     if matches!(component, Component::Prepared) {
         writer.tables.prepared_package = Some(writer.tables.package_signature(package));
     }

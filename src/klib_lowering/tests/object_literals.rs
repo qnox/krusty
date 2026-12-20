@@ -103,3 +103,63 @@ fn contains_new(ir: &crate::ir::IrFile, expression: crate::ir::ExprId) -> bool {
     }
     false
 }
+
+#[test]
+fn object_literal_omitting_superclass_constructor_default_records_defaults() {
+    let source = r#"
+        package fixture
+        open class Base(val prefix: String, val tag: Int = 7) {
+            open fun render(): String = "$prefix:$tag"
+        }
+        inline fun make(prefix: String): Base =
+            object : Base(prefix) {
+                override fun render(): String = "${super.render()}!"
+            }
+    "#;
+    let Some((directory, libraries)) =
+        super::same_library_class::produce_library("object-literal-super-default", source)
+    else {
+        return;
+    };
+    let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture")), "make");
+    let [function] = symbols.callables.functions() else {
+        panic!("one inline producer")
+    };
+    let selected = libraries
+        .external_callable(function.callable.external_identity.unwrap())
+        .unwrap();
+    let hierarchy = checked_template_facts(&libraries, &selected);
+    let mut ir = crate::ir::IrFile::default();
+    lower_inline_template(
+        &mut ir,
+        &selected,
+        libraries.inline_declaration_bodies(),
+        TemplateCallees {
+            declarations: libraries.declaration_bodies(),
+            references: libraries.reference_bindings(),
+            source: &libraries,
+            dependency_facts: &hierarchy,
+            compiler_implemented: &|_| false,
+        },
+    )
+    .expect("a klib declaration")
+    .expect("the superclass-default template lowers");
+    validated(&ir);
+    let anon = ir
+        .classes
+        .iter()
+        .find(|class| class.is_anonymous_object)
+        .expect("the factory builds an anonymous object");
+    assert_eq!(
+        ir.super_constructor_default_arguments
+            .get(&anon.fq_name_id())
+            .map(Vec::as_slice),
+        Some([1u32].as_slice()),
+    );
+    assert_eq!(anon.super_args.len(), 2);
+    assert!(matches!(
+        ir.expr(anon.super_args[1]),
+        IrExpr::AbsentArgument { .. }
+    ));
+    std::fs::remove_dir_all(directory).unwrap();
+}
