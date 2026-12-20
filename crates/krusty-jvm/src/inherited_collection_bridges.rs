@@ -24,11 +24,26 @@ use krusty::types::{ty_subst, ty_subst_all, Ty, TyKind, TypeName};
 pub(super) struct InheritedCollectionBridges {
     by_class: HashMap<TypeName, Vec<InheritedCollectionBridge>>,
     replaced_ordinary: HashSet<(TypeName, String, String)>,
+    before_ordinary: HashMap<(TypeName, String, String), Vec<InheritedCollectionBridge>>,
 }
 
 impl InheritedCollectionBridges {
     pub(super) fn for_class(&self, class: TypeName) -> &[InheritedCollectionBridge] {
         self.by_class.get(&class).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// The inherited bridges kotlinc writes immediately before the ordinary bridge `name`
+    /// `descriptor`, which belongs to the same fake override.
+    pub(super) fn before_ordinary(
+        &self,
+        class: TypeName,
+        name: &str,
+        descriptor: &str,
+    ) -> &[InheritedCollectionBridge] {
+        self.before_ordinary
+            .get(&(class, name.to_string(), descriptor.to_string()))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     pub(super) fn replaces_ordinary(&self, class: TypeName, name: &str, descriptor: &str) -> bool {
@@ -116,6 +131,13 @@ pub(super) fn select(
                 .into_iter()
                 .map(|(name, descriptor)| (class, name, descriptor)),
         );
+        for ((name, descriptor), bridge) in selection.before_ordinary {
+            result
+                .before_ordinary
+                .entry((class, name, descriptor))
+                .or_default()
+                .push(bridge);
+        }
         if !selection.bridges.is_empty() {
             result.by_class.insert(class, selection.bridges);
         }
@@ -127,6 +149,9 @@ pub(super) fn select(
 struct BridgeSelection {
     bridges: Vec<InheritedCollectionBridge>,
     replaced_ordinary: Vec<(String, String)>,
+    /// Bridges that precede the ordinary bridge `(name, descriptor)` instead of following all of
+    /// them.
+    before_ordinary: Vec<((String, String), InheritedCollectionBridge)>,
 }
 
 struct ReplacedPropertyBridge {
@@ -238,13 +263,88 @@ fn synthesize(
         }
     }
 
+    // kotlinc emits the bridges in the order of the class's fake overrides. A member a Kotlin
+    // superclass declares keeps that class's place in the chain; the members of its Java
+    // superclasses follow the Kotlin scope of the collection face, the mutable interface's own
+    // members before the read-only ones it inherits, not the order the Java class file lists them
+    // (`remove` precedes `contains`, although `AbstractCollection` declares them the other way
+    // round).
+    // A Java superclass's own fake overrides keep its class-file order.
+    found.sort_by_key(|member| {
+        if member.kotlin_declared || slots == SlotMapping::JavaReferences {
+            return 0;
+        }
+        1 + specifications
+            .iter()
+            .position(|specification| {
+                specification.source_name == member.specification.source_name
+                    && specification.descriptor == member.specification.descriptor
+                    && specification.kind == member.specification.kind
+            })
+            .unwrap_or(specifications.len())
+    });
+
+    let preceding = members_of_preceding_interfaces(ir, classpath, class);
+    found.sort_by_key(|member| {
+        preceding
+            .iter()
+            .position(|(name, descriptor)| {
+                *name == member.method.name && *descriptor == member.method.descriptor
+            })
+            .unwrap_or(usize::MAX)
+    });
+
     let mut selection = BridgeSelection::default();
     for member in order_members(found) {
         let member = member_bridges(ir, class, classpath, override_results, member);
         selection.bridges.extend(member.bridges);
         selection.replaced_ordinary.extend(member.replaced_ordinary);
+        selection.before_ordinary.extend(member.before_ordinary);
     }
     selection
+}
+
+/// The `(name, descriptor)` of every bridged member the interfaces listed before the superclass
+/// declare, in kotlinc's order: fake overrides follow the supertype declaration order, and a member
+/// keeps the place of the first supertype whose scope has it, whichever supertype implements it.
+fn members_of_preceding_interfaces(
+    ir: &IrFile,
+    classpath: &Classpath,
+    class: &IrClass,
+) -> Vec<(String, String)> {
+    let mut members: Vec<(String, String)> = Vec::new();
+    let interfaces = class
+        .supertypes
+        .iter()
+        .filter(|supertype| supertype.non_null().obj_internal() != Some(class.superclass))
+        .take(class.interfaces_before_superclass as usize);
+    for supertype in interfaces {
+        let Some(owner) = supertype.non_null().obj_internal() else {
+            continue;
+        };
+        let face = if classpath.builtin_class_gsig_name(owner).is_some() {
+            Some(*supertype)
+        } else {
+            ir.classifier_hierarchies
+                .get(&owner)
+                .into_iter()
+                .flatten()
+                .find(|entry| {
+                    classpath
+                        .builtin_class_gsig_name(entry.classifier)
+                        .is_some()
+                })
+                .map(|entry| entry.applied)
+        };
+        let Some(face) = face else { continue };
+        for member in builtin_bridge_members(classpath, face, SlotMapping::Kotlin) {
+            let key = (member.physical_name, member.descriptor);
+            if !members.contains(&key) {
+                members.push(key);
+            }
+        }
+    }
+    members
 }
 
 #[derive(Clone)]
@@ -572,6 +672,22 @@ fn builtin_bridge_members(
             if !seen_members.insert(key) {
                 continue;
             }
+            // A mutable-only JDK member the builtin declares (`MutableMap.remove(key, value)`) is a
+            // Java declaration in kotlinc's mapped scope: its positions are platform types, boxed
+            // and null-accepting whatever language the superclass is written in.
+            let jdk_origin = declaration.platform_dependent
+                && crate::read_only_collection_stubs::is_mutable_only_jdk_member(
+                    krusty::jvm::jvm_class_map::to_jvm_type_name(declaration.declaration_owner),
+                    &declaration.physical_name,
+                    &declaration.descriptor,
+                );
+            // Under a Java superclass every position already is a Java reference slot.
+            let jdk_origin = jdk_origin && slots == SlotMapping::Kotlin;
+            let slots = if jdk_origin {
+                SlotMapping::JavaReferences
+            } else {
+                slots
+            };
             members.push(BridgeMember {
                 source_name: declaration.source_name,
                 physical_name: declaration.physical_name,
@@ -581,7 +697,7 @@ fn builtin_bridge_members(
                     .generic_sig
                     .params
                     .iter()
-                    .map(|ty| specialized_slot_accepts_null(*ty, &bindings))
+                    .map(|ty| jdk_origin || specialized_slot_accepts_null(*ty, &bindings))
                     .collect(),
                 parameters: declaration
                     .generic_sig
@@ -720,22 +836,43 @@ fn member_bridges(
     {
         return BridgeSelection::default();
     }
-    if declares(
+    let declared = declares(
         ir,
         class,
         override_results,
         &specialized_name,
         &specialized_descriptor,
-    ) {
-        return BridgeSelection::default();
-    }
+    );
     if inherits_final(
         classpath,
         class.superclass,
         &specification.physical_name,
         &substituted_descriptor,
-    ) {
+    ) || (declared && specialized_name == specification.physical_name)
+    {
         return BridgeSelection::default();
+    }
+    if declared {
+        // The class declares the renamed member itself (`removeAt(int): String`), and its ordinary
+        // override bridge (`Object removeAt(int)`) covers the erased slot. kotlinc still publishes
+        // the final bridge under the physical name at the substituted types
+        // (`final String remove(int)`), written just before that override bridge.
+        let bridge = checked_bridge(CheckedBridgeInput {
+            specification,
+            name: specification.physical_name.clone(),
+            parameters: substituted_parameters,
+            result: substituted_result,
+            delegate_name: &specialized_name,
+            delegate_descriptor: &specialized_descriptor,
+            delegate_result: specialized_result,
+            access: InheritedCollectionBridgeAccess::Final,
+            signature: None,
+        });
+        let erased_descriptor = member.method.descriptor.clone();
+        return BridgeSelection {
+            before_ordinary: vec![((specialized_name, erased_descriptor), bridge)],
+            ..BridgeSelection::default()
+        };
     }
     // The Java superclass's own method under the builtin's Kotlin name is an unrelated member
     // that the renamed face does not override (`CharBuffer.get(int)` beside `charAt(int)`).
@@ -886,6 +1023,7 @@ fn member_bridges(
             .map(|bridge| (bridge.name, bridge.descriptor))
             .into_iter()
             .collect(),
+        before_ordinary: Vec::new(),
     }
 }
 

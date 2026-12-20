@@ -42,7 +42,7 @@ impl Body<'_> {
                 self.function_cast(arg, null, check)
             }
             IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf | IrTypeOp::SafeCast => {
-                self.type_test(id, op, arg, type_operand)
+                self.type_test(op, arg, type_operand)
             }
             IrTypeOp::ImplicitCoercion | IrTypeOp::Cast | IrTypeOp::CastNonNull => {
                 self.coercion(id, op, arg, type_operand, null)
@@ -93,6 +93,20 @@ impl Body<'_> {
                     self.checked_primitive_cast(arg, type_operand, null)
                 }
             }
+            // A type parameter written with a scalar bound (`T : X where X : UInt`) is a box of
+            // that bound's class at run time, though the checked read names the bound's carrier
+            // (`Int` for `UInt`). The box is the bound's own, so it is read at the bound.
+            Some(target)
+                if op == IrTypeOp::ImplicitCoercion
+                    && self
+                        .scalar_bound_of(arg)?
+                        .is_some_and(|bound| carrier(bound).ok().flatten() == Some(target)) =>
+            {
+                let bound = self
+                    .scalar_bound_of(arg)?
+                    .expect("a scalar bound was just found");
+                self.value(arg, bound)
+            }
             Some(target) => {
                 // The checked cast dispatch above handles class, function and nullable scalar
                 // checks. An erased reference target uses ordinary boxing when the operand is
@@ -114,5 +128,14 @@ impl Body<'_> {
                 Ok(())
             }
         }
+    }
+
+    /// The scalar class a type-parameter-typed `arg` is bounded by, among the complete bounds its
+    /// declaration was written with (following a bound that is itself a type parameter).
+    fn scalar_bound_of(&self, arg: u32) -> Result<Option<Ty>, Unsupported> {
+        let Some(ty) = self.type_of(arg)? else {
+            return Ok(None);
+        };
+        Ok(crate::boxes::scalar_class_bound(self.ir, ty))
     }
 }

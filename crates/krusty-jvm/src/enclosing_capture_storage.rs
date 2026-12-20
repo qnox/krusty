@@ -56,7 +56,9 @@ pub(super) fn selected_receiver_type(
     {
         return Err("an enclosing capture class has multiple selected entry owners".into());
     }
-    if entry.superclass != *classifier || semantic != Ty::obj_name(*classifier) {
+    if entry.superclass != *classifier
+        || (semantic != Ty::obj_name(*classifier) && semantic != Ty::obj_name(entry.fq_name_id()))
+    {
         return Err("an enclosing capture disagrees with its selected enum owner".into());
     }
     Ok(Some(Ty::obj_name(entry.fq_name_id())))

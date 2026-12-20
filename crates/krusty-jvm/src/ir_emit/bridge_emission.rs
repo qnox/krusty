@@ -7,10 +7,10 @@
 
 use super::{
     box_prim_free, emit_num_conv, emit_return, emit_value_class_box_adapter,
-    emit_value_class_unbox_adapter, finish_code, finish_code_sig, ir_ty_to_jvm, jvm_declared_ty,
-    jvm_function_params, jvm_tys, jvm_value_ty, load, local_variable_desc, method_descriptor,
-    slot_words, type_descriptor, unbox_prim_from, verif_for_jvm_free, ClassWriter, CodeBuilder,
-    EmitEnv, EmitRun, JvmSignatureFormatter, VerifType,
+    emit_value_class_unbox_adapter, ir_ty_to_jvm, jvm_declared_ty, jvm_function_params, jvm_tys,
+    jvm_value_ty, load, local_variable_desc, method_descriptor, slot_words, type_descriptor,
+    unbox_prim_from, verif_for_jvm_free, ClassWriter, CodeBuilder, EmitEnv, EmitRun,
+    JvmSignatureFormatter, VerifType,
 };
 use krusty::ir::IrFile;
 use krusty::types::Ty;
@@ -28,6 +28,7 @@ struct BridgeMethodHeader<'a> {
 }
 
 fn finish_bridge(
+    run: &EmitRun,
     cw: &mut ClassWriter,
     desc: &str,
     code: &mut CodeBuilder,
@@ -46,19 +47,29 @@ fn finish_bridge(
     if let Some(entry) = entry {
         code.ensure_locals(locals);
         code.link();
-        cw.add_method_sig(entry.access, name, desc, code, entry.signature.as_deref());
-        cw.set_method_parameters(name, desc, &entry.reflected);
+        if run.add_method_sig(
+            cw,
+            entry.access,
+            name,
+            desc,
+            code,
+            entry.signature.as_deref(),
+        ) {
+            cw.set_method_parameters(name, desc, &entry.reflected);
+        }
     } else if packs_arguments || erased_copy {
-        finish_code::<{ 0x0001 | 0x0010 | 0x0040 | 0x1000 }>(cw, name, desc, code, locals);
+        run.finish_code::<{ 0x0001 | 0x0010 | 0x0040 | 0x1000 }>(cw, name, desc, code, locals);
     } else if owner_is_interface && (bridge.special || bridge.collection_barrier.is_some()) {
         // A special collection bridge is a concrete JVM default even when its Kotlin member is
         // abstract. Interfaces cannot make it final, and kotlinc leaves it non-synthetic. This
         // includes mapped property entries such as `Collection.size`, which have no type barrier.
-        finish_code_sig::<{ 0x0001 | 0x0040 }>(cw, name, desc, code, locals, signature);
+        run.finish_code_sig::<{ 0x0001 | 0x0040 }>(cw, name, desc, code, locals, signature);
     } else if bridge.special {
-        finish_code_sig::<{ 0x0001 | 0x0010 | 0x0040 }>(cw, name, desc, code, locals, signature);
+        run.finish_code_sig::<{ 0x0001 | 0x0010 | 0x0040 }>(
+            cw, name, desc, code, locals, signature,
+        );
     } else {
-        finish_code::<{ 0x0001 | 0x0040 | 0x1000 }>(cw, name, desc, code, locals);
+        run.finish_code::<{ 0x0001 | 0x0040 | 0x1000 }>(cw, name, desc, code, locals);
     }
 }
 
@@ -288,6 +299,13 @@ pub(super) fn emit_bridges(
             &descriptor,
         ) {
             continue;
+        }
+        for bridge in env.collection_members.inherited_bridges.before_ordinary(
+            c.fq_name_id(),
+            &b.name,
+            &descriptor,
+        ) {
+            emit_inherited_collection_bridge(ir, c, cw, env, bridge);
         }
         emit_planned_bridge(&class, cw, bridge_index, b);
     }
@@ -897,6 +915,7 @@ fn emit_bridge(
     };
     emit_return(er, &mut code);
     finish_bridge(
+        class.run,
         cw,
         &erased_desc,
         &mut code,
@@ -1215,11 +1234,16 @@ fn emit_inherited_collection_bridge(
                     code.bind(pass);
                     continue;
                 }
-                if check.nullable {
-                    code.aload(slot);
-                    code.ifnull(pass);
-                }
                 code.aload(slot);
+                if check.nullable {
+                    // kotlinc's null shortcut: a null argument passes before the type test.
+                    let tested = code.new_label();
+                    code.dup();
+                    code.ifnonnull(tested);
+                    code.pop();
+                    code.goto(pass);
+                    code.bind(tested);
+                }
                 code.instance_of(cw.class_ref(&check.class_name));
                 code.ifne(pass);
                 emit_inherited_failure(
@@ -1284,13 +1308,16 @@ fn emit_inherited_collection_bridge(
         } => 0x1041,
     };
     finish_inherited(
+        env.run,
         cw,
-        &bridge.name,
-        &descriptor,
+        InheritedBridgeMethod {
+            name: &bridge.name,
+            descriptor: &descriptor,
+            signature,
+            access,
+        },
         &mut code,
         1 + words,
-        signature,
-        access,
     );
     attach_inherited_bridge_debug(
         ir,
@@ -1361,22 +1388,33 @@ fn attach_inherited_bridge_debug(
     cw.set_method_debug(name, descriptor, Some((0, line)), &locals);
 }
 
+struct InheritedBridgeMethod<'a> {
+    name: &'a str,
+    descriptor: &'a str,
+    signature: Option<&'a str>,
+    access: u16,
+}
+
 fn finish_inherited(
+    run: &EmitRun,
     cw: &mut ClassWriter,
-    name: &str,
-    descriptor: &str,
+    method: InheritedBridgeMethod<'_>,
     code: &mut CodeBuilder,
     locals: u16,
-    signature: Option<&str>,
-    access: u16,
 ) {
+    let InheritedBridgeMethod {
+        name,
+        descriptor,
+        signature,
+        access,
+    } = method;
     match access {
-        0x0041 => finish_code_sig::<0x0041>(cw, name, descriptor, code, locals, signature),
-        0x0051 => finish_code_sig::<0x0051>(cw, name, descriptor, code, locals, signature),
-        0x1041 => finish_code_sig::<0x1041>(cw, name, descriptor, code, locals, signature),
-        0x1051 => finish_code_sig::<0x1051>(cw, name, descriptor, code, locals, signature),
+        0x0041 => run.finish_code_sig::<0x0041>(cw, name, descriptor, code, locals, signature),
+        0x0051 => run.finish_code_sig::<0x0051>(cw, name, descriptor, code, locals, signature),
+        0x1041 => run.finish_code_sig::<0x1041>(cw, name, descriptor, code, locals, signature),
+        0x1051 => run.finish_code_sig::<0x1051>(cw, name, descriptor, code, locals, signature),
         _ => unreachable!("unknown inherited collection bridge access {access:#06x}"),
-    }
+    };
 }
 
 fn parameter_slot(params: &[Ty], index: usize) -> u16 {
