@@ -899,8 +899,6 @@ pub(super) enum CollectionAlgorithm {
     PlusAll,
     AsSequence,
     ToTypedArray,
-    PlusAssignElement,
-    PlusAssignAll,
 }
 
 fn classifier_is(ty: Ty, expected: &str) -> bool {
@@ -1252,31 +1250,6 @@ pub(super) fn collection_algorithm(
         ("toTypedArray", []) if single_argument_result(signature.ret, "kotlin/Array", element) => {
             Some(CollectionAlgorithm::ToTypedArray)
         }
-        ("plusAssign", [operand]) if signature.ret == Ty::Unit => {
-            let Some((owner, [receiver_element])) = receiver.non_null().obj_parts() else {
-                return None;
-            };
-            if !classifier_matches(owner, "kotlin/collections/MutableCollection") {
-                return None;
-            }
-            let receiver_element = receiver_element.projection_inner()?;
-            if receiver_element.canonical_semantic() == operand.canonical_semantic() {
-                return Some(CollectionAlgorithm::PlusAssignElement);
-            }
-            let all_elements = operand
-                .array_read_elem()
-                .or_else(|| {
-                    let Some((owner, [element])) = operand.non_null().obj_parts() else {
-                        return None;
-                    };
-                    (classifier_matches(owner, "kotlin/collections/Iterable")
-                        || classifier_matches(owner, "kotlin/sequences/Sequence"))
-                    .then_some(element.projection_inner().unwrap_or(*element))
-                })
-                .map(Ty::canonical_semantic);
-            (all_elements == Some(receiver_element.canonical_semantic()))
-                .then_some(CollectionAlgorithm::PlusAssignAll)
-        }
         _ => None,
     }
 }
@@ -1305,6 +1278,9 @@ pub(super) fn iteration_runtime_member(
     if !params.is_empty() {
         return None;
     }
+    // A library body names `Int` by its classifier where source names the primitive; both are the
+    // one semantic type, and the element width below is compared on it.
+    let ret = ret.canonical_semantic();
 
     let iterable_declaration = matches!(
         declaration_shape,
@@ -2093,6 +2069,17 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
     {
         return match (signature.name, signature.params) {
             ("build", []) => Some("kt_hash_map_build"),
+            _ => None,
+        };
+    }
+    // The entry a runtime map hands out, which realizes `Map.Entry`'s two properties.
+    if signature
+        .owner
+        .classifier_matches("kotlin/collections/HashMap$EntryRef")
+    {
+        return match (signature.name, signature.params) {
+            ("key", []) => Some("kt_map_entry_key"),
+            ("value", []) => Some("kt_map_entry_value"),
             _ => None,
         };
     }

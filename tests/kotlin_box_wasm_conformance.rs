@@ -902,6 +902,14 @@ fn wasm_count_trailing_zero_bits_matches_the_jvm() {
 }
 
 #[test]
+fn wasm_subclass_and_library_iterator_share_a_primitive_iterator_type() {
+    expect_wasm_box(
+        include_str!("box_regressions/classMemberOverridesInterfaceMember.kt"),
+        "classMemberOverridesInterfaceMember",
+    );
+}
+
+#[test]
 fn wasm_a_hash_set_copies_the_collection_it_is_given() {
     expect_wasm_box(
         include_str!("box_regressions/hashSetCopyConstructor.kt"),
@@ -1411,6 +1419,48 @@ fn wasm_source_library_generic_superclasses_keep_constructor_and_call_frames() {
             lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
             Outcome::Pass,
             "generic superclass constructor and super-call frames on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_library_adapted_function_references_run() {
+    let source = include_str!("box_regressions/multimodule/DependencyAdaptedFunctionReferences.kt");
+    let stem = "DependencyAdaptedFunctionReferences";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the adapted function references");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "adapted function references on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_library_not_null_assertion_into_a_nullable_property_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt"
+    );
+    let stem = "DependencyBodyAssertsNonNullIntoNullableProperty";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the not-null assertion module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a not-null assertion stored into a nullable property on {}",
             target.name()
         );
     }

@@ -151,6 +151,15 @@ impl Emitter<'_> {
                 .and_then(|value| self.discarded_copied_frame_tail(block, stmts, value)),
         };
         let brace_join_depth = self.unit_lambda_brace_depth();
+        let lambda_body_frame = self
+            .spliced_lambda_body_block(block, stmts, value)
+            .map(|body| {
+                let frame_depth = self.block_depth + 1;
+                self.copied_frames
+                    .body_locals
+                    .push_lambda_frame(frame_depth, body);
+                frame_depth
+            });
         let EmittedBlock {
             discard_after_close,
             retains_postfix_temporary,
@@ -249,6 +258,9 @@ impl Emitter<'_> {
         if let Some(physical) = discard_after_scope {
             super::discard(physical, code);
         }
+        if let Some(frame_depth) = lambda_body_frame {
+            self.copied_frames.body_locals.pop_lambda_frame(frame_depth);
+        }
         self.block_depth -= 1;
         self.restore_slot_scope(saved, code);
         self.release_reserved_inline_stack(reserved_inline_stack);
@@ -296,6 +308,17 @@ impl Emitter<'_> {
         let saved = self.open_slot_scope(code);
         self.block_depth += 1;
         self.note_lambda_body_block(block);
+        self.copied_frames
+            .body_locals
+            .note_lambda_body_block(block, self.block_depth);
+        let lambda_body_frame = self
+            .spliced_lambda_body_block(block, stmts, value)
+            .map(|body| {
+                self.copied_frames
+                    .body_locals
+                    .push_lambda_frame(self.block_depth, body);
+                self.block_depth
+            });
         let brace_join_depth = self.unit_lambda_brace_depth();
         let owned_unit_frames = self.unit_frames_this_lambda_closes(stmts, value);
         if !owned_unit_frames.is_empty() {
@@ -407,6 +430,9 @@ impl Emitter<'_> {
                                     &mut reserved_inline_stack,
                                     code,
                                 );
+                            }
+                            if let Some(frame_depth) = lambda_body_frame {
+                                self.copied_frames.body_locals.pop_lambda_frame(frame_depth);
                             }
                             self.block_depth -= 1;
                             self.restore_slot_scope(saved, code);
@@ -542,6 +568,9 @@ impl Emitter<'_> {
         }
         if let Some((invocation, ret)) = deferred_invocation_result {
             self.finish_function_invocation_result(invocation, ret, code);
+        }
+        if let Some(frame_depth) = lambda_body_frame {
+            self.copied_frames.body_locals.pop_lambda_frame(frame_depth);
         }
         self.block_depth -= 1;
         self.restore_slot_scope(saved, code);
@@ -1048,19 +1077,28 @@ impl Emitter<'_> {
         let IrExpr::GetValue(slot) = self.ir.expr(value) else {
             return false;
         };
-        self.opens_spliced_lambda_frame(stmts)
-            && stmts.iter().any(|&statement| {
-                matches!(
-                    self.ir.expr(statement),
-                    IrExpr::Variable { index, .. } if *index == *slot
-                ) && !matches!(
-                    self.ir.debug_local_provenance(statement),
-                    Some(
-                        krusty::ir::IrDebugLocalProvenance::InlineLambdaParameter { .. }
-                            | krusty::ir::IrDebugLocalProvenance::InlineLambdaContinuation { .. }
-                    )
+        let Some(marker_pos) = stmts.iter().position(|&statement| {
+            matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(krusty::ir::IrDebugLocalProvenance::LambdaFrameMarker { .. })
+            )
+        }) else {
+            return false;
+        };
+        // Only temporaries declared ahead of the frame marker (such as `also`/`apply`'s saved
+        // receiver) are outer returned receivers; body locals declared after it stay inside.
+        stmts[..marker_pos].iter().any(|&statement| {
+            matches!(
+                self.ir.expr(statement),
+                IrExpr::Variable { index, .. } if *index == *slot
+            ) && !matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(
+                    krusty::ir::IrDebugLocalProvenance::InlineLambdaParameter { .. }
+                        | krusty::ir::IrDebugLocalProvenance::InlineLambdaContinuation { .. }
                 )
-            })
+            )
+        })
     }
 
     /// Mark a spliced lambda's `}`. A same-file copy keeps the raw line unless a containing frame
@@ -1929,6 +1967,9 @@ impl Emitter<'_> {
         let enclosing_statement_line = self.statement_line;
         self.block_depth += 1;
         self.note_lambda_body_block(block);
+        self.copied_frames
+            .body_locals
+            .note_lambda_body_block(block, self.block_depth);
         let mut dead = false;
         let last_statement = stmts.len().checked_sub(1);
         let mut lambda_unit_after_effects = close_statement_lambda
@@ -2353,10 +2394,26 @@ impl Emitter<'_> {
         }
         let end = code.bytes.len().min(u16::MAX as usize) as u16;
         let depth = self.block_depth;
+        let demote_to = self
+            .copied_frames
+            .body_locals
+            .lambda_frame_depth_for_body(depth);
         let mut closed = Vec::new();
         let mut i = 0;
         while i < self.open_locals.len() {
             if self.open_locals[i].depth >= depth {
+                if let Some(frame_depth) = demote_to {
+                    let local = &mut self.open_locals[i];
+                    if local.depth == depth
+                        && !local.opens_inline_frame
+                        && !local.inline_operand
+                        && local.explicit_end.is_none()
+                    {
+                        local.depth = frame_depth;
+                        i += 1;
+                        continue;
+                    }
+                }
                 let local = self.open_locals.remove(i);
                 // A lambda body's block local is held for the lambda's own scope end.
                 if let Some(local) = self.hold_lambda_body_local(depth, local, end) {
@@ -2530,7 +2587,7 @@ fn spliced_lambda_result_owner(ir: &krusty::ir::IrFile, mut expression: u32) -> 
     }
 }
 
-fn opens_spliced_lambda_frame(ir: &krusty::ir::IrFile, stmts: &[u32]) -> bool {
+pub(super) fn opens_spliced_lambda_frame(ir: &krusty::ir::IrFile, stmts: &[u32]) -> bool {
     stmts.iter().any(|&statement| {
         matches!(
             ir.debug_local_provenance(statement),

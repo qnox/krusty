@@ -2015,6 +2015,7 @@ impl Translation<'_> {
                 variable,
                 variable_name,
                 destructuring_container: false,
+                variable_ty,
                 counter,
                 source,
                 unsigned_compare: None,
@@ -2024,6 +2025,7 @@ impl Translation<'_> {
             } => self.range_loop(RangeLoop {
                 variable: *variable,
                 variable_name: variable_name.as_deref(),
+                variable_ty: *variable_ty,
                 counter: *counter,
                 source,
                 body: *body,
