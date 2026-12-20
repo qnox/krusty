@@ -183,7 +183,8 @@ impl BodyLowering<'_> {
             .is_some_and(|receiver| suspend_function(receiver.get()));
         // A suspend lambda a non-suspend callee inlines suspends inside the caller's machine, which
         // the expansion builds. A suspend callee's compiled body places the lambda at the invokes
-        // it holds, as kotlinc's inliner does, when it does nothing else with it.
+        // it holds, or inside the object it regenerates for a suspend lambda that captures it, as kotlinc's
+        // inliner does, when it does nothing else with it.
         let places_in_compiled_body = suspend_callee
             && !suspend_receiver
             && parameter_uses::places_each_in_compiled_body(

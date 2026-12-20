@@ -26,10 +26,10 @@ impl ParameterUses {
         self.other |= other.other;
     }
 
-    /// The backend places a parameter that is only invoked. Capturing it in a suspend lambda is a
-    /// placement of its own, which routes here once the backend regenerates that object.
+    /// The backend places a parameter that is invoked in the callee's own frame, or captured by a
+    /// suspend lambda it regenerates, but not both: one placement per parameter.
     fn is_placeable(&self) -> bool {
-        !self.other && !self.retained
+        !self.other && !(self.invoked && self.retained)
     }
 }
 
