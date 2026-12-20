@@ -1530,6 +1530,10 @@ pub enum FirLoopHeader {
         iterator: Box<FirIteratorCall>,
         has_next: Box<FirIteratorCall>,
         next: Box<FirIteratorCall>,
+        /// The `next()` of the iterable's own class, present when the iterable is itself the
+        /// iterator: kotlinc then stores the iterable instead of calling `iterator()` and reads
+        /// each element through this member (`specializeIteratorIfPossible`).
+        receiver_next: Option<Box<FirIteratorCall>>,
     },
     WithIndex(Box<FirWithIndexLoop>),
 }

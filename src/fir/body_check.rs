@@ -1466,8 +1466,17 @@ impl BodyFirChecker<'_> {
                         let target = self.enclosing_property(expression)?;
                         let cause = self.expression_origin(expression)?;
                         let span = self.file.expr_span(expression);
-                        let dispatch_receiver =
-                            self.backing_field_dispatch_receiver(target, cause, span)?;
+                        let object = self
+                            .info
+                            .implicit_receiver_selections
+                            .get(&expression)
+                            .and_then(|selected| selected.object_receiver.clone());
+                        let dispatch_receiver = self.backing_field_dispatch_receiver(
+                            target,
+                            cause,
+                            span,
+                            object.as_ref(),
+                        )?;
                         let storage_ty = self.resolved_type(
                             span.ok_or_else(|| {
                                 self.failure(None, BodyCheckFailureKind::MissingSourceSpan)
@@ -2405,10 +2414,12 @@ impl BodyFirChecker<'_> {
                     Some(StmtLowering::BackingFieldWrite { .. })
                 ) {
                     let target = self.enclosing_property_for_statement(statement)?;
+                    let object = self.backing_field_write_object(statement);
                     let dispatch_receiver = self.backing_field_dispatch_receiver(
                         target,
                         origin,
                         self.file.stmt_spans.get(statement.0 as usize).copied(),
+                        object.as_ref(),
                     )?;
                     FirExprKind::BackingFieldWrite {
                         target,
@@ -2490,10 +2501,15 @@ impl BodyFirChecker<'_> {
                             BodyCheckFailureKind::MissingStablePropertyTarget,
                         )
                     })?;
+                    // The resolver selects no receiver for this write: it runs in the owner's own
+                    // constructor or `init` frame (an inline lambda there stays in that frame), so
+                    // the owner is the current `this`, never a receiver captured across a callable
+                    // boundary that could name the object value instead.
                     let dispatch_receiver = self.backing_field_dispatch_receiver(
                         target,
                         origin,
                         self.file.stmt_spans.get(statement.0 as usize).copied(),
+                        None,
                     )?;
                     let header = self.index.property(target).ok_or_else(|| {
                         self.failure(

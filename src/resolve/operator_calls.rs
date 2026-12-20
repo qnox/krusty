@@ -1321,6 +1321,37 @@ impl Checker<'_> {
         Ok(Some(make_target(self, call, generic)))
     }
 
+    /// The member `name` of `recv` taking no arguments, selected without the extension rungs and
+    /// without diagnostics.
+    pub(super) fn zero_arg_member_operator_call(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        site: Option<IncDecSite>,
+        recv: Ty,
+        name: &str,
+    ) -> Option<ResolvedOperatorCall> {
+        // kotlinc's `specializeIteratorIfPossible` takes the member with no value parameters at
+        // all: a context parameter is one, so a contextual overload is not a candidate.
+        let (mut functions, rest) = self.stable_receiver_callables(recv, name).into_parts();
+        functions
+            .overloads
+            .retain(|candidate| candidate.context_count == 0);
+        let callables = crate::libraries::Callables::from_parts(functions, rest);
+        self.selected_zero_arg_operator_from_callables(
+            scope,
+            site,
+            recv,
+            OperatorCallableKind {
+                name,
+                kind: crate::libraries::FnKind::Member,
+            },
+            None,
+            &callables,
+        )
+        .ok()
+        .flatten()
+    }
+
     pub(super) fn zero_arg_operator_call(
         &mut self,
         scope: &CheckerScope<'_>,

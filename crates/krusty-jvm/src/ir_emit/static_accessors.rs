@@ -211,23 +211,26 @@ pub(super) fn emission_contexts(
         roots.extend(ir.companion_clinit_body(class.fq_name));
         roots.extend(class.super_arg_prelude.iter().copied());
         roots.extend(class.super_args.iter().copied());
-        roots.extend(
-            class
-                .properties
-                .iter()
-                .filter_map(|property| property.initializer),
-        );
+        let unhoisted_property_initializers = class
+            .properties
+            .iter()
+            .enumerate()
+            .filter(|&(property_index, _)| {
+                let property_index = property_index as u32;
+                ir.jvm_companion_property_static(class.fq_name, property_index)
+                    .is_none()
+                    && ir
+                        .jvm_companion_delegate_static(class.fq_name, property_index)
+                        .is_none()
+            })
+            .filter_map(|(_, property)| property.initializer);
+        roots.extend(unhoisted_property_initializers.clone());
         let initializer_roots = class
             .init_body
             .into_iter()
             .chain(class.super_arg_prelude.iter().copied())
             .chain(class.super_args.iter().copied())
-            .chain(
-                class
-                    .properties
-                    .iter()
-                    .filter_map(|property| property.initializer),
-            )
+            .chain(unhoisted_property_initializers)
             // Without a primary constructor the initializers run in each secondary constructor,
             // which keeps its declaration position among the members.
             .filter(|_| class.has_primary_ctor)

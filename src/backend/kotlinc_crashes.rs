@@ -1,12 +1,32 @@
-//! Programs kotlinc-native fails to compile, which krusty reproduces while its reference profile
-//! has the defect ([`krusty::kotlin_version::Quirk::NativePrimitiveBoundAfterInterfaceBoundCrashes`]).
+//! Programs the KLIB kotlinc compilers fail on, which krusty reproduces while its reference profile
+//! has the defect ([`crate::kotlin_version::Quirk::PrimitiveBoundAfterInterfaceBoundCrashes`]).
 
-use krusty::ir::{Callee, FunId, IrExpr, IrFile};
+use crate::ir::{Callee, FunId, IrExpr, IrFile};
 
-/// The message kotlinc-native's failure is reported under.
-const PRIMITIVE_BOUND_AFTER_INTERFACE_BOUND: &str =
-    "Backend Internal error: kotlinc-native fails lowering a call of a function whose type \
-     parameter has a primitive class bound after an interface bound";
+/// How a KLIB kotlinc fails a call of a function with a primitive class bound after an interface
+/// bound.
+#[derive(Clone, Copy, Debug)]
+pub enum KlibCompiler {
+    /// kotlinc-native's LLVM lowering rejects the module.
+    Native,
+    /// kotlinc-wasm emits a module the host refuses to compile.
+    Wasm,
+}
+
+impl KlibCompiler {
+    fn failure(self) -> &'static str {
+        match self {
+            Self::Native => {
+                "Backend Internal error: kotlinc-native fails lowering a call of a function whose \
+                 type parameter has a primitive class bound after an interface bound"
+            }
+            Self::Wasm => {
+                "Backend Internal error: kotlinc-wasm emits an invalid module for a call of a \
+                 function whose type parameter has a primitive class bound after an interface bound"
+            }
+        }
+    }
+}
 
 /// The function a call reaches, for the callees that name a function declared in this file.
 fn declared_function(callee: &Callee) -> Option<FunId> {
@@ -21,13 +41,17 @@ fn declared_function(callee: &Callee) -> Option<FunId> {
     }
 }
 
-/// The failure kotlinc-native reports for `ir`, when the compilation reproduces it: a call of a
+/// The failure `compiler` reports for `ir`, when the compilation reproduces it: a call of a
 /// function with a type parameter whose first bound is an interface and a later bound a primitive
 /// class (`<X> where X : Comparable<Int>, X : Int`), passed or returned by value as itself.
 /// kotlinc-native erases the parameter through the interface and reads the value as the primitive,
 /// which its LLVM lowering rejects. A value class over it, or an unsigned bound, compiles.
-pub(super) fn failed_lowering(ir: &IrFile) -> Option<&'static str> {
-    if !ir.native_primitive_bound_crashes {
+pub fn failed_lowering(ir: &IrFile, compiler: KlibCompiler) -> Option<&'static str> {
+    let reproduced = match compiler {
+        KlibCompiler::Native => ir.primitive_bound_crashes.native,
+        KlibCompiler::Wasm => ir.primitive_bound_crashes.wasm,
+    };
+    if !reproduced {
         return None;
     }
     let crashes = ir.exprs.iter().any(|expression| {
@@ -55,5 +79,5 @@ pub(super) fn failed_lowering(ir: &IrFile) -> Option<&'static str> {
                 })
             })
     });
-    crashes.then_some(PRIMITIVE_BOUND_AFTER_INTERFACE_BOUND)
+    crashes.then(|| compiler.failure())
 }
