@@ -785,6 +785,13 @@ fn publish_checked_local_signatures_selected(
         })
         .collect::<Vec<_>>();
     for declaration in local_classifiers.iter().copied() {
+        if pass_one_finalized_headers.contains(&declaration)
+            && index
+                .declaration_header(declaration)
+                .is_some_and(|header| header.flags.has(DeclarationFlags::COMPILER_GENERATED))
+        {
+            continue;
+        }
         let Some(anchor) = index.declaration_anchor(declaration) else {
             failed.push(declaration);
             continue;
@@ -2038,7 +2045,7 @@ fn publish_checked_local_signatures_selected(
                             false,
                         )
                     } else if let Some(property) = property {
-                        if property.receiver.is_some() {
+                        if let Some(receiver_ref) = property.receiver.as_ref() {
                             let Some(candidate) = class
                                 .member_ext_props
                                 .get(&property.name)
@@ -2051,11 +2058,19 @@ fn publish_checked_local_signatures_selected(
                                 failed.push(declaration);
                                 continue;
                             };
+                            let Some(receiver) = info.resolved_declaration_type(receiver_ref)
+                            else {
+                                failed.push(declaration);
+                                continue;
+                            };
                             (
-                                candidate.ret(),
+                                info.property_decl_types
+                                    .get(&(property.span.lo, property.span.hi))
+                                    .copied()
+                                    .unwrap_or_else(|| candidate.ret()),
                                 candidate.context_params().len(),
                                 property.context_value_count(),
-                                Some(candidate.receiver_ty()),
+                                Some(receiver),
                                 property.is_var,
                             )
                         } else {

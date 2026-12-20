@@ -290,7 +290,11 @@ impl BodyFirChecker<'_> {
                 return Err(self.failure(span, BodyCheckFailureKind::UnsupportedCallShape));
             };
             let target = self
-                .local_callable_ref(stmt_id, origin)?
+                .local_callable_ref(
+                    stmt_id,
+                    origin,
+                    crate::resolve::capture_field_order::CaptureReadSite::Expr(expression),
+                )?
                 .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
             let adaptation = self.reference_adaptation(
                 expression,
@@ -326,7 +330,11 @@ impl BodyFirChecker<'_> {
         {
             let origin = self.expression_origin(expression)?;
             let target = self
-                .local_callable_ref(stmt_id, origin)?
+                .local_callable_ref(
+                    stmt_id,
+                    origin,
+                    crate::resolve::capture_field_order::CaptureReadSite::Expr(expression),
+                )?
                 .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
             return Ok(FirExprKind::LocalCallableReference {
                 target,
@@ -1545,6 +1553,7 @@ impl BodyFirChecker<'_> {
                 .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))
         };
         Ok(FirPropertyTarget::External {
+            dispatch_type: receiver.map(resolved).transpose()?,
             property,
             receiver: receiver.map(resolved).transpose()?,
             parameters: parameters

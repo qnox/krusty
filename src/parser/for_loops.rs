@@ -31,6 +31,7 @@ impl Parser<'_> {
                 // Full form (`for ([val a, val b] in …)`): each component carries its own
                 // `val`/`var`. A full-form PAREN component binds by property name; the classic
                 // keyword-less short form stays positional (unless the short-form flag is on).
+                let kw_span = self.tok().span;
                 let is_var = self.at(TokenKind::KwVar);
                 let had_kw = is_var || self.at(TokenKind::KwVal);
                 if had_kw {
@@ -46,6 +47,8 @@ impl Parser<'_> {
                     self.at(TokenKind::Ident) && self.text() == "_" && !self.escaped_ident();
                 let n = self.ident_or_error("variable name");
                 let name_span = self.declaration_name_span;
+                let entry_span = if had_kw { kw_span } else { name_span };
+                let mut property_span = name_span;
                 let mut entry_type = self.eat(TokenKind::Colon).then(|| self.parse_type());
                 let implicit =
                     close == TokenKind::RParen && (self.syntax.short_form_destructuring || had_kw);
@@ -55,10 +58,15 @@ impl Parser<'_> {
                     close == TokenKind::RParen,
                     had_kw,
                     &mut entry_type,
+                    &mut property_span,
                 );
                 entries.push(DestructureEntry {
                     name: n,
                     name_span,
+                    entry_span,
+                    property_span,
+                    entry_line: 0,
+                    property_line: 0,
                     mutable: is_var,
                     ignored,
                 });
@@ -83,17 +91,13 @@ impl Parser<'_> {
         } else {
             None
         };
-        let name = match &destructure {
-            Some(_) => format!("$dest${}", start.lo),
+        let (name, name_span, ty) = match &destructure {
+            Some(_) => (format!("$dest${}", start.lo), start, None),
             None => {
                 let n = self.ident_or_error("loop variable");
-                // An explicit loop-variable type — `for (i: Int in xs)`. The variable's type is the
-                // iterable's element type; the annotation only widens it (`for (c: Char? in str)`), so
-                // parse and discard it, mirroring the destructuring path above.
-                if self.eat(TokenKind::Colon) {
-                    let _ = self.parse_type();
-                }
-                n
+                let name_span = self.declaration_name_span;
+                let ty = self.eat(TokenKind::Colon).then(|| self.parse_type());
+                (n, name_span, ty)
             }
         };
         self.expect(TokenKind::KwIn, "'in'");
@@ -150,6 +154,8 @@ impl Parser<'_> {
             return self.finish_loop(
                 Stmt::ForEach {
                     name,
+                    name_span,
+                    ty,
                     iterable: rstart,
                     body,
                     label,
@@ -221,6 +227,8 @@ impl Parser<'_> {
             return self.finish_loop(
                 Stmt::ForEach {
                     name,
+                    name_span,
+                    ty,
                     iterable,
                     body,
                     label,
@@ -235,6 +243,8 @@ impl Parser<'_> {
         self.finish_loop(
             Stmt::For {
                 name,
+                name_span,
+                ty,
                 range: ForRange {
                     start: rstart,
                     end: rend,
@@ -264,9 +274,11 @@ impl Parser<'_> {
         statement
     }
 
-    /// For a destructuring `for ((a, b) in …)`, prepend `val (a, b) = <temp>` to the loop body so the
-    /// component names are bound from the synthetic loop variable, and return that statement with
-    /// the body. A no-op when not destructuring.
+    /// For a destructuring `for ((a, b) in …)`, wrap `body` in an outer block starting with
+    /// `val (a, b) = <temp>` so the component names are bound from the synthetic loop variable while
+    /// `{ ... }` keeps its own inner lexical scope (so body locals close before the header bindings
+    /// and may shadow them, matching `kotlinc`). Returns that statement with the body, or a no-op
+    /// when not destructuring.
     fn desugar_destructure_body(
         &mut self,
         temp: &str,
@@ -297,26 +309,62 @@ impl Parser<'_> {
                 .entry_types
                 .insert(dstmt.0, entry_types);
         }
-        let body = match self.file.expr(body).clone() {
-            Expr::Block { stmts, trailing } => {
-                let mut s2 = vec![dstmt];
-                s2.extend(stmts);
-                self.file.add_expr(
-                    Expr::Block {
-                        stmts: s2,
-                        trailing,
-                    },
-                    sp,
-                )
-            }
-            _ => self.file.add_expr(
-                Expr::Block {
-                    stmts: vec![dstmt],
-                    trailing: Some(body),
-                },
-                sp,
-            ),
-        };
+        let body = self.file.add_expr(
+            Expr::Block {
+                stmts: vec![dstmt],
+                trailing: Some(body),
+            },
+            sp,
+        );
         (body, Some(dstmt))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexer::lex;
+
+    #[test]
+    fn destructuring_for_loop_keeps_body_block_nested() {
+        let source = "\
+fun sum(xs: List<Pair<Int, Int>>): Int {
+    var total = 0
+    for ((x, y) in xs) {
+        val z = x + y
+        total += z
+    }
+    return total
+}
+";
+        let mut diagnostics = DiagSink::new();
+        let tokens = lex(source, &mut diagnostics);
+        let file = parse(source, &tokens, &mut diagnostics);
+        assert_eq!(diagnostics.render("test.kt", source), "");
+
+        let for_body = file
+            .stmt_arena
+            .iter()
+            .find_map(|stmt| match stmt {
+                Stmt::ForEach { body, .. } => Some(*body),
+                _ => None,
+            })
+            .expect("parsed destructuring for-each loop");
+        let Expr::Block { stmts, trailing } = file.expr(for_body) else {
+            panic!("destructuring loop body must be an outer block");
+        };
+        assert_eq!(stmts.len(), 1);
+        assert!(matches!(file.stmt(stmts[0]), Stmt::Destructure { .. }));
+        let inner = trailing.expect("inner loop body expression");
+        let Expr::Block {
+            stmts: inner_stmts, ..
+        } = file.expr(inner)
+        else {
+            panic!("braced loop body must remain an inner block");
+        };
+        assert!(
+            matches!(file.stmt(inner_stmts[0]), Stmt::Local { name, .. } if name == "z"),
+            "inner block must retain `val z` inside its own scope"
+        );
     }
 }

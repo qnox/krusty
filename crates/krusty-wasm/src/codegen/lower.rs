@@ -344,8 +344,20 @@ pub(super) fn lower_file(
         }
         if let Some(js) = js_code_functions::js_code_function(ir, callables, id as FunId)? {
             let import = if let Some(initializer) = js.dependency_initializer {
-                let initializer = indices[initializer as usize]
-                    .ok_or("a JavaScript function with an un-emitted file initializer")?;
+                let initializer = match initializer {
+                    js_code_functions::JsDependencyInitializer::Local(initializer) => indices
+                        [initializer as usize]
+                        .ok_or("a JavaScript function with an un-emitted file initializer")?,
+                    js_code_functions::JsDependencyInitializer::External(entry) => call_targets
+                        .instance(
+                            &krusty::backend::instance_links::InstanceEntry::DependencySupport(
+                                entry,
+                            ),
+                        )
+                        .ok_or(
+                            "a JavaScript function whose external file initializer is not linked",
+                        )?,
+                };
                 let import = module.declare();
                 let mut code = Code::default();
                 code.call(initializer);
@@ -1133,6 +1145,11 @@ impl<'a> Body<'a> {
         if param == Ty::Unit {
             let unit = self.runtime.unit_object(self.module);
             self.code.global_get(unit);
+        } else if param == Ty::Nothing {
+            // A `Nothing` parameter keeps its reference slot (see `parameter_carrier_of`), and its
+            // argument produced no value. The call that reads it is unreachable, but it must
+            // still be well typed.
+            self.code.ref_null(NULL);
         }
     }
 
@@ -1465,7 +1482,7 @@ impl<'a> Body<'a> {
             } => IrExpr::type_op(op, arg, erased),
             node => node,
         };
-        if let Some(result) = self.class_is_instance_expression(id, &node) {
+        if let Some(result) = self.class_is_instance_expression(&node) {
             return result;
         }
         if let Some(result) = self.library_member_expression(id, &node) {
@@ -1778,6 +1795,23 @@ impl<'a> Body<'a> {
                     krusty::backend::default_arguments::mask_words(params.len()),
                 ));
                 self.direct_call(function, &frame, &args)?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver: None,
+                args,
+            } if let Callee::DependencySupportEntry { entry, params, .. } = &**call_callee => {
+                let function = self
+                    .calls
+                    .instance(
+                        &krusty::backend::instance_links::InstanceEntry::DependencySupport(
+                            entry.clone(),
+                        ),
+                    )
+                    .ok_or_else(|| {
+                        "a dependency support call whose entry was not linked".to_string()
+                    })?;
+                self.direct_call(function, params, &args)?;
             }
             // Only a function whose whole body is the call realizes `js(…)`, by importing it.
             IrExpr::Call {
@@ -2102,7 +2136,7 @@ impl<'a> Body<'a> {
                 args,
             } if let Callee::Intrinsic { operation, .. } = &**call_callee => {
                 if operation.enum_reflection_classifier().is_some_and(|classifier| {
-                    self.ir.is_reified_template_operation(self.scope, id, classifier)
+                    self.ir.is_reified_template_operation(self.scope, classifier)
                 }) {
                     // Only a reified declaration's own template reads the constants of its
                     // unsubstituted parameter. It keeps the arguments' effects, then traps as a
@@ -2212,12 +2246,16 @@ impl<'a> Body<'a> {
                 index,
             } => {
                 self.guarded_field_read(receiver, class, index)?;
-                // A field that stores `kotlin.Unit`'s instance and is read where the checked use
-                // is `Unit` has no carrier there: the stored reference is discarded, as any value
-                // converted to a type without a carrier is.
+                // A field's storage instruction leaves its declared field type on the stack,
+                // whereas an inlined generic read (`WrapperDelegate<T>.value`) or `Unit` consumer
+                // may check at a substituted or carrier-free type.
                 let stored = self.ir.classes[class as usize].fields[index as usize].ty;
-                if carrier(stored)?.is_some() && self.carrier_of(id)?.is_none() {
-                    self.code.drop_();
+                match self.type_of(id)? {
+                    Some(target) => self.coerce_emitted_value(stored, target)?,
+                    None if carrier(stored)?.is_some() => {
+                        self.code.drop_();
+                    }
+                    None => {}
                 }
             }
             // The raw field a `lateinit` read would guard, for `::p.isInitialized` to compare with
@@ -2282,16 +2320,9 @@ impl<'a> Body<'a> {
             )?,
             IrExpr::PropertyRead {
                 receiver: Some(receiver),
-                ty,
                 ..
             } => {
                 self.realized_property_read(id, receiver)?;
-                // A property stored as `kotlin.Unit`'s instance and read where the checked use is
-                // `Unit` has no carrier there: the stored reference is discarded, as any value
-                // converted to a type without a carrier is.
-                if carrier(ty)?.is_some() && self.carrier_of(id)?.is_none() {
-                    self.code.drop_();
-                }
             }
             IrExpr::PropertyWrite {
                 receiver: Some(receiver),
@@ -2568,11 +2599,12 @@ impl<'a> Body<'a> {
                 args,
                 params,
                 ret,
+                ..
             } => self.invoke_function(func, &args, &params, ret)?,
             IrExpr::KClassLiteral {
                 classifier, value, ..
-            } => self.class_literal(id, classifier, value)?,
-            IrExpr::LocalDelegateAccess(access) => self.local_delegate_access(access)?,
+            } => self.class_literal(classifier, value)?,
+            IrExpr::LocalDelegateAccess(access) => self.local_delegate_access(id, access)?,
             IrExpr::LocalPropertyReference(reference) => {
                 self.local_property_reference(&reference)?
             }

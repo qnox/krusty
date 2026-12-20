@@ -265,14 +265,8 @@ pub fn published_identities(ir: &IrFile, declaration: FunId) -> Vec<CallableId> 
 /// edge of a delegation forwarder.
 fn overrides(ir: &IrFile, declaration: FunId, provider: CallableId) -> bool {
     ir.function_overrides.values().flatten().any(|edge| {
-        let implements = edge.implementation_function == Some(declaration)
-            || match edge.implementation {
-                ResolvedFunctionOverrideTarget::Module(implementation) => {
-                    ir.checked_callable_functions.get(&implementation) == Some(&declaration)
-                }
-                ResolvedFunctionOverrideTarget::External(_) => false,
-            };
-        implements && edge.overridden == ResolvedFunctionOverrideTarget::Module(provider)
+        ir.edge_implements(edge, declaration)
+            && edge.overridden == ResolvedFunctionOverrideTarget::Module(provider)
     })
 }
 

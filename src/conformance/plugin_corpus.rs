@@ -50,6 +50,10 @@ const DESCRIPTORS: &[(&str, &str)] = &[
         include_str!("../plugins/parcelize/boxes/corpus.txt"),
     ),
     (
+        "src/plugins/powerassert/boxes",
+        include_str!("../plugins/powerassert/boxes/corpus.txt"),
+    ),
+    (
         "src/plugins/serialization/boxes",
         include_str!("../plugins/serialization/boxes/corpus.txt"),
     ),
@@ -593,6 +597,7 @@ mod tests {
                 "atomicfu",
                 "compose",
                 "parcelize",
+                "powerassert",
                 "serialization",
                 "kotlinx-coroutines"
             ]

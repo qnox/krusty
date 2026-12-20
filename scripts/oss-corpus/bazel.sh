@@ -117,7 +117,20 @@ build() {
 }
 
 rm -f "$logs/$name".*.log
-bazel build "${common[@]}" --nobuild -- "${targets[@]}" >"$logs/$name.warmup.log" 2>&1
+# A download that times out or is reset fails the whole warm-up, and the offline builds cannot make up
+# for it, so the warm-up runs again (bazel keeps what it already fetched) before the run gives up. Any
+# other failure is final.
+for attempt in 1 2 3 4; do
+  if bazel build "${common[@]}" --nobuild -- "${targets[@]}" >"$logs/$name.warmup.log" 2>&1; then
+    break
+  fi
+  if [ "$attempt" -eq 4 ] || ! grep -qE 'Connect timed out|Read timed out|Connection reset|Error downloading' "$logs/$name.warmup.log"; then
+    exit 1
+  fi
+  echo "$name: warm-up attempt $attempt hit a download failure; retrying" >&2
+  cp "$logs/$name.warmup.log" "$logs/$name.warmup.$attempt.log"
+  sleep $((attempt * 30))
+done
 execroot=$(bazel info "${common[@]}" execution_root 2>>"$logs/$name.warmup.log")
 build kotlinc
 reference=$status

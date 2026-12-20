@@ -75,8 +75,8 @@ impl Emitter<'_> {
         let constructor = self
             .cw
             .methodref("java/lang/StringBuilder", "<init>", "()V");
-        // A part that cannot carry the operand stack (`"${try {…} finally {}}"`) is spilled with
-        // every other part to a temp first, then the builder is built.
+        // A part that cannot carry the operand stack (e.g. a suspension or branching inline call)
+        // is spilled with every other part to a temp first, then the builder is built.
         if parts.iter().any(|&part| self.spills_operand_prefix(part)) {
             let temps = parts
                 .iter()
@@ -169,6 +169,20 @@ impl Emitter<'_> {
     fn append(&mut self, concat: u32, expression: u32, code: &mut CodeBuilder) {
         let ty = self.value_ty(expression);
         let semantic = self.ir.logical_type(expression).unwrap_or(ty);
+        // A variable read keeps its declared type where it is appended: a lambda parameter whose
+        // implementation takes the erased `Object` is cast back to the declared `String` and
+        // appended as one (kotlinc's `checkcast String; append(String)`), unlike a generic call's
+        // result, which is appended as the erased value it is.
+        let ty = if matches!(self.ir.expr(expression), IrExpr::GetValue(_))
+            && jvm_is_erased_top(ir_ty_to_jvm(&ty))
+            && !jvm_is_erased_top(ir_ty_to_jvm(&semantic))
+            && !self.is_value_class_ty(&semantic)
+            && ir_ty_to_jvm(&semantic).is_reference()
+        {
+            semantic
+        } else {
+            ty
+        };
         if ty == Ty::Unit {
             let unit = Ty::obj("kotlin/Unit");
             self.emit_value_as(expression, unit, code);
@@ -308,9 +322,9 @@ impl Emitter<'_> {
             return false;
         }
         let with_constants = mode == StringConcatMode::IndyWithConstants;
-        // A branchy part (`v == null ? "null" : …`) merges with the earlier arguments on the
-        // stack, as kotlinc's does. One that cannot carry the stack at all (a `try`, a branching
-        // spliced inline) is spilled first, which only the `StringBuilder` form models.
+        // A branchy part (`v == null ? "null" : …`) and `try`/`catch` expressions merge with the
+        // earlier arguments on the stack. One that cannot carry the stack at all (e.g. a suspension
+        // or branching spliced inline) is spilled first, which only the `StringBuilder` form models.
         if parts.iter().any(|&part| self.spills_operand_prefix(part)) {
             return false;
         }

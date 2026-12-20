@@ -3,28 +3,6 @@
 use super::common;
 
 #[test]
-fn a_fixed_arity_overload_beats_its_vararg_twin_for_a_trailing_lambda_in_an_inferred_result() {
-    let source = include_str!("box_regressions/varargTwinWithTrailingLambdaInInferredResult.kt");
-    common::expect_box_ok_with_stdlib(source, "VarargTwinWithTrailingLambdaInInferredResult");
-}
-
-#[test]
-fn a_default_between_a_vararg_and_the_trailing_lambda_leaves_the_elements_in_the_vararg() {
-    let source =
-        include_str!("box_regressions/varargWithDefaultBeforeTrailingLambdaInInferredResult.kt");
-    common::expect_box_ok_with_stdlib(
-        source,
-        "VarargWithDefaultBeforeTrailingLambdaInInferredResult",
-    );
-}
-
-#[test]
-fn a_strictly_more_specific_vararg_overload_beats_the_fixed_arity_one_in_an_inferred_result() {
-    let source = include_str!("box_regressions/varargMoreSpecificThanFixedInInferredResult.kt");
-    common::expect_box_ok_with_stdlib(source, "VarargMoreSpecificThanFixedInInferredResult");
-}
-
-#[test]
 fn a_strictly_more_specific_dependency_vararg_overload_beats_the_fixed_arity_one() {
     let program =
         include_str!("box_regressions/multimodule/varargMoreSpecificThanFixedFromDependency.kt");

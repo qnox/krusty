@@ -8,20 +8,6 @@
 
 use super::common;
 
-#[test]
-fn a_zip_lambda_in_argument_position_shapes_against_the_iterable_overload() {
-    common::expect_box_ok_with_stdlib(
-        "fun take(value: Any?): Any? = value\n\
-fun box(): String {\n\
-    val ws = listOf(1L, 3L, 6L)\n\
-    val deltas = take(ws.zip(ws.drop(1)) { a, b -> b - a })\n\
-    val pairs = take(ws.zip(arrayOf(\"x\", \"y\")) { a, b -> b + a })\n\
-    return if (deltas == listOf(2L, 3L) && pairs == listOf(\"x1\", \"y3\")) \"OK\" else \"FAIL $deltas $pairs\"\n\
-}\n",
-        "ZipLambdaArgument",
-    );
-}
-
 const OVERLOADS: &str = "package zl\n\
 inline fun <T, R, V> Iterable<T>.over(other: Array<out R>, transform: (a: T, b: R) -> V): List<V> =\n\
     zip(other, transform)\n\

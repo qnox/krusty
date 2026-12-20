@@ -11,7 +11,8 @@ use crate::metadata::klib_ir::tree::KlibIrVariable;
 impl<'a> BodyLowering<'a> {
     /// The statements of this body declare the variables a nested declaration may capture.
     pub(super) fn capturing_nested_reads_of(&mut self, statements: &'a [KlibIrStatement]) {
-        self.nested_reads = self.arena.nested_lexical_value_symbols(statements);
+        (self.nested_reads, _) = self.arena.lexical_frame_value_uses(statements);
+        self.frame_values_recorded = true;
     }
 
     /// `local`, the slot of `variable`, kept in a shared cell when it is a `var` a nested

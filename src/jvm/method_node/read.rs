@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::dead_lines::place_dead_lines;
 use super::nodes::{Insn, LabelId, LocalVariable, MethodNode, Node, TryCatchBlock};
 use super::pool::{ConstantPoolView, SourcePool};
 use crate::jvm::bytecode::{instruction_len, CodegenMarker, CODEGEN_MARKER_OP};
@@ -82,6 +83,11 @@ pub struct CodeAttribute<'a> {
     /// `(start_pc, line)` in table order.
     pub lines: &'a [(u16, u16)],
     pub locals: &'a [MethodLocal],
+    /// Offsets whose jump targets stand after the offset's line numbers (see
+    /// [`MethodCode::jumps_after_line`]).
+    pub jumps_after_line: &'a [(u16, u16)],
+    /// The body's dead lines (see [`MethodCode::dead_lines`]).
+    pub dead_lines: &'a [super::DeadLineEntry],
 }
 
 impl<'a> From<&'a MethodCode> for CodeAttribute<'a> {
@@ -93,6 +99,8 @@ impl<'a> From<&'a MethodCode> for CodeAttribute<'a> {
             handlers: &body.handlers,
             lines: &body.lines,
             locals: &body.locals,
+            jumps_after_line: &body.jumps_after_line,
+            dead_lines: &body.dead_lines,
         }
     }
 }
@@ -207,8 +215,41 @@ impl MethodNode {
             lines_at.entry(start as usize).or_default().push(line);
         }
 
+        // Where a jump's target stands behind the target offset's line numbers, that offset gets a
+        // label of its own after them, and only the jumps recorded for it name that one.
+        let after_line: BTreeMap<usize, LabelId> = body
+            .jumps_after_line
+            .iter()
+            .map(|&(_, target)| usize::from(target))
+            .filter(|target| labels.contains_key(target) && lines_at.contains_key(target))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .enumerate()
+            .map(|(extra, target)| (target, LabelId((labels.len() + extra) as u32)))
+            .collect();
+        let after_line = &after_line;
+        // The recorded jumps by the instruction they stand in and the target offset they name.
+        let behind: BTreeSet<(usize, usize)> = body
+            .jumps_after_line
+            .iter()
+            .map(|&(at, target)| {
+                let insn = starts.partition_point(|&start| start <= usize::from(at));
+                (
+                    starts.get(insn.wrapping_sub(1)).copied().unwrap_or(0),
+                    usize::from(target),
+                )
+            })
+            .collect();
+        let behind = &behind;
+        let jump_label = |pc: usize| {
+            move |offset: isize| match after_line.get(&(offset as usize)) {
+                Some(&label) if behind.contains(&(pc, offset as usize)) => label,
+                _ => label(offset),
+            }
+        };
+
         let mut pool = SourcePool { pool, at: 0 };
-        let mut nodes = Vec::with_capacity(starts.len() + labels.len());
+        let mut nodes = Vec::with_capacity(starts.len() + labels.len() + after_line.len());
         for &pc in &starts {
             pool.at = pc;
             if let Some(&id) = labels.get(&pc) {
@@ -216,8 +257,11 @@ impl MethodNode {
                 for &line in lines_at.get(&pc).into_iter().flatten() {
                     nodes.push(Node::Line { line, start: id });
                 }
+                if let Some(&behind) = after_line.get(&pc) {
+                    nodes.push(Node::Label(behind));
+                }
             }
-            nodes.push(Node::Insn(decode(code, pc, &pool, &label)?));
+            nodes.push(Node::Insn(decode(code, pc, &pool, &jump_label(pc))?));
         }
         if let Some(&id) = labels.get(&end) {
             nodes.push(Node::Label(id));
@@ -251,7 +295,7 @@ impl MethodNode {
             })
             .collect();
 
-        Ok(MethodNode {
+        let mut node = MethodNode {
             access,
             name: name.to_string(),
             desc: desc.to_string(),
@@ -263,8 +307,10 @@ impl MethodNode {
             dead_arrival_labels: Vec::new(),
             max_stack: body.max_stack,
             max_locals: body.max_locals,
-            label_count: labels.len() as u32,
-        })
+            label_count: (labels.len() + after_line.len()) as u32,
+        };
+        place_dead_lines(&mut node, body.dead_lines, &starts);
+        Ok(node)
     }
 }
 

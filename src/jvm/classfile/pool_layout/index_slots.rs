@@ -49,6 +49,8 @@ impl Part {
 /// What holds an index slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Holder {
+    /// An operand ASM visits with the class header although it lives in a trailing attribute.
+    EarlyClass,
     /// The class, a field, a method's header, or an attribute's contents outside `Code`.
     Class,
     /// An attribute's name, which the writer interns when it writes the attribute.
@@ -80,9 +82,6 @@ pub(super) struct ClassSlots {
     /// Offset of the byte after the pool.
     pub(super) pool_end: usize,
     pub(super) slots: Vec<Slot>,
-    /// Values ASM receives with the class header even though the class file stores their indices in
-    /// a trailing attribute. A first rewritten method must not claim and relocate these entries.
-    pub(super) early_class_entries: Vec<u16>,
     /// The positions in `slots` of the fields' slots.
     fields: Range<usize>,
     /// The position in `slots` where each method's slots start.
@@ -94,6 +93,12 @@ pub(super) struct ClassSlots {
 }
 
 impl ClassSlots {
+    fn early_class_slots(&self) -> impl Iterator<Item = &Slot> {
+        self.slots[self.methods_end..]
+            .iter()
+            .filter(|slot| matches!(slot.holder, Holder::EarlyClass))
+    }
+
     /// The slots in the order kotlinc's writer visits what holds them: the class header, the
     /// methods, the fields, then the class attributes. A method's header and attributes precede
     /// its code: kotlinc interns them before it visits the body. Its code is visited part by part
@@ -108,6 +113,8 @@ impl ClassSlots {
             .flat_map(move |(&start, end)| {
                 let method = &slots[start..end];
                 let is_code = |slot: &&Slot| matches!(slot.holder, Holder::Code(..));
+                let is_code_attribute =
+                    |slot: &&Slot| matches!(slot.holder, Holder::CodeAttribute(_));
                 let code_part = move |part: Part| {
                     method.iter().filter(
                         move |slot| matches!(slot.holder, Holder::Code(_, at) if at == part),
@@ -115,14 +122,19 @@ impl ClassSlots {
                 };
                 method
                     .iter()
-                    .filter(move |slot| !is_code(slot))
+                    .filter(move |slot| !is_code(slot) && !is_code_attribute(slot))
+                    .chain(method.iter().filter(is_code_attribute))
                     .chain(Part::ASM_ORDER.into_iter().flat_map(code_part))
             });
+        let late_class = slots[self.methods_end..]
+            .iter()
+            .filter(|slot| !matches!(slot.holder, Holder::EarlyClass));
         slots[..self.fields.start]
             .iter()
+            .chain(self.early_class_slots())
             .chain(methods)
             .chain(&slots[self.fields.clone()])
-            .chain(&slots[self.methods_end..])
+            .chain(late_class)
     }
 }
 
@@ -154,7 +166,6 @@ struct Reader<'a> {
     at: usize,
     entries: Vec<Option<Entry>>,
     slots: Vec<Slot>,
-    early_class_entries: Vec<u16>,
     fields: Range<usize>,
     method_starts: Vec<usize>,
     methods_end: usize,
@@ -169,7 +180,6 @@ pub(super) fn read(bytes: &[u8]) -> Result<ClassSlots, Unread> {
         at: 8,
         entries: Vec::new(),
         slots: Vec::new(),
-        early_class_entries: Vec::new(),
         fields: 0..0,
         method_starts: Vec::new(),
         methods_end: 0,
@@ -187,7 +197,6 @@ pub(super) fn read(bytes: &[u8]) -> Result<ClassSlots, Unread> {
         entries: reader.entries,
         pool_end,
         slots: reader.slots,
-        early_class_entries: reader.early_class_entries,
         fields: reader.fields,
         method_starts: reader.method_starts,
         methods_end: reader.methods_end,
@@ -389,15 +398,16 @@ impl Reader<'_> {
             | ("SourceDebugExtension", Scope::Class)
             | ("Deprecated" | "Synthetic", _) => self.skip(len)?,
             ("Signature", Scope::Class) => {
-                let signature = self.index(class)?;
-                self.early_class_entries.push(signature);
+                self.index(Holder::EarlyClass)?;
             }
+            ("PermittedSubclasses", Scope::Class) => self.indices(Holder::EarlyClass)?,
             ("ConstantValue" | "Signature", Scope::Member | Scope::Method(_))
             | ("SourceFile" | "NestHost", Scope::Class) => {
                 self.index(class)?;
             }
-            ("Exceptions", Scope::Method(_))
-            | ("NestMembers" | "PermittedSubclasses", Scope::Class) => self.indices(class)?,
+            ("Exceptions", Scope::Method(_)) | ("NestMembers", Scope::Class) => {
+                self.indices(class)?;
+            }
             ("InnerClasses", Scope::Class) => {
                 self.inner_class_rows = Some(self.at);
                 for _ in 0..self.u2()? {
@@ -585,5 +595,96 @@ impl Reader<'_> {
         let path = self.u1()?;
         self.skip(usize::from(path) * 2)?;
         self.annotation()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jvm::classfile::{ClassWriter, CodeBuilder, ACC_PUBLIC, ACC_STATIC};
+
+    fn utf8_pool_index(read: &ClassSlots, bytes: &[u8], target: &str) -> u16 {
+        (1..read.entries.len())
+            .find_map(|index| {
+                let entry = read.entries[index].as_ref()?;
+                let raw = &bytes[entry.range.clone()];
+                (raw[0] == 1 && raw.get(3..) == Some(target.as_bytes())).then_some(index as u16)
+            })
+            .unwrap_or_else(|| panic!("utf8 {target:?} not found in pool"))
+    }
+
+    #[test]
+    fn visit_order_places_method_signature_before_code_attribute() {
+        let mut writer = ClassWriter::new("T", "java/lang/Object");
+        let mut code = CodeBuilder::new(0);
+        code.aconst_null();
+        code.areturn();
+        code.link();
+        writer.add_method_sig(
+            ACC_PUBLIC | ACC_STATIC,
+            "nullableFun",
+            "()Ljava/lang/Object;",
+            &code,
+            Some("<T:Ljava/lang/Object;>()TT;"),
+        );
+        let bytes = writer.finish();
+        let slots = read(&bytes).expect("class reads");
+        let sig_index = utf8_pool_index(&slots, &bytes, "<T:Ljava/lang/Object;>()TT;");
+
+        let mut visit = slots.visit_order().enumerate();
+        let sig_pos = visit
+            .find_map(|(pos, slot)| (slot.index == sig_index).then_some(pos))
+            .expect("signature slot in visit_order");
+        let code_attr_pos = slots
+            .visit_order()
+            .enumerate()
+            .find_map(|(pos, slot)| matches!(slot.holder, Holder::CodeAttribute(0)).then_some(pos))
+            .expect("CodeAttribute(0) slot in visit_order");
+        assert!(
+            sig_pos < code_attr_pos,
+            "method signature ({sig_pos}) must precede CodeAttribute(0) ({code_attr_pos})"
+        );
+    }
+
+    #[test]
+    fn rewritten_operandless_generic_method_keeps_signature_in_header_order() {
+        let mut writer = ClassWriter::new("T", "java/lang/Object");
+
+        let sig = "<T:Ljava/lang/Object;>()TT;";
+        let desc = "()Ljava/lang/Object;";
+        writer.reserve_method_pool("nullableFun", desc, Some(sig), &[]);
+        let mut code = CodeBuilder::new(0);
+        code.aconst_null();
+        code.checkcast(writer.class_ref("java/lang/Object"));
+        code.areturn();
+        code.link();
+        writer.add_method_sig(
+            ACC_PUBLIC | ACC_STATIC,
+            "nullableFun",
+            desc,
+            &code,
+            Some(sig),
+        );
+
+        let mut box_code = CodeBuilder::new(0);
+        box_code.push_string("OK", &mut writer);
+        box_code.areturn();
+        box_code.link();
+        writer.add_method(
+            ACC_PUBLIC | ACC_STATIC,
+            "box",
+            "()Ljava/lang/String;",
+            &box_code,
+        );
+
+        let bytes = writer.finish();
+        let slots = read(&bytes).expect("class reads");
+        let desc_idx = utf8_pool_index(&slots, &bytes, desc);
+        let sig_idx = utf8_pool_index(&slots, &bytes, sig);
+        let box_idx = utf8_pool_index(&slots, &bytes, "box");
+        assert!(
+            desc_idx < sig_idx && sig_idx < box_idx,
+            "expected descriptor ({desc_idx}) < signature ({sig_idx}) < box ({box_idx})"
+        );
     }
 }

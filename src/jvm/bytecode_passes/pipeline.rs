@@ -190,21 +190,22 @@ impl Run {
             Pass::RedundantNops => redundant_nops::remove(method),
             Pass::NegatedJumps => negated_jumps::negate(method, &self.pinned, &self.arrival_labels),
             Pass::RedundantCheckcastsBeforeAastore => checkcasts_before_aastore::remove(method),
-            Pass::FinalDeadCode => match dead_code::eliminate_for_emitting(method) {
-                Some(dead) => {
-                    self.removed_locals = dead.removed_locals;
-                    true
-                }
-                None => false,
-            },
+            Pass::FinalDeadCode => dead_code::eliminate(method),
             Pass::UnusedLocalSlots => {
                 // Lay out each splice after the transformations have removed its temporary
-                // accesses. A different scope can still use those same slots, so the global
-                // compactor cannot close a gap in just this splice.
+                // accesses, compact unused slots while dead named local entries still hold theirs,
+                // then drop empty local variable entries (`prepareForEmitting`).
                 let sorted = super::spliced_locals::sort_scoped_locals(method);
                 let parameters: BTreeSet<u16> = (0..context.parameter_slots).collect();
                 let compacted = local_slots::compact(method, &parameters);
-                sorted || compacted
+                let emptied = match dead_code::remove_empty_locals(method) {
+                    Some(dead) => {
+                        self.removed_locals = dead.removed_locals;
+                        true
+                    }
+                    None => false,
+                };
+                sorted || compacted || emptied
             }
         };
         self.changed |= changed;
@@ -229,6 +230,9 @@ pub(crate) fn optimize(method: &mut MethodNode, context: &PassContext<'_>) -> Ou
         context.kept_for_inlining
     };
     let optimizable = !mandatory_only && fits_optimization(method);
+    if optimizable && !method.inline_local_ranges.is_empty() {
+        run.changed |= super::spliced_locals::sort_scoped_locals_before_optimization(method);
+    }
     if !optimizable && !mandatory_only {
         crate::trace_compiler!(
             "bytecode",
@@ -687,5 +691,179 @@ mod tests {
             ]
         );
         assert_eq!(method.local_variables, [local("x", "Z", start, end, 0)]);
+    }
+
+    #[test]
+    fn empty_long_local_reserves_its_slots_through_compaction_before_removal() {
+        let mut method = MethodNode::new(0x0009, "deadLong", "(I)I");
+        method.max_locals = 7;
+        let (empty_start, empty_end, end) =
+            (method.new_label(), method.new_label(), method.new_label());
+        method.nodes = vec![
+            Node::Label(empty_start),
+            Node::Label(empty_end),
+            Node::Insn(Insn::Var { op: 0x15, slot: 0 }),
+            Node::Insn(Insn::Var { op: 0x36, slot: 6 }),
+            Node::Insn(Insn::Iinc { slot: 6, delta: 1 }),
+            Node::Insn(Insn::Var { op: 0x15, slot: 6 }),
+            Node::Insn(Insn::Op(0xac)),
+            Node::Label(end),
+        ];
+        method.local_variables = vec![LocalVariable {
+            name: "i".into(),
+            desc: "J".into(),
+            start: empty_start,
+            end: empty_end,
+            slot: 4,
+        }];
+        let value_classes = ValueClassDescriptors::default();
+        let mut pass_context = context(&value_classes);
+        pass_context.parameter_slots = 1;
+        pass_context.kept_for_inlining = true;
+        assert_eq!(
+            optimize(&mut method, &pass_context),
+            Outcome::Changed {
+                removed_locals: vec![true]
+            }
+        );
+        // Slots 1..=3 are compacted out, while empty `i` (4..=5) reserves 2 slots so slot 6 -> 3.
+        assert_eq!(
+            method.instructions().cloned().collect::<Vec<_>>(),
+            [
+                Insn::Var { op: 0x15, slot: 0 },
+                Insn::Var { op: 0x36, slot: 3 },
+                Insn::Iinc { slot: 3, delta: 1 },
+                Insn::Var { op: 0x15, slot: 3 },
+                Insn::Op(0xac),
+            ]
+        );
+        assert!(method.local_variables.is_empty());
+    }
+
+    #[test]
+    fn optimizable_spliced_locals_keep_pre_optimization_order() {
+        use crate::jvm::method_node::{InlineLocalRange, TryCatchBlock};
+        use crate::kotlin_version::{KotlinVersion, ReferenceProfile};
+
+        let mut method = MethodNode::new(0x0009, "f", "(Ljava/lang/Object;)V");
+        let (splice_start, try_start, try_end, null_target, handler, after, ce_start, ce_end) = (
+            method.new_label(),
+            method.new_label(),
+            method.new_label(),
+            method.new_label(),
+            method.new_label(),
+            method.new_label(),
+            method.new_label(),
+            method.new_label(),
+        );
+        let a_load = |slot| Insn::Var { op: 0x19, slot };
+        let a_store = |slot| Insn::Var { op: 0x3a, slot };
+        let get_unit = Insn::Field {
+            op: 0xb2,
+            owner: "kotlin/Unit".into(),
+            name: "INSTANCE".into(),
+            desc: "Lkotlin/Unit;".into(),
+        };
+        method.max_locals = 8;
+        method.inline_local_ranges.push(InlineLocalRange {
+            start: splice_start,
+            end: ce_end,
+            first_local: 3,
+        });
+        method.try_catch_blocks.push(TryCatchBlock {
+            start: try_start,
+            end: try_end,
+            handler,
+            catch_type: Some("java/lang/Exception".into()),
+        });
+        method.local_variables = vec![
+            LocalVariable {
+                name: "inner".into(),
+                desc: "Ljava/lang/Object;".into(),
+                start: null_target,
+                end: handler,
+                slot: 5,
+            },
+            LocalVariable {
+                name: "e".into(),
+                desc: "Ljava/lang/Exception;".into(),
+                start: handler,
+                end: ce_end,
+                slot: 3,
+            },
+            LocalVariable {
+                name: "ce".into(),
+                desc: "Ljava/lang/Exception;".into(),
+                start: ce_start,
+                end: ce_end,
+                slot: 6,
+            },
+        ];
+        method.nodes = vec![
+            // Outer dead slot 1 compacted away at UnusedLocalSlots.
+            Node::Insn(a_load(0)),
+            Node::Insn(a_store(1)),
+            Node::Insn(a_load(1)),
+            Node::Insn(Insn::Op(0x57)),
+            Node::Label(splice_start),
+            Node::Label(try_start),
+            // Two-load setup guard temp in slot 3 (shared with catch slot 3): survives
+            // before-inlining temporaries until RedundantNullCheck removes the Unit check.
+            Node::Insn(a_load(0)),
+            Node::Insn(a_store(3)),
+            Node::Insn(a_load(3)),
+            Node::Insn(Insn::Jump {
+                op: 0xc6,
+                target: null_target,
+            }),
+            Node::Insn(a_load(3)),
+            Node::Insn(Insn::Op(0x57)),
+            Node::Insn(get_unit),
+            Node::Insn(Insn::Jump {
+                op: 0xc6,
+                target: null_target,
+            }),
+            Node::Insn(Insn::Jump {
+                op: 0xa7,
+                target: after,
+            }),
+            Node::Label(null_target),
+            // 1-load temporary in slot 4 removed before inlined `LocalVariablesSorter`.
+            Node::Insn(a_load(0)),
+            Node::Insn(a_store(4)),
+            Node::Insn(a_load(4)),
+            Node::Insn(a_store(5)),
+            Node::Insn(a_load(5)),
+            Node::Insn(Insn::Op(0x57)),
+            Node::Label(try_end),
+            Node::Insn(Insn::Jump {
+                op: 0xa7,
+                target: after,
+            }),
+            Node::Label(handler),
+            Node::Insn(a_store(3)),
+            Node::Insn(a_load(3)),
+            Node::Label(ce_start),
+            Node::Insn(a_store(6)),
+            Node::Insn(a_load(6)),
+            Node::Insn(Insn::Op(0x57)),
+            Node::Label(ce_end),
+            Node::Label(after),
+            Node::Insn(Insn::Op(0xb1)),
+        ];
+        let value_classes = ValueClassDescriptors::default();
+        let mut context = context(&value_classes);
+        context.parameter_slots = 1;
+        context.quirks = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
+        assert!(matches!(
+            optimize(&mut method, &context),
+            Outcome::Changed { .. }
+        ));
+        assert_eq!(method.local_variables[0].name, "inner");
+        assert_eq!(method.local_variables[0].slot, 3);
+        assert_eq!(method.local_variables[1].name, "e");
+        assert_eq!(method.local_variables[1].slot, 2);
+        assert_eq!(method.local_variables[2].name, "ce");
+        assert_eq!(method.local_variables[2].slot, 4);
     }
 }

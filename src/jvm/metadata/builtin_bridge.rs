@@ -28,9 +28,18 @@ pub(super) fn ty_from_common(ty: common::KotlinType) -> super::BuiltinTy {
             nullable,
             shape,
         },
-        common::KotlinType::Param { name, id, nullable } => {
-            super::BuiltinTy::Param { name, id, nullable }
-        }
+        common::KotlinType::Param {
+            name,
+            id,
+            nullable,
+            type_annotations,
+        } => super::BuiltinTy::Param {
+            name,
+            id,
+            nullable,
+            type_annotations,
+        },
+        common::KotlinType::Dynamic => super::BuiltinTy::Dynamic,
         common::KotlinType::InProjection(inner) => {
             super::BuiltinTy::InProjection(Box::new(ty_from_common(*inner)))
         }
@@ -60,13 +69,20 @@ pub(crate) fn ty_to_common(ty: &super::BuiltinTy) -> common::KotlinType {
             internal: internal.clone(),
             args: args.iter().map(ty_to_common).collect(),
             nullable: *nullable,
-            shape: *shape,
+            shape: shape.clone(),
         },
-        super::BuiltinTy::Param { name, id, nullable } => common::KotlinType::Param {
+        super::BuiltinTy::Param {
+            name,
+            id,
+            nullable,
+            type_annotations,
+        } => common::KotlinType::Param {
             name: name.clone(),
             id: *id,
             nullable: *nullable,
+            type_annotations: type_annotations.clone(),
         },
+        super::BuiltinTy::Dynamic => common::KotlinType::Dynamic,
         super::BuiltinTy::InProjection(inner) => {
             common::KotlinType::InProjection(Box::new(ty_to_common(inner)))
         }

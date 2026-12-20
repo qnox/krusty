@@ -70,6 +70,17 @@ kt_boolean kt_equals(KRef a, KRef b) {
     return ((kt_boolean(*)(KRef, KRef))type->vtable[KT_SLOT_EQUALS])(a, b);
 }
 
+/* `a == b` for an `a` whose static type is not nullable: kotlinc-native asks `a` for its `equals`
+   without testing it, so a `null` that an unchecked cast let into such a type is read through
+   address zero. */
+kt_boolean kt_equals_of_receiver(KRef a, KRef b) {
+    const KType *type = a->header.type;
+    if (type->vtable == NULL) {
+        return a == b;
+    }
+    return ((kt_boolean(*)(KRef, KRef))type->vtable[KT_SLOT_EQUALS])(a, b);
+}
+
 kt_int kt_hash_code(KRef value) {
     if (value == NULL) {
         return 0;
