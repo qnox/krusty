@@ -220,7 +220,6 @@ contextParameters/callableReferences/contextual/nullableContextArg.kt
 contextParameters/callableReferences/contextual/propertyEquality.kt
 contextParameters/callableReferences/contextual/shapes.kt
 contextParameters/callableReferences/contextual/throughInline.kt
-contextParameters/classCastException.kt
 contextParameters/contextualAnonymousFunAsAnExpression.kt
 contextParameters/contextualAnonymousFunction.kt
 contextParameters/explicitPassing.kt
