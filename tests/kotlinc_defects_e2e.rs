@@ -41,6 +41,8 @@ enum Outcome {
     Signal(i32),
     /// The Kotlin/Wasm program traps instead of answering.
     Trap,
+    /// The Kotlin/Wasm program ends with an uncaught Kotlin exception instead of answering.
+    Uncaught,
 }
 
 /// A program that a defect makes kotlinc compile wrongly, or that a platform behavior makes a
@@ -797,7 +799,11 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             separate_fragments: false,
             with_defect: Outcome::Signal(libc::SIGABRT),
             fixed: Outcome::Answer("OK".to_string()),
-            wasm: None,
+            wasm: Some(WasmShowing {
+                source: include_str!("kotlinc_defects/genericNumberAssertion.kt"),
+                with_defect: Outcome::Uncaught,
+                through: Quirk::GenericNumberAssertionChecksExactWrapper,
+            }),
             otherwise: &[],
         }),
         Quirk::WasmSafeCallAlsoReboxesPrimitive => Some(Defect {
@@ -1404,6 +1410,16 @@ fn kotlinc_wasm_outcome(target: CompilationTarget, source: &str) -> Option<Outco
         // kotlinc-wasm emitted a module the host refuses to compile: no program was built.
         Err(error) if error.contains("CompileError: WebAssembly.Module()") => Outcome::Rejected,
         Err(error) if error.contains("RuntimeError: ") => Outcome::Trap,
+        // An uncaught Kotlin exception reaches Node as a `WebAssembly.Exception`, or on wasm-js
+        // as the JavaScript error the runtime made of it.
+        Err(error)
+            if error.contains("WebAssembly.Exception")
+                || error
+                    .lines()
+                    .any(|line| line.starts_with("kotlin.") && line.contains("Exception:")) =>
+        {
+            Outcome::Uncaught
+        }
         Err(error) => panic!("kotlinc {target:?}: {error}"),
     })
 }

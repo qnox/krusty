@@ -1782,23 +1782,29 @@ fn lane_outcome(
     if let Some(reason) = lane.harness_limitation(&source) {
         return Outcome::Harness(reason.to_string());
     }
+    // A case the quirks table declares as exercising a quirk compiles with that quirk fixed:
+    // reproducing it would make kotlinc's own exception (or other defect answer) the expected one.
+    let source = match krusty::kotlin_version::Quirk::covering_corpus_case(&file.to_string_lossy())
+        .filter(|quirk| {
+            quirk
+                .platforms()
+                .contains(&lane.test_target().kotlinc_platform())
+        }) {
+        Some(quirk) => {
+            let directive = match quirk.kind() {
+                krusty::kotlin_version::QuirkKind::Defect => "FIX_KOTLINC_DEFECTS",
+                _ => "JVM_PLATFORM_BEHAVIOR",
+            };
+            format!("// {directive}: {}\n{source}", quirk.name())
+        }
+        None => source,
+    };
     let source = match lane.test_target() {
         TestTarget::WasmJs | TestTarget::WasmWasi => {
             match krusty::conformance::with_wasm_additional_sources(&source, file) {
                 Ok(prepared) => prepared,
                 Err(error) => return Outcome::Harness(error),
             }
-        }
-        // kotlinc's own Native provider ignores the case in debug mode, so there is no answer of
-        // kotlinc-native's to reproduce: krusty answers it as Kotlin does, with every defect fixed.
-        TestTarget::Native if krusty::conformance::native_ignored_in_debug(&source) => {
-            let defects = krusty::kotlin_version::Quirk::ALL
-                .iter()
-                .filter(|quirk| quirk.kind() == krusty::kotlin_version::QuirkKind::Defect)
-                .map(|quirk| quirk.name())
-                .collect::<Vec<_>>()
-                .join(",");
-            format!("// FIX_KOTLINC_DEFECTS: {defects}\n{source}")
         }
         TestTarget::Jvm | TestTarget::Native => source,
     };
