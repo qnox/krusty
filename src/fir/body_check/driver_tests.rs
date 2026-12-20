@@ -1844,7 +1844,7 @@ fn enum_entry_inner_class_reads_entry_property_through_outer_enum_receiver() {
             })
         })
         .collect::<Vec<_>>();
-    assert_eq!(receiver_paths, [(Ty::obj("A"), 3)]);
+    assert_eq!(receiver_paths, [(Ty::obj("A$X"), 3)]);
     assert!(sink.0.iter().any(|(_, body)| {
         (0..body.expression_count()).any(|raw| {
             let Some(FirExprKind::ConstructorCall(call)) = body

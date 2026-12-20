@@ -1329,6 +1329,9 @@ fn check_body_group(
             current = owner;
         }
     }
+    let metadata_classifiers = std::iter::once(group.root)
+        .chain(group.local_classifiers.iter().copied())
+        .collect::<Vec<_>>();
     let mut info = crate::resolve::check_selected_declarations_in_pass_two(
         crate::resolve::SourceFileUnit {
             file: active_file,
@@ -1338,6 +1341,7 @@ fn check_body_group(
             declarations: &selected_roots,
             bodies: &selected_bodies,
             stable_bodies: &group.bodies,
+            metadata_classifiers: &metadata_classifiers,
         },
         active,
         symbols,
@@ -1416,6 +1420,7 @@ fn check_body_group(
             declarations: &selected_roots,
             bodies: &selected_bodies,
             stable_bodies: &group.bodies,
+            metadata_classifiers: &metadata_classifiers,
         },
         active,
         symbols,

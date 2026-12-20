@@ -495,6 +495,18 @@ fn native_math_floor_and_ceil_round_toward_the_right_infinity() {
 }
 
 #[test]
+fn native_dependency_annotation_property_read_runs() {
+    let source = include_str!("box_regressions/multimodule/dependencyAnnotationPropertyRead.kt");
+    super::box_reference_classes::checked_box(source, "dependencyAnnotationPropertyRead")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "dependencyAnnotationPropertyRead"),
+        Outcome::Pass,
+        "a property of a dependency's annotation instance must read through its exported accessor"
+    );
+}
+
+#[test]
 fn native_dependency_annotation_class_instance_check_runs() {
     let source = include_str!("box_regressions/multimodule/dependencyAnnotationInstanceCheck.kt");
     super::box_reference_classes::checked_box(source, "dependencyAnnotationInstanceCheck")
@@ -1426,6 +1438,15 @@ fn native_official_dependency_override_call_takes_the_inherited_default() {
             "box_regressions/multimodule/DependencyBodyCallsOverrideWithInheritedDefault.kt"
         ),
         "DependencyBodyCallsOverrideWithInheritedDefault",
+    );
+}
+
+/// A library body builds an object literal whose `init` block runs a member of the literal.
+#[test]
+fn native_official_dependency_object_literal_with_an_init_block_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyObjectLiteralWithInitBlock.kt"),
+        "DependencyObjectLiteralWithInitBlock",
     );
 }
 
