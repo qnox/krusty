@@ -265,8 +265,23 @@ fn synthesize(
             )) {
                 continue;
             }
+            // A Java superclass that does not purely implement the collection states its members
+            // over platform type variables, whose positions accept null. The builtin's non-null
+            // slots apply to a Kotlin declaration, a pure implementation's rigid variables, and a
+            // Java class a Kotlin superclass extends (that class's own fake overrides state them).
+            // An interface default arrives through the nearest class that implements the interface,
+            // and a mapped JDK member no class declares keeps its platform types.
+            let mut specification = specification.clone();
+            if slots == SlotMapping::JavaReferences && !kotlin_node {
+                if !states_members_rigidly(classpath, &chain, node, interface) {
+                    specification.parameter_accepts_null.fill(true);
+                } else if !interface {
+                    specification.parameter_accepts_null =
+                        specification.declared_accepts_null.clone();
+                }
+            }
             found.push(FoundMember {
-                specification: specification.clone(),
+                specification,
                 method: method.clone(),
                 class_bindings: node.bindings.clone(),
                 declared_parameter_names: declared_parameter_names(classpath, &node.info, method),
@@ -376,6 +391,9 @@ struct BridgeMember {
     parameters: Vec<Ty>,
     generic_parameters: Vec<Ty>,
     parameter_accepts_null: Vec<bool>,
+    /// Whether each position admits null as the builtin states it, whatever the Java member that
+    /// realizes it does (`parameter_accepts_null` also holds a mapped JDK member's platform types).
+    declared_accepts_null: Vec<bool>,
     parameter_names: Vec<String>,
     result: Ty,
     generic_result: Ty,
@@ -392,6 +410,30 @@ impl BridgeMember {
             self.source_name.clone()
         }
     }
+}
+
+/// Whether the members `node` contributes are stated over rigid type variables: the class itself
+/// purely implements the mutable collection, or, for an interface default, the nearest class of the
+/// chain that implements that interface does.
+fn states_members_rigidly(
+    classpath: &Classpath,
+    chain: &[AppliedClass],
+    node: &AppliedClass,
+    interface_default: bool,
+) -> bool {
+    if !interface_default {
+        return krusty::jvm::jvm_libraries::purely_implements_mapped_collection(&node.info);
+    }
+    chain
+        .iter()
+        .find(|class| {
+            interface_chain(classpath, std::slice::from_ref(class))
+                .iter()
+                .any(|interface| interface.info.this_class == node.info.this_class)
+        })
+        .is_some_and(|class| {
+            krusty::jvm::jvm_libraries::purely_implements_mapped_collection(&class.info)
+        })
 }
 
 #[derive(Clone)]
@@ -701,7 +743,9 @@ fn builtin_bridge_members(
                     &declaration.physical_name,
                     &declaration.descriptor,
                 );
-            // Under a Java superclass every position already is a Java reference slot.
+            // Its positions accept null under a Java superclass too, where every position already
+            // is a Java reference slot.
+            let accepts_null = jdk_origin;
             let jdk_origin = jdk_origin && slots == SlotMapping::Kotlin;
             let slots = if jdk_origin {
                 SlotMapping::JavaReferences
@@ -717,7 +761,13 @@ fn builtin_bridge_members(
                     .generic_sig
                     .params
                     .iter()
-                    .map(|ty| jdk_origin || specialized_slot_accepts_null(*ty, &bindings))
+                    .map(|ty| accepts_null || specialized_slot_accepts_null(*ty, &bindings))
+                    .collect(),
+                declared_accepts_null: declaration
+                    .generic_sig
+                    .params
+                    .iter()
+                    .map(|ty| specialized_slot_accepts_null(*ty, &bindings))
                     .collect(),
                 parameters: declaration
                     .generic_sig
