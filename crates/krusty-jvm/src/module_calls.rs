@@ -9,7 +9,7 @@ use krusty::types::TypeName;
 
 use super::file_facades::{FacadeClass, FileClasses};
 
-use super::default_call_operands::{DefaultCallOperand, DefaultCallOperands};
+use super::default_call_operands::{DefaultCallOperand, DefaultCallOperands, DefaultedDeclaration};
 
 #[cfg(test)]
 mod tests;
@@ -591,6 +591,17 @@ pub(super) fn realize_default_calls(
                 ir.record_default_stub_call(raw as ExprId, receiver_first);
                 let name = format!("{}$default", ir.functions[function as usize].name);
                 let ret = ir.functions[function as usize].ret;
+                default_call_operands.record_declaration(
+                    raw as ExprId,
+                    DefaultedDeclaration {
+                        owner,
+                        name: ir.functions[function as usize].name.clone(),
+                        descriptor: krusty::jvm::method_descriptors::ir_method_desc(
+                            &ir.functions[function as usize].params,
+                            &ret,
+                        ),
+                    },
+                );
                 Some((
                     IrExpr::Call {
                         callee: Box::new(Callee::CrossFile {
