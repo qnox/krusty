@@ -97,20 +97,6 @@ pub trait MethodBodies {
         false
     }
 
-    /// Whether the compatibility-mode Kotlin interface `republisher` keeps its own receiver-first
-    /// holder static named `name` for a default it inherits, though its class file declares no such
-    /// method. `inherited_holder_descriptor` is the descriptor of the holder static the declaring
-    /// interface's default is realized by. kotlinc forwards a class's inherited default to the
-    /// holder of the direct superinterface the class names when that interface keeps one.
-    fn republishes_inherited_holder(
-        &self,
-        _republisher: TypeName,
-        _name: &str,
-        _inherited_holder_descriptor: &str,
-    ) -> bool {
-        false
-    }
-
     /// Whether an instruction-level method or field reference is private to its defining class.
     fn member_is_private(&self, _owner: &str, _name: &str, _descriptor: &str) -> bool {
         false

@@ -212,13 +212,11 @@ fn forwarders(ir: &IrFile, c: &krusty::ir::IrClass, env: &EmitEnv) -> Vec<Inheri
         .into_iter()
         .flatten()
         .filter_map(|default| {
-            let realization =
-                crate::inherited_default_realization::dispatched_forwarder_realization(
-                    default,
-                    env.dependency_callables,
-                    env.bodies,
-                    crate::declared_jvm_default::of_class(c, env.jvm_default),
-                )?;
+            let realization = crate::inherited_default_realization::forwarder_realization(
+                default,
+                env.dependency_callables,
+                crate::declared_jvm_default::of_class(c, env.jvm_default),
+            )?;
             let mut forwarder = forwarder(
                 ir,
                 &formatter,
@@ -278,7 +276,7 @@ fn forwarder(
             param_tys[0] = boxed_jvm;
             target_params[0] = if matches!(
                 realization,
-                Realization::DispatchHolder | Realization::DependencyHolder(_)
+                Realization::DispatchHolder | Realization::DependencyHolder { .. }
             ) {
                 Ty::Int
             } else {
@@ -349,8 +347,15 @@ fn forwarder(
     }
     let dispatch_interface = default.dispatch_interface;
     let (target_interface, target_owner, target_descriptor, dispatch) = match realization {
-        Realization::DependencyHolder(holder) => (
-            default.declaring_interface,
+        Realization::DependencyHolder {
+            holder,
+            republished,
+        } => (
+            if republished {
+                dispatch_interface
+            } else {
+                default.declaring_interface
+            },
             holder.owner.render(),
             holder.descriptor.clone(),
             ForwarderDispatch::HolderStatic,

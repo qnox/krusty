@@ -2234,6 +2234,7 @@ impl BodyFirChecker<'_> {
             return self.local_operator_call_on_value(
                 self.file.expr_span(expression),
                 cause,
+                crate::resolve::capture_field_order::CaptureReadSite::Expr(expression),
                 &selected,
                 dispatch_receiver,
                 operands,
@@ -2743,6 +2744,7 @@ impl BodyFirChecker<'_> {
             return self.local_operator_call_on_value(
                 self.file.expr_span(expression),
                 cause,
+                crate::resolve::capture_field_order::CaptureReadSite::Expr(expression),
                 &selected,
                 value,
                 &[],
@@ -2768,6 +2770,7 @@ impl BodyFirChecker<'_> {
             return self.local_operator_call_on_value(
                 self.file.stmt_spans.get(statement.0 as usize).copied(),
                 cause,
+                crate::resolve::capture_field_order::CaptureReadSite::Stmt(statement),
                 &selected,
                 receiver,
                 &[],

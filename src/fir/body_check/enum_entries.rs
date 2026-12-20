@@ -130,22 +130,9 @@ enum class Test : IFoo {
             &LangFeatures::new(),
         );
         let mut sink = RecordingSink::default();
-        for work in prepared.ordinary {
-            let unit = crate::fir::BodyCheckUnit {
-                file: &prepared.file,
-                info: &prepared.info,
-                source: prepared.source,
-                index: &prepared.index,
-            };
-            crate::fir::check_and_dispatch_body(
-                unit,
-                work,
-                prepared.sources.origins_mut(),
-                &mut prepared.inline_bodies,
-                &mut sink,
-            )
-            .expect("enum entry body must check");
-        }
+        prepared
+            .check_all_bodies(&mut sink)
+            .expect("enum entry bodies must check");
 
         let self_ref_body = &sink
             .0
@@ -231,5 +218,98 @@ enum class Test : IFoo {
             !has_cast_over_receiver,
             "enum entry receiver must not be wrapped in Cast"
         );
+    }
+
+    #[test]
+    fn enum_entry_implicit_receivers_type_as_entry_subclass_while_casts_keep_enum() {
+        let source = "\
+enum class Choice {
+    ENTRY {
+        override val value: String = \"OK\"
+        val rThis = this::value
+        val rImplicit = ::value
+        val rLambda = { this::value }
+        val rNested = object {
+            fun outerRef() = this@ENTRY::value
+        }
+        val rCast = (this as Choice)::value
+        val rFoo = this::foo
+        override fun foo(): String = \"OK\"
+        fun explicitEnum(): () -> String {
+            val e: Choice = this
+            return e::value
+        }
+    };
+    abstract val value: String
+    abstract fun foo(): String
+}
+";
+        let inputs = [SourceInput::kotlin(source).with_file_stem("EnumEntryImplicitThisTypes")];
+        let mut prepared = prepare_fir_source(
+            &inputs,
+            0,
+            Box::new(EmptySymbolSource),
+            &LangFeatures::new(),
+        );
+        let mut sink = RecordingSink::default();
+        prepared
+            .check_all_bodies(&mut sink)
+            .expect("enum entry bodies must check");
+
+        let entry_owner = crate::types::type_name("Choice$ENTRY");
+        let enum_owner = crate::types::type_name("Choice");
+        let mut property_owners = Vec::new();
+        let mut callable_owners = Vec::new();
+        fn visit_body(
+            body: &FirBody,
+            property_owners: &mut Vec<(Option<crate::types::TypeName>, Option<Ty>)>,
+            callable_owners: &mut Vec<Option<crate::types::TypeName>>,
+        ) {
+            for raw in 0..body.expression_count() {
+                let Some(expression) = body.expr(FirExprId::from_raw(raw as u32)) else {
+                    continue;
+                };
+                match &expression.kind {
+                    FirExprKind::PropertyReference {
+                        target:
+                            crate::fir::FirPropertyReferenceTarget::SpecializedModule {
+                                reflection_owner,
+                                ..
+                            },
+                        dispatch_receiver,
+                        ..
+                    } => {
+                        let recv_ty = dispatch_receiver
+                            .and_then(|receiver| body.expr(receiver.value))
+                            .map(|expr| expr.ty.get());
+                        property_owners.push((*reflection_owner, recv_ty));
+                    }
+                    FirExprKind::CallableReference {
+                        reflection_owner, ..
+                    } => callable_owners.push(*reflection_owner),
+                    FirExprKind::Lambda { body: nested, .. } => {
+                        visit_body(nested, property_owners, callable_owners);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (_, body) in &sink.0 {
+            visit_body(body, &mut property_owners, &mut callable_owners);
+        }
+
+        let entry_prop_count = property_owners
+            .iter()
+            .filter(|(owner, _)| *owner == Some(entry_owner))
+            .count();
+        let enum_prop_count = property_owners
+            .iter()
+            .filter(|(owner, _)| *owner == Some(enum_owner))
+            .count();
+        // `this::value`, `::value`, `{ this::value }`, `this@ENTRY::value` -> `Choice$ENTRY`;
+        // `(this as Choice)::value`, `val e: Choice = this; e::value` -> `Choice`.
+        assert_eq!(entry_prop_count, 4, "{property_owners:?}");
+        assert_eq!(enum_prop_count, 2, "{property_owners:?}");
+        assert_eq!(callable_owners, vec![Some(entry_owner)]);
     }
 }

@@ -76,14 +76,36 @@ pub(crate) fn inherited_realization_jvm_name(
     )
 }
 
+/// The diagnostic for a file the JVM emitter must decline: one that is not ready for emission, or
+/// one that inherits a dependency default through an interface of this module, whose own
+/// `$DefaultImpls` holder kotlinc forwards to and krusty does not write.
+pub(crate) fn decline_reason(
+    ir: &IrFile,
+    callables: &krusty::backend::CheckedBackendCallables,
+) -> Option<String> {
+    if let Some(reason) = krusty::jvm::emission_readiness::decline_reason(ir) {
+        return Some(reason);
+    }
+    let (_, interface) = callables.first_source_intermediate_default()?;
+    Some(format!(
+        "krusty: JVM emission declined the file: a dependency default inherited through the \
+         interface `{}` of this module is not forwarded through that interface's own \
+         `$DefaultImpls`",
+        interface.render()
+    ))
+}
+
 /// Where a class's compatibility forwarder sends its call.
 pub(crate) enum ForwarderRealization<'a> {
-    /// The dependency's receiver-first holder static, its only body.
-    DependencyHolder(&'a krusty::libraries::NonvirtualCallRealization),
-    /// The holder of the direct superinterface the member is inherited through: this module's body
-    /// under `disable`, where every interface between the class and the declaration republishes it
-    /// on its own holder, or a dependency's holder body that such an interface of a Kotlin
-    /// dependency republishes (see [`dispatch_interface_republishes_holder`]).
+    /// The dependency's receiver-first holder static, its only body: the one the interface the
+    /// default is inherited through republishes it as, else the declaring interface's own.
+    DependencyHolder {
+        holder: &'a krusty::libraries::NonvirtualCallRealization,
+        republished: bool,
+    },
+    /// This module's body under `disable`: every interface between the class and the declaration
+    /// republishes it on its own holder, so the forwarder calls the holder of the direct
+    /// superinterface it is inherited through.
     DispatchHolder,
     /// A Kotlin interface default method, reached with a Java-style interface `super` call. The
     /// JVM requires the named interface to be a DIRECT superinterface of this class; the body then
@@ -101,12 +123,26 @@ pub(crate) fn forwarder_realization<'a>(
     use krusty::fir::InheritedDefaultBody;
     match (&default.body, jvm_default) {
         (InheritedDefaultBody::DependencyHolder(declaration), _) => {
-            Some(ForwarderRealization::DependencyHolder(
-                callables
-                    .callable_declaration(*declaration)
-                    .and_then(|callable| callable.nonvirtual_realization.as_deref())
-                    .expect("a dependency holder default has frozen nonvirtual facts"),
-            ))
+            use krusty::backend::InheritedDefaultHolder;
+            let holder = match callables
+                .inherited_default_holder(*declaration, default.dispatch_interface)
+                .expect("a dependency holder default has a frozen holder decision")
+            {
+                InheritedDefaultHolder::Republished(holder) => (holder, true),
+                InheritedDefaultHolder::Declaring => (
+                    callables
+                        .callable_declaration(*declaration)
+                        .and_then(|callable| callable.nonvirtual_realization.as_deref())
+                        .expect("a dependency holder default has frozen nonvirtual facts"),
+                    false,
+                ),
+                // No forwarder is written: emission declines the file.
+                InheritedDefaultHolder::SourceIntermediate => return None,
+            };
+            Some(ForwarderRealization::DependencyHolder {
+                holder: holder.0,
+                republished: holder.1,
+            })
         }
         (InheritedDefaultBody::Module, JvmDefaultMode::Disable) => {
             Some(ForwarderRealization::DispatchHolder)
@@ -121,52 +157,6 @@ pub(crate) fn forwarder_realization<'a>(
             JvmDefaultMode::NoCompatibility,
         )
         | (InheritedDefaultBody::JavaDefaultMethod, _) => None,
-    }
-}
-
-/// Whether the direct superinterface `default` is inherited through keeps its own receiver-first
-/// holder for a dependency's holder body, so the class's forwarder calls that holder rather than
-/// the declaring interface's. A compatibility-mode Kotlin interface writes such a holder for every
-/// default it inherits, though its own class file declares no method for it, and kotlinc forwards
-/// to it. Which holder a forwarder calls is the class-file representation of the dependency, so
-/// the JVM backend decides it from the dependency's class files.
-pub(crate) fn dispatch_interface_republishes_holder(
-    bodies: &dyn krusty::jvm::inline::MethodBodies,
-    callables: &krusty::backend::CheckedBackendCallables,
-    default: &krusty::fir::ResolvedInheritedDefault,
-    declaring_holder: &krusty::libraries::NonvirtualCallRealization,
-) -> bool {
-    let krusty::fir::InheritedDefaultBody::DependencyHolder(declaration) = default.body else {
-        return false;
-    };
-    default.dispatch_interface != default.declaring_interface
-        && callables
-            .callable_declaration(declaration)
-            .and_then(|callable| callable.physical_name.as_deref())
-            .is_some_and(|name| {
-                bodies.republishes_inherited_holder(
-                    default.dispatch_interface,
-                    name,
-                    &declaring_holder.descriptor,
-                )
-            })
-}
-
-/// [`forwarder_realization`], with a dependency's holder body redirected to the holder of the
-/// direct superinterface that republishes it (see [`dispatch_interface_republishes_holder`]).
-pub(crate) fn dispatched_forwarder_realization<'a>(
-    default: &krusty::fir::ResolvedInheritedDefault,
-    callables: &'a krusty::backend::CheckedBackendCallables,
-    bodies: &dyn krusty::jvm::inline::MethodBodies,
-    jvm_default: JvmDefaultMode,
-) -> Option<ForwarderRealization<'a>> {
-    match forwarder_realization(default, callables, jvm_default)? {
-        ForwarderRealization::DependencyHolder(holder)
-            if dispatch_interface_republishes_holder(bodies, callables, default, holder) =>
-        {
-            Some(ForwarderRealization::DispatchHolder)
-        }
-        realization => Some(realization),
     }
 }
 
