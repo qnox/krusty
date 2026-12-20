@@ -166,12 +166,24 @@ fn labels_sharing_a_reached_position(
                 Node::Insn(Insn::Jump { op: GOTO, .. })
             );
         // A return is followed by kotlinc's dead continuation only where code was emitted after
-        // it; without any, the run is the position the jump target stands at.
+        // it, or where an inlined body's scope ends; without either, the run is the position the
+        // jump target stands at.
         let after_bare_return = start > 0
             && matches!(&method.nodes[start - 1],
                 Node::Insn(Insn::Op(op)) if (IRETURN..=RETURN).contains(op))
             && (start..end).all(|at| match &method.nodes[at] {
-                Node::Label(label) => method.labels_without_dropped_dead_code.contains(label),
+                // The end of an inlined body's local scope is a label kotlinc retains there.
+                Node::Label(label) => {
+                    method.labels_without_dropped_dead_code.contains(label)
+                        && !method
+                            .local_variables
+                            .iter()
+                            .any(|local| local.end == *label)
+                        && !method
+                            .inline_local_ranges
+                            .iter()
+                            .any(|range| range.end == *label)
+                }
                 _ => false,
             });
         if (after_goto || after_bare_return) && (start..end).any(&reached) {

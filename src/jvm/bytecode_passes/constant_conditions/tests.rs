@@ -547,6 +547,25 @@ fn a_label_after_a_return_where_no_dead_code_was_dropped_is_not_retained() {
         result.preserved_unreachable_labels,
         BTreeSet::from([labels[0]])
     );
+    // The end of an inlined body's local scope there is a label kotlinc retains.
+    let (mut method, labels) = body("(I)I", 1, &source);
+    method
+        .labels_without_dropped_dead_code
+        .extend([labels[0], labels[1]]);
+    method
+        .local_variables
+        .push(crate::jvm::method_node::LocalVariable {
+            name: "$i$a$-let".to_owned(),
+            desc: "I".to_owned(),
+            start: labels[1],
+            end: labels[0],
+            slot: 1,
+        });
+    let result = eliminate(&mut method, "T", profile).expect("analysis succeeds");
+    assert_eq!(
+        result.preserved_unreachable_labels,
+        BTreeSet::from([labels[0]])
+    );
 }
 
 /// `if (x != 0 || …)` on a materialized `x == 0`: `iload; ifne 0; iconst_1; goto 1; 0: iconst_0;
