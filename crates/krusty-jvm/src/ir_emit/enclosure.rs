@@ -222,7 +222,7 @@ pub(crate) fn scope_enclosure(
             function_enclosure(ir, override_results, function, facade)
         }
         krusty::ir::IrEnclosure::DefaultFunction(function) => {
-            default_function_enclosure(ir, function, facade)
+            default_function_enclosure(ir, override_results, function, facade)
         }
         krusty::ir::IrEnclosure::VersionWrapper { function, wrapper } => {
             let (owner, _) = function_enclosure(ir, override_results, function, facade)?;
@@ -401,11 +401,12 @@ fn function_enclosure(
 
 fn default_function_enclosure(
     ir: &IrFile,
+    override_results: &crate::override_results::OverrideResults,
     function: krusty::ir::FunId,
     facade: &str,
 ) -> Option<(String, Option<(String, String)>)> {
     let declaration = &ir.functions[function as usize];
-    let owner = function_owner(ir, function, facade);
+    let mut owner = function_owner(ir, function, facade);
     let member_owner = declaration.dispatch_receiver.is_some()
         || ir
             .classes
@@ -425,6 +426,20 @@ fn default_function_enclosure(
         let parameters = &parameters[usize::from(singleton.is_some())..];
         method_descriptor(parameters, super::jvm_declared_ty(&declaration.ret))
     };
+    // Under `-jvm-default=disable` the stub is a static of the interface's `$DefaultImpls`.
+    let declaring = ir
+        .classes
+        .iter()
+        .find(|class| class.methods.contains(&function))
+        .map(|class| class.fq_name);
+    if declaring.is_some_and(|interface| {
+        !declaration.is_static
+            && override_results
+                .default_stub_holders
+                .holds_stubs_of(interface)
+    }) {
+        owner.push_str("$DefaultImpls");
+    }
     Some((
         owner,
         Some((format!("{}$default", declaration.name), descriptor)),
