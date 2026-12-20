@@ -13,14 +13,11 @@ impl BodyLowering<'_, '_, '_> {
     /// Whether `operation`, a runtime type operation on `ty`, executes Kotlin's direct-call
     /// failure: it names a reified parameter of the erased helper being emitted, or of the reified
     /// declaration whose own template this body is.
-    pub(super) fn is_unresolved_reified_operation(&self, operation: u32, ty: Ty) -> bool {
+    pub(super) fn is_unresolved_reified_operation(&self, ty: Ty) -> bool {
         self.unresolved_reified
             .iter()
             .any(|parameter| ty.type_parameter_occurrence_bound(parameter).is_some())
-            || self
-                .file
-                .ir
-                .is_reified_template_operation(self.scope, operation, ty)
+            || self.file.ir.is_reified_template_operation(self.scope, ty)
     }
 
     /// Raise Kotlin's failure for a reified operation reached outside an inline expansion.

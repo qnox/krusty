@@ -367,6 +367,17 @@ impl KlibBackend {
             .iter()
             .map(|segment| (*segment).to_owned())
             .collect();
+        // What another file of the module names this file's classes by.
+        for (index, class) in ir.classes.iter().enumerate() {
+            if let Some(identity) = package_exports
+                .executables
+                .classifier(index as crate::ir::ClassId)
+            {
+                state
+                    .module_functions
+                    .insert_class(class.fq_name, identity.signature.clone());
+            }
+        }
         // What another file of the module calls this file's functions by. A generic function is
         // left out: a call of it passes type arguments common IR does not record yet.
         for (callable, function) in &ir.checked_callable_functions {
@@ -1012,6 +1023,10 @@ fn record_class_function_exports(
                             declaration.name
                         )
                     })?,
+                // The forwarder common lowering generates for an `interface by` delegate is a
+                // declaration of the class like any other: the metadata publishes it, and its
+                // body is code this module emits for a caller in another module to reach.
+                FunctionOrigin::Delegation(function) => *function,
                 // The `equals`, `hashCode` and `toString` common lowering generates are
                 // declarations of the class like any other: the metadata publishes them.
                 FunctionOrigin::DataMember(role) => ir

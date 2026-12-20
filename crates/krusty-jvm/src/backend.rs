@@ -197,6 +197,7 @@ pub(crate) fn run_backend_passes(
         ir,
         lowered_expressions,
         target.lambda_modes,
+        &mut facts.lambda_methods,
     );
     facts.lambda_methods.include_owned_methods(ir);
     // The JVM publishes members kotlinc's plugins generate only in IR (serialization's
@@ -216,7 +217,6 @@ pub(crate) fn run_backend_passes(
         classpath,
         callables,
         &mut facts.default_call_operands,
-        lowered_expressions,
     )
     .map_err(|error| SkipReason::PluginRuntimeCalls(error.to_string()))?;
     run_backend_passes_after_plugins(
@@ -255,7 +255,7 @@ fn run_backend_passes_after_plugins(
     } = target;
     let facades = file_classes.map(|classes| &classes.containers[..]);
     // kotlinc's lambda-offset lowering runs after the plugins' IR extensions, over their output.
-    crate::lambda_offsets::patch(ir, &facts.property_realizations);
+    crate::lambda_offsets::patch(ir, &facts.property_realizations, &facts.lambda_methods);
     // Every later pass reads a type parameter's JVM carrier off its occurrences. Select it once,
     // from the declarations' complete bounds, before any of them runs.
     crate::enclosing_capture_storage::realize(ir).map_err(SkipReason::CallArguments)?;
@@ -475,6 +475,7 @@ fn run_backend_passes_after_plugins(
         crate::module_calls::realize_default_calls(
             ir,
             file_classes,
+            krusty::types::type_name(target.facade),
             &mut facts.default_call_operands,
         )
         .map_err(|_| SkipReason::DefaultCalls)?;
@@ -584,8 +585,14 @@ fn run_backend_passes_after_plugins(
         lambda_modes,
         &facts.specialized_suspend_lambda_classes,
     );
-    crate::overridden_calls::realize(ir, classifiers, callables, &facts.property_realizations)
-        .map_err(|missing| SkipReason::MemberDispatch(missing.0))?;
+    crate::overridden_calls::realize(
+        ir,
+        classifiers,
+        callables,
+        &facts.property_realizations,
+        &facts.override_results,
+    )
+    .map_err(|missing| SkipReason::MemberDispatch(missing.0))?;
     // Every type the emitter will test or cast against is final now: carry each referenced
     // classifier's checked role into the IR, where type operations read it.
     ir.publish_classifier_roles(classifiers);
@@ -1523,6 +1530,7 @@ impl Backend for JvmBackend {
             return Vec::new();
         }
         crate::constant_when_subjects::realize(&mut file.ir);
+        crate::inline_parameters::publish_external_inline_calls(&mut file.ir, &file.callables);
         let (spliced_getters, fun_interface_delegates) = match crate::function_references::realize(
             &mut file.ir,
             &file.callables,

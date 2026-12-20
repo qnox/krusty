@@ -65,6 +65,13 @@ pub(super) fn ir_type_desc(ty: &Ty) -> String {
     type_descriptor(jvm_declared_ty(ty))
 }
 
+/// The `java.lang.Void` a source `Nothing`, `Nothing?` or inferred `null` declaration is named
+/// in the local-variable table, or `None` for any other declared type.
+pub(super) fn void_declaration_ty(declared: &Ty) -> Option<Ty> {
+    let ty = jvm_value_ty(declared);
+    (ty.obj_internal() == Some(krusty::types::wk::java_void())).then_some(ty)
+}
+
 pub(super) fn local_variable_desc(ty: Ty) -> String {
     // A local is a value slot. `void` is only a method result, so a type that erases to `Unit`
     // — the type itself, or a parameter bounded by it — is the `kotlin.Unit` singleton here.

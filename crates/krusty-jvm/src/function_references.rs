@@ -1437,9 +1437,9 @@ pub(super) fn realize(
         let (inline_parameters, args) = match &ir.exprs[raw] {
             IrExpr::Call {
                 callee: call_callee,
+                dispatch_receiver,
                 args,
-                ..
-            } if let krusty::ir::Callee::External { target, params, .. } = &**call_callee
+            } if let krusty::ir::Callee::External { target, .. } = &**call_callee
                 && ir.inline_call_sites.contains(&call) =>
             {
                 let callable = callables
@@ -1448,20 +1448,20 @@ pub(super) fn realize(
                 if !callable.inline.can_inline() {
                     continue;
                 }
-                let inline_parameters = (0..args.len())
+                let mut arguments = args.clone();
+                let mut inline_parameters = (0..arguments.len())
                     .map(|parameter| {
-                        matches!(
-                            params.get(parameter).map(|ty| ty.kind()),
-                            Some(TyKind::Fun(_))
-                        ) && callable
-                            .inline_modifiers
-                            .get(parameter)
-                            .is_some_and(|modifier| {
-                                *modifier != krusty::types::InlineParameterModifier::Noinline
-                            })
+                        crate::inline_parameters::is_inline_parameter(ir, call, parameter)
+                            == Some(true)
                     })
                     .collect::<Vec<_>>();
-                (inline_parameters, args.clone())
+                if let Some(receiver) = *dispatch_receiver {
+                    inline_parameters.push(crate::inline_parameters::is_inline_extension_receiver(
+                        ir, call,
+                    ));
+                    arguments.push(receiver);
+                }
+                (inline_parameters, arguments)
             }
             // A same-module call the backend inlines from its callee's compiled body carries its
             // declaration's parameter types and modifiers on the call, whether it is a static or a
@@ -1470,8 +1470,10 @@ pub(super) fn realize(
                 let Some(operands) = ir.compiled_inline_operands(call) else {
                     continue;
                 };
-                let inline_parameters = (0..operands.arguments.len())
-                    .map(|parameter| {
+                let inline_parameters = operands
+                    .parameters
+                    .iter()
+                    .map(|&parameter| {
                         crate::inline_parameters::is_inline_parameter(ir, call, parameter)
                             == Some(true)
                     })
@@ -1698,6 +1700,10 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
             candidate.target,
             krusty::ir::IrCallableReferenceTarget::Module(_)
                 | krusty::ir::IrCallableReferenceTarget::External { .. }
+                | krusty::ir::IrCallableReferenceTarget::Classifier {
+                    operation: krusty::ir::IrClassifierCallable::EnumValueOf,
+                    ..
+                }
         );
         if target.function_adapter
             && !target
