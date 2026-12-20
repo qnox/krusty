@@ -2122,16 +2122,24 @@ impl BodyFirChecker<'_> {
         // uses it. Any other class receiver (`classifier`) is an instance.
         if selected.context_parameter
             || (selected.classifier.is_none() && selected.singleton.is_none())
-            || matches!(
+            || (matches!(
                 binding.capture_identity,
                 Some(ClassCaptureIdentity::EnclosingClass(_))
-            )
+            ) && !self.checks_property_delegate())
         {
             if let Some(read) = self.constructor_parameter_capture_read(binding) {
                 return Ok(read);
             }
         }
         self.class_storage_read_kind(binding, origin)
+    }
+
+    /// Whether the body being checked is a delegated property's: a bound reference it delegates
+    /// to is evaluated again by each accessor, which then reads the enclosing instance's field.
+    fn checks_property_delegate(&self) -> bool {
+        self.index
+            .declaration_header(DeclarationId::from_raw(self.body.owner().raw()))
+            .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::DELEGATED))
     }
 
     pub(super) fn local_class_statement(
