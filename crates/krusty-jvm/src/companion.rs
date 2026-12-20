@@ -515,44 +515,49 @@ pub(super) fn lower_companion_properties(
     }
 
     // Rewrite every already-lowered access by stable class/field identity before compacting fields.
-    let original_expression_count = ir.exprs.len();
-    for expression in 0..original_expression_count {
-        let replacement = match ir.exprs[expression].clone() {
+    for expr in &mut ir.exprs {
+        match expr {
             IrExpr::GetField {
                 receiver: _,
                 class,
                 index,
-            } if static_for_field.contains_key(&(class, index)) => {
-                // Like `SetField` below, kotlinc's `RemapObjectFieldAccesses` drops the companion
-                // receiver when redirecting a hoisted backing-field read to the outer static.
-                Some(IrExpr::GetStatic(static_for_field[&(class, index)]))
+            } => {
+                if let Some(&static_index) = static_for_field.get(&(*class, *index)) {
+                    // Like `SetField` below, kotlinc's `RemapObjectFieldAccesses` drops the
+                    // companion receiver when redirecting a hoisted backing-field read to the
+                    // outer static.
+                    *expr = IrExpr::GetStatic(static_index);
+                }
             }
             IrExpr::SetField {
                 receiver: _,
                 class,
                 index,
                 value,
-            } if static_for_field.contains_key(&(class, index)) => {
-                // The checked field identity is now outer static storage. Its companion receiver
-                // was the declaration's lookup coordinate; the outer `putstatic` triggers the
-                // same class initialization and kotlinc does not emit a `Companion` load/pop.
-                Some(IrExpr::SetStatic {
-                    index: static_for_field[&(class, index)],
-                    value,
-                })
+            } => {
+                if let Some(&static_index) = static_for_field.get(&(*class, *index)) {
+                    // The checked field identity is now outer static storage. Its companion
+                    // receiver was the declaration's lookup coordinate; the outer `putstatic`
+                    // triggers the same class initialization and kotlinc does not emit a
+                    // `Companion` load/pop.
+                    *expr = IrExpr::SetStatic {
+                        index: static_index,
+                        value: *value,
+                    };
+                }
             }
             IrExpr::LateinitInitialized {
                 receiver: _,
                 class,
                 index,
-            } if static_for_field.contains_key(&(class, index)) => {
-                // Remapping in place keeps `expression` in `ir.lateinit_initialization_probes`.
-                Some(IrExpr::GetStatic(static_for_field[&(class, index)]))
+            } => {
+                if let Some(&static_index) = static_for_field.get(&(*class, *index)) {
+                    // Remapping in place keeps the expression's id in
+                    // `ir.lateinit_initialization_probes`.
+                    *expr = IrExpr::GetStatic(static_index);
+                }
             }
-            _ => None,
-        };
-        if let Some(replacement) = replacement {
-            ir.exprs[expression] = replacement;
+            _ => {}
         }
     }
 
