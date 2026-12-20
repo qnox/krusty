@@ -897,7 +897,7 @@ fn ir_type_parameters(
             let bounds: Vec<(crate::types::Ty, bool)> = parameter
                 .bounds
                 .iter()
-                .map(|bound| (bound.get(), false))
+                .map(|bound| (bound.ty.get(), bound.is_interface))
                 .collect();
             crate::ir::IrTypeParameter {
                 name: parameter.name.to_string(),

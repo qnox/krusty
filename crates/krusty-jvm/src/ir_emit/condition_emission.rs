@@ -116,7 +116,17 @@ impl Emitter<'_> {
         // sense. A Boolean `==`/`!=`, a literal operand included, is an ordinary comparison below,
         // which kotlinc's `BooleanComparison` materializes on both sides.
         if let Some(operand) = self.ir.negated_operand(cond) {
-            self.operand_lines.short_circuit_operand_line = operand_line;
+            self.operand_lines.short_circuit_operand_line = operand_line.or_else(|| {
+                matches!(
+                    self.ir.expr(operand),
+                    IrExpr::TypeOp {
+                        op: IrTypeOp::ImplicitCoercion,
+                        type_operand,
+                        ..
+                    } if ir_ty_to_jvm(&stored_value_ty(*type_operand)) == Ty::Boolean
+                )
+                .then_some(cond)
+            });
             return self.emit_cond_branch(operand, target, !jump_when_true, code);
         }
         // A non-null floating property in synthesized data-class `equals` uses the language's
@@ -233,7 +243,7 @@ impl Emitter<'_> {
             self.emit_value(cond, code);
             return true;
         }
-        self.emit_value(cond, code);
+        self.emit_value_with_pre_unbox_line(cond, operand_line, code);
         if let Some(line) = operand_line.and_then(|operand| self.ir.source_line(operand)) {
             self.mark_expression_line(operand_line.unwrap_or(cond), line, code);
         }
@@ -243,6 +253,21 @@ impl Emitter<'_> {
             code.ifeq(target);
         }
         false
+    }
+
+    /// Emit `value` while requesting a consumer line mark right before a top-level implicit scalar
+    /// unboxing coercion on `value`.
+    pub(super) fn emit_value_with_pre_unbox_line(
+        &mut self,
+        value: ExprId,
+        line_owner: Option<ExprId>,
+        code: &mut CodeBuilder,
+    ) {
+        let target = line_owner
+            .and_then(|owner| self.ir.source_line(owner).map(|line| (value, owner, line)));
+        let outer = std::mem::replace(&mut self.operand_lines.pre_unbox_line, target);
+        self.emit_value(value, code);
+        self.operand_lines.pre_unbox_line = outer;
     }
 
     /// Emit one operand of a source `&&`/`||`, its line marked again before its jump.
