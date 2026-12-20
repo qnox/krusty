@@ -37,6 +37,7 @@ impl IrFile {
         for _ in 0..=self.functions.len() + self.classes.len() {
             let next = match current {
                 IrEnclosure::Function(function)
+                | IrEnclosure::DefaultFunction(function)
                 | IrEnclosure::VersionWrapper { function, .. }
                 | IrEnclosure::Lambda(function) => {
                     if self.specialized_functions.contains_key(&function) {
@@ -68,6 +69,7 @@ impl IrFile {
                     }
                 }
                 IrEnclosure::Constructor { class, .. }
+                | IrEnclosure::DefaultConstructor { class, .. }
                 | IrEnclosure::ClassInitializer(class)
                 | IrEnclosure::Classifier(class) => {
                     if !self.is_template_class(class) {
