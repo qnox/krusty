@@ -418,6 +418,9 @@ pub enum Stmt {
     /// `for (name in start <op> end (step s)?) body` over an integer range.
     For {
         name: String,
+        /// Span of the variable's name, where a mismatch with its declared type is reported.
+        name_span: Span,
+        ty: Option<TypeRef>,
         range: ForRange,
         body: ExprId,
         label: Option<String>,
@@ -425,6 +428,9 @@ pub enum Stmt {
     /// `for (name in iterable) body` over an array (element iteration).
     ForEach {
         name: String,
+        /// Span of the variable's name, where a mismatch with its declared type is reported.
+        name_span: Span,
+        ty: Option<TypeRef>,
         iterable: ExprId,
         body: ExprId,
         label: Option<String>,
@@ -1004,6 +1010,15 @@ impl std::ops::Deref for ClassDecl {
     }
 }
 
+/// A `context(…)` clause written on a class while `ContextParameters` is enabled.
+#[derive(Clone, Debug)]
+pub struct RejectedContextClause {
+    /// The `context` keyword the clause starts at.
+    pub span: Span,
+    /// The legacy-receiver entries written without a name, in source order.
+    pub unnamed: Vec<Span>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ClassDecl {
     pub name: String,
@@ -1022,6 +1037,9 @@ pub struct ClassDecl {
     /// constructor inputs and implicit receivers of every instance body; they are not ordinary
     /// primary-constructor parameters or properties.
     pub context_params: Vec<Param>,
+    /// A context clause the language does not allow on a class, kept for the checker to report.
+    /// The classifier carries none of its parameters, so its body checks as if it were absent.
+    pub rejected_context: Option<RejectedContextClause>,
     /// Source names of enclosing declaration type parameters visible to a parser-hoisted local or
     /// anonymous classifier. These are uses of the enclosing declarations' semantic parameters,
     /// never declarations owned by this classifier. Pass 1 consumes this compact lexical inventory
