@@ -352,7 +352,7 @@ impl super::Checker<'_> {
             .map_or(&[][..], Vec::as_slice);
         let Some(owner) = self.body_class_storage_owner(declaration) else {
             self.diags
-                .error(class.span, "class storage has no checked classifier owner");
+                .internal_error(class.span, "class storage has no checked classifier owner");
             return;
         };
         let mut uses = FirstUses::for_class(
@@ -401,13 +401,13 @@ impl super::Checker<'_> {
             .collect::<Vec<_>>();
         let Some(owner) = self.body_class_storage_owner(declaration) else {
             self.diags
-                .error(class.span, "class storage has no checked classifier owner");
+                .internal_error(class.span, "class storage has no checked classifier owner");
             return;
         };
         let mut uses = FirstUses::for_class(self, scope, None, (owner, class), captures, &bindings);
         uses.collect(Closure::Class(class, Some(declaration)));
         if let Some(unordered) = uses.unordered.take() {
-            self.diags.error(
+            self.diags.internal_error(
                 class.span,
                 format!("internal error: anonymous class: {unordered}"),
             );

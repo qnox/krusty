@@ -253,11 +253,11 @@ pub trait Backend: Sync {
         diags: &mut DiagSink,
     ) {
         match decline {
-            CommonIrPreparationError::Suspend(declined) => diags.error(
+            CommonIrPreparationError::Suspend(declined) => diags.internal_error(
                 crate::diag::Span::new(0, 0),
                 self.capability_decline(declined.construct()),
             ),
-            CommonIrPreparationError::Invariant(error) => diags.error(
+            CommonIrPreparationError::Invariant(error) => diags.internal_error(
                 crate::diag::Span::new(0, 0),
                 format!("internal error: {error}"),
             ),

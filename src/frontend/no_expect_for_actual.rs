@@ -773,11 +773,11 @@ pub(super) fn report_unactualized_members(
             (subject, _) => subject,
         };
         match subject {
-            Ok(rendered) => diags.error(
+            Ok(rendered) => diags.internal_error(
                 actual.name,
                 crate::diagnostic_wording::no_actual_class_members(&rendered, &listing),
             ),
-            Err(unreachable) => diags.error(
+            Err(unreachable) => diags.internal_error(
                 actual.name,
                 format!("internal error: this actual declaration {unreachable}"),
             ),
@@ -830,7 +830,7 @@ pub(super) fn report(
             {
                 match actual.incompatible_classifier(&rendered, counterparts) {
                     Ok((name, message)) => diags.error_named(actual.name, name, message),
-                    Err(unreachable) => diags.error(
+                    Err(unreachable) => diags.internal_error(
                         actual.name,
                         format!("internal error: this actual declaration {unreachable}"),
                     ),
@@ -841,17 +841,17 @@ pub(super) fn report(
                     candidates::expect_listing(stable, counterparts.rejected, counterparts.written)
                 });
                 match listing {
-                    Ok(listing) => diags.error(
+                    Ok(listing) => diags.internal_error(
                         actual.name,
                         crate::diagnostic_wording::actual_without_expect(&rendered, &listing),
                     ),
-                    Err(unreachable) => diags.error(
+                    Err(unreachable) => diags.internal_error(
                         actual.name,
                         format!("internal error: this actual declaration {unreachable}"),
                     ),
                 }
             }
-            Err(unreachable) => diags.error(
+            Err(unreachable) => diags.internal_error(
                 actual.name,
                 format!("internal error: this actual declaration {unreachable}"),
             ),

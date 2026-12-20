@@ -441,12 +441,14 @@ impl Checker<'_> {
                         let Some(owner) = body_class_declaration
                             .and_then(|declaration| self.body_class_storage_owner(declaration))
                         else {
-                            self.diags
-                                .error(f.span, "class storage has no checked classifier owner");
+                            self.diags.internal_error(
+                                f.span,
+                                "class storage has no checked classifier owner",
+                            );
                             continue;
                         };
                         let Some(identity) = capture.logical_identity(owner) else {
-                            self.diags.error(
+                            self.diags.internal_error(
                                 f.span,
                                 "class storage has no selected logical capture identity",
                             );
@@ -673,7 +675,7 @@ impl Checker<'_> {
             .count();
         if vararg_count > 1 {
             for parameter in f.params.iter().filter(|parameter| parameter.is_vararg) {
-                self.diags.error(
+                self.diags.internal_error(
                     parameter
                         .vararg_span
                         .expect("a parsed vararg parameter must retain its modifier span"),

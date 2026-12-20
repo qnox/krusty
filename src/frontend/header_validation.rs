@@ -313,8 +313,8 @@ fn validate_expect_class(file: &File, class: &crate::ast::ClassDecl, diagnostics
             // a broken parse product rather than a block to skip: reporting nothing here would drop
             // the diagnostic for an implementation the header really carries.
             match file.init_blocks.get(body) {
-                Some(header) => diagnostics.error(header.keyword, body_message()),
-                None => diagnostics.error(
+                Some(header) => diagnostics.internal_error(header.keyword, body_message()),
+                None => diagnostics.internal_error(
                     class.span,
                     "internal error: an init block in an expect classifier has no `init` keyword",
                 ),
