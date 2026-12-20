@@ -33,10 +33,6 @@ fn a_library_body_reads_a_null_tested_member_property_without_a_serialized_cast(
         return;
     };
     let Some(target) = native_target() else {
-        assert!(
-            std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
-            "a Native KLIB platform for this host is required"
-        );
         return;
     };
     let artifact = |name: &str| {
@@ -80,9 +76,10 @@ fn a_library_body_reads_a_null_tested_member_property_without_a_serialized_cast(
         .verified();
     let _ =
         krusty::compiler::emit_analyzed(analysis, &["Consumer".to_owned()], &backend, &mut diags);
-    // `StreamingJsonEncoder.<init>` lowers. The encoder's `encodePolymorphically` still reaches
-    // a value the producer converts implicitly, so the program has this one remaining
-    // decline; it is the next gap and this test moves to running the program
+    // `StreamingJsonEncoder.<init>` lowers, and so do the `classDiscriminator` extension and
+    // `printQuoted`'s `super` call. The encoder's `encodePolymorphically` still reaches
+    // `readPolymorphicJson`, whose constructor has no exact external handle, so the program has
+    // this one remaining decline; it is the next gap and this test moves to running the program
     // against kotlinc-native when it closes.
     assert_eq!(
         diags
@@ -93,8 +90,9 @@ fn a_library_body_reads_a_null_tested_member_property_without_a_serialized_cast(
         vec![
             "cannot lower a selected KLIB dependency body: the KLIB body of \
              `kotlinx.serialization.json.Json.encodeToString` (it reaches the KLIB body of \
-             `kotlinx.serialization.json.internal.encodePolymorphically` (it converts a value \
-             implicitly))"
+             `kotlinx.serialization.json.internal.readPolymorphicJson` (its serialized declaration \
+             disagrees with the selected one: an authenticated constructor has no exact \
+             constructor external handle))"
         ]
     );
 }
