@@ -626,9 +626,11 @@ pub(super) fn plan(
             .map(|(rank, function)| (function, rank))
             .collect::<HashMap<_, _>>()
     };
-    for context in contexts {
-        let owner = context.class.map(|index| ir.classes[index].fq_name);
-        let facade_context = context.class.is_none_or(|class| {
+    // kotlinc lowers a class written inside a facade function with that function, so such a class
+    // is part of the facade's own code; a class the file declares at the top, or in another class,
+    // is lowered before it.
+    let in_facade_code = |class: Option<usize>| {
+        class.is_none_or(|class| {
             matches!(
                 ir.classes[class].enclosure,
                 Some(
@@ -636,7 +638,27 @@ pub(super) fn plan(
                         | krusty::ir::IrEnclosure::Lambda(function)
                 ) if !ir.class_method_owners.contains_key(&function)
             )
-        });
+        })
+    };
+    // A reference carrier is lowered where its reference is written, whatever its own enclosure.
+    let mut reference_sites: HashMap<TypeName, Option<usize>> = HashMap::default();
+    for context in contexts {
+        for &root in &context.roots {
+            let mut pending = vec![root];
+            while let Some(expression) = pending.pop() {
+                if let Some(&carrier) = ir.callable_reference_names.get(&expression) {
+                    reference_sites.insert(carrier, context.class);
+                }
+                krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+            }
+        }
+    }
+    for context in contexts {
+        let owner = context.class.map(|index| ir.classes[index].fq_name);
+        let facade_context = match owner.and_then(|owner| reference_sites.get(&owner)) {
+            Some(&site) => in_facade_code(site),
+            None => in_facade_code(context.class),
+        };
         match owner.and_then(|owner| carriers.get(&owner).map(|uses| (owner, uses))) {
             // A carrier constructed nowhere this walk sees counts at its reference's line.
             Some((owner, carrier_uses)) => {
