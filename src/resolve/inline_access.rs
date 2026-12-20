@@ -38,6 +38,19 @@ impl InlineAccessState {
     pub(super) fn first_parameter_usage_report(&mut self, read: ExprId) -> bool {
         self.reported_parameter_usages.insert(read)
     }
+
+    /// Save and reset `non_private_inline_depth` when entering a nested/anonymous class body.
+    /// That class's own non-inline constructors and methods are compiled into the class itself
+    /// (so direct field loads of its own properties are valid), while `public_api_depth` and
+    /// `effective_public_api_depth` intentionally remain active because `kotlinc` still hides
+    /// explicit backing-field types and rejects non-public-API calls inside them.
+    pub(super) fn take_non_private_inline_depth(&mut self) -> u32 {
+        std::mem::replace(&mut self.non_private_inline_depth, 0)
+    }
+
+    pub(super) fn restore_non_private_inline_depth(&mut self, depth: u32) {
+        self.non_private_inline_depth = depth;
+    }
 }
 
 impl Checker<'_> {

@@ -25166,6 +25166,7 @@ struct BodyState {
     fn_closure_reassigned: Vec<ClosureWrite>,
     lexical_class_context: Vec<TypeName>,
     exact_anonymous_class_roots: crate::fx_hash::HashSet<TypeName>,
+    non_private_inline_depth: u32,
 }
 
 enum MemberSlotCall {
@@ -25598,6 +25599,7 @@ impl<'a> Checker<'a> {
             fn_closure_reassigned: std::mem::take(&mut self.fn_closure_reassigned),
             lexical_class_context: std::mem::take(&mut self.lexical_class_context),
             exact_anonymous_class_roots: std::mem::take(&mut self.exact_anonymous_class_roots),
+            non_private_inline_depth: self.inline_access.take_non_private_inline_depth(),
         }
     }
 
@@ -25619,6 +25621,8 @@ impl<'a> Checker<'a> {
         self.fn_closure_reassigned = saved.fn_closure_reassigned;
         self.lexical_class_context = saved.lexical_class_context;
         self.exact_anonymous_class_roots = saved.exact_anonymous_class_roots;
+        self.inline_access
+            .restore_non_private_inline_depth(saved.non_private_inline_depth);
     }
 
     fn reset_body_mutations(&mut self, body: Option<ExprId>) {

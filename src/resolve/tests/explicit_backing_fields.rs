@@ -223,6 +223,15 @@ fn non_public_api_inline_bodies_see_explicit_backing_field_type() {
                  field: String = \"OK\"\n\
              internal inline fun intInline(other: Holder): Int =\n\
                  backed.length + this.backed.length + other.backed.length\n\
+             internal inline fun intAnon(): Int {\n\
+                 val o = object {\n\
+                     val x: Any\n\
+                         field: String = \"OK\"\n\
+                     val len: Int = x.length\n\
+                     fun size(): Int = x.length + backed.length\n\
+                 }\n\
+                 return o.len + o.size()\n\
+             }\n\
              private inline fun privInline(): Int = backed.length\n\
              internal inline val intVal: Int get() = backed.length\n\
              private inline val privVal: Int get() = backed.length\n\
@@ -239,4 +248,28 @@ fn non_public_api_inline_bodies_see_explicit_backing_field_type() {
          }\n",
     );
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn public_api_inline_anonymous_object_hides_explicit_backing_field_type() {
+    let errors = check_explicit_backing_with_kotlin_fixtures(
+        "// LANGUAGE: +ExplicitBackingFields\n\
+         inline fun pubAnon(): Int = object {\n\
+             val x: Any\n\
+                 field: String = \"OK\"\n\
+             fun size(): Int = x.length\n\
+         }.size()\n\
+         @PublishedApi internal inline fun pubApiAnon(): Int = object {\n\
+             val x: Any\n\
+                 field: String = \"OK\"\n\
+             fun size(): Int = x.length\n\
+         }.size()\n",
+    );
+    assert_eq!(
+        errors,
+        [
+            "Unresolved reference 'length' on receiver of type 'Any'.",
+            "Unresolved reference 'length' on receiver of type 'Any'.",
+        ]
+    );
 }

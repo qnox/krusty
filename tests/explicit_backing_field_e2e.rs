@@ -492,6 +492,20 @@ fn explicit_backing_field_with_defaults_and_inline_matches_kotlinc() {
         "InternalHolder.addAndRead"
     );
 
+    let (ref_anon, krusty_anon) = classes.class_listing("HolderKt$viaAnon$o$1");
+    for member in ["public HolderKt$viaAnon$o$1()", "int size()"] {
+        let reference = owner_read_instructions(&ref_anon, member);
+        assert!(
+            !reference.is_empty(),
+            "kotlinc writes HolderKt$viaAnon$o$1.{member}"
+        );
+        assert_eq!(
+            owner_read_instructions(&krusty_anon, member),
+            reference,
+            "HolderKt$viaAnon$o$1.{member}"
+        );
+    }
+
     let (_, krusty_main) = classes.class_listing("MainKt");
     let box_insns = common::method_instructions(&krusty_main, "java.lang.String box()");
     assert!(!box_insns.is_empty(), "krusty writes MainKt.box");
@@ -514,4 +528,45 @@ fn explicit_backing_field_with_defaults_and_inline_matches_kotlinc() {
         "MainKt.box must not emit getfield for inlined explicit backing fields:\n{}",
         box_insns.join("\n")
     );
+}
+
+#[test]
+fn internal_inline_capturing_anonymous_object_backing_field_matches_kotlinc() {
+    const SRC: &str = r#"
+class Outer {
+    val backed: Any
+        field: String = "ok"
+
+    internal inline fun viaAnon(): Int {
+        val o = object {
+            val innerProp: Any
+                field: String = "abc"
+            val len: Int = innerProp.length
+            fun size(): Int = innerProp.length + backed.length
+        }
+        return o.len + o.size()
+    }
+}
+
+fun box(): String = if (Outer().viaAnon() == 8) "OK" else "fail"
+"#;
+    common::expect_box_ok_files_with_stdlib(
+        &[("Outer.kt", SRC)],
+        "internal_inline_capturing_anonymous_object_backing_field",
+    );
+
+    let classes = common::classes_against_kotlinc_module(&[("Outer.kt", SRC)]);
+    let (ref_anon, krusty_anon) = classes.class_listing("Outer$viaAnon$o$1");
+    for member in ["public Outer$viaAnon$o$1(Outer)", "int size()"] {
+        let reference = owner_read_instructions(&ref_anon, member);
+        assert!(
+            !reference.is_empty(),
+            "kotlinc writes Outer$viaAnon$o$1.{member}"
+        );
+        assert_eq!(
+            owner_read_instructions(&krusty_anon, member),
+            reference,
+            "Outer$viaAnon$o$1.{member}"
+        );
+    }
 }

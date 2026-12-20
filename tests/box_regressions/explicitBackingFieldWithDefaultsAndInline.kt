@@ -58,6 +58,16 @@ internal class InternalHolder {
 
 class Marker
 
+internal inline fun viaAnon(): Int {
+    val o = object {
+        val innerProp: Any
+            field: String = "abc"
+        val len: Int = innerProp.length
+        fun size(): Int = innerProp.length
+    }
+    return o.len + o.size()
+}
+
 fun withLocalDefault(
     value: String = run {
         class LocalHolder {
@@ -83,6 +93,7 @@ fun box(): String {
     if (h1.addViaPrivate("priv") != 4) return "fail-priv:${h1.items}"
     if (h1.items != listOf("default", "inline", "prop", "priv")) return "fail-items:${h1.items}"
     if (h1.readBacked() != "ok" || h1.readBackedLen() != 2) return "fail-backed:${h1.readBacked()}"
+    if (viaAnon() != 6) return "fail-via-anon:${viaAnon()}"
 
     val h2 = Holder("x", "ctor")
     if (h2.seed != "x:ctor" || h2.items != listOf("ctor")) return "fail-ctor:${h2.seed}:${h2.items}"
