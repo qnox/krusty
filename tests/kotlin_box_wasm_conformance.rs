@@ -1154,6 +1154,26 @@ fun box(): String {{
 }
 
 #[test]
+fn wasm_library_template_folds_constants_of_other_types_runs() {
+    let source = include_str!("box_regressions/multimodule/DependencyTemplateFoldsConstants.kt");
+    let stem = "DependencyTemplateFoldsConstants";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the template constant module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library template folding constants on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn wasm_library_reads_the_name_of_a_function_reference_runs() {
     let source =
         include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt");
