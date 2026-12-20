@@ -297,16 +297,17 @@ impl ClassWriter {
     ) -> Vec<LvtEntry> {
         entries
             .iter()
-            // A `LocalVariableTable` `start_pc` must index the code array (JVMS §4.7.13) —
-            // HotSpot's class-file parser rejects the whole class otherwise. A local DECLARED
-            // in a region the emitter dropped as unreachable (`val y: Int = boom() ?: 1`) has
-            // its start recorded past the last instruction and describes no live range, so it
-            // goes with the code. An empty range stays until the method is written, as in
-            // kotlinc (`prepareForEmitting`): the store before it is a named local's.
+            // A `LocalVariableTable` entry recorded past the code array or in an empty body
+            // describes no bytecode range and is dropped immediately. An empty range at
+            // `code.bytes.len()` (such as a named local declared after a diverging trailing
+            // initializer whose dead store `CodeBuilder` dropped) stays until `rewrite_methods()`
+            // runs, so `local_slots::compact` preserves its reserved slot before
+            // `dead_code::remove_empty_locals` / `MethodInfo::drop_empty_locals` strips every empty
+            // range before class-file serialization (JVMS §4.7.13).
             .filter(|(start, len, ..)| {
                 let start = usize::from(*start);
                 let end = len.map_or(code.bytes.len(), |length| start + usize::from(length));
-                start < code.bytes.len() && end <= code.bytes.len()
+                !code.bytes.is_empty() && start <= code.bytes.len() && end <= code.bytes.len()
             })
             .map(|(start, len, slot, name, descriptor)| {
                 (
