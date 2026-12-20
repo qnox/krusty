@@ -1187,6 +1187,7 @@ fn emit_inherited_collection_bridge(
             descriptor: super_descriptor,
             delegate_result,
             boxed_parameters,
+            boxed_result,
             signature: _,
         } => {
             // A Kotlin superclass's generic member takes a reference where the class's fake
@@ -1217,7 +1218,15 @@ fn emit_inherited_collection_bridge(
             let method = cw.methodref(&owner, name, super_descriptor);
             let delegate_result = jvm_declared_ty(delegate_result);
             code.invokespecial(method, arg_words, i32::from(slot_words(delegate_result)));
-            adapt_inherited_result(cw, &mut code, delegate_result, ret);
+            if let Some(value_class) = boxed_result {
+                // The superclass's erased result is the box; the specialization returns its carrier.
+                let owner = krusty::jvm::names::owned_classfile_internal_name(*value_class);
+                code.checkcast(cw.class_ref(&owner));
+                let unbox = cw.methodref(&owner, "unbox-impl", &method_descriptor(&[], ret));
+                code.invokevirtual(unbox, 0, i32::from(slot_words(ret)));
+            } else {
+                adapt_inherited_result(cw, &mut code, delegate_result, ret);
+            }
             emit_return(ret, &mut code);
         }
         crate::inherited_collection_bridges::InheritedCollectionBridgeBody::Checked {
@@ -1227,6 +1236,7 @@ fn emit_inherited_collection_bridge(
             delegate_name,
             delegate_descriptor,
             delegate_result,
+            boxed_result,
             cast_arguments,
             signature: _,
         } => {
@@ -1295,7 +1305,18 @@ fn emit_inherited_collection_bridge(
             let method = cw.methodref(&owner, delegate_name, delegate_descriptor);
             let delegate_result = jvm_declared_ty(delegate_result);
             code.invokevirtual(method, arg_words, i32::from(slot_words(delegate_result)));
-            adapt_inherited_result(cw, &mut code, delegate_result, ret);
+            match boxed_result {
+                Some(value_class) if ret.is_reference() => {
+                    let owner = krusty::jvm::names::owned_classfile_internal_name(*value_class);
+                    let box_descriptor = method_descriptor(
+                        &[delegate_result],
+                        krusty::types::Ty::obj_name(*value_class),
+                    );
+                    let method = cw.methodref(&owner, "box-impl", &box_descriptor);
+                    code.invokestatic(method, i32::from(slot_words(delegate_result)), 1);
+                }
+                _ => adapt_inherited_result(cw, &mut code, delegate_result, ret),
+            }
             emit_return(ret, &mut code);
         }
     }

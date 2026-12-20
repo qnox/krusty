@@ -422,3 +422,47 @@ fn an_interface_default_under_a_pure_implementation_takes_the_kotlin_slots_like_
         assert_eq!(declarations(&krusty), declarations(&reference), "{class}");
     }
 }
+
+const VALUE_CLASS_MAP_VALUES: &str = "@JvmInline
+value class Key(val id: Int)
+
+open class Base<K, V>(private val backing: Map<K, V>) : Map<K, V> by backing
+
+class Sub(backing: Map<String, Key>) : Base<String, Key>(backing)
+";
+
+/// A map value that is a value class takes the carrier in the entries and the final bridges that
+/// mention it as a non-null type (`getOrDefault-0ailtsU(String, int)`, the final
+/// `getOrDefault(Object, int)`), while the nullable `get` result stays the box. The erased
+/// `getOrDefault(Object, Object)` unboxes its default and boxes the carrier it answers.
+#[test]
+fn a_value_class_map_value_uses_the_carrier_in_the_inherited_bridges_like_kotlinc() {
+    common::assert_classes_identical_to_kotlinc("ValueClassMapValues", VALUE_CLASS_MAP_VALUES, &["Sub"]);
+}
+
+#[test]
+fn a_value_class_map_value_default_reaches_the_bridges_through_the_map_interface() {
+    common::expect_box_same_as_kotlinc(
+        "@JvmInline
+value class Key(val id: Int)
+
+open class Base<K, V>(private val backing: Map<K, V>) : Map<K, V> by backing
+
+class Sub(backing: Map<String, Key>) : Base<String, Key>(backing)
+
+fun box(): String {
+    val sub = Sub(mapOf(\"a\" to Key(1)))
+    val map: Map<String, Key> = sub
+    if (map.getOrDefault(\"b\", Key(7)).id != 7) return \"fail default\"
+    if (map.getOrDefault(\"a\", Key(7)).id != 1) return \"fail present\"
+    if (map[\"a\"]?.id != 1 || map[\"z\"] != null) return \"fail get\"
+    @Suppress(\"UNCHECKED_CAST\")
+    val erased = sub as Map<Any?, Any?>
+    if (erased.getOrDefault(3, 4) != 4) return \"fail foreign key\"
+    if (erased.getOrDefault(\"a\", Key(5)) != Key(1)) return \"fail erased\"
+    return \"OK\"
+}
+",
+        "ValueClassMapValueDefault",
+    );
+}

@@ -77,6 +77,9 @@ pub(super) enum InheritedCollectionBridgeBody {
         /// Per entry parameter, the value class its carrier slot is boxed back into for the
         /// superclass's erased slot (`Key.box-impl`).
         boxed_parameters: Vec<Option<TypeName>>,
+        /// The value class whose carrier the specialization returns, boxed in the superclass's
+        /// erased result (`Key.unbox-impl`).
+        boxed_result: Option<TypeName>,
         signature: Option<InheritedBridgeSignature>,
     },
     /// A bridge that delegates to another entry on the generated class.
@@ -87,6 +90,9 @@ pub(super) enum InheritedCollectionBridgeBody {
         delegate_name: String,
         delegate_descriptor: String,
         delegate_result: Ty,
+        /// The value class whose carrier the delegate returns when this bridge's own result is
+        /// the erased reference (`Key.box-impl`).
+        boxed_result: Option<TypeName>,
         cast_arguments: Vec<InheritedCollectionCheck>,
         signature: Option<InheritedBridgeSignature>,
     },
@@ -1190,6 +1196,37 @@ fn builtin_bridge_members(
     members
 }
 
+/// The specialization's result with the nullability its builtin declares: `Map.get` answers `V?`,
+/// so over `V = Key` it answers the boxed `Key?`, not the carrier of a non-null `Key`.
+fn declared_result(ir: &IrFile, specification: &BridgeMember) -> Ty {
+    let result = specification.result;
+    if specification.generic_result.is_nullable()
+        && crate::value_classes::unboxed_value_class_parameter(ir, result).is_some()
+    {
+        Ty::nullable(result)
+    } else {
+        result
+    }
+}
+
+fn carrier_of(ir: &IrFile, ty: Ty) -> Ty {
+    crate::value_classes::unboxed_value_class_parameter(ir, ty).map_or(ty, |(_, carrier)| carrier)
+}
+
+fn unboxed_value_class_parameter_class(ir: &IrFile, ty: Ty) -> Option<TypeName> {
+    crate::value_classes::unboxed_value_class_parameter(ir, ty).map(|(class, _)| class)
+}
+
+/// A non-null value-class result travels as its carrier; a nullable one (`Map.get`'s `V?`) stays
+/// the box.
+fn physical_result(ir: &IrFile, specification: &BridgeMember, ty: Ty) -> Ty {
+    if specification.generic_result.is_nullable() {
+        ty
+    } else {
+        carrier_of(ir, ty)
+    }
+}
+
 fn specialize_generic_slot(declared: Ty, bindings: &HashMap<String, Ty>) -> Ty {
     let substituted = ty_subst(declared, bindings);
     if declared
@@ -1272,12 +1309,13 @@ fn member_bridges(
     let specialized_name = specification.kotlin_jvm_name();
     // The entry is the fake override itself, so its name is mangled over its own substituted
     // signature when that mentions a value class (`get-imQSdUA` for `Map<Key, V>`).
+    let declared_result = declared_result(ir, specification);
     let emitted_name = if specification.kind == MappedBuiltinMemberKind::Function {
         crate::value_classes::member_names::member_jvm_name(
             ir,
             &specialized_name,
             &specification.parameters,
-            &specification.result,
+            &declared_result,
         )
     } else {
         specialized_name.clone()
@@ -1287,6 +1325,11 @@ fn member_bridges(
     else {
         return BridgeSelection::default();
     };
+    let substituted_parameters: Vec<Ty> = substituted_parameters
+        .iter()
+        .map(|parameter| carrier_of(ir, *parameter))
+        .collect();
+    let substituted_result = physical_result(ir, specification, substituted_result);
     let Some((_, super_result)) =
         krusty::jvm::jvm_libraries::parse_method_desc(&member.method.descriptor)
     else {
@@ -1306,8 +1349,10 @@ fn member_bridges(
     }) {
         Ty::nullable(specification.result)
     } else {
-        specification.result
+        declared_result
     };
+    let result_class = unboxed_value_class_parameter_class(ir, specialized_result);
+    let specialized_result = carrier_of(ir, specialized_result);
     // A value-class parameter of the specialization holds its carrier (`containsKey-imQSdUA(int)`).
     let entry_parameters: Vec<Ty> = specification
         .parameters
@@ -1370,6 +1415,7 @@ fn member_bridges(
             delegate_name: &specialized_name,
             delegate_descriptor: &specialized_descriptor,
             delegate_result: specialized_result,
+            boxed_result: result_class,
             access: InheritedCollectionBridgeAccess::Final,
             signature: None,
         });
@@ -1449,6 +1495,7 @@ fn member_bridges(
                     name: member.method.name.clone(),
                     descriptor: member.method.descriptor.clone(),
                     delegate_result: super_result,
+                    boxed_result: result_class,
                     boxed_parameters: specification
                         .parameters
                         .iter()
@@ -1480,6 +1527,7 @@ fn member_bridges(
             delegate_name: &emitted_name,
             delegate_descriptor: &specialized_descriptor,
             delegate_result: specialized_result,
+            boxed_result: result_class,
             access: InheritedCollectionBridgeAccess::FinalSynthetic,
             signature: None,
         }));
@@ -1493,6 +1541,7 @@ fn member_bridges(
         delegate_name: &emitted_name,
         delegate_descriptor: &specialized_descriptor,
         delegate_result: specialized_result,
+        boxed_result: result_class,
         access: InheritedCollectionBridgeAccess::Final,
         signature: physical_signature,
     }));
@@ -1516,6 +1565,7 @@ fn member_bridges(
             delegate_name: &emitted_name,
             delegate_descriptor: &specialized_descriptor,
             delegate_result: specialized_result,
+            boxed_result: result_class,
             access: InheritedCollectionBridgeAccess::Synthetic,
             signature: None,
         }));
@@ -1531,6 +1581,7 @@ fn member_bridges(
                 delegate_name: &emitted_name,
                 delegate_descriptor: &specialized_descriptor,
                 delegate_result: specialized_result,
+                boxed_result: result_class,
                 access: InheritedCollectionBridgeAccess::Synthetic,
                 signature: None,
             }));
@@ -1603,6 +1654,7 @@ struct CheckedBridgeInput<'a> {
     delegate_name: &'a str,
     delegate_descriptor: &'a str,
     delegate_result: Ty,
+    boxed_result: Option<TypeName>,
     access: InheritedCollectionBridgeAccess,
     signature: Option<InheritedBridgeSignature>,
 }
@@ -1617,6 +1669,7 @@ fn checked_bridge(input: CheckedBridgeInput<'_>) -> InheritedCollectionBridge {
         delegate_name,
         delegate_descriptor,
         delegate_result,
+        boxed_result,
         access,
         signature,
     } = input;
@@ -1646,7 +1699,9 @@ fn checked_bridge(input: CheckedBridgeInput<'_>) -> InheritedCollectionBridge {
         .zip(&specification.parameters)
         .enumerate()
         .filter(|(_, (physical, semantic))| {
-            descriptor_of(**physical) != descriptor_of(**semantic) && semantic.is_reference()
+            physical.is_reference()
+                && descriptor_of(**physical) != descriptor_of(**semantic)
+                && semantic.is_reference()
         })
         .map(|(index, (_, semantic))| InheritedCollectionCheck {
             parameter: u16::try_from(index).expect("bridge parameter count fits u16"),
@@ -1672,6 +1727,7 @@ fn checked_bridge(input: CheckedBridgeInput<'_>) -> InheritedCollectionBridge {
             delegate_name: delegate_name.to_string(),
             delegate_descriptor: delegate_descriptor.to_string(),
             delegate_result,
+            boxed_result,
             cast_arguments,
             signature,
         },
