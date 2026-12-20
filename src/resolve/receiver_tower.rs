@@ -512,6 +512,11 @@ pub struct ImplicitReceiverSelection {
     /// Exact singleton declaration when the selected receiver is a lexical object rather than a
     /// scoped `this` value. `None` means lowering must materialize the selected scoped receiver.
     pub singleton: Option<SingletonValue>,
+    /// The named `object` or `companion object` a class-receiver rung is, whether or not this
+    /// selection materializes it directly. A callable nested in the object's own member (a lambda
+    /// or local function) has no receiver slot of its own, so checked FIR reads the object's
+    /// value from this fact rather than capturing the receiver.
+    pub object_receiver: Option<SingletonValue>,
     /// The selected rung is a context parameter rather than a dispatch, extension or lambda
     /// receiver. kotlinc reads a context parameter passed as an implicit context argument with no
     /// source offsets, while it reads a receiver at the call's own.
@@ -532,6 +537,7 @@ impl ImplicitReceiverSelection {
             classifier: None,
             context_binding: None,
             singleton: None,
+            object_receiver: None,
             context_parameter: false,
             context_receiver_role: None,
             construction_sites: Vec::new(),
@@ -569,6 +575,7 @@ impl Checker<'_> {
         }
         let current = selection.current;
         let receiver_depth = selection.receiver_depth;
+        let record_use = selection.singleton.is_none();
         self.implicit_receiver_selections
             .insert(expression, selection);
         self.implicit_receiver_identities
@@ -582,7 +589,22 @@ impl Checker<'_> {
             },
         );
         self.record_dsl_scope_use(expression, receiver);
-        self.mark_extension_receiver_used(expression, receiver);
+        if record_use {
+            self.mark_extension_receiver_used(expression, receiver);
+        }
+    }
+
+    /// The declaration of a class receiver's own classifier. A class receiver's declared type is
+    /// its class; the narrowed view of the value never names a different one.
+    pub(super) fn class_receiver_classifier(
+        &self,
+        receiver: &ImplicitReceiver,
+    ) -> Option<crate::fir::DeclarationId> {
+        if !receiver.class_receiver {
+            return None;
+        }
+        self.resolved_index?
+            .classifier_declaration(receiver.declared_ty.non_null().kotlin_class_internal()?)
     }
 
     pub(super) fn implicit_receiver_selection(
@@ -601,18 +623,10 @@ impl Checker<'_> {
             ty,
             current: receiver.current,
             receiver_depth: receiver.receiver_depth,
-            classifier: receiver
-                .class_receiver
-                .then(|| {
-                    self.resolved_index?
-                        .classifier_declaration(receiver.ty.non_null().kotlin_class_internal()?)
-                })
-                .flatten(),
+            classifier: self.class_receiver_classifier(&receiver),
             context_binding: None,
-            singleton: self.implicit_singleton_value(
-                receiver.ty,
-                receiver.current || self.object_method_dispatch_this(&receiver),
-            ),
+            singleton: self.selected_implicit_singleton(&receiver, receiver.ty, receiver.current),
+            object_receiver: self.named_object_receiver(&receiver),
             context_parameter: receiver
                 .receiver_role
                 .is_some_and(ReceiverDeclarationRole::is_context_parameter),

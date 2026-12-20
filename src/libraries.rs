@@ -44,6 +44,7 @@ mod member_flags;
 mod member_handle;
 mod member_records;
 mod metadata_normalization;
+mod native_memory;
 mod param_flags;
 pub mod physical_parameter_plan;
 mod platform_abi;
@@ -76,7 +77,7 @@ pub use call_realization::{
     KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,
 };
-pub use call_sig::{map_call_sig_args, required_arity};
+pub use call_sig::{map_call_sig_args, required_arity, COMPOSABLE_ANNOTATION};
 pub use callable_scope_rung::CallableScopeRung;
 pub use class_identity::{KlibClassIdentity, KlibEnumMemberSignatures};
 pub(crate) use classifier_application::{
@@ -171,6 +172,7 @@ pub(crate) use metadata_normalization::{
     FunctionParameterIdentities, PropertyAccessorNames, PropertyParameterIdentities,
     TypeParameterIdentities,
 };
+pub use native_memory::{NativeMemoryAccess, NativeMemoryScalar, NativeMemoryType};
 pub use scalar_instruction::{ScalarClass, ScalarComparison, ScalarInstruction};
 use std::borrow::Cow;
 

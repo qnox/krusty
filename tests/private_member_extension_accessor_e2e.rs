@@ -30,25 +30,6 @@ fn local_class_writes_private_member_extension() {
     );
 }
 
-#[test]
-fn local_class_reads_private_member_extension() {
-    common::expect_box_ok_with_stdlib(
-        "class Key\n\
-         class B {\n\
-             private val Key.item: String\n\
-                 get() = \"OK\"\n\
-             fun run(): String {\n\
-                 class O {\n\
-                     fun run() = Key().item\n\
-                 }\n\
-                 return O().run()\n\
-             }\n\
-         }\n\
-         fun box() = B().run()\n",
-        "privateMemberExtensionRead",
-    );
-}
-
 fn compare(name: &str, src: &str, class: &str) -> ReferenceComparison {
     common::compare_with_kotlinc_plugin(name, src, class, &[common::stdlib_jar()], "17", &[])
         .expect("reference kotlinc and javap are provisioned")

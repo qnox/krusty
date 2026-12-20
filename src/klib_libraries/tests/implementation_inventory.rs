@@ -161,10 +161,11 @@ fn record_callable(
             || realization
                 .klib_body_callable()
                 .and_then(|callable| callable.declared_signature())
-                .and_then(
-                    crate::libraries::DependencyCallableSignature::native_c_integer_conversion,
-                )
-                .is_some()
+                .is_some_and(|signature| {
+                    signature.native_c_integer_conversion().is_some()
+                        || signature.native_memory_access().is_some()
+                        || signature.is_native_pointer_size()
+                })
             || libraries
                 .inventory
                 .intrinsic_facts()

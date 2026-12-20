@@ -25,6 +25,15 @@ pub(crate) enum ReferenceAnswer {
     Returned(String),
     /// The reference compiler rejected a module or the runner, with its report.
     Rejected(String),
+    /// The reference compiler died building a module or the program (a crash, not a diagnostic),
+    /// with its report.
+    Crashed(String),
+}
+
+/// How the reference compiler failed to build a program.
+enum CompilerFailure {
+    Rejected(String),
+    Crashed(String),
 }
 
 /// Bumped whenever how the program is linked or its answer is stored changes.
@@ -69,7 +78,9 @@ pub(crate) fn answer(
         return decode(&files);
     }
     let files = live(target, &toolchain, &units, &modules, &settings)?;
-    if cacheable {
+    // A crash may be the machine's (memory, a killed process) as much as the program's, so it is
+    // never replayed from the cache.
+    if cacheable && !files.contains_key("crashed") {
         super::reference_cache::store(&path, fingerprint, &files)?;
     }
     decode(&files)
@@ -148,6 +159,9 @@ fn decode(files: &BTreeMap<String, Vec<u8>>) -> Result<ReferenceAnswer, String> 
     let text = |bytes: &Vec<u8>| String::from_utf8(bytes.clone()).map_err(|e| e.to_string());
     if let Some(reason) = files.get("rejected") {
         return Ok(ReferenceAnswer::Rejected(text(reason)?));
+    }
+    if let Some(reason) = files.get("crashed") {
+        return Ok(ReferenceAnswer::Crashed(text(reason)?));
     }
     let stdout = text(
         files
@@ -248,17 +262,23 @@ fn live(
         TestTarget::Jvm => return Err("the JVM oracle is not a KLIB program".into()),
     };
     Ok(match run {
-        Err(rejected) => BTreeMap::from([("rejected".to_owned(), rejected.into_bytes())]),
+        Err(CompilerFailure::Rejected(report)) => {
+            BTreeMap::from([("rejected".to_owned(), report.into_bytes())])
+        }
+        Err(CompilerFailure::Crashed(report)) => {
+            BTreeMap::from([("crashed".to_owned(), report.into_bytes())])
+        }
         Ok(stdout) => BTreeMap::from([("stdout".to_owned(), stdout)]),
     })
 }
 
-/// A reference compiler's own rejection is an answer; a crash or refused launch is not.
-fn compiler_rejection(status: i32, step: &str, stderr: &str) -> Result<String, String> {
+/// A reference compiler's own rejection and its crash are both answers, kept apart; a refused
+/// launch is not one.
+fn compiler_failure(status: i32, step: &str, stderr: &str) -> CompilerFailure {
     if status == 1 && !super::super::common::reference_error_blocks_from(stderr).is_empty() {
-        return Ok(format!("reference rejected the {step}:\n{stderr}"));
+        return CompilerFailure::Rejected(format!("reference rejected the {step}:\n{stderr}"));
     }
-    Err(format!(
+    CompilerFailure::Crashed(format!(
         "reference {step} failed (status {status}):\n{stderr}"
     ))
 }
@@ -268,7 +288,7 @@ fn native_program(
     runner: &Path,
     libraries: &[PathBuf],
     settings: &LinkSettings,
-) -> Result<Result<Vec<u8>, String>, String> {
+) -> Result<Result<Vec<u8>, CompilerFailure>, String> {
     let root = super::super::reference_recording_support::kotlin_native_root()
         .ok_or("no exact Native distribution")?;
     let mut arguments: Vec<OsString> = vec![
@@ -300,7 +320,11 @@ fn native_program(
     arguments.push(runner.into());
     let compile = super::super::common::kotlin_native_server::kotlinc_native(&root, &arguments);
     if compile.status != 0 {
-        return compiler_rejection(compile.status, "Native program", &compile.stderr).map(Err);
+        return Ok(Err(compiler_failure(
+            compile.status,
+            "Native program",
+            &compile.stderr,
+        )));
     }
     let run = super::super::reference_recording_support::run_program_bounded(Command::new(
         work.join("program.kexe"),
@@ -322,7 +346,7 @@ fn wasm_program(
     runner: &Path,
     libraries: &[PathBuf],
     settings: &LinkSettings,
-) -> Result<Result<Vec<u8>, String>, String> {
+) -> Result<Result<Vec<u8>, CompilerFailure>, String> {
     let wasm_target = match target {
         TestTarget::WasmJs => "-Xwasm-target=wasm-js",
         _ => "-Xwasm-target=wasm-wasi",
@@ -336,7 +360,7 @@ fn wasm_program(
     .into_string()
     .map_err(|_| "non-UTF8 library path".to_owned())?;
     let text = |path: &Path| path.to_string_lossy().into_owned();
-    let compile = |step: &str, arguments: Vec<String>| -> Result<Option<String>, String> {
+    let compile = |step: &str, arguments: Vec<String>| -> Result<Option<CompilerFailure>, String> {
         let (status, diagnostics) =
             super::super::common::kotlinc_server::kotlinc_compile_for_target(
                 target.compilation_target(),
@@ -348,7 +372,7 @@ fn wasm_program(
         if status == 0 {
             return Ok(None);
         }
-        compiler_rejection(status, step, &diagnostics).map(Some)
+        Ok(Some(compiler_failure(status, step, &diagnostics)))
     };
     let runner_klib = work.join("runner-klib");
     let mut arguments = vec![

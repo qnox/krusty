@@ -151,9 +151,27 @@ impl Emitter<'_> {
     /// their defaults use.
     pub(super) fn reserve_defaulted_parameter_slots(&mut self, statements: &[u32]) {
         self.copied_frames.default_slots.clear();
-        for (index, statement) in self.defaulted_parameters(statements) {
-            self.reserve_defaulted_parameter_slot(index, statement);
+        for &statement in statements {
+            if matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(IrDebugLocalProvenance::DefaultLambdaBranch)
+            ) {
+                self.reserve_default_lambda_slot(statement);
+            } else if let Some((index, statement)) =
+                self.defaulted_parameters(&[statement]).into_iter().next()
+            {
+                self.reserve_defaulted_parameter_slot(index, statement);
+            }
         }
+    }
+
+    /// An omitted inline lambda parameter owns a slot in the `$default` stub, though the inliner
+    /// expands the lambda in place and nothing is stored there.
+    fn reserve_default_lambda_slot(&mut self, branch: u32) {
+        self.frame.enter(
+            super::frame_map::FrameKey::InlineFrameMarker(branch),
+            Ty::obj("java/lang/Object"),
+        );
     }
 
     /// The omitted parameters among `statements`, by the index of the local that holds each.

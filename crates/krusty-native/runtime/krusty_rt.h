@@ -365,6 +365,15 @@ void Kotlin_ByteArray_fillImpl(KRef array, kt_int from, kt_int to, kt_byte value
 void Kotlin_CharArray_fillImpl(KRef array, kt_int from, kt_int to, kt_char value);
 void Kotlin_ShortArray_fillImpl(KRef array, kt_int from, kt_int to, kt_short value);
 void Kotlin_IntArray_fillImpl(KRef array, kt_int from, kt_int to, kt_int value);
+
+/* The regex engine's canonical-decomposition seams (`kotlin.text.regex`), defined in
+   `krusty_regex_decomposition.c`. The decomposition is the full canonical one of the code point;
+   Hangul syllables have none here, the engine decomposes them itself. */
+kt_int kt_regex_canonical_class(kt_int code_point);
+kt_boolean kt_regex_has_single_codepoint_decomposition(kt_int code_point);
+KRef kt_regex_decomposition(kt_int code_point);
+kt_int kt_regex_decompose_string(KRef input, kt_int input_length, KRef output);
+kt_int kt_regex_decompose_code_point(kt_int code_point, KRef output, kt_int from_index);
 void Kotlin_LongArray_fillImpl(KRef array, kt_int from, kt_int to, kt_long value);
 void Kotlin_FloatArray_fillImpl(KRef array, kt_int from, kt_int to, kt_float value);
 void Kotlin_DoubleArray_fillImpl(KRef array, kt_int from, kt_int to, kt_double value);
@@ -592,11 +601,7 @@ kt_boolean kt_mutable_list_remove(KRef self, KRef value);
 kt_boolean kt_mutable_list_remove_all(KRef self, KRef elements);
 kt_boolean kt_mutable_list_retain_all(KRef self, KRef elements);
 void kt_mutable_list_clear(KRef self);
-/* `list += element` and `list += elements`: Kotlin's `plusAssign`, which is `add`/`addAll` and
-   answers `Unit`. */
-void kt_mutable_list_plus_assign(KRef self, KRef value);
 void kt_mutable_list_add_all(KRef self, KRef elements);
-void kt_mutable_list_add_all_reading_first(KRef self, KRef elements);
 /* `addAll(index, elements)`: whether the argument held any element. */
 kt_boolean kt_mutable_list_add_all_at(KRef self, kt_int index, KRef elements);
 kt_boolean kt_mutable_list_add_all_at_reading_first(KRef self, kt_int index, KRef elements);
@@ -822,6 +827,7 @@ KRef kt_any_to_string(KRef self);
 /* `a.equals(b)` and `a.hashCode()` through the receiver's vtable; null-safe in Kotlin's sense
    (`null` equals only `null`, and hashes to 0). */
 kt_boolean kt_equals(KRef a, KRef b);
+kt_boolean kt_equals_of_receiver(KRef a, KRef b);
 kt_int kt_hash_code(KRef value);
 
 /* `obj is type`: false for null, else true when `type` is on the object's superclass chain. */
@@ -1074,6 +1080,7 @@ extern const KType kt_type_hash_map;
 extern const KType kt_type_hash_set;
 /* `Map.Entry` and `MutableMap.MutableEntry`, the interfaces an entry implements. */
 extern const KType kt_type_map_entry;
+extern const KType kt_type_map_entry_ref;
 extern const KType kt_type_mutable_map_entry;
 
 /* A `HashMap` or `EmptyMap`. */
@@ -1319,6 +1326,18 @@ kt_boolean kt_ktype_is_marked_nullable(KRef self);
    `krusty_fp.c`, which is where the whole of that question lives. */
 kt_int kt_render_double(kt_double value, char *out);
 kt_int kt_render_float(kt_float value, char *out);
+
+/* Kotlin/Native `FloatingPointParser` seams: parse an unsigned decimal digit string `digits`
+   multiplied by `10^exponent` to the exact IEEE-754 round-to-nearest-ties-to-even `Double` or
+   `Float`. Defined in `krusty_fp.c`. */
+kt_double kt_parse_double_impl(KRef digits, kt_int exponent);
+kt_float  kt_parse_float_impl(KRef digits, kt_int exponent);
+
+/* `@GCUnsafeCall("Kotlin_native_int_bits_to_float")` and `("Kotlin_native_long_bits_to_double")`:
+   the Kotlin/Native 2.4 hex-string parser reads a bit pattern as the `Float` or `Double` it is.
+   Defined in `krusty_fp.c`. */
+kt_float  Kotlin_native_int_bits_to_float(kt_int bits);
+kt_double Kotlin_native_long_bits_to_double(kt_long bits);
 
 KRef kt_box_byte(kt_byte value);
 KRef kt_box_short(kt_short value);

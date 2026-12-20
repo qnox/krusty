@@ -97,7 +97,8 @@ impl<'a> FileLowering<'a> {
             }
             krusty::backend::CheckedIrUnitKind::DependencySupport => {
                 self.exported.contains(&class)
-                    || self.dependency_signatures.classifier(class).is_some()
+                    || (self.dependency_signatures.classifier(class).is_some()
+                        && !self.runtime_owns_instances(class))
             }
         };
         if !named {
@@ -113,6 +114,13 @@ impl<'a> FileLowering<'a> {
             .declare_data(&symbol, Linkage::Hidden, false, false)
             .map_err(|error| declined!("declaring `{symbol}` ({error})"))?;
         Ok((descriptor, Some(symbol)))
+    }
+
+    /// Whether the runtime, not this file, makes the instances of `class`: an unsigned array's
+    /// instances are the runtime's views, which wear the runtime's descriptor even when this file
+    /// declares the class to lower the library's members of it.
+    fn runtime_owns_instances(&self, class: ClassId) -> bool {
+        Ty::obj_name(self.ir.classes[class as usize].fq_name).is_unsigned_array()
     }
 
     /// The descriptor of the class of this file that `target` names. An unsigned array names none:
