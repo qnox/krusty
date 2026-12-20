@@ -51,7 +51,7 @@ impl Termination<'_> {
 
     /// Whether the statement or value `expression` leaves the function on every path: it
     /// diverges, is a loop that never ends, is a call of an inline function whose expansion
-    /// never completes, is a block, an inlined call's argument container or inlined body, or a
+    /// never completes, is a `try` whose `finally`, or whose body and every `catch`, terminates, is a block, an inlined call's argument container or inlined body, or a
     /// returnable block no `return` leaves, whose statements terminate, or is an `if` with an
     /// `else` all of whose branches terminate.
     pub(super) fn terminates(&self, expression: KlibIrExprId) -> bool {
@@ -88,6 +88,17 @@ impl Termination<'_> {
             } if origin == "IF" => {
                 has_else(self.arena, branches)
                     && branches.iter().all(|branch| self.terminates(branch.result))
+            }
+            // As the checker reads a `try`: its `finally` leaves, or its body and every `catch`
+            // do.
+            KlibIrExprKind::Try {
+                result,
+                catches,
+                finally,
+            } => {
+                finally.is_some_and(|finally| self.terminates(finally))
+                    || (self.terminates(*result)
+                        && catches.iter().all(|catch| self.terminates(catch.result)))
             }
             KlibIrExprKind::Call {
                 access,
