@@ -9,18 +9,16 @@
 use super::*;
 
 impl Emitter<'_> {
-    /// Emit numeric comparison operands and the final branch for both value and branch consumers.
-    /// Centralizing the zero-literal rule here is important: operand syntax must not select a different
-    /// optimization merely because the surrounding node consumes a Boolean instead of control flow.
-    pub(super) fn emit_numeric_compare_branch(
+    /// Emit numeric comparison operands and either branch or discard the compared operands.
+    pub(super) fn emit_numeric_compare(
         &mut self,
         op: IrBinOp,
         lhs: u32,
         rhs: u32,
-        target: Label,
-        jt: bool,
+        consumer: super::comparison_branches::ComparisonConsumer,
         code: &mut CodeBuilder,
     ) {
+        use super::comparison_branches::ComparisonConsumer;
         use IrBinOp::*;
         // `compare(a, b) <op> 0` IS `a <op> b`. Kotlin's `<`/`<=`/`>`/`>=` are the `compareTo`
         // operator, so the front end models them as a three-way comparison tested against zero —
@@ -28,7 +26,7 @@ impl Emitter<'_> {
         // (`if_icmpge`, or `lcmp` + `ifge`). Unwrapping HERE keeps the operand rules below (the
         // zero-literal form, the int category) as the single place comparisons are shaped.
         if let Some((left, right, direct)) = self.primitive_compare_operands(op, lhs, rhs) {
-            self.emit_numeric_compare_branch(direct, left, right, target, jt, code);
+            self.emit_numeric_compare(direct, left, right, consumer, code);
             return;
         }
         let lt = self.value_ty(lhs);
@@ -62,16 +60,31 @@ impl Emitter<'_> {
         };
         let cmp0_int = if int_cat && zero(rhs) {
             self.emit_value(lhs, code);
-            Some(op)
+            Some((op, lt))
         } else if int_cat && zero(lhs) && matches!(op, Eq | Ne) {
             // Equality is symmetric, so dropping the left zero preserves kotlinc's bytecode. Ordering
             // deliberately keeps both operands: kotlinc does not rewrite `0 < x` as `x > 0`, and doing
             // so only in branch position was the positional special case this shared path removes.
             self.emit_value(rhs, code);
-            Some(op)
+            Some((op, rt))
         } else {
             self.emit_comparison_operands(lhs, rhs, code);
             None
+        };
+        let ComparisonConsumer::Branch {
+            target,
+            jump_when_true: jt,
+        } = consumer
+        else {
+            if !code.is_dead() {
+                if let Some((_, kept)) = cmp0_int {
+                    super::discard(kept, code);
+                } else {
+                    super::discard(rt, code);
+                    super::discard(lt, code);
+                }
+            }
+            return;
         };
         // An operand that carried its OWN source line leaves that line in effect. The comparison
         // marks its own line at the jump, after a wide operand's three-way `*cmp`
@@ -110,7 +123,7 @@ impl Emitter<'_> {
         }
         self.mark_comparison_decision(&[lhs, rhs], code);
         match cmp0_int {
-            Some(o) => cmp0_branch(o, jt, target, code),
+            Some((o, _)) => cmp0_branch(o, jt, target, code),
             None if !int_cat => cmp0_branch(op, jt, target, code),
             None => icmp_branch(op, jt, target, code),
         }

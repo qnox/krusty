@@ -20,12 +20,13 @@ pub enum IrJsExternalType {
 impl IrJsExternalType {
     /// Whether a value of `ty` crosses by value, as Kotlin/Wasm's JavaScript interop passes it: a
     /// number, `Char` (its code), `Long` (a `BigInt`), the unsigned integers (their unsigned value),
-    /// `Boolean`, `String`, or a `Unit` result.
+    /// `Boolean`, `String`, or a `Unit` result. Each but `Unit` also crosses when nullable, as its
+    /// value or `null`.
     pub fn crosses_by_value(ty: Ty) -> bool {
-        ty.non_null() == Ty::String
+        ty == Ty::Unit
             || matches!(
-                ty,
-                Ty::Unit
+                ty.non_null(),
+                Ty::String
                     | Ty::Boolean
                     | Ty::Byte
                     | Ty::Short
@@ -39,6 +40,11 @@ impl IrJsExternalType {
                     | Ty::UInt
                     | Ty::ULong
             )
+    }
+
+    /// Whether `ty` is a nullable scalar, which crosses as a presence flag and its value.
+    pub fn is_nullable_scalar(ty: Ty) -> bool {
+        ty.is_nullable() && ty.non_null() != Ty::String && Self::crosses_by_value(ty)
     }
 }
 

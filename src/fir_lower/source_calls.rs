@@ -2038,8 +2038,18 @@ impl BodyLowering<'_> {
         // declaration's default stub, as kotlinc's does, so it expands nothing here. Any other call
         // either stays a call the backend inlines from the callee's compiled body, or expands the
         // callee's template here.
+        // A function the file declares inlines its compiled `$default` stub when the call omits
+        // arguments, as kotlinc does; a template of another file still expands.
+        let inlines_default_stub = has_defaults
+            && function
+                .is_some_and(|function| !self.ir.foreign_inline_templates.contains(&function));
         let route = (callable.is_inline() && inherited_default_provider.is_none()).then(|| {
-            self.same_module_inline_route(target, function, &inline_lambdas, has_defaults)
+            self.same_module_inline_route(
+                target,
+                function,
+                &inline_lambdas,
+                has_defaults && !inlines_default_stub,
+            )
         });
         if let Some(inline_route::InlineCallRoute::Expansion(reason)) = route {
             crate::trace_compiler!(
@@ -2241,7 +2251,9 @@ impl BodyLowering<'_> {
         // carrier, while a generic `T` merely specialized to `X` yields a boxed value across erasure.
         // External/library calls publish the same fact in their respective constructors.
         self.ir.call_declared_ret.insert(call, declaration_result);
-        if !has_defaults {
+        // A call inlined from the compiled `$default` stub names each declared parameter, omitted
+        // ones included, as the stub's operands do.
+        if !has_defaults || route == Some(inline_route::InlineCallRoute::CompiledBody) {
             self.ir.call_declared_params.insert(
                 call,
                 selected_declaration_parameter_types.into_boxed_slice(),

@@ -499,6 +499,9 @@ impl SelectsExternalMembers for IteratorProtocolTarget {
         self.iterator.selected_external_members(record);
         self.has_next.selected_external_members(record);
         self.next.selected_external_members(record);
+        if let Some(receiver_next) = &self.receiver_next {
+            receiver_next.selected_external_members(record);
+        }
     }
 }
 

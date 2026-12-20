@@ -932,3 +932,166 @@ fn class_metadata_has_expected_strings() {
         Some("replacement")
     );
 }
+
+#[test]
+fn member_extension_interns_context_parameters_before_receiver_and_masks_anonymous() {
+    let ctx = Ty::obj("demo/Ctx");
+    let recv = Ty::obj("demo/Recv");
+    let named_fn = vec![FnMeta {
+        has_source: true,
+        contract: None,
+        context_count: 1,
+        context_parameter_kinds: vec![crate::types::ContextParameterKind::Named],
+        spellings: crate::spelling::DeclaredSpellings::default(),
+        name: "named".into(),
+        params: vec![("c".into(), ctx), ("obj".into(), Ty::String)],
+        ret: Ty::String,
+        type_params: Vec::new(),
+        semantic_type_params: Vec::new(),
+        type_param_bounds: Vec::new(),
+        flags: 6,
+        has_function_typed_parameter: false,
+        params_have_defaults: false,
+        receiver: Some(recv),
+        param_modifiers: Vec::new(),
+        vararg_index: None,
+        equality_bound: None,
+        annotations: Default::default(),
+        param_annotations: Vec::new(),
+        no_infer_params: Vec::new(),
+    }];
+    let anon_fn = vec![FnMeta {
+        has_source: true,
+        contract: None,
+        context_count: 1,
+        context_parameter_kinds: vec![crate::types::ContextParameterKind::Anonymous],
+        spellings: crate::spelling::DeclaredSpellings::default(),
+        name: "anon".into(),
+        params: vec![("_c".into(), ctx)],
+        ret: Ty::String,
+        type_params: Vec::new(),
+        semantic_type_params: Vec::new(),
+        type_param_bounds: Vec::new(),
+        flags: 6,
+        has_function_typed_parameter: false,
+        params_have_defaults: false,
+        receiver: Some(recv),
+        param_modifiers: Vec::new(),
+        vararg_index: None,
+        equality_bound: None,
+        annotations: Default::default(),
+        param_annotations: Vec::new(),
+        no_infer_params: Vec::new(),
+    }];
+    let props = vec![PropMeta {
+        return_value_status: Default::default(),
+        spellings: crate::spelling::DeclaredSpellings::default(),
+        name: "namedProp".into(),
+        ty: Ty::String,
+        context_params: vec![(
+            "cProp".into(),
+            crate::types::ContextParameterKind::Named,
+            ctx,
+        )],
+        is_var: false,
+        visibility: Visibility::Public,
+        has_constant: false,
+        is_const: false,
+        modifiers: Default::default(),
+        setter_visibility: Visibility::Public,
+        tparam: None,
+        receiver: Some(recv),
+        type_params: Vec::new(),
+        setter_parameter_name: None,
+        annotations: Default::default(),
+        field_annotations: Default::default(),
+        accessor_annotations: Default::default(),
+        companion: false,
+    }];
+    let sigs = JvmClassSignatures {
+        primary_constructor: Some(JvmConstructorSignature::init("()V")),
+        ..Default::default()
+    };
+
+    let (_, named_d2) = build_class(
+        &crate::metadata::class_id::ResolvedClassId::declared(
+            crate::types::type_name("demo/NamedHost"),
+            crate::types::type_name("demo"),
+            &["NamedHost"],
+        ),
+        &[],
+        &[],
+        &named_fn,
+        &[],
+        &ClassTail::default(),
+        &sigs,
+    )
+    .expect("valid metadata class name");
+    let pos = |d2: &[String], needle: &str| {
+        d2.iter()
+            .position(|s| s == needle)
+            .unwrap_or_else(|| panic!("missing {needle} in {d2:?}"))
+    };
+    assert!(
+        pos(&named_d2, "Ldemo/Ctx;") < pos(&named_d2, "c"),
+        "d2: {named_d2:?}"
+    );
+    assert!(
+        pos(&named_d2, "c") < pos(&named_d2, "Ldemo/Recv;"),
+        "d2: {named_d2:?}"
+    );
+    assert!(
+        pos(&named_d2, "Ldemo/Recv;") < pos(&named_d2, "obj"),
+        "d2: {named_d2:?}"
+    );
+
+    let (_, anon_d2) = build_class(
+        &crate::metadata::class_id::ResolvedClassId::declared(
+            crate::types::type_name("demo/AnonHost"),
+            crate::types::type_name("demo"),
+            &["AnonHost"],
+        ),
+        &[],
+        &[],
+        &anon_fn,
+        &[],
+        &ClassTail::default(),
+        &sigs,
+    )
+    .expect("valid metadata class name");
+    assert!(
+        pos(&anon_d2, "Ldemo/Ctx;") < pos(&anon_d2, "<unused var>"),
+        "d2: {anon_d2:?}"
+    );
+    assert!(
+        pos(&anon_d2, "<unused var>") < pos(&anon_d2, "Ldemo/Recv;"),
+        "d2: {anon_d2:?}"
+    );
+    assert!(
+        !anon_d2.iter().any(|s| s == "_c"),
+        "anonymous name leaked into d2: {anon_d2:?}"
+    );
+
+    let (_, prop_d2) = build_class(
+        &crate::metadata::class_id::ResolvedClassId::declared(
+            crate::types::type_name("demo/PropHost"),
+            crate::types::type_name("demo"),
+            &["PropHost"],
+        ),
+        &[],
+        &props,
+        &[],
+        &[],
+        &ClassTail::default(),
+        &sigs,
+    )
+    .expect("valid metadata class name");
+    assert!(
+        pos(&prop_d2, "Ldemo/Ctx;") < pos(&prop_d2, "cProp"),
+        "d2: {prop_d2:?}"
+    );
+    assert!(
+        pos(&prop_d2, "cProp") < pos(&prop_d2, "Ldemo/Recv;"),
+        "d2: {prop_d2:?}"
+    );
+}

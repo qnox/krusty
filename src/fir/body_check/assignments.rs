@@ -120,6 +120,7 @@ impl BodyFirChecker<'_> {
             let call = self.local_operator_call_on_value(
                 span,
                 origin,
+                crate::resolve::capture_field_order::CaptureReadSite::Stmt(statement),
                 selected,
                 receiver,
                 std::slice::from_ref(&argument_source),
