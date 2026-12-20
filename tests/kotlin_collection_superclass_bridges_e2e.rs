@@ -437,7 +437,11 @@ class Sub(backing: Map<String, Key>) : Base<String, Key>(backing)
 /// `getOrDefault(Object, Object)` unboxes its default and boxes the carrier it answers.
 #[test]
 fn a_value_class_map_value_uses_the_carrier_in_the_inherited_bridges_like_kotlinc() {
-    common::assert_classes_identical_to_kotlinc("ValueClassMapValues", VALUE_CLASS_MAP_VALUES, &["Sub"]);
+    common::assert_classes_identical_to_kotlinc(
+        "ValueClassMapValues",
+        VALUE_CLASS_MAP_VALUES,
+        &["Sub"],
+    );
 }
 
 #[test]
