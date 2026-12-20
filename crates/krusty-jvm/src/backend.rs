@@ -216,7 +216,6 @@ pub(crate) fn run_backend_passes(
         classpath,
         callables,
         &mut facts.default_call_operands,
-        lowered_expressions,
     )
     .map_err(|error| SkipReason::PluginRuntimeCalls(error.to_string()))?;
     run_backend_passes_after_plugins(

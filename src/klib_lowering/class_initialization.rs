@@ -488,13 +488,6 @@ fn superclass_delegation(
             semantic_type(header.arena, &header.types, argument)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let applied = |owner| {
-        if type_arguments.is_empty() {
-            Ty::obj_name(owner)
-        } else {
-            Ty::obj_args_name(owner, &type_arguments)
-        }
-    };
     let KlibIrSignature::Public(signature) = &access.symbol.signature else {
         return Ok(None);
     };
@@ -559,6 +552,38 @@ fn superclass_delegation(
                 "a superclass constructor delegation omits a parameter without a declared default",
             ));
         }
+        // An inner superclass's type applies its outer class's type arguments after its own; the
+        // delegation passes only its own, and the outer ones are those the class's supertype
+        // applies.
+        let type_arguments = if constructor.enclosing_instance {
+            let declared = header
+                .class
+                .supertypes
+                .iter()
+                .filter_map(|&supertype| semantic_type(header.arena, &header.types, supertype).ok())
+                .find(|supertype| supertype.obj_internal() == Some(owner))
+                .ok_or_else(|| {
+                    mismatch("an inner superclass is not among the class's supertypes")
+                })?;
+            let applied = declared.type_args();
+            if applied.len() < type_arguments.len()
+                || applied[..type_arguments.len()] != type_arguments[..]
+            {
+                return Err(mismatch(
+                    "an inner superclass delegation is typed apart from its type arguments",
+                ));
+            }
+            applied.to_vec()
+        } else {
+            type_arguments.clone()
+        };
+        let applied = |owner| {
+            if type_arguments.is_empty() {
+                Ty::obj_name(owner)
+            } else {
+                Ty::obj_args_name(owner, &type_arguments)
+            }
+        };
         let applied_params =
             constructor.instantiate(&type_arguments, applied(owner), |argument, bound| {
                 callees.constructor_bound(&header.types, argument, bound)
@@ -639,19 +664,26 @@ pub(super) struct OwnDelegation<'a, 'b> {
 pub(super) fn constructor_delegation<'s>(
     arena: &'s KlibIrArena,
     statements: &'s [KlibIrStatement],
-) -> Result<
-    (
-        &'s [KlibIrStatement],
-        &'s KlibIrMemberAccess,
-        &'s [KlibIrStatement],
-    ),
-    KlibBodyDeclineReason,
-> {
+) -> Result<ConstructorDelegation<'s>, KlibBodyDeclineReason> {
     let Some((KlibIrStatement::Expression(first), rest)) = statements.split_first() else {
         return Err(mismatch("a secondary constructor does not delegate"));
     };
-    let (temporaries, access) = delegation_call(arena, *first)?;
-    Ok((temporaries, access, rest))
+    let (prefix, access) = delegation_call(arena, *first)?;
+    Ok(ConstructorDelegation {
+        prefix,
+        access,
+        statements: rest,
+    })
+}
+
+/// The parts of a secondary constructor's body around its delegation.
+pub(super) struct ConstructorDelegation<'s> {
+    /// The temporaries that evaluate a reordered delegation's arguments, before the call.
+    pub(super) prefix: &'s [KlibIrStatement],
+    /// The delegating call.
+    pub(super) access: &'s KlibIrMemberAccess,
+    /// The constructor's own statements, after the delegation.
+    pub(super) statements: &'s [KlibIrStatement],
 }
 
 /// The delegating call `expression` is, with the temporaries evaluating its reordered arguments
@@ -706,8 +738,11 @@ fn own_delegation_from<'a, 'b>(
     {
         return Ok(None);
     }
-    let Some((prefix, access, statements)) =
-        super::constructor_calls::secondary_body(header.arena, header.function)?
+    let Some(ConstructorDelegation {
+        prefix,
+        access,
+        statements,
+    }) = super::constructor_calls::secondary_body(header.arena, header.function)?
     else {
         return Ok(None);
     };

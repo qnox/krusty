@@ -87,6 +87,8 @@ impl IrFile {
         );
         self.null_receiver_is_unchecked =
             IrKlibChecks::reproducing(profile, Quirk::NullReceiverIsNotChecked);
+        self.equality_receiver_is_unchecked =
+            IrKlibChecks::reproducing(profile, Quirk::NativeEqualityReceiverIsNotChecked);
         for position in 0..self.exprs.len() {
             let id = position as ExprId;
             match &self.exprs[position] {

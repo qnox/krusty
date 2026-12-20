@@ -42,7 +42,7 @@ impl Body<'_> {
                 self.function_cast(arg, null, check)
             }
             IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf | IrTypeOp::SafeCast => {
-                self.type_test(id, op, arg, type_operand)
+                self.type_test(op, arg, type_operand)
             }
             IrTypeOp::ImplicitCoercion | IrTypeOp::Cast | IrTypeOp::CastNonNull => {
                 self.coercion(id, op, arg, type_operand, null)

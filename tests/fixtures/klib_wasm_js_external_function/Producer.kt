@@ -75,6 +75,40 @@ fun unsigned(): UInt = hostUnsigned(250u, 65000u, 4_000_000_000u, 18_446_744_073
 
 fun wide(): ULong = hostWide { c, l, u, ul -> if (c == 'B' && l == 1L && u == 4_000_000_000u && ul == 18_446_744_073_709_551_615uL) -1L else 0L }
 
+private external fun hostPrivateAdd(left: Int, right: Int): Int
+
+private external fun hostPrivateTick(handler: () -> Unit, delay: Int)
+
+fun privateSum(): Int = hostPrivateAdd(20, 22)
+
+fun privateTick(): Int {
+    var ticks = 0
+    hostPrivateTick({ ticks += 3 }, 1)
+    return ticks
+}
+
+external fun hostMaybeInt(value: Int?): Int?
+
+external fun hostMaybeBoolean(value: Boolean?): Boolean?
+
+external fun hostMaybeLong(value: Long?): Long?
+
+external fun hostMaybeChar(value: Char?): Char?
+
+external fun hostMaybeUnsigned(value: UInt?): UInt?
+
+external fun hostNullableCallback(visit: (Int?, Boolean?) -> Long?): Int
+
+fun nullableScalars(): Boolean =
+    hostMaybeInt(4) == 5 && hostMaybeInt(null) == null &&
+        hostMaybeBoolean(true) == false && hostMaybeBoolean(null) == null &&
+        hostMaybeLong(5L) == 6L && hostMaybeLong(null) == null &&
+        hostMaybeChar('a') == 'b' && hostMaybeChar(null) == null &&
+        hostMaybeUnsigned(4_000_000_000u) == 4_000_000_001u && hostMaybeUnsigned(null) == null
+
+fun nullableCallback(): Int =
+    hostNullableCallback { number, flag -> if (number == null) (if (flag == true) 7L else null) else number.toLong() * 2 }
+
 external fun hostNarrowCallback(visit: (Byte, Short) -> Int): Int
 
 fun narrowCallback(): Int = hostNarrowCallback { byte, short -> byte * 1000 + short }

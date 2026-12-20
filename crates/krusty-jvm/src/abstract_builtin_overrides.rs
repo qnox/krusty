@@ -7,7 +7,9 @@
 //! class inherits such a member as an abstract fake override, kotlinc's bridge lowering
 //! materializes it: an abstract method under its Kotlin JVM signature with the class's substituted
 //! types (`abstract boolean contains(String)`, `abstract int getSize()`), followed by the final
-//! special bridge under the JVM signature that calls it. A scalar substituted for the builtin's
+//! special bridge under the JVM signature that calls it. A value class in that signature is
+//! kotlinc's mangled member at the carrier (`contains-<hash>(int)`); `MutableCollection.remove`
+//! of an `Int` carrier stays the box, so it does not collide with `remove(int)`. A scalar substituted for the builtin's
 //! generic return keeps that slot's reference representation (`abstract Integer removeAt(int)` of
 //! `MutableList<Int>`), the same wrapper an explicit override of the slot declares. A class below
 //! a superclass that reaches the builtin inherits what that superclass already wrote, so only the
@@ -15,10 +17,14 @@
 //! The plans remain backend facts; common IR never carries a fake override.
 
 use crate::backend::SkipReason;
+use crate::bridge_adaptations::ValueClassAdapter;
 use crate::override_results::scalar_over_reference;
 use crate::read_only_collection_stubs::{
     builtin_extends, classifier_closure, overridden_declaration_policy, parameter_descriptor,
     stub_barrier, StubBarrier,
+};
+use crate::value_classes::collection_stub_replacements::{
+    erased_jvm_type, mangled_substituted_name,
 };
 use krusty::backend::{
     BackendClassifierSource, BackendModuleFacts, CheckedBackendClassifiers, SourceClassMembers,
@@ -94,8 +100,15 @@ impl AbstractBuiltinOverrides {
 pub(super) struct AbstractBuiltinOverride {
     /// The Kotlin JVM name: the function's own name, or the property's getter.
     pub(super) name: String,
+    /// The name the abstract method is emitted under. A value-class signature mangles it.
+    pub(super) jvm_name: String,
     /// The declaration's parameter types, substituted in the class's context.
     pub(super) parameters: Vec<Ty>,
+    /// The abstract method's JVM parameter types: carriers, or the value-class box when
+    /// `remove` must not take `int`.
+    realized_parameters: Vec<Ty>,
+    /// Parallel to [`Self::realized_parameters`]: unbox this value class before the bridge call.
+    pub(super) parameter_unbox: Vec<Option<ValueClassAdapter>>,
     pub(super) parameter_names: Vec<String>,
     /// The declaration's result type, substituted in the class's context.
     pub(super) result: Ty,
@@ -108,11 +121,7 @@ pub(super) struct AbstractBuiltinOverride {
 
 impl AbstractBuiltinOverride {
     pub(super) fn physical_parameters(&self) -> Vec<Ty> {
-        let mut parameters = jvm_tys(&self.parameters);
-        if self.boxed_int_parameter && !parameters.is_empty() {
-            parameters[0] = jvm_declared_ty(&Ty::nullable(self.parameters[0]));
-        }
-        parameters
+        self.realized_parameters.clone()
     }
 
     /// The result the generic signature is written from: the wrapper when the builtin slot is a
@@ -498,15 +507,48 @@ fn materialization(
             erased: (erased_parameters, erased_result),
         }
     };
+    let jvm_name = mangled_substituted_name(ir, &name, &parameters, &result);
+    let realized_parameters = parameters
+        .iter()
+        .enumerate()
+        .map(|(index, parameter)| {
+            // kotlinc keeps a collection's single `Int`-carried parameter boxed so it cannot
+            // collide with `remove(int)`: one decision, shared with the plain `Int` case.
+            if boxed_int_parameter && index == 0 {
+                jvm_declared_ty(&Ty::nullable(*parameter))
+            } else {
+                erased_jvm_type(ir, *parameter)
+            }
+        })
+        .collect::<Vec<_>>();
+    let parameter_unbox = parameters
+        .iter()
+        .zip(&realized_parameters)
+        .map(|(&semantic, &physical)| value_class_unbox(ir, semantic, physical))
+        .collect();
     Some(AbstractBuiltinOverride {
         name,
+        jvm_name,
         parameters,
+        realized_parameters,
+        parameter_unbox,
         parameter_names: member.parameter_names.clone(),
         result,
         boxed_result,
         boxed_int_parameter,
         bridge,
     })
+}
+
+/// The value class a bridge unboxes into `physical`, when that slot is the carrier rather than the box.
+fn value_class_unbox(ir: &IrFile, semantic: Ty, physical: Ty) -> Option<ValueClassAdapter> {
+    let classifier = semantic.non_null().obj_internal()?;
+    if !ir.is_value_class_name(classifier) {
+        return None;
+    }
+    let boxed = jvm_declared_ty(&semantic.non_null());
+    (physical != boxed && physical != jvm_declared_ty(&semantic))
+        .then_some(ValueClassAdapter::new(classifier, semantic.is_nullable()))
 }
 
 /// The one source that owns a superclass's declaration.
