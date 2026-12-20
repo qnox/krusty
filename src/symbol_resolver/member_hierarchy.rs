@@ -1367,6 +1367,20 @@ fn property_overrides_in_family(
         && resolution_subtype(source, implementation.ty, inherited.ty)
 }
 
+/// Whether two property declarations occupy the same semantic override input slot.
+pub(crate) fn property_override_input_slots_match(
+    source: &dyn SymbolSource,
+    inherited: &crate::libraries::PropertyInfo,
+    implementation: &crate::libraries::PropertyInfo,
+) -> bool {
+    inherited.kind == implementation.kind
+        && override_input_shapes_match(
+            source,
+            property_override_input_shape(inherited),
+            property_override_input_shape(implementation),
+        )
+}
+
 /// Freeze exact property override edges while the complete applied hierarchy is available.
 /// Provider-normalized realizations may have distinct identities for the same semantic property;
 /// downstream diagnostics consume this edge instead of comparing spellings or target shapes.

@@ -444,10 +444,6 @@ delegation/delegatedAnonymousObject_someParametersOnDelegate.kt
 delegation/delegationByCompanionToNothing.kt
 delegation/delegationByIfExpr.kt
 delegation/delegationComplex.kt
-delegation/delegationExtFun1.kt
-delegation/delegationExtFun2.kt
-delegation/delegationExtProp.kt
-delegation/delegationExtensionPropertyDelegated.kt
 delegation/delegationToIntersectionType.kt
 delegation/delegationToIntersectionType3.kt
 delegation/genericFunctionInGenericInterface.kt
