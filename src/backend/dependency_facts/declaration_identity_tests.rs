@@ -221,6 +221,7 @@ fn external_holder_realization(
         declares_parameter_defaults: false,
         default_parameters: Default::default(),
         composable_parameters: Default::default(),
+        klib_compiled_function_parameters: None,
         synthetic_parameters: Default::default(),
         target_scheme: None,
     }
