@@ -839,7 +839,9 @@ fn unbox_stub_parameters(
             .enter_temp(super::frame_map::TempRole::InlineArgument, real)
             .slot();
         store(real, target, code);
-        emitter.slots.insert((index + receiver) as u32, (target, real));
+        emitter
+            .slots
+            .insert((index + receiver) as u32, (target, real));
     }
 }
 

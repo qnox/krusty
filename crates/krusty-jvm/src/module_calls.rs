@@ -500,10 +500,12 @@ fn static_stub_plan(
     let logical = declared.checked_sub(1 + extension)?;
     let words = logical.div_ceil(32).max(1);
     let suffix = args.len().checked_sub(words + 1)?;
-    if suffix != declared || !matches!(
+    if suffix != declared
+        || !matches!(
             ir.exprs[*args.last()? as usize],
             IrExpr::Const(krusty::ir::IrConst::Null)
-        ) {
+        )
+    {
         return None;
     }
     let mut masks = Vec::with_capacity(words);
@@ -515,12 +517,12 @@ fn static_stub_plan(
     }
     let mut plan = vec![DefaultCallOperand::supplied(args[0])];
     for (position, &operand) in args[1..suffix].iter().enumerate() {
-        let parameter = position.checked_sub(extension).map(|logical| logical as u32);
+        let parameter = position
+            .checked_sub(extension)
+            .map(|logical| logical as u32);
         plan.push(match parameter {
             None => DefaultCallOperand::supplied(operand),
-            Some(parameter)
-                if masks[parameter as usize / 32] & (1i32 << (parameter % 32)) != 0 =>
-            {
+            Some(parameter) if masks[parameter as usize / 32] & (1i32 << (parameter % 32)) != 0 => {
                 DefaultCallOperand::synthesized_default(operand, parameter)
             }
             Some(parameter) => DefaultCallOperand::supplied_parameter(operand, parameter),
