@@ -596,10 +596,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             if type_operand == Ty::Unit {
                 return self.coerce(arg, type_operand);
             }
-            if !type_operand.is_nullable()
-                && type_operand.is_numeric()
-                && !self.checks_exact_number_wrapper()
-            {
+            if !type_operand.is_nullable() && type_operand.is_numeric() {
                 let Some(value) = self.receiver(arg)? else {
                     return Ok(None);
                 };
