@@ -2007,7 +2007,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 }
             }
             IrExpr::When { branches, .. } => {
-                let result = self.checked_type(id);
+                let result = self.file.ir.when_result_type(id);
                 let exhaustive = self.file.ir.whens.exhaustive.contains_key(&id);
                 self.when(&branches, result, exhaustive)
             }
