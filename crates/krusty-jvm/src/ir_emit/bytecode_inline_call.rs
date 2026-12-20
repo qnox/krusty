@@ -1773,6 +1773,7 @@ impl Emitter<'_> {
                         None => code.bind(caller),
                     }
                     bound_at[label.index()] = Some(code.bytes.len());
+                    code.mark_unnamed_label();
                 }
                 Node::Line { line, start } => code.copy_inlined_line(*line, labels[start.index()]),
                 Node::Insn(_) if is_before_inline_marker(node) => {

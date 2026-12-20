@@ -142,6 +142,8 @@ pub(crate) struct ExternalCallRequest<'a> {
     /// receiver names a subclass of it.
     pub(crate) declaring_receiver: Option<ResolvedTy>,
     pub(crate) parameters: &'a [ResolvedTy],
+    pub(crate) declared_parameters: Option<&'a [ResolvedTy]>,
+    pub(crate) inline_modifiers: &'a [crate::types::InlineParameterModifier],
     pub(crate) result: ResolvedTy,
     pub(crate) declared_result: Option<ResolvedTy>,
     pub(crate) overridden_results: &'a [ResolvedTy],
@@ -449,6 +451,8 @@ impl BodyLowering<'_> {
             declared_receiver,
             declaring_receiver,
             parameters,
+            declared_parameters,
+            inline_modifiers,
             result,
             declared_result,
             overridden_results,
@@ -586,6 +590,7 @@ impl BodyLowering<'_> {
                 }
             }
         }
+        let arg_count = args.len();
         let call = self.ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
                 target,
@@ -628,6 +633,33 @@ impl BodyLowering<'_> {
             self.ir.call_declared_ret.insert(call, result.get());
         }
         if inline.can_inline() {
+            let kept = (0..boundary_parameters.len())
+                .filter(|slot| !boundary_defaults.contains(&(*slot as u32)))
+                .collect::<Vec<_>>();
+            if kept.len() == arg_count {
+                if inline_modifiers.len() == boundary_parameters.len() {
+                    let modifiers = kept
+                        .iter()
+                        .map(|&slot| {
+                            if extension_receiver_parameter == Some(slot as u32) {
+                                crate::types::InlineParameterModifier::Noinline
+                            } else {
+                                inline_modifiers[slot]
+                            }
+                        })
+                        .collect::<Box<[crate::types::InlineParameterModifier]>>();
+                    self.ir.call_inline_modifiers.insert(call, modifiers);
+                }
+                if let Some(declared) = declared_parameters
+                    .filter(|declared| declared.len() == boundary_parameters.len())
+                {
+                    let params = kept
+                        .iter()
+                        .map(|&slot| declared[slot].get())
+                        .collect::<Box<[Ty]>>();
+                    self.ir.call_declared_params.insert(call, params);
+                }
+            }
             self.ir.inline_call_sites.insert(call);
         }
         if suspend {

@@ -4,6 +4,7 @@ use krusty::fx_hash::{HashMap, HashSet};
 
 mod copied_frame_results;
 mod inline_coercion;
+mod spliced_lambda_return;
 
 pub(super) use inline_coercion::{InlineCoercionState, InlineResultCoercionOwner};
 
@@ -151,6 +152,7 @@ impl Emitter<'_> {
                 .and_then(|value| self.discarded_copied_frame_tail(block, stmts, value)),
         };
         let brace_join_depth = self.unit_lambda_brace_depth();
+        let body_stmts = stmts.clone();
         let lambda_body_frame = self
             .spliced_lambda_body_block(block, stmts, value)
             .map(|body| {
@@ -179,11 +181,13 @@ impl Emitter<'_> {
             }
         }
         let mut anchored = false;
+        let mut lambda_returned = false;
         if !self.ir.callable_scopes.contains(&block) {
             self.close_external_inline_frame(block, code);
             if close_lambda_before_locals {
                 self.close_spliced_lambda_frame(block, true, code);
                 self.bind_unit_lambda_braces(brace_join_depth, code);
+                lambda_returned = self.return_from_spliced_lambda(&body_stmts, code);
             } else if discard_after_close.is_some() && !self.ir.postfix_updates.contains(&block) {
                 // A discarded `return this` (`also`/`apply`). A multi-line `}` is a `nop`
                 // while the lambda locals are still open; a one-line brace shares the body's
@@ -201,6 +205,9 @@ impl Emitter<'_> {
             }
             if let Some(invocation) = close_discarded_provider_frame {
                 self.close_provider_invocation_frame(invocation, code);
+            }
+            if !close_lambda_before_locals && discard_after_close.is_none() {
+                lambda_returned = self.return_from_spliced_lambda(&body_stmts, code);
             }
             self.close_scope_locals(code, marked_initializer);
             if close_discarded_provider_frame.is_none() {
@@ -222,7 +229,7 @@ impl Emitter<'_> {
             discard_after_frame.is_some() && !self.ir.callable_scopes.contains(&block);
         if let Some(words) = discard_after_frame {
             if frame_closed_before_discard {
-                self.close_spliced_lambda_frame(block, false, code);
+                self.close_spliced_lambda_frame_with(block, false, true, lambda_returned, code);
             }
             discard_stack_words(words, code);
         }
@@ -245,7 +252,7 @@ impl Emitter<'_> {
             && !unit_wrote_body_line
             && !frame_closed_before_discard
         {
-            self.close_spliced_lambda_frame(block, false, code);
+            self.close_spliced_lambda_frame_with(block, false, true, lambda_returned, code);
         }
         if retains_postfix_temporary {
             // kotlinc closes the postfix block between its result load and discard. Keep that
@@ -357,6 +364,7 @@ impl Emitter<'_> {
                     &mut copied_frame_open,
                     code,
                 );
+                self.open_parameterless_lambda(&stmts[..index], statement, code);
                 // The lambda-frame line owns any caller-stack stores that FixStack inserts at the
                 // opening marker. Emit the line first so those stores, not only the marker local
                 // that follows them, start the mapped inline interval.
@@ -509,8 +517,7 @@ impl Emitter<'_> {
             if let Some(result) = copied_frame_result {
                 self.close_provider_result_frame(result, code);
             }
-            // The optimizer that removes the jump runs only over a method the transformer takes.
-            if self.transformer_owns_method() && self.opens_same_module_function_frame(block) {
+            if self.opens_same_module_function_frame(block) {
                 self.return_from_copied_function(value, code);
             }
             lambda_returned = self.return_from_spliced_lambda(stmts, code);
@@ -1089,6 +1096,8 @@ impl Emitter<'_> {
         if let Some(line) = self.ir.source_line(block).filter(|l| *l != 0) {
             self.mark_expression_line(block, line, code);
             code.nop();
+            // The inlined body's first label follows the inliner's leading `nop`.
+            code.mark_unnamed_label();
         }
         let default_call_line = code.current_line();
         let default = (dead_branch || lambda_branch || is_defaulted_parameter(self.ir, statement))
@@ -1315,6 +1324,8 @@ impl Emitter<'_> {
         if let Some(line) = opening.line {
             self.mark_expression_line(opening.block, line, code);
             code.nop();
+            // The inlined body's first label follows the inliner's leading `nop`.
+            code.mark_unnamed_label();
         }
     }
 
@@ -1559,22 +1570,6 @@ impl Emitter<'_> {
         self.close_spliced_lambda_frame_with(block, brace, true, false, code);
     }
 
-    /// kotlinc's inliner replaces the return of a lambda it inlines with `nop; goto end`
-    /// (`MethodInliner.processReturns`), and the lambda's own locals (its parameters and frame
-    /// marker) end at that `end`. Written here, before the frame's locals close, in a method the
-    /// transformer takes; whether it was.
-    fn return_from_spliced_lambda(&mut self, stmts: &[u32], code: &mut CodeBuilder) -> bool {
-        if code.is_dead()
-            || !self.transformer_owns_method()
-            || !self.opens_spliced_lambda_frame(stmts)
-        {
-            return false;
-        }
-        code.nop();
-        jump_to_next(code);
-        true
-    }
-
     /// [`Self::close_spliced_lambda_frame`], where `marks_line` is false when the coercion of the
     /// frame's result already wrote the call's line back (see `restored_call_line`): the closing
     /// mark would repeat that entry. `returned` when [`Self::return_from_spliced_lambda`] already
@@ -1609,7 +1604,9 @@ impl Emitter<'_> {
                 code.forget_line();
                 self.mark_expression_line(block, line, code);
             }
-        } else if self.transformer_owns_method() {
+            // The closing brace is an instruction of its own on the lambda's last line.
+            code.nop();
+        } else {
             // kotlinc's inliner replaces the lambda's return with `nop; goto end`
             // (`MethodInliner.processReturns`), where the line in effect resumes. The jump ends the
             // coroutine transformer's search for the line after a suspension in the body
@@ -1619,6 +1616,9 @@ impl Emitter<'_> {
                 jump_to_next(code);
             }
             self.mark_frame_resumption_line(block, marks_line, code);
+            if self.binds_inlined_suspend_lambda(stmts) {
+                self.mark_after_inlined_suspend_lambda(block, code);
+            }
             // An external declaration whose body is this call returns its result right away: the
             // inliner replaces that return the same way, keeping the `nop` on the resumed line.
             if self.ir.external_inline_expansions.contains(&block)
@@ -1627,14 +1627,13 @@ impl Emitter<'_> {
                 code.nop();
                 jump_to_next(code);
             }
-            return;
-        } else {
-            self.mark_frame_resumption_line(block, marks_line, code);
-            if self.binds_inlined_suspend_lambda(stmts) {
-                self.mark_after_inlined_suspend_lambda(block, code);
+            // A `nop` stays on the resumed line of a method the transformer does not take: after
+            // a `Unit` lambda kotlinc's `getstatic Unit.INSTANCE; pop` leaves one where its
+            // pop-backward step removes the pair, and this frame never materializes that result.
+            if !self.transformer_owns_method() {
+                code.nop();
             }
         }
-        code.nop();
     }
 
     /// The spliced body ran under its own lines: kotlinc resets the line in effect after an
@@ -1741,6 +1740,7 @@ impl Emitter<'_> {
                 &mut copied_frame_open,
                 code,
             );
+            self.open_parameterless_lambda(&stmts[..index], statement, code);
             // FixStack replaces the opening marker with the saved caller stack. Keep that
             // generated store inside the lambda frame's mapped line interval.
             self.mark_statement_line(statement, code);
