@@ -95,6 +95,13 @@ impl BodyFirChecker<'_> {
                 self.call_substitutions(expression, declaration)?,
             )
         } else {
+            let signature = super::ExternalParameterSignature::from_selected(
+                member.declared_params.as_deref(),
+                member.inline,
+                &member.call_sig.inline_modifiers,
+                super::ExternalReceiverParameter::None,
+            )
+            .map_err(|kind| self.failure(span, kind))?;
             self.external_call_target_with_identity(
                 expression,
                 ExternalCallTarget {
@@ -112,6 +119,8 @@ impl BodyFirChecker<'_> {
                     declared_receiver: None,
                     declaring_receiver: None,
                     parameters: parameters.clone(),
+                    declared_parameters: signature.declared_parameters,
+                    inline_modifiers: signature.inline_modifiers,
                     result: member.ret,
                     declared_result: member.declared_ret,
                     overridden_results: &member.overridden_results,

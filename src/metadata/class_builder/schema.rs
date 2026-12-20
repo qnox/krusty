@@ -17,6 +17,17 @@ use crate::metadata::version_requirements::{
 use crate::metadata::{property_flags, protobuf::Pb};
 use crate::types::{Ty, TyKind, TypeName, Visibility};
 
+/// kotlinc's interface-delegation generator substitutes the default `kotlin/Any?` upper bound
+/// onto every unbounded type parameter of a delegated member, so `@Metadata` writes it explicitly
+/// on `MEMBER_KIND_DELEGATION` methods and properties while keeping source declarations omitted.
+fn member_type_parameter_upper_bounds(delegated: bool, bounds: Vec<Ty>) -> Vec<Ty> {
+    if delegated && bounds.is_empty() {
+        vec![Ty::nullable(Ty::obj("kotlin/Any"))]
+    } else {
+        bounds
+    }
+}
+
 /// Append a value parameter's `annotation` records (f7) — one per applied annotation, in DECLARATION
 /// order. `ValueParameter.flags` serializes BEFORE these and already carries `HAS_ANNOTATIONS` from
 /// [`crate::metadata::MetadataAnnotations::declares_annotations`]; when `annotations_in_metadata`
@@ -643,6 +654,7 @@ pub(crate) fn class_message<'a>(
         prop.field_varint(2, st.local(&p.name) as u64); // Property.name = 2
         let ty = return_type(st, &property_type_parameters);
         st.put_type(&mut prop, 3, 9, &ty); // Property.return_type(_id) = 3 / 9
+        let delegated = p.modifiers.member_kind == crate::ir::IrMemberKind::Delegation;
         for (index, parameter) in p.type_params.iter().enumerate() {
             let id = first_own as usize + index;
             let parameter = encode_metadata_type_parameter(
@@ -652,7 +664,10 @@ pub(crate) fn class_message<'a>(
                     name: parameter.name.clone(),
                     reified: false,
                     variance: parameter.variance,
-                    upper_bounds: parameter.bounds.iter().map(|(bound, _)| *bound).collect(),
+                    upper_bounds: member_type_parameter_upper_bounds(
+                        delegated,
+                        parameter.bounds.iter().map(|(bound, _)| *bound).collect(),
+                    ),
                     upper_bound_spellings: p
                         .spellings
                         .type_param_bounds
@@ -831,6 +846,8 @@ pub(crate) fn class_message<'a>(
             )
         });
         st.put_type(&mut func, 3, 7, &ret); // Function.return_type(_id) = 3 / 7
+        let delegated = (m.flags & crate::metadata::function_flags::MEMBER_KIND_MASK)
+            == crate::metadata::function_flags::MEMBER_KIND_DELEGATION;
         for (index, (name, reified)) in m.type_params.iter().enumerate() {
             let id = first_own as usize + index;
             let parameter = encode_metadata_type_parameter(
@@ -840,7 +857,10 @@ pub(crate) fn class_message<'a>(
                     name: name.clone(),
                     reified: *reified,
                     variance: crate::types::TypeVariance::Invariant,
-                    upper_bounds: m.type_param_bounds.get(index).cloned().unwrap_or_default(),
+                    upper_bounds: member_type_parameter_upper_bounds(
+                        delegated,
+                        m.type_param_bounds.get(index).cloned().unwrap_or_default(),
+                    ),
                     upper_bound_spellings: m
                         .spellings
                         .type_param_bounds

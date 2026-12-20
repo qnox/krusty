@@ -98,12 +98,25 @@ impl BodyLowering<'_> {
         if has_defaults {
             return Some(ExpansionReason::DefaultArguments);
         }
-        if inline_lambdas.iter().flatten().any(|&lambda| {
-            matches!(
-                self.ir.expr(lambda),
-                IrExpr::Lambda { impl_fn, .. }
-                    if self.callables_reading_inline_parameters.contains(impl_fn)
-            )
+        let Some(function) = function else {
+            return Some(ExpansionReason::NoTemplate);
+        };
+        let parameter_modifiers = self
+            .ir
+            .facts(function)
+            .params
+            .as_ref()
+            .map(|parameters| parameters.inline_modifiers.as_slice())
+            .filter(|modifiers| !modifiers.is_empty());
+        if inline_lambdas.iter().enumerate().any(|(index, lambda)| {
+            lambda.is_some_and(|lambda| {
+                matches!(
+                    self.ir.expr(lambda),
+                    IrExpr::Lambda { impl_fn, .. }
+                        if self.callables_reading_inline_parameters.contains(impl_fn)
+                ) && parameter_modifiers.and_then(|modifiers| modifiers.get(index).copied())
+                    != Some(InlineParameterModifier::Crossinline)
+            })
         }) {
             return Some(ExpansionReason::InlineParameterInLiteral);
         }
@@ -120,9 +133,6 @@ impl BodyLowering<'_> {
         let suspend_function =
             |ty: Ty| matches!(ty.non_null().kind(), TyKind::Fun(signature) if signature.suspend);
         let Some(signature) = self.index.signature(declaration) else {
-            return Some(ExpansionReason::NoTemplate);
-        };
-        let Some(function) = function else {
             return Some(ExpansionReason::NoTemplate);
         };
         let modifiers = self.ir.declared_inline_modifiers(function);
