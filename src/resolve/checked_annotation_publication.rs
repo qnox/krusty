@@ -71,6 +71,7 @@ pub(crate) fn publish_checked_declaration_annotations(
             active_declarations: None,
             selected_stable_roots: None,
             selected_stable_bodies: None,
+            metadata_classifiers: &[],
             fragment: SourceFragmentMode::DeclarationAnnotations,
             streamed_cache: None,
         });

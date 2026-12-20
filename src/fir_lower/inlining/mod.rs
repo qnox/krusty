@@ -709,6 +709,8 @@ impl BodyLowering<'_> {
             };
             default_lambda_implementations.push(impl_fn);
             default_lambda_origin.insert(impl_fn, declared);
+            // The lambda is the expansion's copy of the declaration's default.
+            frame.record_copy(self.ir, lambda, function);
             // The lambda's body is the callee's code of the lambda's own class.
             if let IrExpr::Lambda {
                 inline_body: Some(body),
