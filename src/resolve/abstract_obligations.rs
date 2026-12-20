@@ -33,8 +33,7 @@ impl UnimplementedMember {
             }
             UnimplementedDeclaration::Property(property) => (property.visibility, property.owner),
         };
-        visibility == crate::types::Visibility::PackagePrivate
-            && declaring.namespace() != class.namespace()
+        !crate::symbol_resolver::member_is_inherited_by(visibility, declaring, class)
     }
 }
 
