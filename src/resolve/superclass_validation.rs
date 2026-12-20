@@ -1,10 +1,13 @@
 //! Class-supertype validity after the frontend has selected the exact superclass identity.
 
 use super::abstract_obligations::UnimplementedDeclaration;
+use super::checker_module_symbols::CheckerModuleSymbols;
 use super::{class_declaration_label, declaration_rendering, Checker};
 use crate::ast::{ClassDecl, Decl, DeclId, File};
 use crate::diag::Span;
-use crate::types::TypeName;
+use crate::fir::{DeclarationFlags, DeclarationId, StreamedModuleSymbols};
+use crate::symbol_source::CompositeSource;
+use crate::types::{Ty, TypeName};
 
 const SUPERTYPE_WITHOUT_PRIMARY: &str =
     "supertype initialization is impossible without a primary constructor.";
@@ -32,7 +35,11 @@ impl Checker<'_> {
     }
 
     /// Report mixed function supertypes from the checked types of the written parent references.
-    pub(super) fn check_class_function_supertypes(&mut self, class: &ClassDecl) {
+    pub(super) fn check_class_function_supertypes(
+        &mut self,
+        class: &ClassDecl,
+        declaration: Option<DeclarationId>,
+    ) {
         if self.discover_anonymous_captures || self.signature_defaults_only {
             return;
         }
@@ -55,7 +62,48 @@ impl Checker<'_> {
             let ty = self.resolved_type_tys.get(&key).copied()?;
             (!ty.mentions_error()).then_some(ty)
         });
-        if mixes_function_supertypes(self, parents) {
+        // Expect declarations keep the common hierarchy. Platform diagnostics on every other
+        // declaration see the leaf's actualized hierarchy, including classes written in common.
+        let mixed = if let (Some(index), CheckerModuleSymbols::Streamed(lexical_module)) =
+            (self.resolved_index, &self.module)
+        {
+            let is_expect = declaration
+                .and_then(|declaration| index.declaration_header(declaration))
+                .is_some_and(|header| header.flags.has(DeclarationFlags::EXPECT));
+            let leaf = index
+                .source_fragments()
+                .compiled_leaf_source()
+                .filter(|_| !is_expect);
+            let leaf_module = leaf
+                .filter(|&source| source != self.file_index)
+                .map(|source| StreamedModuleSymbols::for_file(index, source));
+            let module = leaf_module.as_ref().unwrap_or(lexical_module);
+            let libraries = leaf.map_or(self.libraries, |source| {
+                index
+                    .source_fragments()
+                    .libraries(source, self.compilation_libraries)
+            });
+            let source = CompositeSource::new(vec![module, libraries]);
+            let project = |parent: Ty| {
+                leaf.and_then(|_| parent.kotlin_class_internal())
+                    .and_then(|owner| module.expect_actual_alias(owner))
+                    .and_then(|alias| alias.apply(parent.type_args()))
+                    .unwrap_or(parent)
+            };
+            mixes_function_supertypes(parents.map(project), |applied| {
+                let mut parents = self.body_local_supertypes(applied);
+                let inherited = module
+                    .checked_written_parents(applied)
+                    .unwrap_or_else(|| crate::symbol_resolver::direct_supertypes(&source, applied));
+                parents.extend(inherited);
+                parents.into_iter().map(project).collect()
+            })
+        } else {
+            mixes_function_supertypes(parents, |applied| {
+                crate::assignable::TypeOracle::direct_supertypes(self, applied)
+            })
+        };
+        if mixed {
             self.diags.error_named(
                 span,
                 crate::diag::names::MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES,
@@ -664,8 +712,8 @@ fn constructor_conflict_display(class: &ClassDecl, keyword: &str) -> String {
 /// Whether the checked supertypes inherit both suspend and non-suspend function classifiers.
 /// Nominal parents and expanded type aliases contribute through the same hierarchy.
 fn mixes_function_supertypes(
-    oracle: &dyn crate::assignable::TypeOracle,
-    parents: impl Iterator<Item = crate::types::Ty>,
+    parents: impl Iterator<Item = Ty>,
+    direct_supertypes: impl Fn(Ty) -> Vec<Ty>,
 ) -> bool {
     use crate::libraries::function_classifiers::{classifier, supertype_classifier};
 
@@ -673,7 +721,10 @@ fn mixes_function_supertypes(
     for parent in parents {
         let root = supertype_classifier(parent.non_null());
         for (identity, _, _) in crate::assignable::applied_hierarchy_through(root, |_, applied| {
-            oracle.direct_supertypes(applied)
+            direct_supertypes(applied)
+                .into_iter()
+                .map(|parent| supertype_classifier(parent.non_null()))
+                .collect()
         }) {
             if let Some(function) = classifier(identity) {
                 kinds[usize::from(function.is_suspend())] = true;
