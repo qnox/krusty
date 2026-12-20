@@ -38,6 +38,7 @@ fn inline_rehome_moves_a_checked_range_loops_declared_value() {
         variable: 2,
         variable_name: Some("element".into()),
         destructuring_container: false,
+        variable_ty: Ty::Int,
         counter: Ty::Int,
         source: crate::ir::IrProgressionSource::Literal {
             operation: FirRangeOperation::Until,

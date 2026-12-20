@@ -139,6 +139,7 @@ impl Emitter<'_> {
         // still occupies the declaration's erased bound. Let this consumer choose whether that
         // bound needs narrowing; eagerly emitting the coercion can cast `Comparable` to `String`
         // and then back to `Comparable` for a function that returns the bound itself.
+        let mut distributed = false;
         let source = if matches!(
             self.erased_reference_result(expression),
             Some(
@@ -161,10 +162,13 @@ impl Emitter<'_> {
         ) {
             self.emit_consumed_operand(expression, code)
         } else {
-            self.emit_value(expression, code);
+            distributed = self.emit_value_distributing(expression, expected, code);
             self.value_ty(expression)
         };
         let target = ir_ty_to_jvm(&expected);
+        if distributed {
+            return;
+        }
         // A type-parameter local kept in its erased reference slot is read here as the
         // primitive the caller returns. The store boxed into that slot; this is the unbox.
         if source.is_reference() && target.is_jvm_scalar() {
@@ -518,8 +522,15 @@ impl Emitter<'_> {
     /// (`Holder<Int>.get()` read as `Int`). Its value is already the box a reference consumer takes.
     pub(super) fn erased_scalar_result(
         &self,
-        expression: krusty::ir::ExprId,
+        mut expression: krusty::ir::ExprId,
     ) -> Option<(krusty::ir::ExprId, Ty)> {
+        while let Some(inner) = self
+            .ir
+            .negated_operand(expression)
+            .and_then(|neg| self.ir.negated_operand(neg))
+        {
+            expression = inner;
+        }
         let krusty::ir::IrExpr::TypeOp {
             op: krusty::ir::IrTypeOp::ImplicitCoercion,
             arg,

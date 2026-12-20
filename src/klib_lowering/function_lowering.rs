@@ -1268,7 +1268,7 @@ fn cross_check(
         if !selected
             .compiled_parameters()
             .is_some_and(|compiled| compiled.rewrites_parameter(index))
-            && ty != chosen
+            && !same_type_ignoring_type_use_annotations(*ty, *chosen)
         {
             return Err(mismatch(format!(
                 "parameter {index} is {ty:?} serialized and {chosen:?} selected"
@@ -1296,7 +1296,7 @@ fn cross_check(
     if !selected
         .compiled_parameters()
         .is_some_and(crate::libraries::KlibCompiledFunctionParameters::rewrites_result)
-        && ret != selected.ret()
+        && !same_type_ignoring_type_use_annotations(ret, selected.ret())
     {
         return Err(mismatch(format!(
             "the result is {ret:?} serialized and {:?} selected",
@@ -1304,6 +1304,14 @@ fn cross_check(
         )));
     }
     Ok(checked)
+}
+
+/// Whether a serialized type and a selected one are one type. A type-use annotation on a function
+/// type (`@DisallowComposableCalls () -> T`) is written in the metadata, but an older producer
+/// serializes the function type without it; the annotation is no part of the type's identity.
+pub(super) fn same_type_ignoring_type_use_annotations(serialized: Ty, selected: Ty) -> bool {
+    crate::types::ty_without_type_use_annotations(serialized)
+        == crate::types::ty_without_type_use_annotations(selected)
 }
 
 /// The exact classifier carried by a serialized companion-extension marker. A malformed marker

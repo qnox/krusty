@@ -90,8 +90,10 @@ fn interface_owners(source: &dyn SymbolSource, root: Ty) -> Option<HashSet<TypeN
 }
 
 fn is_delegated_function(function: &FunctionInfo, interface_owners: &HashSet<TypeName>) -> bool {
-    function.kind == FnKind::Member
-        || function.kind == FnKind::Extension && interface_owners.contains(&function.callable.owner)
+    crate::symbol_resolver::member_is_inheritable(function.visibility)
+        && (function.kind == FnKind::Member
+            || function.kind == FnKind::Extension
+                && interface_owners.contains(&function.callable.owner))
 }
 
 fn effective_function<'a>(
@@ -1032,6 +1034,7 @@ fn delegation_members(
             .iter()
             .filter(|function| {
                 function.receiver_rank == 0
+                    && crate::symbol_resolver::member_is_inheritable(function.visibility)
                     && (function.kind == FnKind::Member
                         || function.kind == FnKind::Extension
                             && function.callable.owner == delegating_classifier)
@@ -1040,7 +1043,10 @@ fn delegation_members(
         let own_property_slots = own_callables
             .properties()
             .iter()
-            .filter(|property| property.receiver_rank == 0)
+            .filter(|property| {
+                property.receiver_rank == 0
+                    && crate::symbol_resolver::member_is_inheritable(property.visibility)
+            })
             .filter_map(property_slot)
             .collect::<Vec<_>>();
 
@@ -1194,7 +1200,10 @@ fn delegation_members(
             // method, not another interface declaration. The function slot already forwards that
             // exact external identity (`CharSequence.isEmpty`/`length`); emitting a Kotlin property
             // accessor as well would duplicate or rename the physical method.
-            .filter(|property| !property.accessor_derived())
+            .filter(|property| {
+                !property.accessor_derived()
+                    && crate::symbol_resolver::member_is_inheritable(property.visibility)
+            })
         {
             let Some(slot) = property_slot(property) else {
                 continue;

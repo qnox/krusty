@@ -49,10 +49,7 @@ fn keep_single_load(body: &mut Body, store: NodeId, load: NodeId, kind: Kind) ->
         let mut adjacent = true;
         let mut cursor = body.next_insn(store);
         while let Some(next) = cursor {
-            if body.arrived(next)
-                || body.local_marked(next)
-                || (next != load && !is_op(body.insn(next), NOP))
-            {
+            if body.arrived(next) || (next != load && !is_op(body.insn(next), NOP)) {
                 adjacent = false;
                 break;
             }
@@ -62,8 +59,10 @@ fn keep_single_load(body: &mut Body, store: NodeId, load: NodeId, kind: Kind) ->
             cursor = body.next_insn(next);
         }
         if adjacent {
-            body.remove(store);
-            body.remove(load);
+            // kotlinc turns both into `nop`s rather than deleting them, so a line whose only
+            // instruction was the load keeps its `nop` for the final sweep to decide.
+            body.replace(store, Insn::Op(NOP));
+            body.replace(load, Insn::Op(NOP));
             return true;
         }
     }

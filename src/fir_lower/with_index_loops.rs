@@ -39,6 +39,7 @@ impl BodyLowering<'_> {
         let binding = LoopBinding::WithIndex(with_index);
         match &with_index.nested {
             FirLoopHeader::Iterable {
+                element_ty,
                 variable_ty,
                 kind,
                 iterable,
@@ -46,6 +47,7 @@ impl BodyLowering<'_> {
             } => self.iterable_loop(IterableLoopContract {
                 target,
                 binding,
+                element_ty: *element_ty,
                 variable_ty: *variable_ty,
                 kind,
                 iterable: *iterable,
@@ -58,6 +60,7 @@ impl BodyLowering<'_> {
                 iterator,
                 has_next,
                 next,
+                receiver_next,
                 ..
             } => self.iterator_loop(IteratorLoopContract {
                 target,
@@ -68,9 +71,11 @@ impl BodyLowering<'_> {
                 iterator,
                 has_next,
                 next,
+                receiver_next: receiver_next.as_deref(),
                 body,
             }),
             FirLoopHeader::Progression {
+                variable_ty,
                 counter,
                 source,
                 unsigned_compare,
@@ -78,6 +83,7 @@ impl BodyLowering<'_> {
             } => self.range_loop(RangeLoopContract {
                 target,
                 binding,
+                variable_ty: *variable_ty,
                 counter: *counter,
                 source: std::borrow::Cow::Borrowed(source),
                 unsigned_compare: unsigned_compare.as_ref(),
