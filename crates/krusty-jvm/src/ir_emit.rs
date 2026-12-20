@@ -4760,21 +4760,6 @@ impl<'a> Emitter<'a> {
         self.with_copied_private_access(e, |emitter| emitter.emit_value_expression(e, code));
     }
 
-    fn with_parameter_default<T>(&mut self, emit: impl FnOnce(&mut Self) -> T) -> T {
-        let saved = std::mem::replace(&mut self.in_default_argument, true);
-        let saved_depth = self.block_depth;
-        // A `$default` stub has no root `Block`, so its parameter defaults run inside an implicit
-        // callable body scope — just like `enter_class_initializer` — allowing nested blocks and
-        // inlined calls inside a default expression to close their own debug-local ranges.
-        if self.block_depth == 0 {
-            self.block_depth = 1;
-        }
-        let result = emit(self);
-        self.block_depth = saved_depth;
-        self.in_default_argument = saved;
-        result
-    }
-
     fn completes_bottom_value(&self, expression: u32) -> bool {
         self.bottom_value_completes_at(expression)
     }
