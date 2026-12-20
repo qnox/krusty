@@ -25,7 +25,7 @@ use krusty_plugin_api::ir::{
 use krusty_plugin_api::{ModuleIrPlugin, ModuleIrRefusal};
 use krusty_wasm::{WasmBackend, WasmTarget};
 
-use crate::common::{cached_classpath, jdk_modules, run_box, scratch_dir, stdlib_jar};
+use crate::common::{fresh_classpath, jdk_modules, run_box, scratch_dir, stdlib_jar};
 
 fn kotlin_type(name: &str, nullable: bool) -> TypeIdentity {
     TypeIdentity {
@@ -96,7 +96,7 @@ fn compile_with_plugin_on(
     let jdk = jdk_modules();
     let mut jars = vec![stdlib];
     jars.extend(extra_jars.iter().cloned());
-    let cp = cached_classpath(&jars, Some(&jdk));
+    let cp = fresh_classpath(&jars, Some(&jdk));
     let platform = Box::new(JvmLibraries::new(cp.clone()).expect("JVM libraries"));
     let backend = JvmBackend::new(cp);
 
@@ -160,7 +160,7 @@ fn build_dependency_jar(name: &str, sources: &[(&str, &str)]) -> PathBuf {
     let jar_path = dir.join(name);
     let stdlib = stdlib_jar();
     let jdk = jdk_modules();
-    let cp = cached_classpath(std::slice::from_ref(&stdlib), Some(&jdk));
+    let cp = fresh_classpath(std::slice::from_ref(&stdlib), Some(&jdk));
     let platform = Box::new(JvmLibraries::new(cp.clone()).expect("JVM libraries"));
     let backend = JvmBackend::new(cp);
     let inputs: Vec<SourceInput<'_>> = sources

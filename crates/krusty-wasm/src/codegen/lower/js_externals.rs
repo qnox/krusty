@@ -1,10 +1,11 @@
 //! Emit the host adapters for checked JavaScript external declarations.
 
 use krusty::ir::{IrFunction, IrJsExternal, IrJsExternalOperation, IrJsExternalType};
-use krusty::types::Ty;
+use krusty::types::{Ty, TyKind};
 
 use super::{carrier, Code, Function, Module, Runtime, Unsupported, ValType, REFERENCE};
-use crate::js_code::{Crossing, JsFunction, JsResult, JsSource};
+use crate::encode::{BlockType, HeapType};
+use crate::js_code::{CallbackValue, Closure, Crossing, JsFunction, JsResult, JsSource, Scalar};
 use crate::js_external_reference::EXTERN_REF;
 use crate::target::WasmTarget;
 
@@ -40,27 +41,52 @@ pub(super) fn define(
                     .js_external_reference
                     .unwrap(module, &mut code, index as u32, nullable);
             }
-            IrJsExternalType::Kotlin(ty) => {
-                params.push(carried.ok_or("a Unit parameter of a JavaScript external")?);
-                crossings.push(if ty.non_null() == Ty::String {
-                    Crossing::String
-                } else if ty == Ty::Boolean {
-                    Crossing::Boolean
-                } else {
-                    Crossing::Number
-                });
+            IrJsExternalType::Function { nullable } => {
+                params.push(REFERENCE);
+                crossings.push(Crossing::Closure(closure(module, runtime, ty, nullable)?));
                 code.local_get(index as u32);
             }
-            IrJsExternalType::Callback(_) => {
-                runtime.export_unit_callback(module);
-                params.push(REFERENCE);
-                crossings.push(Crossing::UnitCallback);
+            IrJsExternalType::Kotlin(ty) if IrJsExternalType::is_nullable_scalar(ty) => {
+                let value =
+                    carrier(ty.non_null())?.ok_or("a nullable Unit of a JavaScript external")?;
+                params.push(ValType::I32);
+                params.push(value);
+                crossings.push(Crossing::Nullable(scalar(ty.non_null())));
+                code.local_get(index as u32).ref_is_null();
+                unbox_or_zero(
+                    module,
+                    runtime,
+                    &mut code,
+                    ty.non_null(),
+                    value,
+                    index as u32,
+                )?;
+            }
+            IrJsExternalType::Kotlin(ty) => {
+                params.push(carried.ok_or("a Unit parameter of a JavaScript external")?);
+                crossings.push(match ty {
+                    _ if ty.non_null() == Ty::String => Crossing::String,
+                    Ty::Boolean => Crossing::Boolean,
+                    Ty::UInt => Crossing::UnsignedInt,
+                    Ty::ULong => Crossing::UnsignedLong,
+                    _ => Crossing::Number,
+                });
                 code.local_get(index as u32);
             }
         }
     }
     let result_type = crossing_type(function.ret, external.result)?;
+    let nullable_result = match external.result {
+        IrJsExternalType::Kotlin(ty) if IrJsExternalType::is_nullable_scalar(ty) => Some((
+            ty.non_null(),
+            carrier(ty.non_null())?.ok_or("a nullable Unit result of a JavaScript external")?,
+        )),
+        _ => None,
+    };
     let result = match external.result {
+        IrJsExternalType::Kotlin(ty) if nullable_result.is_some() => {
+            JsResult::Nullable(scalar(ty.non_null()))
+        }
         IrJsExternalType::Kotlin(ty) if ty.non_null() == Ty::String => JsResult::String {
             nullable: ty.is_nullable(),
         },
@@ -68,13 +94,14 @@ pub(super) fn define(
             runtime.js_external_reference.define_export(module);
             JsResult::Reference { nullable }
         }
-        IrJsExternalType::Callback(_) => {
-            return Err("a JavaScript external returning a Kotlin callback".into());
-        }
         _ => JsResult::Direct,
     };
     let import = module.declare();
-    let ty = module.func_type(params, result_type.into_iter().collect());
+    let import_results = match nullable_result {
+        Some((_, value)) => vec![ValType::I32, value],
+        None => result_type.into_iter().collect(),
+    };
+    let ty = module.func_type(params, import_results);
     runtime.js_functions.import_typed(
         module,
         (runtime.chars, runtime.string),
@@ -87,19 +114,233 @@ pub(super) fn define(
         },
     );
     code.call(import);
+    let mut locals = Vec::new();
+    if let Some((ty, value)) = nullable_result {
+        // The import answers whether the result is `null`, then its value.
+        let slot = function.params.len() as u32;
+        locals.push(value);
+        code.local_set(slot).if_(BlockType::Value(REFERENCE));
+        code.ref_null(HeapType::None).else_().local_get(slot);
+        crate::numeric_conversions::fit(&mut code, Ty::Int, ty);
+        let form = runtime
+            .box_form(module, ty, value)?
+            .ok_or("a nullable scalar result that has no box")?;
+        let scratch = form.needs_scratch().then(|| {
+            locals.push(value);
+            slot + locals.len() as u32 - 1
+        });
+        form.emit_box(&mut code, scratch);
+        code.end();
+    }
     // JavaScript returns a Wasm i32 here. Fit it to the declared signed Kotlin result before
     // callers consume the carrier as a Byte or Short.
-    if let IrJsExternalType::Kotlin(ty @ (Ty::Byte | Ty::Short)) = external.result {
+    if let IrJsExternalType::Kotlin(
+        ty @ (Ty::Byte | Ty::Short | Ty::Char | Ty::UByte | Ty::UShort),
+    ) = external.result
+    {
         crate::numeric_conversions::fit(&mut code, Ty::Int, ty);
     }
     module.define(
         index,
         Function {
             ty: signature,
-            locals: Vec::new(),
+            locals,
             code,
         },
     );
+    Ok(())
+}
+
+fn scalar(ty: Ty) -> Scalar {
+    match ty {
+        Ty::Boolean => Scalar::Boolean,
+        Ty::UInt => Scalar::UnsignedInt,
+        Ty::ULong => Scalar::UnsignedLong,
+        Ty::Long => Scalar::Wide,
+        _ => Scalar::Number,
+    }
+}
+
+/// With whether `index` is `null` on the stack, leave its unboxed value, or zero when it is `null`.
+fn unbox_or_zero(
+    module: &mut Module,
+    runtime: &mut Runtime,
+    code: &mut Code,
+    ty: Ty,
+    value: ValType,
+    index: u32,
+) -> Result<(), Unsupported> {
+    let form = runtime
+        .box_form(module, ty, value)?
+        .ok_or("a nullable scalar that has no box")?;
+    code.local_get(index)
+        .ref_is_null()
+        .if_(BlockType::Value(value));
+    zero(code, value);
+    code.else_().local_get(index);
+    form.emit_unbox(code);
+    code.end();
+    Ok(())
+}
+
+fn zero(code: &mut Code, value: ValType) {
+    match value {
+        ValType::I64 => code.i64_const(0),
+        ValType::F32 => code.f32_const(0.0),
+        ValType::F64 => code.f64_const(0.0),
+        _ => code.i32_const(0),
+    };
+}
+
+/// The export that calls a Kotlin function value of the function type `ty`, and how the loader's
+/// wrapper converts what crosses it. The export takes the function value and its arguments as
+/// their own carriers, boxes the arguments as the function value's entry takes them, and unboxes
+/// what the entry answers.
+fn closure(
+    module: &mut Module,
+    runtime: &mut Runtime,
+    ty: Ty,
+    nullable: bool,
+) -> Result<Closure, Unsupported> {
+    let TyKind::Fun(signature) = ty.non_null().kind() else {
+        return Err("a JavaScript external function operand that is not a function type".into());
+    };
+    let parameters = signature
+        .params
+        .iter()
+        .map(|&parameter| callback_value(parameter))
+        .collect::<Result<Vec<_>, _>>()?;
+    let result = callback_value(signature.ret)?;
+    let export = runtime
+        .js_functions
+        .closure_export(&signature.params, signature.ret);
+    let export = match export {
+        Ok(existing) => existing,
+        Err(name) => {
+            define_closure_export(module, runtime, &name, &signature.params, signature.ret)?;
+            name
+        }
+    };
+    Ok(Closure {
+        export,
+        nullable,
+        parameters,
+        result,
+    })
+}
+
+fn callback_value(ty: Ty) -> Result<CallbackValue, Unsupported> {
+    Ok(match ty {
+        Ty::Unit => CallbackValue::Unit,
+        Ty::Boolean => CallbackValue::Boolean,
+        Ty::UInt => CallbackValue::UnsignedInt,
+        Ty::ULong => CallbackValue::UnsignedLong,
+        _ if IrJsExternalType::is_nullable_scalar(ty) => {
+            CallbackValue::Nullable(scalar(ty.non_null()))
+        }
+        _ if IrJsExternalType::crosses_by_value(ty) && ty.non_null() != Ty::String => {
+            CallbackValue::Number
+        }
+        _ if ty.non_null() == Ty::String => CallbackValue::String {
+            nullable: ty.is_nullable(),
+        },
+        _ => return Err(format!("the type `{ty:?}` in a JavaScript callback")),
+    })
+}
+
+fn define_closure_export(
+    module: &mut Module,
+    runtime: &mut Runtime,
+    name: &str,
+    params: &[Ty],
+    ret: Ty,
+) -> Result<(), Unsupported> {
+    let shape = runtime.function_shape(module, params.len());
+    // A nullable scalar is passed as whether it is `null`, then its value.
+    let mut types = vec![REFERENCE];
+    let mut slots = Vec::new();
+    for &parameter in params {
+        slots.push(types.len() as u32);
+        if IrJsExternalType::is_nullable_scalar(parameter) {
+            types.push(ValType::I32);
+            types.push(carrier(parameter.non_null())?.ok_or("a nullable Unit callback parameter")?);
+        } else {
+            types.push(carrier(parameter)?.ok_or("a Unit parameter of a JavaScript callback")?);
+        }
+    }
+    let mut locals = Vec::new();
+    let mut code = Code::default();
+    code.local_get(0);
+    for (&parameter, &slot) in params.iter().zip(&slots) {
+        if IrJsExternalType::is_nullable_scalar(parameter) {
+            let value = types[slot as usize + 1];
+            let ty = parameter.non_null();
+            let form = runtime
+                .box_form(module, ty, value)?
+                .ok_or("a callback parameter that has no box")?;
+            code.local_get(slot).if_(BlockType::Value(REFERENCE));
+            code.ref_null(HeapType::None).else_().local_get(slot + 1);
+            crate::numeric_conversions::fit(&mut code, Ty::Int, ty);
+            let scratch = form.needs_scratch().then(|| {
+                locals.push(value);
+                (types.len() + locals.len() - 1) as u32
+            });
+            form.emit_box(&mut code, scratch);
+            code.end();
+            continue;
+        }
+        let carried = types[slot as usize];
+        code.local_get(slot);
+        if carried != REFERENCE && !matches!(carried, ValType::Ref { .. }) {
+            // JavaScript passes an unrestricted number: fit it to the declared width first, as an
+            // external's own result is.
+            crate::numeric_conversions::fit(&mut code, Ty::Int, parameter);
+            let form = runtime
+                .box_form(module, parameter, carried)?
+                .ok_or("a callback parameter that has no box")?;
+            let scratch = form.needs_scratch().then(|| {
+                locals.push(carried);
+                (types.len() + locals.len() - 1) as u32
+            });
+            form.emit_box(&mut code, scratch);
+        }
+    }
+    let stub = runtime.objects.interfaces.stub(module, shape.protocol);
+    code.call(stub);
+    let result = carrier(ret)?;
+    let mut results = result.into_iter().collect::<Vec<_>>();
+    match result {
+        _ if IrJsExternalType::is_nullable_scalar(ret) => {
+            // The entry answers a box or `null`: answer whether it is `null`, then its value.
+            let value = carrier(ret.non_null())?.ok_or("a nullable Unit callback result")?;
+            let slot = (types.len() + locals.len()) as u32;
+            locals.push(REFERENCE);
+            code.local_set(slot).local_get(slot).ref_is_null();
+            unbox_or_zero(module, runtime, &mut code, ret.non_null(), value, slot)?;
+            results = vec![ValType::I32, value];
+        }
+        None => {
+            code.drop_();
+        }
+        Some(value) if matches!(value, ValType::Ref { .. }) => {
+            if value != REFERENCE {
+                let ValType::Ref { heap, .. } = value else {
+                    unreachable!()
+                };
+                code.ref_cast(true, heap);
+            }
+        }
+        Some(value) => {
+            runtime
+                .box_form(module, ret, value)?
+                .ok_or("a callback result that has no box")?
+                .emit_unbox(&mut code);
+        }
+    }
+    let index = module.declare();
+    let ty = module.func_type(types, results);
+    module.define(index, Function { ty, locals, code });
+    module.export_function(name, index);
     Ok(())
 }
 
@@ -111,26 +352,15 @@ fn crossing_type(ty: Ty, crossing: IrJsExternalType) -> Result<Option<ValType>, 
         {
             Ok(carried)
         }
-        IrJsExternalType::Kotlin(declared)
-            if ty == declared
-                && (ty.non_null() == Ty::String
-                    || matches!(
-                        ty,
-                        Ty::Unit
-                            | Ty::Boolean
-                            | Ty::Byte
-                            | Ty::Short
-                            | Ty::Int
-                            | Ty::Float
-                            | Ty::Double
-                    )) =>
+        IrJsExternalType::Function { nullable }
+            if carried == Some(REFERENCE)
+                && nullable == ty.is_nullable()
+                && matches!(ty.non_null().kind(), TyKind::Fun(_)) =>
         {
             Ok(carried)
         }
-        IrJsExternalType::Callback(declared)
-            if ty == declared
-                && ty == Ty::fun(Vec::new(), Ty::Unit)
-                && carried == Some(REFERENCE) =>
+        IrJsExternalType::Kotlin(declared)
+            if ty == declared && IrJsExternalType::crosses_by_value(ty) =>
         {
             Ok(carried)
         }

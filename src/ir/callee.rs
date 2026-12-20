@@ -129,6 +129,13 @@ pub enum Callee {
         params: Vec<Ty>,
         ret: Ty,
     },
+    /// A compiler-generated entry published by another dependency support unit, linked through
+    /// `crate::backend::instance_links::InstanceEntry::DependencySupport`.
+    DependencySupportEntry {
+        entry: DependencySupportEntry,
+        params: Vec<Ty>,
+        ret: Ty,
+    },
     /// A dependency callable selected by the frontend. The opaque declaration identity is realized
     /// by the target provider after common lowering; semantic parameters/results remain available to
     /// backend-neutral passes without exposing an owner or descriptor.
@@ -265,6 +272,26 @@ pub enum ValueClassAdapter {
     Unbox,
 }
 
+/// A compiler-generated entry published by another dependency support unit (a file initializer
+/// or a read/write accessor for a dependency top-level property's backing field).
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum DependencySupportEntry {
+    FileInitializer {
+        module: Box<str>,
+        file: u32,
+    },
+    StaticRead {
+        module: Box<str>,
+        file: u32,
+        slot: u32,
+    },
+    StaticWrite {
+        module: Box<str>,
+        file: u32,
+        slot: u32,
+    },
+}
+
 /// Source-level member operation selected for a semantic `super` dispatch. This common-IR identity
 /// is target-neutral; backends realize the getter/setter spelling and physical invocation shape.
 /// An accessor names the current-module property it belongs to, so a backend reaches the
@@ -361,6 +388,24 @@ impl super::IrFile {
             target: Some(IrVirtualTarget::PropertyGetter(
                 crate::fir::ResolvedPropertyOverrideTarget::Module(property),
             )),
+        }
+    }
+}
+
+impl IrCheckedSubstitution {
+    /// The plain (non-reified) type argument `value` a plugin passes for the type parameter at
+    /// `ordinal` of the dependency function `callable`.
+    pub fn dependency_argument(
+        callable: crate::fir::ExternalCallableId,
+        ordinal: u32,
+        value: Ty,
+    ) -> Self {
+        Self {
+            parameter: crate::fir::FirTypeParameterRef::External { callable, ordinal },
+            reified: false,
+            value,
+            reified_runtime: value,
+            additional_bounds: Vec::new(),
         }
     }
 }

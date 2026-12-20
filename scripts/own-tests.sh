@@ -2,7 +2,8 @@
 # Run krusty's own test suite, uninstrumented, in the `gate` profile: CI's merge gate.
 #
 # The binaries are the ones instrumented coverage measures (scripts/own-test-binaries.jq) except the
-# product `e2e` target, which CI builds in build-tool-bins and runs in its own job. Coverage runs
+# product `e2e` target, which CI builds in build-tool-bins and runs in its own job; it is not built
+# here at all. Coverage runs
 # nightly (.github/workflows/coverage.yml). The compiler's unit binary is published as
 # `compiler_unit_tests` in GITHUB_OUTPUT for the KLIB implementation ratchet, which runs it again.
 set -euo pipefail
@@ -34,27 +35,40 @@ fi
 phase_end provision
 
 # The own-suite packages in one Cargo invocation, so every crate, krusty's library among them, is
-# compiled once with one feature set. Cargo applies `--tests` to every selected package, so this
-# also compiles the root package's e2e and conformance targets; e2e runs in its own job from
-# build-tool-bins' binary, and conformance is not an own suite. Rendered rustc diagnostics are only
-# in Cargo's JSON stream, so a failed build replays them to stderr.
+# compiled once with one feature set. The root package's two integration targets are not built
+# here: e2e runs in its own job from build-tool-bins' binary, and conformance is not an own suite.
+# Cargo has no way to leave a target out of `--tests`, so the integration targets of the other
+# packages are named one by one, from the manifests. Rendered rustc diagnostics are only in Cargo's
+# JSON stream, so a failed build replays them to stderr.
+own_packages=(krusty krusty-jvm krusty-native krusty-wasm krusty-cli krusty-lsp krusty-toolchain krusty-download krusty-test-support)
+integration_tests=()
+while IFS= read -r name; do
+  integration_tests+=(--test "$name")
+done < <(cargo metadata --no-deps --format-version 1 | jq -r --args '
+    .packages[] | select(.name != "krusty" and (.name | IN($ARGS.positional[])))
+    | .targets[] | select(.kind == ["test"]) | .name' "${own_packages[@]}")
+[ "${#integration_tests[@]}" -ne 0 ] || { echo "own-tests: no integration test targets found" >&2; exit 1; }
 phase_begin build
 stream="$(mktemp)"
-if ! cargo build --profile gate --message-format=json \
-    -p krusty -p krusty-jvm -p krusty-native -p krusty-wasm -p krusty-cli -p krusty-lsp -p krusty-toolchain -p krusty-download -p krusty-test-support \
-    --lib --bins --tests >"$stream"; then
+if ! cargo test --no-run --profile gate --message-format=json \
+    "${own_packages[@]/#/--package=}" \
+    --lib --bins "${integration_tests[@]}" >"$stream"; then
   jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' "$stream" >&2 || true
   exit 1
 fi
+# The product binaries the suites launch, from the same selection: in test mode `--bins` builds the
+# binaries' unit harnesses, and only a package with an integration target gets its binaries built,
+# which leaves out the CLI. The same packages and test targets again keep the dev-dependencies'
+# features on, so every unit is already fresh and only the binaries link; a lone
+# `cargo build -p krusty-cli` resolves another feature set and compiles krusty a second time.
+cargo build --profile gate "${own_packages[@]/#/--package=}" \
+  --lib "${integration_tests[@]}" --bin krusty --bin krusty-lsp
 phase_end build
 own_bins="$(jq -r -f scripts/own-test-binaries.jq "$stream")"
 # The cfg(test) harness of krusty's library: the only lib target named `krusty`.
 compiler_unit_tests="$(jq -r 'select(.reason == "compiler-artifact" and .profile.test == true
     and .target.name == "krusty" and .target.kind == ["lib"]) | .executable' "$stream")"
-bins=()
-while IFS= read -r binary; do
-  [ "$(basename "$binary" | sed 's/-[0-9a-f]*$//')" = e2e ] || bins+=("$binary")
-done <<<"$own_bins"
+mapfile -t bins <<<"$own_bins"
 rm -f "$stream"
 [ -n "$compiler_unit_tests" ] || { echo "own-tests: compiler unit binary missing" >&2; exit 1; }
 

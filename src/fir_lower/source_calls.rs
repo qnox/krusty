@@ -21,6 +21,7 @@ use crate::types::{Ty, TypeName};
 use super::checked_arguments::{
     materialize_checked_arguments, CheckedArgumentSlot, CheckedArgumentValue,
 };
+use super::dependency_templates::DependencyInlineDecision;
 use super::inline_body::{ExternalCollectionTransformPlan, ExternalInlineCallRequest};
 use super::{BodyLowering, FirLoweringFailure};
 
@@ -119,6 +120,8 @@ pub(crate) struct ExternalPropertyRequest<'a> {
     pub(crate) target: ExternalPropertyId,
     pub(crate) dispatch: crate::fir::FirPropertyDispatch,
     pub(crate) receiver_ty: Option<ResolvedTy>,
+    /// The checked type the getter's expansion binds its class parameters from.
+    pub(crate) dispatch_type: Option<ResolvedTy>,
     pub(crate) parameters: &'a [ResolvedTy],
     pub(crate) result: ResolvedTy,
     pub(crate) extension_receiver_parameter: Option<u32>,
@@ -321,6 +324,7 @@ impl BodyLowering<'_> {
             target,
             dispatch,
             receiver_ty,
+            dispatch_type,
             parameters,
             result,
             extension_receiver_parameter,
@@ -343,6 +347,37 @@ impl BodyLowering<'_> {
             .iter()
             .map(|parameter| parameter.get())
             .collect::<Vec<_>>();
+        // A read of an `inline` dependency property is a call of its getter, expanded from the
+        // getter's template as a call of an inline function is. A getter without a template is
+        // an ordinary read unless it must be inlined.
+        if !write && self.ir.same_module_inlining() == crate::ir::SameModuleInlining::ExpandInIr {
+            if let Some((getter, must_inline)) =
+                self.dependency_templates.inline_property_getter(target)
+            {
+                match self
+                    .dependency_templates
+                    .inline_decision(self.ir, getter, must_inline)
+                {
+                    DependencyInlineDecision::Expand(template) => {
+                        return self.dependency_inline_call(
+                            dependency_inline::DependencyInlineCall {
+                                target: getter,
+                                template,
+                                parameter_types: &parameter_types,
+                                dispatch_receiver,
+                                dispatch_type: dispatch_type.map(|receiver| receiver.get()),
+                                extension_receiver,
+                                extension_receiver_parameter,
+                                arguments,
+                                substitutions,
+                            },
+                        );
+                    }
+                    DependencyInlineDecision::Unsupported => return None,
+                    DependencyInlineDecision::Ordinary => {}
+                }
+            }
+        }
         let SelectedSemanticOperands {
             statements,
             receiver,
@@ -485,12 +520,14 @@ impl BodyLowering<'_> {
         }
         if inline.can_inline()
             && self.ir.same_module_inlining() == crate::ir::SameModuleInlining::ExpandInIr
-            && !self.dependency_templates.compiler_implemented(target)
         {
-            match self.dependency_templates.template(self.ir, target).cloned() {
-                Some(template) => {
-                    // A selected template is an obligation: a call it cannot expand fails the
-                    // file, never retried as a call of the dependency function.
+            match self
+                .dependency_templates
+                .inline_decision(self.ir, target, inline.must_inline())
+            {
+                // A selected template is an obligation: a call it cannot expand fails the
+                // file, never retried as a call of the dependency function.
+                DependencyInlineDecision::Expand(template) => {
                     return self.dependency_inline_call(dependency_inline::DependencyInlineCall {
                         target,
                         template,
@@ -507,14 +544,14 @@ impl BodyLowering<'_> {
                 }
                 // A declaration without a legal call has no fallback when its body cannot be
                 // expanded: the call is unsupported rather than an ordinary dependency call.
-                None if inline.must_inline() && self.dependency_templates.provides_templates() => {
+                DependencyInlineDecision::Unsupported => {
                     crate::trace_compiler!(
                         "lower",
                         "the must-inline dependency function {target:?} has no template"
                     );
                     return None;
                 }
-                None => {}
+                DependencyInlineDecision::Ordinary => {}
             }
         }
         let SelectedSemanticOperands {

@@ -4,7 +4,12 @@
 use super::{
     map_call_args, CallArgMappingError, CallArgMappingFailure, CallSig, ParamFlags, ParameterSlots,
 };
+
 use crate::types::{InlineParameterModifier, Ty};
+
+/// The Compose runtime's type annotation on a function type, whose values are compiled with the
+/// composer and `$changed` parameters after their own.
+pub const COMPOSABLE_ANNOTATION: &str = "androidx/compose/runtime/Composable";
 
 impl CallSig {
     /// The call shape after parameters supplied outside the source argument list have been removed.

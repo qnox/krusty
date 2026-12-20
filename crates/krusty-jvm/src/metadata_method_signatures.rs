@@ -82,7 +82,7 @@ fn map_type_default(ty: Ty, local_classifiers: &HashSet<TypeName>) -> Option<Str
         // declaration is approximated, so the physical descriptor stays derivable.
         TyKind::Intersection(parts) => {
             return map_type_default(
-                krusty::jvm::physical_type::intersection_jvm_carrier(parts.as_slice()),
+                krusty::jvm::physical_type::intersection_jvm_carrier(parts),
                 local_classifiers,
             );
         }

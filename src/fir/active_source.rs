@@ -297,18 +297,7 @@ impl ActiveSourceDeclarations {
                     selected.insert(declaration);
                     break;
                 }
-                current = index
-                    .local_classifier_lexical_root(candidate)
-                    .or_else(|| {
-                        index
-                            .declaration_header(candidate)
-                            .and_then(|header| header.owner)
-                    })
-                    .or_else(|| {
-                        index
-                            .declaration_anchor(candidate)
-                            .and_then(|anchor| anchor.owner)
-                    });
+                current = index.lexical_owner_step(candidate);
             }
         }
         loop {
@@ -328,6 +317,28 @@ impl ActiveSourceDeclarations {
             }
             if selected.len() == before {
                 break;
+            }
+        }
+        // Any selected enum entry's lexical body check (for a retained inline member, default, or
+        // nested inner class) places its direct sibling properties and methods into scope from
+        // their finalized declarations. Bind those member headers here while keeping their bodies
+        // unselected.
+        for declaration in selected.iter().copied().collect::<Vec<_>>() {
+            if !index
+                .declaration_anchor(declaration)
+                .is_some_and(|anchor| anchor.kind == DeclarationKind::EnumEntry)
+            {
+                continue;
+            }
+            for &member in index.owned_declarations(declaration) {
+                if index.declaration_anchor(member).is_some_and(|anchor| {
+                    matches!(
+                        anchor.kind,
+                        DeclarationKind::Property | DeclarationKind::Function
+                    )
+                }) {
+                    selected.insert(member);
+                }
             }
         }
         Self::bind_selected(
@@ -698,18 +709,7 @@ impl ActiveSourceDeclarations {
                 {
                     return true;
                 }
-                current = index
-                    .local_classifier_lexical_root(candidate)
-                    .or_else(|| {
-                        index
-                            .declaration_header(candidate)
-                            .and_then(|header| header.owner)
-                    })
-                    .or_else(|| {
-                        index
-                            .declaration_anchor(candidate)
-                            .and_then(|anchor| anchor.owner)
-                    });
+                current = index.lexical_owner_step(candidate);
             }
             false
         };
