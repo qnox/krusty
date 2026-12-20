@@ -117,10 +117,6 @@ pub(super) fn emit_lambda_class(
         (enclosure, _) => enclosure,
     };
     if let Some((owner, method)) = enclosure {
-        let method = lambda
-            .default_stub_owner
-            .map(|function| super::method_defaults::default_stub_method(ir, function, &owner))
-            .or(method);
         match method {
             Some((name, descriptor)) => cw.set_enclosing_method(&owner, &name, &descriptor),
             None => cw.set_enclosing_class(&owner),

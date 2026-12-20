@@ -1801,8 +1801,8 @@ fn declare_class(
             .then(|| default_argument_owner(ir, fid))
             .flatten()
     });
-    if class.enclosure.is_none() {
-        class.enclosure = default_stub_owner.map(krusty::ir::IrEnclosure::Function);
+    if let Some(owner) = default_stub_owner {
+        class.enclosure = Some(krusty::ir::IrEnclosure::DefaultFunction(owner));
     }
     // Whatever inline function the class is written in, a caller in another package may construct
     // it, so it is public on the JVM; only a non-private owner publishes it in the Kotlin ABI.
@@ -1831,7 +1831,6 @@ fn declare_class(
             || inline_scope.is_some_and(|scope| scope.direct),
         requires_reification,
         extension_receiver_label,
-        default_stub_owner,
         invoke: fid,
         function_type: site.function_type,
         raw_supertype: raw_supertype(ir, fid, signature),
@@ -2037,7 +2036,6 @@ mod method_domain_tests {
             requires_reification: false,
             extension_receiver_label: None,
             inline_origin: false,
-            default_stub_owner: None,
             invoke: 3,
             function_type: Ty::fun(vec![], Ty::Unit),
             raw_supertype: false,
