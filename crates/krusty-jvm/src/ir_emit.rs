@@ -4178,8 +4178,7 @@ struct Emitter<'a> {
     /// The declarations that read a suspend lambda's parameters from their fields, in the
     /// `invokeSuspend` being emitted. Each is marked for the transformer.
     suspend_lambda_parameter_reads: HashSet<krusty::ir::ExprId>,
-    /// Invocations, block-value coercions and copied inline bodies whose consumer takes the erased
-    /// `Object` as it is.
+    /// Invocations, coercions and copied bodies whose consumer takes the erased `Object` as is.
     erased_results: HashSet<krusty::ir::ExprId>,
     polymorphic_results: discarding::PolymorphicResults,
     /// Values held boxed in an erased slot whose semantic type is this built-in primitive: an
