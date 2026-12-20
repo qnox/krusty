@@ -32,6 +32,8 @@ fun narrow(): Int = hostNarrow().toInt()
 
 fun counted(): Int = hostCounter(40).total()
 
+fun counterAsAny(): Any = hostCounter(40)
+
 external fun hostRun(task: () -> Unit)
 
 external fun hostMap(value: Int, transform: (Int) -> Int): Int
