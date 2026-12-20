@@ -488,32 +488,21 @@ pub(super) fn realize_default_arguments(
 }
 
 /// The operand plan of a call already lowered to a static member's `$default` stub, whose operands
-/// are the receiver, one per declared parameter, the mask words and the marker. A set mask bit
-/// marks an omitted parameter's placeholder.
+/// are the receiver, one per declared parameter, the mask words and the marker. The omitted
+/// ordinals the lowering recorded mark the placeholders.
 fn static_stub_plan(
     ir: &IrFile,
     function: krusty::ir::FunId,
     args: &[ExprId],
+    omitted: &[u32],
 ) -> Option<Vec<DefaultCallOperand>> {
     let declared = ir.functions.get(function as usize)?.params.len();
     let extension = usize::from(ir.extension_receiver_fns.contains(&function));
     let logical = declared.checked_sub(1 + extension)?;
     let words = logical.div_ceil(32).max(1);
     let suffix = args.len().checked_sub(words + 1)?;
-    if suffix != declared
-        || !matches!(
-            ir.exprs[*args.last()? as usize],
-            IrExpr::Const(krusty::ir::IrConst::Null)
-        )
-    {
+    if suffix != declared {
         return None;
-    }
-    let mut masks = Vec::with_capacity(words);
-    for &word in &args[suffix..suffix + words] {
-        let IrExpr::Const(krusty::ir::IrConst::Int(bits)) = ir.exprs[word as usize] else {
-            return None;
-        };
-        masks.push(bits);
     }
     let mut plan = vec![DefaultCallOperand::supplied(args[0])];
     for (position, &operand) in args[1..suffix].iter().enumerate() {
@@ -522,7 +511,7 @@ fn static_stub_plan(
             .map(|logical| logical as u32);
         plan.push(match parameter {
             None => DefaultCallOperand::supplied(operand),
-            Some(parameter) if masks[parameter as usize / 32] & (1i32 << (parameter % 32)) != 0 => {
+            Some(parameter) if omitted.contains(&parameter) => {
                 DefaultCallOperand::synthesized_default(operand, parameter)
             }
             Some(parameter) => DefaultCallOperand::supplied_parameter(operand, parameter),
@@ -690,9 +679,7 @@ pub(super) fn realize_default_calls(
                 callee: ref call_callee,
                 dispatch_receiver: None,
                 ref args,
-            } if matches!(&**call_callee, Callee::Static { name, .. } if name.ends_with("$default"))
-                && ir.compiled_inline_call(raw as ExprId).is_some() =>
-            {
+            } if ir.static_default_stub_omissions(raw as ExprId).is_some() => {
                 let Callee::Static { owner, .. } = &**call_callee else {
                     unreachable!("guarded by the arm");
                 };
@@ -700,7 +687,11 @@ pub(super) fn realize_default_calls(
                     .compiled_inline_call(raw as ExprId)
                     .expect("guarded by the arm");
                 let failure = ModuleRealizationTarget::Function(function);
-                let plan = static_stub_plan(ir, function, args).ok_or(failure)?;
+                let omitted = ir
+                    .static_default_stub_omissions(raw as ExprId)
+                    .expect("guarded by the arm")
+                    .to_vec();
+                let plan = static_stub_plan(ir, function, args, &omitted).ok_or(failure)?;
                 let declared = &ir.functions[function as usize];
                 let declaration = DefaultedDeclaration {
                     owner: *owner,
@@ -711,7 +702,6 @@ pub(super) fn realize_default_calls(
                     ),
                 };
                 default_call_operands.record_declaration(raw as ExprId, declaration);
-                ir.record_default_stub_call(raw as ExprId, false);
                 let target = ir.declared_callable(function);
                 ir.record_realized_member_target(raw as ExprId, Some(function), target);
                 default_call_operands.record(raw as ExprId, plan);

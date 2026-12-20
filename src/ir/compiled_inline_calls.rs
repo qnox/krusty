@@ -47,6 +47,9 @@ pub(super) struct CompiledInlineCalls {
     /// stub takes the member's receiver as its first operand (a `@JvmStatic` member's stub has
     /// none).
     default_stubs: HashMap<ExprId, bool>,
+    /// Each call of `default_stubs` to a static member's stub (a value class's `-impl$default`) →
+    /// the logical ordinals of the parameters it omits, which its mask words name.
+    omitted_parameters: HashMap<ExprId, Vec<u32>>,
     /// Each region expanded in IR from a same-module function's template → that function's module
     /// declaration. A cross-file callee's `FunId` is the caller file's imported copy, so only the
     /// module-wide callable names the template the same way in every file.
@@ -208,6 +211,23 @@ impl IrFile {
             .insert(call, receiver_first);
     }
 
+    /// Record the logical parameter ordinals a call to a static member's `$default` stub omits.
+    pub fn record_static_default_stub_omissions(&mut self, call: ExprId, omitted: Vec<u32>) {
+        debug_assert!(self.calls_default_stub(call));
+        self.compiled_inline_calls
+            .omitted_parameters
+            .insert(call, omitted);
+    }
+
+    /// The logical parameter ordinals `call` omits when it calls a static member's `$default`
+    /// stub, `None` for any other call.
+    pub fn static_default_stub_omissions(&self, call: ExprId) -> Option<&[u32]> {
+        self.compiled_inline_calls
+            .omitted_parameters
+            .get(&call)
+            .map(Vec::as_slice)
+    }
+
     /// Record that `region` is the template of the module callable `template` expanded in IR at a
     /// call.
     pub fn record_inline_expansion(&mut self, region: ExprId, template: crate::fir::CallableId) {
@@ -258,6 +278,15 @@ impl IrFile {
                     .default_stubs
                     .insert(target, stub);
             }
+            if let Some(omitted) = self
+                .compiled_inline_calls
+                .omitted_parameters
+                .remove(&source)
+            {
+                self.compiled_inline_calls
+                    .omitted_parameters
+                    .insert(target, omitted);
+            }
         }
     }
 }
@@ -270,10 +299,12 @@ impl InheritedFacts for CompiledInlineCalls {
             target_representation: _,
             calls,
             default_stubs,
+            omitted_parameters,
             expansions,
         } = self;
         calls.inherit(source, target);
         default_stubs.inherit(source, target);
+        omitted_parameters.inherit(source, target);
         expansions.inherit(source, target);
     }
 
@@ -283,16 +314,19 @@ impl InheritedFacts for CompiledInlineCalls {
             target_representation: _,
             calls,
             default_stubs,
+            omitted_parameters,
             expansions,
         } = self;
         calls.relocate(source, target);
         default_stubs.relocate(source, target);
+        omitted_parameters.relocate(source, target);
         expansions.relocate(source, target);
     }
 
     fn truncate_from(&mut self, first: ExprId) {
         self.calls.truncate_from(first);
         self.default_stubs.truncate_from(first);
+        self.omitted_parameters.truncate_from(first);
         self.expansions.truncate_from(first);
     }
 }

@@ -826,7 +826,10 @@ fn unbox_stub_parameters(
             copied.parameters.get(index),
             emitter.slots.get(&((index + receiver) as u32)),
         ) else {
-            continue;
+            panic!(
+                "a stub's boxed parameter {index} of function {} has no parameter slot",
+                copied.fid
+            );
         };
         let real = krusty::jvm::physical_type::ir_ty_to_jvm(real);
         if real == stub {
