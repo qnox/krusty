@@ -2322,6 +2322,14 @@ pub(crate) fn lower_value_classes(
                 } else {
                     receiver
                 };
+                let extension_prefix = usize::from(extension_receiver);
+                let omitted_parameters = args
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, argument)| argument.is_none())
+                    .filter_map(|(position, _)| position.checked_sub(extension_prefix))
+                    .map(|logical| logical as u32)
+                    .collect::<Vec<_>>();
                 let (mut call_args, masks) = default_calls::impl_arguments(
                     ir,
                     receiver,
@@ -2351,6 +2359,12 @@ pub(crate) fn lower_value_classes(
                     facts
                         .override_results
                         .record_static_member_call(id, primitive);
+                }
+                // A call that inlines the member's compiled body passes the masks of its
+                // `$default` stub; the omitted ordinals are the fact the backend realizes.
+                if uses_default_stub && ir.compiled_inline_call(id).is_some() {
+                    ir.record_default_stub_call(id, false);
+                    ir.record_static_default_stub_omissions(id, omitted_parameters);
                 }
                 let descriptor = if uses_default_stub {
                     name.push_str("$default");

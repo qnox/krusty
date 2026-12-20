@@ -524,9 +524,10 @@ impl BodyFirChecker<'_> {
                 .receiver_frame()
                 .dispatch_depth
                 .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
+            let receiver_ty = self.receiver_instance_type(current_storage_owner, ty, span)?;
             let value = self.body.add_expr(FirExpr {
                 origin,
-                ty,
+                ty: receiver_ty,
                 kind: FirExprKind::ImplicitReceiver {
                     current: depth == 0,
                     depth,
@@ -557,7 +558,18 @@ impl BodyFirChecker<'_> {
             binding.ty.get().non_null().kotlin_class_internal() == Some(classifier.classifier)
         }) {
             let kind = self.class_storage_read_kind(binding, origin)?;
-            let value = self.body.add_expr(FirExpr { origin, ty, kind });
+            let receiver_ty = self.receiver_instance_type(
+                binding
+                    .enclosing_instance_owner
+                    .map(|owner| owner.declaration),
+                ty,
+                span,
+            )?;
+            let value = self.body.add_expr(FirExpr {
+                origin,
+                ty: receiver_ty,
+                kind,
+            });
             return Ok(Some(FirReceiver {
                 value,
                 conversion: None,
@@ -565,6 +577,7 @@ impl BodyFirChecker<'_> {
         }
 
         if let Some(source) = self.enclosing_storage_receiver_source(owner) {
+            let receiver_ty = self.receiver_instance_type(Some(owner), ty, span)?;
             self.body
                 .add_implicit_receiver_capture(FirImplicitReceiverCapture {
                     origin,
@@ -572,12 +585,12 @@ impl BodyFirChecker<'_> {
                     current: source.current,
                     depth: source.depth,
                     path: Box::new([]),
-                    ty,
+                    ty: receiver_ty,
                     receiver: self.enclosing_instance(owner),
                 });
             let value = self.body.add_expr(FirExpr {
                 origin,
-                ty,
+                ty: receiver_ty,
                 kind: FirExprKind::CapturedImplicitReceiver {
                     enclosing_depth: source.enclosing_depth,
                     current: source.current,
@@ -785,6 +798,11 @@ impl BodyFirChecker<'_> {
             let (enclosing_depth, captured_depth, path, receiver) = self
                 .enclosing_receiver_capture(selected.receiver_depth)
                 .ok_or_else(|| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))?;
+            let receiver_ty = self.receiver_instance_type(
+                receiver.enclosing_owner().map(|owner| owner.declaration),
+                selected_ty,
+                span,
+            )?;
             self.body
                 .add_implicit_receiver_capture(FirImplicitReceiverCapture {
                     origin,
@@ -792,12 +810,12 @@ impl BodyFirChecker<'_> {
                     current: captured_depth == 0,
                     depth: captured_depth,
                     path: path.clone(),
-                    ty: selected_ty,
+                    ty: receiver_ty,
                     receiver,
                 });
             let value = self.body.add_expr(FirExpr {
                 origin,
-                ty: selected_ty,
+                ty: receiver_ty,
                 kind: FirExprKind::CapturedImplicitReceiver {
                     enclosing_depth,
                     current: captured_depth == 0,
@@ -811,9 +829,14 @@ impl BodyFirChecker<'_> {
             }));
         }
         if let Some(path) = self.enclosing_receiver_path(selected) {
+            let owner = self
+                .path_instance_owner(&path, span)
+                .ok()
+                .map(|owner| owner.declaration);
+            let receiver_ty = self.receiver_instance_type(owner, selected_ty, span)?;
             let value = self.body.add_expr(FirExpr {
                 origin,
-                ty: selected_ty,
+                ty: receiver_ty,
                 kind: FirExprKind::EnclosingReceiver { path },
             });
             return Ok(Some(FirReceiver {
@@ -823,6 +846,11 @@ impl BodyFirChecker<'_> {
         }
         let ty = ResolvedTy::new(selected.ty)
             .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
+        let frame = self.receiver_frame();
+        let dispatch_owner = (frame.dispatch_depth == Some(depth))
+            .then_some(frame.dispatch_owner)
+            .flatten();
+        let ty = self.receiver_instance_type(dispatch_owner, ty, span)?;
         let value = self.body.add_expr(FirExpr {
             origin,
             ty,
