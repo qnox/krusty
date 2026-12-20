@@ -495,6 +495,18 @@ fn native_math_floor_and_ceil_round_toward_the_right_infinity() {
 }
 
 #[test]
+fn native_dependency_annotation_property_read_runs() {
+    let source = include_str!("box_regressions/multimodule/dependencyAnnotationPropertyRead.kt");
+    super::box_reference_classes::checked_box(source, "dependencyAnnotationPropertyRead")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "dependencyAnnotationPropertyRead"),
+        Outcome::Pass,
+        "a property of a dependency's annotation instance must read through its exported accessor"
+    );
+}
+
+#[test]
 fn native_dependency_annotation_class_instance_check_runs() {
     let source = include_str!("box_regressions/multimodule/dependencyAnnotationInstanceCheck.kt");
     super::box_reference_classes::checked_box(source, "dependencyAnnotationInstanceCheck")
