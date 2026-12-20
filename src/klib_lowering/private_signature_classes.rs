@@ -70,6 +70,27 @@ pub(super) fn bind_with(
     Ok(())
 }
 
+/// The qualified name a provider publishes for the class of `module` private to its file at
+/// `signature`: its file's package, the classes it is nested in, then its own name.
+pub(super) fn provider_name(
+    bodies: &KlibDeclarationBodies,
+    module: &str,
+    signature: &KlibIrSignature,
+) -> Option<TypeName> {
+    let (package, enclosing, class) = bodies.module_file_private_class(module, signature)?;
+    let mut segments = enclosing
+        .into_iter()
+        .chain(std::iter::once(class.name.as_str()));
+    let outermost = segments.next()?;
+    let package = package.iter().fold(TypeName::ROOT, |parent, segment| {
+        crate::types::type_name_child(parent, segment)
+    });
+    Some(segments.fold(
+        crate::types::type_name_child(package, outermost),
+        |parent, segment| crate::types::type_name_nested_child(parent, segment),
+    ))
+}
+
 /// The types `function`'s header declares: its receivers, parameters, result and type-parameter
 /// bounds.
 fn header_types(function: &KlibIrFunction) -> Vec<KlibIrTypeId> {
