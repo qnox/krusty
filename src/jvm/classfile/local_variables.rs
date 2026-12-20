@@ -13,8 +13,7 @@ pub(super) enum LocalEntryPlacement {
 
 #[derive(Clone, Copy)]
 pub(super) enum FrameLocalRole {
-    /// A local of the frame's body, declared in the block at this depth.
-    Body(usize),
+    Body,
     DestructuredParameterComponent,
     Operand,
 }
@@ -46,6 +45,18 @@ fn gap_is_only_local_loads(bytes: &[u8]) -> bool {
     !bytes.is_empty()
 }
 
+/// `gap` past a loop's back edge: the `iinc` and `goto` a `for` body's locals end before.
+fn without_loop_back_edge(mut gap: &[u8]) -> &[u8] {
+    const IINC: u8 = 0x84;
+    const GOTO: u8 = 0xa7;
+    loop {
+        match gap {
+            [IINC, _, _, rest @ ..] | [GOTO, _, _, rest @ ..] => gap = rest,
+            _ => return gap,
+        }
+    }
+}
+
 impl CodeBuilder {
     /// Record a local owned by an inline frame. Its marker may close later and insert immediately
     /// ahead of the frame's first already-recorded local.
@@ -73,10 +84,9 @@ impl CodeBuilder {
     pub fn add_inline_frame_local(
         &mut self,
         frame: u64,
-        depth: usize,
         entry: (u16, Option<u16>, u16, String, String),
     ) {
-        self.add_frame_local(frame, FrameLocalRole::Body(depth), entry);
+        self.add_frame_local(frame, FrameLocalRole::Body, entry);
     }
 
     pub fn add_inline_frame_parameter_component(
@@ -118,7 +128,7 @@ impl CodeBuilder {
     pub fn order_destructured_lambda_locals(&mut self, frame: u64) {
         let rank = |placement: LocalEntryPlacement| match placement {
             LocalEntryPlacement::FrameLocal(owner, role) if owner == frame => Some(match role {
-                FrameLocalRole::Body(_) => 0,
+                FrameLocalRole::Body => 0,
                 FrameLocalRole::DestructuredParameterComponent => 2,
                 FrameLocalRole::Operand => 3,
             }),
@@ -161,8 +171,9 @@ impl CodeBuilder {
         let marker_end = range_end(entry.0, entry.1);
         let position = if precede_recorded_locals {
             // A local of a block nested in the lambda's body closed with that block, ahead of the
-            // outermost scope the marker opens. The shallowest local the frame recorded is of that
-            // outermost scope.
+            // outermost scope the marker opens. Its range ended before the value the lambda
+            // loads last; a local of the outermost scope lasts through that load, or ends at a
+            // join the body's returns share.
             let frame_locals = || {
                 self.local_entries
                     .iter()
@@ -175,21 +186,18 @@ impl CodeBuilder {
                         )
                     })
             };
-            let outermost = frame_locals()
-                .filter_map(|(_, (_, placement))| match placement {
-                    LocalEntryPlacement::FrameLocal(_, FrameLocalRole::Body(depth)) => Some(*depth),
-                    _ => None,
-                })
-                .min();
-            let nested = |placement: &LocalEntryPlacement| {
-                matches!(
-                    placement,
-                    LocalEntryPlacement::FrameLocal(_, FrameLocalRole::Body(depth))
-                        if Some(*depth) > outermost
-                )
+            let nested = |recorded: &LocalEntry| {
+                let end = range_end(recorded.0, recorded.1);
+                let (Ok(start), Ok(stop)) = (usize::try_from(end), usize::try_from(marker_end))
+                else {
+                    return false;
+                };
+                end < marker_end
+                    && stop <= self.bytes.len()
+                    && gap_is_only_local_loads(without_loop_back_edge(&self.bytes[start..stop]))
             };
             let first_local = frame_locals()
-                .find(|(_, (_, placement))| !nested(placement))
+                .find(|(_, (recorded, _))| !nested(recorded))
                 .map(|(position, _)| position);
             first_local.unwrap_or_else(|| {
                 let after_nested = frame_locals().next_back().map(|(position, _)| position + 1);
@@ -301,16 +309,17 @@ impl ClassWriter {
     ) -> Vec<LvtEntry> {
         entries
             .iter()
-            // A `LocalVariableTable` `start_pc` must index the code array (JVMS §4.7.13) —
-            // HotSpot's class-file parser rejects the whole class otherwise. A local DECLARED
-            // in a region the emitter dropped as unreachable (`val y: Int = boom() ?: 1`) has
-            // its start recorded past the last instruction and describes no live range, so it
-            // goes with the code. An empty range stays until the method is written, as in
-            // kotlinc (`prepareForEmitting`): the store before it is a named local's.
+            // A `LocalVariableTable` entry recorded past the code array or in an empty body
+            // describes no bytecode range and is dropped immediately. An empty range at
+            // `code.bytes.len()` (such as a named local declared after a diverging trailing
+            // initializer whose dead store `CodeBuilder` dropped) stays until `rewrite_methods()`
+            // runs, so `local_slots::compact` preserves its reserved slot before
+            // `dead_code::remove_empty_locals` / `MethodInfo::drop_empty_locals` strips every empty
+            // range before class-file serialization (JVMS §4.7.13).
             .filter(|(start, len, ..)| {
                 let start = usize::from(*start);
                 let end = len.map_or(code.bytes.len(), |length| start + usize::from(length));
-                start < code.bytes.len() && end <= code.bytes.len()
+                !code.bytes.is_empty() && start <= code.bytes.len() && end <= code.bytes.len()
             })
             .map(|(start, len, slot, name, descriptor)| {
                 (
@@ -412,9 +421,9 @@ mod tests {
     fn a_function_marker_follows_a_local_that_ended_before_it() {
         let mut code = CodeBuilder::new(0);
         // forEach: `element` ends at 89; `$i$f$` and the receiver end at 93.
-        code.add_inline_frame_local(FRAME, 0, local(68, 21, "element$iv"));
+        code.add_inline_frame_local(FRAME, local(68, 21, "element$iv"));
         code.insert_inline_frame_marker(FRAME, false, local(44, 49, "$i$f$forEach"));
-        code.add_inline_frame_local(FRAME, 0, local(42, 51, "$this$forEach$iv"));
+        code.add_inline_frame_local(FRAME, local(42, 51, "$this$forEach$iv"));
         assert_eq!(
             names(&code),
             ["element$iv", "$i$f$forEach", "$this$forEach$iv"]
@@ -426,9 +435,9 @@ mod tests {
         let mut code = CodeBuilder::new(0);
         // use: the catch ends at 84; `closed`, `$i$f$`, and the receiver all end at 108.
         code.add_inline_frame_catch(FRAME, local(58, 26, "e$iv"));
-        code.add_inline_frame_local(FRAME, 0, local(19, 89, "closed$iv"));
+        code.add_inline_frame_local(FRAME, local(19, 89, "closed$iv"));
         code.insert_inline_frame_marker(FRAME, false, local(16, 92, "$i$f$consumeAndClose"));
-        code.add_inline_frame_local(FRAME, 0, local(14, 94, "$this$consumeAndClose$iv"));
+        code.add_inline_frame_local(FRAME, local(14, 94, "$this$consumeAndClose$iv"));
         assert_eq!(
             names(&code),
             [
@@ -444,7 +453,7 @@ mod tests {
     fn a_function_marker_precedes_a_local_separated_only_by_a_load() {
         let mut code = CodeBuilder::new(0);
         code.nop();
-        code.add_inline_frame_local(FRAME, 0, local(0, 1, "closed$iv"));
+        code.add_inline_frame_local(FRAME, local(0, 1, "closed$iv"));
         code.aload(5);
         code.insert_inline_frame_marker(FRAME, false, local(0, 3, "$i$f$consumeAndClose"));
         assert_eq!(names(&code), ["$i$f$consumeAndClose", "closed$iv"]);
@@ -453,7 +462,7 @@ mod tests {
     #[test]
     fn a_lambda_marker_stays_ahead_of_body_locals_that_end_with_it() {
         let mut code = CodeBuilder::new(0);
-        code.add_inline_frame_local(FRAME, 0, local(26, 8, "r"));
+        code.add_inline_frame_local(FRAME, local(26, 8, "r"));
         code.insert_inline_frame_marker(FRAME, true, local(29, 5, "$i$a$-consumeAndClose"));
         assert_eq!(names(&code), ["$i$a$-consumeAndClose", "r"]);
     }

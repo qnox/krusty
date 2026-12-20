@@ -577,10 +577,10 @@ mod tests {
             placed: true,
         };
         code.insert_inline_frame_marker(1, true, entry(55, 5, "$i$a$-forEach-K$total$1"));
-        code.add_inline_frame_local(1, 0, entry(52, 8, "n"));
-        code.add_inline_frame_local(0, 0, entry(42, 19, "element$iv"));
+        code.add_inline_frame_local(1, entry(52, 8, "n"));
+        code.add_inline_frame_local(0, entry(42, 19, "element$iv"));
         code.insert_inline_frame_marker(0, false, entry(15, 50, "$i$f$forEach"));
-        code.add_inline_frame_local(0, 0, entry(13, 52, "$this$forEach$iv"));
+        code.add_inline_frame_local(0, entry(13, 52, "$this$forEach$iv"));
         code.add_local_entry(8, Some(59), 1, "sum", "I");
         let mut callee = frame(0, InlineScopeFrameKind::Function, None, 5);
         callee.scope = 1;
@@ -612,9 +612,9 @@ mod tests {
             placed: true,
         };
         code.insert_inline_frame_marker(2, true, entry(65, 4, "$i$a$-let-K$g$1$1"));
-        code.add_inline_frame_local(2, 0, entry(62, 7, "it"));
+        code.add_inline_frame_local(2, entry(62, 7, "it"));
         code.insert_inline_frame_marker(1, true, entry(55, 23, "$i$a$-forEach-K$g$1"));
-        code.add_inline_frame_local(1, 0, entry(52, 26, "n"));
+        code.add_inline_frame_local(1, entry(52, 26, "n"));
         code.insert_inline_frame_marker(0, false, entry(15, 70, "$i$f$forEach"));
         let mut callee = frame(0, InlineScopeFrameKind::Function, None, 12);
         callee.scope = 1;
