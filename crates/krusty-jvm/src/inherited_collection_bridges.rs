@@ -219,11 +219,24 @@ fn synthesize(
     // After the superclass chain, the interface defaults it inherits without redeclaring
     // (`java.util.Map.getOrDefault` under `kotlin.collections.AbstractMap`).
     let defaults = interface_chain(classpath, &chain);
+    // kotlinc lists a member where its Kotlin name first appears among the callable names of the
+    // chain: each class's fields before its methods, the class itself before its superclasses. A
+    // renamed Java member (`keySet` for the property `keys`) is reached where its Kotlin name enters
+    // the scope instead, after the names the Java classes declare.
+    let mut callable_names: Vec<&str> = Vec::new();
     for (node, interface) in chain
         .iter()
         .map(|node| (node, false))
         .chain(defaults.iter().map(|node| (node, true)))
     {
+        callable_names.extend(node.info.fields.iter().map(|field| field.name.as_str()));
+        callable_names.extend(
+            node.info
+                .methods
+                .iter()
+                .filter(|method| is_instance_api(method))
+                .map(|method| method.name.as_str()),
+        );
         for method in &node.info.methods {
             if !is_instance_api(method) || (interface && method.is_abstract()) {
                 continue;
@@ -262,6 +275,13 @@ fn synthesize(
             });
         }
     }
+
+    found.sort_by_key(|member| {
+        callable_names
+            .iter()
+            .position(|name| *name == member.specification.source_name)
+            .unwrap_or(usize::MAX)
+    });
 
     // kotlinc emits the bridges in the order of the class's fake overrides. A member a Kotlin
     // superclass declares keeps that class's place in the chain; the members of its Java
