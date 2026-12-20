@@ -522,8 +522,15 @@ impl Emitter<'_> {
     /// (`Holder<Int>.get()` read as `Int`). Its value is already the box a reference consumer takes.
     pub(super) fn erased_scalar_result(
         &self,
-        expression: krusty::ir::ExprId,
+        mut expression: krusty::ir::ExprId,
     ) -> Option<(krusty::ir::ExprId, Ty)> {
+        while let Some(inner) = self
+            .ir
+            .negated_operand(expression)
+            .and_then(|neg| self.ir.negated_operand(neg))
+        {
+            expression = inner;
+        }
         let krusty::ir::IrExpr::TypeOp {
             op: krusty::ir::IrTypeOp::ImplicitCoercion,
             arg,

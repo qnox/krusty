@@ -767,9 +767,6 @@ inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
 inlineClasses/valueClassInValueClass.kt
 inlineClasses/valueClassInstanceOfNumberAndComparableInInlineFunction.kt
 inlineEvaluationOrder/for.kt
-inlineEvaluationOrder/logicalAnd.kt
-inlineEvaluationOrder/logicalAndOrMultipleInlineCalls.kt
-inlineEvaluationOrder/logicalOr.kt
 inlineStdlib/callableRefToFunInCurrentModule.kt
 innerClass/inCallableReferenceLHSclassReference.kt
 innerClass/qualifiedThis.kt
@@ -890,8 +887,6 @@ properties/classFieldInsideLocalInSetter.kt
 properties/classFieldInsideNested.kt
 properties/classObjectProperties.kt
 properties/classPrivateArtificialFieldInsideNested.kt
-properties/companionFieldInsideLambda.kt
-properties/companionPrivateFieldInsideLambda.kt
 properties/const/intermoduleInlineConst.kt
 properties/kt1159.kt
 properties/kt4373.kt
