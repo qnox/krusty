@@ -332,20 +332,15 @@ fn collect_class_executable_owners(
         .enumerate()
         .filter(|(_, constructor)| ctx.contains(constructor.span))
         .collect::<Vec<_>>();
-    let containing_primary_ctor_exprs =
-        if class.primary_ctor_annotations.is_some() && !class.is_interface() {
-            class
-                .props
-                .iter()
-                .filter_map(|property| property.default)
-                .chain(class.base_args.iter().copied())
-                .chain(class.interface_delegations.iter().map(|d| d.value))
-                .filter_map(|expr| ctx.file.expr_span(expr))
-                .filter(|range| ctx.contains(*range))
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
+    let header_expr_ranges = class
+        .props
+        .iter()
+        .filter_map(|property| property.default)
+        .chain(class.base_args.iter().copied())
+        .chain(class.interface_delegations.iter().map(|d| d.value))
+        .filter_map(|expr| ctx.file.expr_span(expr))
+        .filter(|range| ctx.contains(*range))
+        .collect::<Vec<_>>();
     let has_enum_entry_match = class.enum_entries.iter().any(|entry| {
         entry.methods.iter().any(|method| ctx.contains(method.span))
             || entry.init_order.iter().any(|step| match step {
@@ -364,7 +359,7 @@ fn collect_class_executable_owners(
     if containing_methods.is_empty()
         && containing_initializers.is_empty()
         && containing_secondary_ctors.is_empty()
-        && containing_primary_ctor_exprs.is_empty()
+        && header_expr_ranges.is_empty()
         && !has_enum_entry_match
     {
         return;
@@ -408,17 +403,19 @@ fn collect_class_executable_owners(
             }),
         ));
     }
-    for range in containing_primary_ctor_exprs {
-        out.push((
-            range.hi - range.lo,
-            ids.intern(DeclarationAnchor {
-                source: ctx.source,
-                range: class.span,
-                owner: Some(class_id),
-                kind: DeclarationKind::Constructor,
-                sibling: 0,
-            }),
-        ));
+    let header_owner = if class.primary_ctor_annotations.is_some() && !class.is_interface() {
+        ids.intern(DeclarationAnchor {
+            source: ctx.source,
+            range: class.span,
+            owner: Some(class_id),
+            kind: DeclarationKind::Constructor,
+            sibling: 0,
+        })
+    } else {
+        class_id
+    };
+    for range in header_expr_ranges {
+        out.push((range.hi - range.lo, header_owner));
     }
     if has_enum_entry_match {
         for (entry_index, entry) in class.enum_entries.iter().enumerate() {

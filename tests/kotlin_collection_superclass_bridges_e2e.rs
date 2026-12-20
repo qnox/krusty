@@ -283,3 +283,142 @@ fn a_mutable_map_subclass_sees_the_jdk_remove_with_java_reference_slots_like_kot
         }
     }
 }
+
+const JAVA_ABSTRACT_COLLECTIONS: &str = "package inherited
+
+abstract class Totals : java.util.AbstractMap<String, Int>()
+
+abstract class Rows : java.util.AbstractList<String>()
+
+class Pairs : java.util.HashMap<String, Int>() {
+    override fun get(key: String): Int? = null
+}
+";
+
+/// kotlinc lists a fake override where its Kotlin name first enters the callable names of the
+/// superclass chain, a Java class's fields before its methods: `java.util.AbstractMap` has a field
+/// `values`, so `getValues` leads the class, and `remove(Object)` follows `AbstractList.remove(int)`,
+/// which names it, ahead of `contains`. `keys` is reached last, where `Map`'s own names enter, as
+/// it is `keySet` in Java. The declarations are compared in their emitted order.
+#[test]
+fn a_java_collection_subclass_lists_its_bridges_in_kotlincs_name_order() {
+    let classes = common::classes_against_kotlinc_module(&[(
+        "JavaAbstractCollections.kt",
+        JAVA_ABSTRACT_COLLECTIONS,
+    )]);
+    for class in ["inherited/Totals", "inherited/Rows", "inherited/Pairs"] {
+        let (reference, krusty) = classes.method_blocks(class);
+        let declarations = |blocks: &[(String, String)]| {
+            blocks
+                .iter()
+                .map(|(declaration, _)| declaration.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(declarations(&krusty), declarations(&reference), "{class}");
+    }
+}
+
+const JAVA_COLLECTION_BASES: &str = "package inherited
+
+abstract class Keyed : java.util.AbstractMap<String, Int>()
+
+abstract class Positioned : java.util.AbstractList<String>()
+
+abstract class Members : java.util.AbstractSet<String>()
+
+class Pure : java.util.ArrayList<String>()
+
+class PureMap : java.util.HashMap<String, Int>()
+
+class Synchronized : java.util.Vector<String>()
+
+class Sorted : java.util.TreeMap<String, Int>()
+
+class Linked : java.util.LinkedList<String>()
+
+class Queue : java.util.ArrayDeque<String>()
+
+class Ordered : java.util.LinkedHashSet<String>()
+
+class Keys : java.util.IdentityHashMap<String, Int>()
+
+class Concurrent : java.util.concurrent.ConcurrentHashMap<String, Int>()
+";
+
+/// A special bridge tests its argument before it reaches the member. kotlinc takes the type of the
+/// tested position from the member the bridge forwards to, and a Java class states its members over
+/// platform type variables, whose positions accept null: the test lets null through. Only a Java
+/// class kotlinc treats as a pure implementation of the mutable collection (`ArrayList`, `HashMap`)
+/// has rigid, non-null variables, and a Kotlin declaration keeps its own types.
+#[test]
+fn a_java_collection_subclass_tests_bridge_arguments_by_the_platform_type_of_its_member() {
+    let classes = common::classes_against_kotlinc_module(&[("Bases.kt", JAVA_COLLECTION_BASES)]);
+    for class in [
+        "inherited/Keyed",
+        "inherited/Positioned",
+        "inherited/Members",
+        "inherited/Pure",
+        "inherited/PureMap",
+        "inherited/Synchronized",
+        "inherited/Sorted",
+        "inherited/Linked",
+        "inherited/Queue",
+        "inherited/Ordered",
+        "inherited/Keys",
+        "inherited/Concurrent",
+    ] {
+        let (reference, krusty) = classes.method_blocks(class);
+        let bridges = |blocks: &[(String, String)]| {
+            blocks
+                .iter()
+                .filter(|(declaration, _)| {
+                    declaration.starts_with("public final ")
+                        && declaration.contains("(java.lang.Object")
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            !bridges(&reference).is_empty(),
+            "{class} has special bridges"
+        );
+        for block in bridges(&reference) {
+            let found = bridges(&krusty)
+                .into_iter()
+                .find(|(declaration, _)| *declaration == block.0)
+                .unwrap_or_else(|| panic!("{class} declares no `{}`", block.0));
+            assert_eq!(found, block, "{class}: `{}`", block.0);
+        }
+        assert_eq!(bridges(&krusty).len(), bridges(&reference).len(), "{class}");
+    }
+}
+
+const PURE_MAP_DEFAULTS: &str = "package inherited
+
+class Sorted : java.util.TreeMap<String, Int>()
+
+class Boxed : java.util.AbstractMap<String, Int>() {
+    override val entries: MutableSet<MutableMap.MutableEntry<String, Int>>
+        get() = HashMap<String, Int>().entries
+}
+";
+
+/// The interface defaults a class inherits through a pure implementation (`TreeMap` over
+/// `NavigableMap`) are the builtin's own Kotlin members over the class's rigid type arguments, so
+/// a substituted `Int` is the primitive slot; through any other Java class its type arguments are
+/// platform types and the slot is the boxed reference.
+#[test]
+fn an_interface_default_under_a_pure_implementation_takes_the_kotlin_slots_like_kotlinc() {
+    let classes = common::classes_against_kotlinc_module(&[("PureDefaults.kt", PURE_MAP_DEFAULTS)]);
+    for class in ["inherited/Sorted", "inherited/Boxed"] {
+        let (reference, krusty) = classes.method_blocks(class);
+        let declarations = |blocks: &[(String, String)]| {
+            blocks
+                .iter()
+                .filter(|(declaration, _)| declaration.contains("getOrDefault"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(declarations(&krusty), declarations(&reference), "{class}");
+    }
+}

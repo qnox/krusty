@@ -221,7 +221,9 @@ impl Checker<'_> {
                 entry: entry_index as u32,
                 method: method_index as u32,
             };
-            default_owned_class || self.selected_signature_default_source_member(source_member)
+            default_owned_class
+                || self.selected_signature_default_source_member(source_member)
+                || self.selected_signature_default_source_member_container(source_member)
         } else {
             self.selected_body_declarations
                 .as_ref()
@@ -231,35 +233,73 @@ impl Checker<'_> {
 
     fn enum_entry_property_init_is_selected(
         &self,
+        class_decl: DeclId,
+        entry_index: usize,
+        property_index: usize,
         property: &PropDecl,
         default_owned_class: bool,
     ) -> bool {
-        (!self.signature_defaults_only || default_owned_class)
-            && self
-                .selected_body_declarations
-                .as_ref()
-                .is_none_or(|selected| selected.contains(&property.span))
+        if self.signature_defaults_only && !default_owned_class {
+            self.selected_signature_default_enum_entry_property_container(
+                class_decl,
+                entry_index,
+                property_index,
+            )
+        } else {
+            (!self.signature_defaults_only || default_owned_class)
+                && self
+                    .selected_body_declarations
+                    .as_ref()
+                    .is_none_or(|selected| selected.contains(&property.span))
+        }
     }
 
     fn enum_entry_property_accessor_is_selected(
         &self,
+        class_decl: DeclId,
+        entry_index: usize,
+        property_index: usize,
         body: Option<&FunBody>,
         default_owned_class: bool,
     ) -> bool {
-        (!self.signature_defaults_only || default_owned_class)
-            && body.is_some_and(|body| self.should_check_selected_fun_body(body))
+        if self.signature_defaults_only && !default_owned_class {
+            body.is_some()
+                && self.selected_signature_default_enum_entry_property_container(
+                    class_decl,
+                    entry_index,
+                    property_index,
+                )
+        } else {
+            (!self.signature_defaults_only || default_owned_class)
+                && body.is_some_and(|body| self.should_check_selected_fun_body(body))
+        }
     }
 
-    fn enum_entry_initializer_is_selected(&self, body: ExprId, default_owned_class: bool) -> bool {
-        (!self.signature_defaults_only || default_owned_class)
-            && self
-                .selected_body_declarations
-                .as_ref()
-                .is_none_or(|selected| {
-                    self.file
-                        .expr_span(body)
-                        .is_some_and(|span| selected.contains(&span))
-                })
+    fn enum_entry_initializer_is_selected(
+        &self,
+        class_decl: DeclId,
+        entry_index: usize,
+        step_index: usize,
+        body: ExprId,
+        default_owned_class: bool,
+    ) -> bool {
+        if self.signature_defaults_only && !default_owned_class {
+            self.selected_signature_default_enum_entry_initializer_container(
+                class_decl,
+                entry_index,
+                step_index,
+            )
+        } else {
+            (!self.signature_defaults_only || default_owned_class)
+                && self
+                    .selected_body_declarations
+                    .as_ref()
+                    .is_none_or(|selected| {
+                        self.file
+                            .expr_span(body)
+                            .is_some_and(|span| selected.contains(&span))
+                    })
+        }
     }
 
     fn enum_entry_has_selected_work(
@@ -290,23 +330,45 @@ impl Checker<'_> {
                     default_owned_class,
                 )
             })
-            || entry.props.iter().any(|property| {
-                self.enum_entry_property_init_is_selected(property, default_owned_class)
-                    || self.enum_entry_property_accessor_is_selected(
+            || entry
+                .props
+                .iter()
+                .enumerate()
+                .any(|(property_index, property)| {
+                    self.enum_entry_property_init_is_selected(
+                        class_decl,
+                        entry_index,
+                        property_index,
+                        property,
+                        default_owned_class,
+                    ) || self.enum_entry_property_accessor_is_selected(
+                        class_decl,
+                        entry_index,
+                        property_index,
                         property.getter.as_ref(),
                         default_owned_class,
-                    )
-                    || self.enum_entry_property_accessor_is_selected(
+                    ) || self.enum_entry_property_accessor_is_selected(
+                        class_decl,
+                        entry_index,
+                        property_index,
                         property.setter.as_ref().and_then(|s| s.body.as_ref()),
                         default_owned_class,
                     )
-            })
-            || entry.init_order.iter().any(|step| match step {
-                ClassInit::Block(body) => {
-                    self.enum_entry_initializer_is_selected(*body, default_owned_class)
-                }
-                ClassInit::PropInit(_) => false,
-            })
+                })
+            || entry
+                .init_order
+                .iter()
+                .enumerate()
+                .any(|(step_index, step)| match step {
+                    ClassInit::Block(body) => self.enum_entry_initializer_is_selected(
+                        class_decl,
+                        entry_index,
+                        step_index,
+                        *body,
+                        default_owned_class,
+                    ),
+                    ClassInit::PropInit(_) => false,
+                })
     }
 
     /// Check enum entry bodies (`ENTRY { val y = … ; override fun m() = y }`): each override is
@@ -448,13 +510,24 @@ impl Checker<'_> {
                         owner: entry_decl,
                         sibling: field as u32,
                     };
-                    let check_init =
-                        checker.enum_entry_property_init_is_selected(bp, default_owned_class);
+                    let check_init = checker.enum_entry_property_init_is_selected(
+                        d,
+                        entry_index,
+                        field,
+                        bp,
+                        default_owned_class,
+                    );
                     let check_getter = checker.enum_entry_property_accessor_is_selected(
+                        d,
+                        entry_index,
+                        field,
                         bp.getter.as_ref(),
                         default_owned_class,
                     );
                     let check_setter = checker.enum_entry_property_accessor_is_selected(
+                        d,
+                        entry_index,
+                        field,
                         bp.setter.as_ref().and_then(|s| s.body.as_ref()),
                         default_owned_class,
                     );
@@ -711,10 +784,16 @@ impl Checker<'_> {
                 let selected_inits = entry
                     .init_order
                     .iter()
-                    .filter_map(|step| match step {
+                    .enumerate()
+                    .filter_map(|(step_index, step)| match step {
                         ClassInit::Block(body)
-                            if checker
-                                .enum_entry_initializer_is_selected(*body, default_owned_class) =>
+                            if checker.enum_entry_initializer_is_selected(
+                                d,
+                                entry_index,
+                                step_index,
+                                *body,
+                                default_owned_class,
+                            ) =>
                         {
                             Some(*body)
                         }
@@ -775,6 +854,20 @@ impl Checker<'_> {
         }
     }
 
+    fn enum_entry_constructor_is_selected(
+        &self,
+        entry: &AstEnumEntry,
+        default_owned_class: bool,
+    ) -> bool {
+        if self.signature_defaults_only && !default_owned_class {
+            self.selected_signature_default_enum_entry_args(entry)
+        } else {
+            self.selected_body_declarations
+                .as_ref()
+                .is_none_or(|selected| selected.contains(&entry.span))
+        }
+    }
+
     /// Check enum entry constructor arguments (e.g. `RED(0xff0000)`) in a static
     /// classifier-receiver scope (`this` is the nearest companion published by the enum hierarchy).
     pub(super) fn check_enum_entry_constructors(
@@ -785,14 +878,13 @@ impl Checker<'_> {
         current_owner: Option<TypeName>,
         default_owned_class: bool,
     ) {
-        if !cl.is_enum() || (self.signature_defaults_only && !default_owned_class) {
+        if !cl.is_enum() {
             return;
         }
-        let has_selected_entry = cl.enum_entries.iter().any(|entry| {
-            self.selected_body_declarations
-                .as_ref()
-                .is_none_or(|selected| selected.contains(&entry.span))
-        });
+        let has_selected_entry = cl
+            .enum_entries
+            .iter()
+            .any(|entry| self.enum_entry_constructor_is_selected(entry, default_owned_class));
         if !has_selected_entry {
             return;
         }
@@ -835,11 +927,7 @@ impl Checker<'_> {
             )
         };
         for entry in &cl.enum_entries {
-            let entry_selected = self
-                .selected_body_declarations
-                .as_ref()
-                .is_none_or(|selected| selected.contains(&entry.span));
-            if !entry_selected {
+            if !self.enum_entry_constructor_is_selected(entry, default_owned_class) {
                 continue;
             }
             self.with_scoped_capture_identities(|checker| {

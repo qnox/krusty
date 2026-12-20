@@ -766,6 +766,7 @@ pub(in crate::resolve) struct ClassBodyPropertyContext<'a, 's> {
     pub(in crate::resolve) body_local_class: bool,
     pub(in crate::resolve) is_anonymous_object: bool,
     pub(in crate::resolve) dispatch_arguments: &'a [Ty],
+    pub(in crate::resolve) default_owned_class: bool,
 }
 
 impl Checker<'_> {
@@ -784,29 +785,11 @@ impl Checker<'_> {
             body_local_class,
             is_anonymous_object,
             dispatch_arguments,
+            default_owned_class,
         } = context;
         self.with_scoped_capture_identities(|checker| {
             let selected_property =
-                checker
-                    .selected_body_declarations
-                    .as_ref()
-                    .is_none_or(|selected| {
-                        selected.contains(&bp.span)
-                            || bp.getter.as_ref().is_some_and(|body| {
-                                fun_body_expr(body)
-                                    .and_then(|root| checker.file.expr_span(root))
-                                    .is_some_and(|span| selected.contains(&span))
-                            })
-                            || bp
-                                .setter
-                                .as_ref()
-                                .and_then(|setter| setter.body.as_ref())
-                                .is_some_and(|body| {
-                                    fun_body_expr(body)
-                                        .and_then(|root| checker.file.expr_span(root))
-                                        .is_some_and(|span| selected.contains(&span))
-                                })
-                    });
+                checker.class_body_property_is_selected(d, bp_index, bp, default_owned_class);
             if !selected_property {
                 let declaration = checker.active_declarations.and_then(|active| {
                     active.class_body_property_declaration(
@@ -822,10 +805,12 @@ impl Checker<'_> {
                 &bp.annotations,
                 &bp.annotation_args,
             );
-            let check_ordinary_property_body = checker
-                .selected_body_declarations
-                .as_ref()
-                .is_none_or(|selected| selected.contains(&bp.span));
+            let check_ordinary_property_body = checker.class_ordinary_property_body_is_selected(
+                d,
+                bp_index,
+                bp,
+                default_owned_class,
+            );
             // This is the body-property ordinal, not the constructor-prefixed source
             // ordinal. A demanded local property has already bound its complete header in
             // Pass 1; an absent spelling marker is the sole signal that Pass 2 owns it.

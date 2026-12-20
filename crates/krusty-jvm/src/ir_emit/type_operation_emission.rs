@@ -312,6 +312,16 @@ impl Emitter<'_> {
                 if distributed_to
                     .is_none_or(|(conditional, _)| self.branch_casts.remove(&conditional).is_some())
                 {
+                    if let Some((target_expr, line_owner, line)) = self.operand_lines.pre_unbox_line
+                    {
+                        if target_expr == expression
+                            && physical_arg.is_reference()
+                            && ir_ty_to_jvm(&stored_value_ty(type_operand)).is_jvm_scalar()
+                        {
+                            self.operand_lines.pre_unbox_line = None;
+                            self.mark_expression_line(line_owner, line, code);
+                        }
+                    }
                     self.emit_implicit_coercion(arg, type_operand, physical_arg, code);
                 }
             }

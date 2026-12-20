@@ -477,6 +477,7 @@ fn run_backend_passes_after_plugins(
         crate::module_calls::realize_default_calls(
             ir,
             file_classes,
+            krusty::types::type_name(target.facade),
             &mut facts.default_call_operands,
         )
         .map_err(|_| SkipReason::DefaultCalls)?;

@@ -424,6 +424,7 @@ mod scope_constructor_selection;
 use provider_constructor_selection::ConstructorPreselection;
 mod sam_conversion_recording;
 mod serialization_generated_members;
+mod signature_default_selection;
 mod source_constructor_type_oracle;
 mod source_fragment;
 mod source_generic_signatures;
@@ -508,6 +509,7 @@ use type_parameter_owners::ty_param_names_into;
 mod checked_source_results;
 mod cyclic_upper_bounds;
 mod equality_operand;
+mod local_overload_clash;
 mod resolved_bound_view;
 mod type_argument_arity;
 mod uninferred_call_results;
@@ -1688,6 +1690,8 @@ pub enum ResolvedCall {
         name: String,
         params: Vec<Ty>,
         physical_params: Vec<Ty>,
+        declared_params: Box<[Ty]>,
+        inline_modifiers: Box<[crate::types::InlineParameterModifier]>,
         /// Per leading context parameter: `Some` from scope, `None` an explicitly named argument.
         context_args: Vec<Option<ResolvedContextArgument>>,
         ret: Ty,
@@ -22885,6 +22889,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         diags,
         selected_body_declarations: None,
         selected_stable_body_declarations: None,
+        selected_stable_default_containers: None,
         signature_defaults_only: false,
         fragment: SourceFragmentMode::Complete,
         expr_types: vec![Ty::Error; file.expr_arena.len()],
@@ -22917,6 +22922,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         resolved_unsafe_variance_occurrences: HashSet::default(),
         resolved_declaration_type_parameters: HashMap::default(),
         lexical_type_parameter_bounds: Default::default(),
+        local_overload_clashes: Default::default(),
         applied_annotations: Default::default(),
         bound_annotation_identities: HashMap::default(),
         ret_ty: Ty::Unit,
@@ -23546,6 +23552,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         active_declarations,
         selected_stable_roots,
         selected_stable_bodies,
+        selected_stable_default_containers,
         metadata_classifiers,
         fragment,
         streamed_cache,
@@ -23567,6 +23574,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     );
     c.selected_body_declarations = selected_body_declarations.cloned();
     c.selected_stable_body_declarations = selected_stable_bodies.cloned();
+    c.selected_stable_default_containers = selected_stable_default_containers.cloned();
     match captures {
         CaptureDiscovery::Published => {
             c.discovered_anonymous_captures = anonymous_object_capture::published_captures(
@@ -24200,6 +24208,7 @@ pub(crate) struct SpanBodySelection<'a> {
 pub(crate) struct StableDefaultSelection<'a> {
     pub(crate) roots: &'a crate::fx_hash::HashSet<crate::fir::DeclarationId>,
     pub(crate) defaults: &'a crate::fx_hash::HashSet<crate::fir::DeclarationId>,
+    pub(crate) containers: &'a crate::fx_hash::HashSet<crate::fir::DeclarationId>,
 }
 
 pub(crate) fn check_preinferred_inline_declarations_at_with_index(
@@ -24224,6 +24233,7 @@ pub(crate) fn check_preinferred_inline_declarations_at_with_index(
             active_declarations: Some(active_declarations),
             selected_stable_roots: None,
             selected_stable_bodies: Some(selection.stable_bodies),
+            selected_stable_default_containers: None,
             metadata_classifiers: selection.metadata_classifiers,
             fragment: SourceFragmentMode::InlinePreparation,
             streamed_cache: None,
@@ -24254,6 +24264,7 @@ pub(crate) fn check_selected_declarations_in_pass_two(
             active_declarations: Some(active_declarations),
             selected_stable_roots: None,
             selected_stable_bodies: Some(selection.stable_bodies),
+            selected_stable_default_containers: None,
             metadata_classifiers: selection.metadata_classifiers,
             fragment: SourceFragmentMode::Complete,
             streamed_cache: Some(streamed_cache),
@@ -24286,6 +24297,7 @@ pub(crate) fn check_signature_default_declarations_at_with_index(
             active_declarations: Some(active_declarations),
             selected_stable_roots: Some(selection.roots),
             selected_stable_bodies: Some(selection.defaults),
+            selected_stable_default_containers: Some(selection.containers),
             metadata_classifiers: &[],
             fragment: SourceFragmentMode::SignatureDefaults,
             streamed_cache: None,
@@ -24575,6 +24587,9 @@ struct Checker<'a> {
     /// Stable callable/classifier identities selected for Pass-1 default checking. This replaces
     /// source ranges as the authority whenever `signature_defaults_only` is active.
     selected_stable_body_declarations: Option<crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
+    /// Stable lexical containers (methods, properties, initializers, secondary constructors, enum
+    /// entries, and local classifiers) whose bodies introduce a selected Pass-1 default provider.
+    selected_stable_default_containers: Option<crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
     /// This selected Pass-1 check owns only parameter-default expressions. Finalized signatures
     /// already supply callable result types, so no ordinary body may be reopened for inference.
     ///
@@ -24698,6 +24713,7 @@ struct Checker<'a> {
     /// Local functions have no stable module header, but assignability still needs the same bound
     /// inventory while their bodies are checked.
     lexical_type_parameter_bounds: type_parameter_bounds::LexicalBoundsIndex,
+    local_overload_clashes: local_overload_clash::LocalOverloadClashes,
     applied_annotations: annotation_applications::CheckedAnnotationApplications,
     /// Exact Pass-1 binding for each annotation occurrence owned by a bounded metadata fragment.
     /// The fragment consumes this handoff directly instead of reopening the temporary module
@@ -28900,25 +28916,6 @@ impl<'a> Checker<'a> {
                 .lookup_lexical_callable_overloads(scope, name)
                 .is_some_and(|overloads| !overloads.is_empty())
     }
-    /// Declare a local function in the CURRENT scope, appending to its overload set.
-    fn register_local_fun(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        name: &str,
-        stmt_id: StmtId,
-        sig: Signature,
-    ) {
-        let mut entries = scope
-            .own_binding(name, Ns::Function)
-            .map(|binding| binding.funs().to_vec())
-            .unwrap_or_default();
-        entries.push(LexicalCallable {
-            origin: LexicalCallableOrigin::Local(stmt_id),
-            signature: sig,
-        });
-        scope.rebind(name, Ns::Function, ScopeBinding::Funs(entries));
-    }
-
     fn register_lexical_member(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -32051,8 +32048,9 @@ impl<'a> Checker<'a> {
                         owner: d.0,
                         method: method_index as u32,
                     };
-                    let selected_default =
-                        self.selected_signature_default_source_member(source_member);
+                    let selected_default = self
+                        .selected_signature_default_source_member(source_member)
+                        || self.selected_signature_default_source_member_container(source_member);
                     if self.signature_defaults_only && !default_owned_class && !selected_default {
                         continue;
                     }
@@ -32160,7 +32158,10 @@ impl<'a> Checker<'a> {
                         &candidates,
                     );
                 }
-                if !self.signature_defaults_only || default_owned_class {
+                if !self.signature_defaults_only
+                    || default_owned_class
+                    || self.has_selected_signature_default_class_init_or_property(d, cl)
+                {
                     self.check_final_property_overrides(&cl.body_props, &direct_supertypes);
                 }
             }
@@ -32208,7 +32209,10 @@ impl<'a> Checker<'a> {
                         self.check_class(scope, &class, declaration);
                         self.restore_body_state(saved);
                     }
-                    if !self.signature_defaults_only || default_owned_class {
+                    if !self.signature_defaults_only
+                        || default_owned_class
+                        || self.has_selected_signature_default_class_init_or_property(d, cl)
+                    {
                         self.retry_body_local_properties_after_nested(scope, d, cl, &mut props);
                     }
                 }
@@ -32222,8 +32226,7 @@ impl<'a> Checker<'a> {
                         method: method_index as u32,
                     };
                     let selected = if self.signature_defaults_only {
-                        default_owned_class
-                            || self.selected_signature_default_source_member(source_member)
+                        true
                     } else {
                         self.selected_body_declarations
                             .as_ref()
@@ -32253,14 +32256,8 @@ impl<'a> Checker<'a> {
                     method: method_index as u32,
                 };
                 let stable_declaration = self.member_declaration(d, current_owner, method_index);
-                let selected = if self.signature_defaults_only {
-                    default_owned_class
-                        || self.selected_signature_default_source_member(source_member)
-                } else {
-                    self.selected_body_declarations
-                        .as_ref()
-                        .is_none_or(|selected| selected.contains(&m.span))
-                };
+                let selected =
+                    self.class_method_is_selected(source_member, m.span, default_owned_class);
                 if !selected {
                     self.check_unselected_method_annotation_applications(scope, m);
                     self.check_bodyless_method_bounds(scope, m, stable_declaration);
@@ -32598,15 +32595,14 @@ impl<'a> Checker<'a> {
             );
             for (sc_index, sc) in cl.secondary_ctors.iter().enumerate() {
                 self.with_scoped_capture_identities(|checker| {
-                    let selected_constructor = if checker.signature_defaults_only {
-                        default_owned_class
-                            || checker.selected_signature_default_constructor(d, Some(sc_index))
-                    } else {
-                        checker
-                            .selected_body_declarations
-                            .as_ref()
-                            .is_none_or(|selected| selected.contains(&sc.span))
-                    };
+                    let selected_constructor_container =
+                        checker.selected_signature_default_constructor_container(d, Some(sc_index));
+                    let selected_constructor = checker.class_secondary_constructor_is_selected(
+                        d,
+                        sc_index,
+                        sc,
+                        default_owned_class,
+                    );
                     if !selected_constructor {
                         return;
                     }
@@ -32637,7 +32633,10 @@ impl<'a> Checker<'a> {
                         semantic_params,
                         stable_classifier_header,
                     );
-                    if checker.signature_defaults_only && !default_owned_class {
+                    if checker.signature_defaults_only
+                        && !default_owned_class
+                        && !selected_constructor_container
+                    {
                         checker
                             .active_lexical_policies
                             .truncate(constructor_suppression_depth);
@@ -32776,7 +32775,10 @@ impl<'a> Checker<'a> {
                         .truncate(constructor_suppression_depth);
                 });
             }
-            if !self.signature_defaults_only || default_owned_class {
+            if !self.signature_defaults_only
+                || default_owned_class
+                || self.has_selected_signature_default_class_init_or_property(d, cl)
+            {
                 self.validate_ctor_delegation_graph(d, cl);
             }
             // Primary-constructor parameter defaults are evaluated without a dispatch `this`, but
@@ -32790,39 +32792,16 @@ impl<'a> Checker<'a> {
                 );
             }
             // A signature-owned default declared by a local classifier must be checked from the
-            // lexical expression that introduces that classifier. A class-header lambda is one
-            // such expression (`class C(x: T) : Base({ class L(val y: T = x) })`): constructor
-            // parameters are in scope, while the dispatch instance is not initialized yet. Walk
-            // the bounded header expressions now so the ordinary statement path discovers L's
-            // captures before its default becomes retained FIR. Nothing from the enclosing header
-            // is retained, and Pass 2 still checks it authoritatively as ordinary body work.
-            let selected_primary_default = self.selected_signature_default_constructor(d, None);
-            if self.signature_defaults_only {
-                crate::trace_compiler!(
-                    "fir",
-                    "Pass 1 default class context class={} parser={d:?} selected_primary={selected_primary_default}",
-                    cl.name,
-                );
-            }
-            if self.signature_defaults_only && !default_owned_class && !selected_primary_default {
-                let header_scope = scope.child(ScopeKind::Block);
-                for (parameter, &ty) in cl.props.iter().zip(&source_primary_params) {
-                    self.declare(&header_scope, &parameter.name, ty, parameter.is_var);
-                    self.record_lexical_declaration(
-                        &header_scope,
-                        &parameter.name,
-                        lexical_bindings::LexicalValueRole::Parameter(parameter.declaration_span),
-                    );
-                }
-                self.with_this_unavailable(|checker| {
-                    for &argument in &cl.base_args {
-                        checker.expr(&header_scope, argument);
-                    }
-                    for delegation in &cl.interface_delegations {
-                        checker.expr(&header_scope, delegation.value);
-                    }
-                });
-            }
+            // lexical expression that introduces that classifier (for example `class C(x: T) :
+            // Base({ class L(val y: T = x) })`). Walk the bounded header expressions in
+            // SignatureDefaults before returning to Pass 2.
+            self.check_signature_default_class_header_expressions(
+                scope,
+                d,
+                cl,
+                &source_primary_params,
+                default_owned_class,
+            );
             // Body-property initializers and `init` blocks see the properties (implicit `this`)
             // and plain primary-constructor parameters. A constructor property is still the
             // parameter in `super(…)` and interface delegation, and the property after it is stored.
@@ -32840,7 +32819,10 @@ impl<'a> Checker<'a> {
                 })
                 .map(|bp| bp.name.as_str())
                 .collect();
-            if !self.signature_defaults_only || default_owned_class {
+            if !self.signature_defaults_only
+                || default_owned_class
+                || self.has_selected_signature_default_class_init_or_property(d, cl)
+            {
                 // Dispatch properties and constructor parameters occupy separate tower rungs.
                 // Initializers see both; accessor methods start from the dispatch rung and cannot
                 // accidentally capture a constructor parameter as a local.
@@ -32875,19 +32857,24 @@ impl<'a> Checker<'a> {
                     // keeps an enclosing function local in front of a same-named constructor `val`.
                     self.declare_body_class_storage_captures(scope, d);
                 }
-                self.check_primary_constructor_arguments(
-                    scope,
-                    enclosing_declaration_scope,
-                    primary_constructor_arguments::PrimaryConstructorSite {
-                        class: cl,
-                        declaration: d,
-                        owner: current_owner,
-                        anonymous: is_anonymous_object,
-                    },
-                );
+                if !self.signature_defaults_only || default_owned_class {
+                    self.check_primary_constructor_arguments(
+                        scope,
+                        enclosing_declaration_scope,
+                        primary_constructor_arguments::PrimaryConstructorSite {
+                            class: cl,
+                            declaration: d,
+                            owner: current_owner,
+                            anonymous: is_anonymous_object,
+                        },
+                    );
+                }
                 // Interface-delegation expressions (`: I by mk(x)`) are evaluated in the constructor too,
                 // so they're typed here — with the ctor params and `this` in scope.
-                if check_primary_constructor_body && !cl.interface_delegations.is_empty() {
+                if (!self.signature_defaults_only || default_owned_class)
+                    && check_primary_constructor_body
+                    && !cl.interface_delegations.is_empty()
+                {
                     // An object expression's synthetic class is parser-hoisted, but its supertype
                     // and interface-delegate expressions are evaluated at the lexical construction
                     // site, before the anonymous dispatch instance exists. Consequently `super.m()`
@@ -32969,21 +32956,20 @@ impl<'a> Checker<'a> {
                             body_local_class,
                             is_anonymous_object,
                             dispatch_arguments: &dispatch_arguments,
+                            default_owned_class,
                         },
                         bp_index,
                         bp,
                     );
                 }
-                for step in &cl.init_order {
+                for (step_index, step) in cl.init_order.iter().enumerate() {
                     if let ClassInit::Block(b) = step {
-                        let selected =
-                            self.selected_body_declarations
-                                .as_ref()
-                                .is_none_or(|selected| {
-                                    self.file
-                                        .expr_span(*b)
-                                        .is_some_and(|span| selected.contains(&span))
-                                });
+                        let selected = self.class_initializer_is_selected(
+                            d,
+                            step_index,
+                            *b,
+                            default_owned_class,
+                        );
                         if selected && self.file.script_class == Some(d) {
                             self.check_script_statement(scope, *b);
                         } else if selected {

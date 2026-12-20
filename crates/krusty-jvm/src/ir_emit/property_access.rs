@@ -375,15 +375,18 @@ impl Emitter<'_> {
                 } else {
                     AccessorInvoke::of(false, is_private, is_interface).emit(code, m, 0, words);
                 }
-                if let Some(narrow) = retarget_result_narrow {
+                let (slot_ty, reference) = if let Some(narrow) = retarget_result_narrow {
                     let internal = krusty::jvm::names::instanceof_internal_name(narrow);
                     let class = self.cw.class_ref(&internal);
                     code.checkcast(class);
-                }
+                    (narrow, true)
+                } else {
+                    (slot.ty, slot.reference)
+                };
                 if words == 0 {
                     return;
                 }
-                (slot.ty, slot.reference)
+                (slot_ty, reference)
             }
             PropertyAccess::AccessBridge {
                 owner,
@@ -462,7 +465,7 @@ impl Emitter<'_> {
                 let class = self.cw.class_ref(&internal);
                 code.checkcast(class);
             }
-        } else if !value_class {
+        } else if !value_class && !self.erased_results.contains(&operation.expression) {
             // A value class has no runtime type of its own — its values ARE the erased underlying — so
             // narrowing to one would `checkcast` to a class the value is not an instance of.
             self.narrow_on_stack(physical, *ty, code);
@@ -531,11 +534,14 @@ impl Emitter<'_> {
             } => {
                 let declared_ret = ty_from_descriptor_ret(&descriptor);
                 let widened_ret = ty_from_descriptor_ret(&realization.descriptor);
+                let scalar_logical = ir_ty_to_jvm(&stored_value_ty(*operation.ty)).is_jvm_scalar();
                 // A boxed getter (`getSize()Integer`) realized through a scalar slot
                 // (`Collection.size()I`) reads the scalar itself: there is nothing to narrow.
                 let narrow = (declared_ret != widened_ret
                     && declared_ret.is_reference()
-                    && widened_ret.is_reference())
+                    && widened_ret.is_reference()
+                    && !scalar_logical
+                    && !self.erased_results.contains(&operation.expression))
                 .then_some(declared_ret);
                 (
                     PropertyAccess::Accessor {
@@ -551,6 +557,40 @@ impl Emitter<'_> {
                 )
             }
             access => (access, None),
+        }
+    }
+
+    pub(super) fn planned_overridden_write_realization(
+        &self,
+        operation: &PropertyOperation<'_>,
+        access: krusty::jvm::inline::PropertyAccess,
+    ) -> krusty::jvm::inline::PropertyAccess {
+        use krusty::jvm::inline::PropertyAccess;
+        let Some(realization) = self
+            .ir
+            .jvm_overridden_call_realizations
+            .get(&operation.expression)
+        else {
+            return access;
+        };
+        match access {
+            PropertyAccess::Accessor {
+                owner,
+                is_static: false,
+                is_interface,
+                static_receiver: None,
+                is_private: false,
+                ..
+            } => PropertyAccess::Accessor {
+                is_private: false,
+                owner,
+                name: realization.physical_name.clone(),
+                descriptor: realization.descriptor.clone(),
+                is_static: false,
+                is_interface,
+                static_receiver: None,
+            },
+            access => access,
         }
     }
 
