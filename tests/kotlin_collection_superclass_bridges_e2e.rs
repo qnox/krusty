@@ -188,8 +188,7 @@ class Entries : AbstractMutableCollection<String>() {
 /// first). The declarations are compared in their emitted order.
 #[test]
 fn a_mutable_collection_base_orders_its_special_bridges_like_kotlinc() {
-    let classes =
-        common::classes_against_kotlinc_module(&[("MutableBases.kt", MUTABLE_BASES)]);
+    let classes = common::classes_against_kotlinc_module(&[("MutableBases.kt", MUTABLE_BASES)]);
     for class in ["inherited/Keys", "inherited/Entries"] {
         let (reference, krusty) = classes.method_blocks(class);
         let declarations = |blocks: &[(String, String)]| {
