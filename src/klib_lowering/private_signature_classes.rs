@@ -87,7 +87,7 @@ pub(super) fn provider_name(
     });
     Some(segments.fold(
         crate::types::type_name_child(package, outermost),
-        |parent, segment| crate::types::type_name_nested_child(parent, segment),
+        crate::types::type_name_nested_child,
     ))
 }
 
