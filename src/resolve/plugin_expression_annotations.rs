@@ -39,6 +39,11 @@ pub(super) fn named_classifiers(calls: &[FrontendSelectedCall]) -> HashSet<TypeN
         })
         .collect::<Vec<Ty>>();
     while let Some(ty) = pending.pop() {
+        let ty = match ty.non_null().kind() {
+            crate::types::TyKind::OutProjection(inner)
+            | crate::types::TyKind::InProjection(inner) => inner.non_null(),
+            _ => ty.non_null(),
+        };
         if let Some(classifier) = ty.kotlin_class_internal() {
             named.insert(classifier);
         }
@@ -152,5 +157,33 @@ mod tests {
             ),
             Some([crate::types::type_name("sample/Mark")].as_slice())
         );
+    }
+
+    #[test]
+    fn named_classifiers_unwraps_nullable_and_projected_type_arguments() {
+        let list_of_projected_item = Ty::nullable(Ty::obj_args(
+            "kotlin/collections/List",
+            &[Ty::out_projection(Ty::obj("dep/Item"))],
+        ));
+        let calls = vec![FrontendSelectedCall {
+            expression: crate::ast::ExprId(1),
+            explicit_receiver: None,
+            implicit_receiver: None,
+            owner: crate::types::type_name("kotlinx/serialization/SerializersKt"),
+            name: "serializer".to_owned(),
+            params: Vec::new(),
+            ret: Ty::obj_args(
+                "kotlinx/serialization/KSerializer",
+                &[list_of_projected_item],
+            ),
+            generic_sig: None,
+            inline: crate::libraries::InlineKind::MustInline,
+            implementation: None,
+            type_arguments: vec![Some(list_of_projected_item)],
+            argument_slots: Vec::new(),
+        }];
+        let named = named_classifiers(&calls);
+        assert!(named.contains(&crate::types::type_name("kotlin/collections/List")));
+        assert!(named.contains(&crate::types::type_name("dep/Item")));
     }
 }

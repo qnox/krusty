@@ -13,6 +13,13 @@ impl BodyFirChecker<'_> {
             .file
             .expr_span(expression)
             .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+        let plan = match plan {
+            crate::plugins::PluginExpressionPlan::Operation(plan) => plan,
+            crate::plugins::PluginExpressionPlan::Synthesized(operand) => {
+                self.record_expression_suspension(expression);
+                return self.synthesized_plugin_operand_with_origin(span, cause, cause, operand);
+            }
+        };
         let types = plan
             .types
             .into_iter()
@@ -76,6 +83,16 @@ impl BodyFirChecker<'_> {
         let origin = self
             .origins
             .synthetic(cause, SyntheticOriginKind::PluginOperand);
+        self.synthesized_plugin_operand_with_origin(span, cause, origin, operand)
+    }
+
+    fn synthesized_plugin_operand_with_origin(
+        &mut self,
+        span: crate::diag::Span,
+        cause: OriginId,
+        origin: OriginId,
+        operand: crate::plugins::PluginSynthesizedOperand,
+    ) -> Result<FirExprId, BodyCheckFailure> {
         match operand {
             crate::plugins::PluginSynthesizedOperand::SingletonCall { call, arguments } => {
                 if call.argument_parameters.len() != arguments.len()

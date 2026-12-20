@@ -15,8 +15,8 @@
 
 use crate::ir::{ExprId, IrExpr, IrFile};
 use crate::plugins::{
-    FrontendExpressionContext, FrontendResolvedSingletonCall, PluginContext,
-    PluginSynthesizedOperand,
+    FrontendExpressionContext, FrontendResolvedSingletonCall, FrontendSelectedCall, PluginContext,
+    PluginExpressionPlan, PluginSynthesizedOperand,
 };
 use crate::types::{type_name, Ty, TyKind, TypeName};
 
@@ -29,6 +29,64 @@ pub(super) const ACCESSOR_NAME: &str = "serializer";
 const CONSTRUCTED: &str = "constructedSerializer";
 const NULLABLE: &str = "nullableSerializer";
 const GENERAL: &str = "typeSerializer";
+
+/// Plan a standalone `kotlinx.serialization.serializer<T>()` intrinsic call directly into the
+/// synthesized serializer expression it selects, without emitting a placeholder call referencing the
+/// `SerializersKt` file facade.
+pub(super) fn plan_call(
+    ctx: &FrontendExpressionContext<'_>,
+    call: &FrontendSelectedCall,
+) -> Option<PluginExpressionPlan> {
+    let signature = call.generic_sig.as_ref()?;
+    if call.implementation.is_some()
+        || call.explicit_receiver.is_some()
+        || call.implicit_receiver.is_some()
+        || call.owner.namespace() != type_name("kotlinx/serialization")
+        || call.name != ACCESSOR_NAME
+        || !call.params.is_empty()
+        || !call.inline.can_inline()
+        || signature.receiver.is_some()
+        || signature.formals.len() != 1
+        || !signature.params.is_empty()
+        || signature.ret.kotlin_class_internal() != Some(type_name(KSERIALIZER_FQ))
+    {
+        return None;
+    }
+    let [Some(serialized)] = call.type_arguments.as_slice() else {
+        return None;
+    };
+    let operand = plan(ctx, *serialized)?;
+    general_leaves_supported(ctx, &operand).then_some(PluginExpressionPlan::Synthesized(operand))
+}
+
+fn general_leaves_supported(
+    ctx: &FrontendExpressionContext<'_>,
+    operand: &PluginSynthesizedOperand,
+) -> bool {
+    match operand {
+        PluginSynthesizedOperand::SingletonCall { arguments, .. } => arguments
+            .iter()
+            .all(|argument| general_leaves_supported(ctx, argument)),
+        PluginSynthesizedOperand::Operation {
+            operation,
+            types,
+            operands,
+            ..
+        } if *operation == GENERAL => {
+            let [ty] = types.as_slice() else {
+                return false;
+            };
+            operands.is_empty()
+                && (super::element_serializer::builtin_element_key(ty).is_some()
+                    || ty.kotlin_class_internal().is_some_and(|classifier| {
+                        ctx.has_classifier_annotation(classifier, type_name(SERIALIZABLE_FQ))
+                    }))
+        }
+        PluginSynthesizedOperand::Operation { operands, .. } => operands
+            .iter()
+            .all(|operand| general_leaves_supported(ctx, operand)),
+    }
+}
 
 /// Plan the intrinsic serializer for `ty`. `None` when no serializer can be planned: a star
 /// projection (kotlinc emits a throw), or a classifier whose singleton declares more than one
@@ -326,5 +384,172 @@ mod tests {
                 "{params:?} -> {ret:?} must not be selected"
             );
         }
+    }
+
+    struct CompanionSerializerResolver {
+        owner: TypeName,
+        companion: TypeName,
+        served: Ty,
+    }
+
+    impl crate::plugins::FrontendCallResolver for CompanionSerializerResolver {
+        fn resolve_singleton_member_call(
+            &self,
+            classifier: TypeName,
+            name: &str,
+            arguments: &[Ty],
+            expected_result: Ty,
+        ) -> Option<FrontendResolvedSingletonCall> {
+            if classifier != self.owner
+                || name != ACCESSOR_NAME
+                || !arguments.is_empty()
+                || expected_result != serializer(self.served)
+            {
+                return None;
+            }
+            let member = crate::libraries::LibraryMember::new(
+                ACCESSOR_NAME.to_owned(),
+                Vec::new(),
+                serializer(self.served),
+                "()Lkotlinx/serialization/KSerializer;".to_owned(),
+            );
+            Some(FrontendResolvedSingletonCall {
+                receiver: self.companion,
+                selected: crate::plugins::FrontendSelectedMemberCall {
+                    receiver: Ty::obj_name(self.companion),
+                    member: Box::new(member),
+                    ret: serializer(self.served),
+                    suspend: false,
+                },
+                type_arguments: Vec::new(),
+                type_argument_bounds: Vec::new(),
+                argument_parameters: Vec::new(),
+            })
+        }
+    }
+
+    fn intrinsic_serializer_call(receiver: Option<Ty>, serialized: Ty) -> FrontendSelectedCall {
+        let param = crate::types::TyParamName::new("T");
+        let type_param = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        FrontendSelectedCall {
+            expression: crate::ast::ExprId(10),
+            explicit_receiver: receiver.map(|ty| (crate::ast::ExprId(9), ty)),
+            implicit_receiver: None,
+            owner: type_name("kotlinx/serialization/SerializersKt"),
+            name: ACCESSOR_NAME.to_owned(),
+            params: Vec::new(),
+            ret: serializer(serialized),
+            generic_sig: Some(crate::libraries::GenericSig {
+                formals: vec![param],
+                formal_bounds: vec![Vec::new()],
+                receiver,
+                params: Vec::new(),
+                ret: serializer(type_param),
+                return_policy: crate::libraries::GenericReturnPolicy::Exact,
+            }),
+            inline: crate::libraries::InlineKind::MustInline,
+            implementation: None,
+            type_arguments: vec![Some(serialized)],
+            argument_slots: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn free_intrinsic_serializer_call_prefers_companion_accessor() {
+        let json_element = type_name("kotlinx/serialization/json/JsonElement");
+        let companion = type_name("kotlinx/serialization/json/JsonElement$Companion");
+        let resolver = CompanionSerializerResolver {
+            owner: json_element,
+            companion,
+            served: Ty::obj_name(json_element),
+        };
+        let annotations = crate::plugins::ClassifierAnnotationMap::default();
+        let ctx = FrontendExpressionContext {
+            calls: Vec::new(),
+            classifier_annotations: &annotations,
+            call_resolver: Some(&resolver),
+        };
+        let call = intrinsic_serializer_call(None, Ty::obj_name(json_element));
+        let Some(PluginExpressionPlan::Synthesized(PluginSynthesizedOperand::SingletonCall {
+            call: resolved,
+            arguments,
+        })) = plan_call(&ctx, &call)
+        else {
+            panic!("expected synthesized companion call");
+        };
+        assert_eq!(resolved.receiver, companion);
+        assert!(arguments.is_empty());
+    }
+
+    #[test]
+    fn serializers_module_extension_serializer_call_is_not_intercepted() {
+        let json_element = Ty::obj("kotlinx/serialization/json/JsonElement");
+        let serializers_module = Ty::obj("kotlinx/serialization/modules/SerializersModule");
+        let annotations = crate::plugins::ClassifierAnnotationMap::default();
+        let ctx = FrontendExpressionContext {
+            calls: Vec::new(),
+            classifier_annotations: &annotations,
+            call_resolver: None,
+        };
+        let call = intrinsic_serializer_call(Some(serializers_module), json_element);
+        assert!(plan_call(&ctx, &call).is_none());
+    }
+
+    #[test]
+    fn intrinsic_serializer_call_handles_builtins_nullables_and_constructed_standards() {
+        let annotations = crate::plugins::ClassifierAnnotationMap::default();
+        let ctx = FrontendExpressionContext {
+            calls: Vec::new(),
+            classifier_annotations: &annotations,
+            call_resolver: None,
+        };
+        assert!(matches!(
+            plan_call(&ctx, &intrinsic_serializer_call(None, Ty::Int)),
+            Some(PluginExpressionPlan::Synthesized(
+                PluginSynthesizedOperand::Operation {
+                    operation: GENERAL,
+                    ..
+                }
+            ))
+        ));
+        assert!(matches!(
+            plan_call(
+                &ctx,
+                &intrinsic_serializer_call(None, Ty::nullable(Ty::Int))
+            ),
+            Some(PluginExpressionPlan::Synthesized(
+                PluginSynthesizedOperand::Operation {
+                    operation: NULLABLE,
+                    ..
+                }
+            ))
+        ));
+        assert!(matches!(
+            plan_call(
+                &ctx,
+                &intrinsic_serializer_call(
+                    None,
+                    Ty::obj_args("kotlin/collections/List", &[Ty::Int])
+                )
+            ),
+            Some(PluginExpressionPlan::Synthesized(
+                PluginSynthesizedOperand::Operation {
+                    operation: CONSTRUCTED,
+                    ..
+                }
+            ))
+        ));
+    }
+
+    #[test]
+    fn intrinsic_serializer_call_skips_plain_unserializable_classifier() {
+        let annotations = crate::plugins::ClassifierAnnotationMap::default();
+        let ctx = FrontendExpressionContext {
+            calls: Vec::new(),
+            classifier_annotations: &annotations,
+            call_resolver: None,
+        };
+        let call = intrinsic_serializer_call(None, Ty::obj("demo/Plain"));
+        assert!(plan_call(&ctx, &call).is_none());
     }
 }
