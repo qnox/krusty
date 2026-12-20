@@ -271,6 +271,9 @@ fn ensure_invoke(
         );
         callable.owner_is_interface = true;
         callable.suspend = suspend;
+        if suspend {
+            callable.declared_ret = Some(result);
+        }
         callable.semantic_role = role;
         let mut declaration =
             FunctionInfo::plain(FnKind::Member, Some(Ty::obj_name(identity)), callable);
@@ -295,6 +298,9 @@ fn ensure_invoke(
                 && candidate.callable.ret.canonical_semantic() == result
             {
                 candidate.callable.semantic_role = role;
+                if suspend {
+                    candidate.callable.declared_ret = Some(result);
+                }
             }
         }
         *callables = Callables::from_parts(functions, properties);
@@ -522,6 +528,31 @@ mod tests {
         assert!(invoke.ret.is_ty_param());
         assert_eq!(invoke.declared_ret, Some(invoke.ret));
         assert_eq!(invoke.physical_ret, Ty::obj("kotlin/Any"));
+        let declared_invoke = &shape.declared_callables["invoke"].functions()[0];
+        assert_eq!(declared_invoke.callable.declared_ret, Some(invoke.ret));
+    }
+
+    #[test]
+    fn normalization_attaches_declared_result_to_existing_suspend_invoke() {
+        let function =
+            classifier(type_name("kotlin/coroutines/SuspendFunction1")).expect("SuspendFunction1");
+        let mut seed = (*synthetic(function)).clone();
+        let callables = seed
+            .declared_callables
+            .get_mut("invoke")
+            .expect("invoke declaration");
+        let (mut functions, properties) = std::mem::take(callables).into_parts();
+        let expected = functions.overloads[0].callable.ret;
+        functions.overloads[0].callable.declared_ret = None;
+        *callables = Callables::from_parts(functions, properties);
+
+        let normalized = normalize(function, seed);
+        assert_eq!(
+            normalized.declared_callables["invoke"].functions()[0]
+                .callable
+                .declared_ret,
+            Some(expected),
+        );
     }
 
     #[test]

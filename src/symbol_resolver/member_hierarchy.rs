@@ -1059,7 +1059,7 @@ fn normalize_inherited_member_functions_with_family(
     // whose slot each implementation occupies.
     let inherited = InheritedDeclarations::of_family(source, &functions.overloads);
     inherit_overridden_default_arguments(source, functions, &inherited);
-    inherit_overridden_results(functions, &inherited);
+    inherit_overridden_results(source, functions, &inherited);
     retain_covariant_inherited_overrides(source, functions, intersection_parts);
 }
 
@@ -1522,7 +1522,8 @@ impl InheritedDeclarations {
                     .filter(|(candidate_index, candidate)| {
                         // The exact parameter and context shape of the slot is the cheapest
                         // fact and rules out almost every sibling before any subtype question.
-                        candidate.context_count == implementation.context_count
+                        candidate.flags.suspend == implementation.flags.suspend
+                            && candidate.context_count == implementation.context_count
                             && parameters[*candidate_index] == parameters[implementation_index]
                             && Self::occupies_slot(
                                 source,
@@ -1587,20 +1588,22 @@ impl InheritedDeclarations {
 fn expects_recorded_suspend_result(candidate: &FunctionInfo) -> bool {
     // A type parameter's nullable use (`E?`) carries its nullability in the callable's type, not in
     // the return info, so both are read through the one operation that joins them.
-    if candidate.ret.apply(candidate.callable.ret).is_nullable() {
-        return false;
-    }
-    matches!(
-        candidate.callable.ret.non_null().kind(),
-        TyKind::Obj(..) | TyKind::TyParam(..) | TyKind::Var(..)
+    crate::libraries::declared_nonnull_result(
+        candidate.ret.apply(candidate.callable.ret).is_nullable(),
+        candidate.callable.ret,
     )
+    .is_some()
 }
 
 /// Publish on each dependency suspend declaration the declared results of the declarations it
 /// overrides (a current-module override's are the checked override graph's). A declared result is
 /// the overridden declaration's own, before its owner's type arguments apply: `Base<T>.value(): T`
 /// is recorded as `T` whatever the receiver binds it to.
-fn inherit_overridden_results(functions: &mut FunctionSet, inherited: &InheritedDeclarations) {
+fn inherit_overridden_results(
+    source: &dyn SymbolSource,
+    functions: &mut FunctionSet,
+    inherited: &InheritedDeclarations,
+) {
     let declarations = functions.overloads.clone();
     for (index, implementation) in functions.overloads.iter_mut().enumerate() {
         if !implementation.flags.suspend || implementation.callable.external_identity.is_none() {
@@ -1609,7 +1612,14 @@ fn inherit_overridden_results(functions: &mut FunctionSet, inherited: &Inherited
         let results = inherited
             .of(&declarations, index)
             .into_iter()
-            .filter(|candidate| candidate.callable.owner != implementation.callable.owner)
+            .filter(|candidate| {
+                candidate.callable.owner != implementation.callable.owner
+                    && resolution_subtype(
+                        source,
+                        Ty::obj_name(implementation.callable.owner),
+                        Ty::obj_name(candidate.callable.owner),
+                    )
+            })
             .filter_map(|candidate| match candidate.callable.declared_ret {
                 Some(result) => Some(result),
                 // Nullable results, and results that are not a classifier or a type parameter,
@@ -2660,5 +2670,124 @@ mod tests {
             assert_eq!(set.overloads[0].call_sig.param_defaults.as_slice(), [true]);
             assert_eq!(set.overloads[0].call_sig.required, 0);
         }
+    }
+
+    #[test]
+    fn dependency_suspend_implementation_ignores_unrelated_source_sibling_interface() {
+        let source = hierarchy_test_source();
+
+        // Source sibling interface (`declared_ret = None`) and dependency concrete class share
+        // the fake-override slot at abstract vs concrete rank, but `BaseClass` does not override
+        // `Iface`, so normalizing `BaseClass.fetch` must not require `Iface.declared_ret`.
+        let mut source_iface = member("sample/Iface", 0, vec![Ty::Int], None);
+        source_iface.flags.is_abstract = true;
+        source_iface.flags.suspend = true;
+        source_iface.callable.suspend = true;
+        source_iface.callable.ret = Ty::obj("sample/ResultSuper");
+
+        let mut dep_concrete = member("sample/BaseClass", 1, vec![Ty::Int], None);
+        dep_concrete.flags.is_abstract = false;
+        dep_concrete.flags.suspend = true;
+        dep_concrete.callable.suspend = true;
+        dep_concrete.callable.ret = Ty::obj("sample/ResultSub");
+        dep_concrete.callable.external_identity = Some(crate::fir::ExternalCallableId::from_raw(1));
+        dep_concrete.callable.declared_ret = Some(Ty::obj("sample/ResultSub"));
+
+        let mut set = FunctionSet {
+            overloads: vec![source_iface, dep_concrete],
+        };
+        normalize_inherited_member_functions_with_family(&source, &mut set, None);
+        assert_eq!(set.overloads.len(), 1);
+        assert_eq!(
+            set.overloads[0].callable.owner,
+            crate::types::type_name("sample/BaseClass")
+        );
+        assert!(set.overloads[0].callable.overridden_results.is_empty());
+    }
+
+    #[test]
+    fn suspend_and_nonsuspend_members_do_not_share_inherited_slots() {
+        let source = hierarchy_test_source();
+
+        let mut non_suspend_iface = member("sample/Iface", 1, vec![Ty::Int], None);
+        non_suspend_iface.flags.is_abstract = true;
+        non_suspend_iface.callable.ret = Ty::obj("sample/ResultSuper");
+        non_suspend_iface.call_sig.param_defaults = vec![true].into();
+        non_suspend_iface.call_sig.required = 0;
+        non_suspend_iface.default_values = vec![Some(crate::libraries::DefaultValue::Int(7))];
+
+        let mut dep_suspend = member("sample/BaseClass", 2, vec![Ty::Int], None);
+        dep_suspend.flags.is_abstract = false;
+        dep_suspend.flags.suspend = true;
+        dep_suspend.callable.suspend = true;
+        dep_suspend.callable.ret = Ty::obj("sample/ResultSub");
+        dep_suspend.callable.external_identity = Some(crate::fir::ExternalCallableId::from_raw(2));
+        dep_suspend.callable.declared_ret = Some(Ty::obj("sample/ResultSub"));
+        dep_suspend.call_sig.param_defaults = Vec::new().into();
+        dep_suspend.call_sig.required = 1;
+        dep_suspend.default_values = vec![None];
+
+        let mut set = FunctionSet {
+            overloads: vec![non_suspend_iface, dep_suspend],
+        };
+        normalize_inherited_member_functions_with_family(&source, &mut set, None);
+        assert_eq!(set.overloads.len(), 2);
+        let suspend_member = set
+            .overloads
+            .iter()
+            .find(|function| function.flags.suspend)
+            .expect("suspend member kept separate");
+        assert!(suspend_member.callable.overridden_results.is_empty());
+        assert_eq!(suspend_member.call_sig.required, 1);
+    }
+
+    #[test]
+    fn dependency_suspend_override_inherits_suspend_function_declared_result() {
+        let suspend_fn1 = crate::types::type_name("kotlin/coroutines/SuspendFunction1");
+        let mut action_ty = crate::libraries::LibraryType::declaration_header();
+        action_ty.kind = crate::libraries::TypeKind::Class;
+        action_ty.supertypes = vec!["kotlin/coroutines/SuspendFunction1".to_string()].into();
+
+        let mut suspend_fn_ty = crate::libraries::LibraryType::declaration_header();
+        suspend_fn_ty.kind = crate::libraries::TypeKind::Interface;
+
+        let mut classifiers = crate::fx_hash::HashMap::default();
+        classifiers.insert(
+            crate::types::type_name("sample/DepAction"),
+            std::sync::Arc::new(action_ty),
+        );
+        classifiers.insert(suspend_fn1, std::sync::Arc::new(suspend_fn_ty));
+        let source = HierarchyTestSource(classifiers);
+
+        let r_param = Ty::ty_param("R", Ty::nullable(Ty::obj("kotlin/Any")));
+        let mut synthetic_invoke = member(
+            "kotlin/coroutines/SuspendFunction1",
+            1,
+            vec![Ty::String],
+            None,
+        );
+        synthetic_invoke.flags.is_abstract = true;
+        synthetic_invoke.flags.suspend = true;
+        synthetic_invoke.callable.suspend = true;
+        synthetic_invoke.callable.ret = Ty::obj("sample/ResultSub");
+        synthetic_invoke.callable.declared_ret = Some(r_param);
+
+        let mut dep_invoke = member("sample/DepAction", 0, vec![Ty::String], None);
+        dep_invoke.flags.is_abstract = false;
+        dep_invoke.flags.suspend = true;
+        dep_invoke.callable.suspend = true;
+        dep_invoke.callable.ret = Ty::obj("sample/ResultSub");
+        dep_invoke.callable.external_identity = Some(crate::fir::ExternalCallableId::from_raw(3));
+        dep_invoke.callable.declared_ret = Some(Ty::obj("sample/ResultSub"));
+
+        let mut set = FunctionSet {
+            overloads: vec![dep_invoke, synthetic_invoke],
+        };
+        normalize_inherited_member_functions_with_family(&source, &mut set, None);
+        assert_eq!(set.overloads.len(), 1);
+        assert_eq!(
+            set.overloads[0].callable.overridden_results.as_ref(),
+            [r_param]
+        );
     }
 }

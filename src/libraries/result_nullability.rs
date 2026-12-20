@@ -42,6 +42,21 @@ impl ReturnInfo {
     }
 }
 
+/// The non-null declared return carrier of a dependency callable: its erased classifier
+/// (`kotlin/Result`, `Foo`) or its declared type parameter (`T`). Nullable returns and
+/// non-carrier types (`Unit`, function types) publish `None`.
+pub(crate) fn declared_nonnull_result(nullable: bool, result: Ty) -> Option<Ty> {
+    if nullable || result.is_nullable() {
+        return None;
+    }
+    let non_null = result.non_null();
+    match non_null.kind() {
+        crate::types::TyKind::Obj(internal, _) => Some(Ty::obj_name(internal)),
+        crate::types::TyKind::TyParam(..) | crate::types::TyKind::Var(..) => Some(non_null),
+        _ => None,
+    }
+}
+
 /// kotlinc's Java signature enhancement of a callable's result nullability (`FirSignatureEnhancement`
 /// with `computeQualifiersForOverride`).
 ///
@@ -66,4 +81,27 @@ pub enum ResultEnhancement {
     MappedFlexible(Ty),
     /// The result is enhanced to not-null.
     NotNull,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::declared_nonnull_result;
+    use crate::types::Ty;
+
+    #[test]
+    fn declared_nonnull_result_handles_carriers_flexible_type_parameters_and_unit() {
+        assert_eq!(
+            declared_nonnull_result(false, Ty::obj_args("sample/Box", &[Ty::String])),
+            Some(Ty::obj("sample/Box")),
+        );
+        let tp = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        assert_eq!(declared_nonnull_result(false, tp), Some(tp));
+        assert_eq!(
+            declared_nonnull_result(false, Ty::platform_nullable(tp)),
+            Some(tp)
+        );
+        assert_eq!(declared_nonnull_result(false, Ty::nullable(tp)), None);
+        assert_eq!(declared_nonnull_result(true, tp), None);
+        assert_eq!(declared_nonnull_result(false, Ty::Unit), None);
+    }
 }
