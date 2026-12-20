@@ -206,7 +206,6 @@ compileKotlinAgainstKotlin/jvm8/defaults/interop/newAndOldSchemes2Compatibility.
 compileKotlinAgainstKotlin/jvm8/defaults/interop/noCompatibilityAgainstEnable.kt
 compileKotlinAgainstKotlin/unsignedTypesInAnnotations.kt
 constants/divisionByZero.kt
-contextParameters/classCastException.kt
 contextParameters/contextualAnonymousFunAsAnExpression.kt
 contextParameters/explicitPassing.kt
 contextParameters/functionalType.kt
