@@ -39,6 +39,10 @@ pub(super) struct OperandLines {
     /// Expression whose `evaluated_result_end_line` `nop` is omitted because a scratch inline
     /// lambda node marks that closing line on its own return instruction instead.
     pub(super) omitted_evaluated_result_end: Option<ExprId>,
+    /// Top-level implicit scalar-unboxing coercion (`coercion_expr`, `line_owner`, `line`) whose
+    /// consumer marks its source line before unboxing (e.g., `&&`/`||`/`!` unboxing an inlined
+    /// generic Boolean result before the jump).
+    pub(super) pre_unbox_line: Option<(ExprId, ExprId, u32)>,
 }
 
 /// Whether `expression` or a node under it is a call of an inline conversion member a backend

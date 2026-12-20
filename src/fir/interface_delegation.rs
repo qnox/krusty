@@ -8,6 +8,7 @@ use crate::types::TypeName;
 use super::{
     CallableId, DeclarationId, ExternalCallableId, PropertyId, ResolvedFunctionOverrideTarget,
     ResolvedParameterIdentity, ResolvedPropertyOverrideTarget, ResolvedTy,
+    ResolvedTypeParameterBound,
 };
 
 /// Exact checked runtime source for the value stored in one interface-delegate field.
@@ -99,7 +100,7 @@ pub struct ResolvedDelegatedFunction {
 pub struct ResolvedDelegatedTypeParameter {
     pub name: Box<str>,
     pub semantic_name: Box<str>,
-    pub bounds: Box<[ResolvedTy]>,
+    pub bounds: Box<[ResolvedTypeParameterBound]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -263,7 +264,7 @@ fn type_parameters_payload_bytes(parameters: &[ResolvedDelegatedTypeParameter]) 
             .map(|parameter| {
                 parameter.name.len()
                     + parameter.semantic_name.len()
-                    + parameter.bounds.len() * std::mem::size_of::<ResolvedTy>()
+                    + parameter.bounds.len() * std::mem::size_of::<ResolvedTypeParameterBound>()
             })
             .sum::<usize>()
 }

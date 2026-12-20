@@ -41,6 +41,8 @@ enum Outcome {
     Signal(i32),
     /// The Kotlin/Wasm program traps instead of answering.
     Trap,
+    /// The Kotlin/Wasm program ends with an uncaught Kotlin exception instead of answering.
+    Uncaught,
 }
 
 /// A program that a defect makes kotlinc compile wrongly, or that a platform behavior makes a
@@ -790,6 +792,20 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::GenericNumberAssertionChecksExactWrapper => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/genericNumberAssertion.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Signal(libc::SIGABRT),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: Some(WasmShowing {
+                source: include_str!("kotlinc_defects/genericNumberAssertion.kt"),
+                with_defect: Outcome::Uncaught,
+                through: Quirk::GenericNumberAssertionChecksExactWrapper,
+            }),
+            otherwise: &[],
+        }),
         Quirk::WasmSafeCallAlsoReboxesPrimitive => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
             source: include_str!("kotlinc_defects/wasmSafeCallAlsoReboxesPrimitive.kt"),
@@ -909,7 +925,27 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
-        Quirk::NativePrimitiveBoundAfterInterfaceBoundCrashes => Some(Defect {
+        Quirk::NativeEqualityReceiverIsNotChecked => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/nonNullEqualityOfNull.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Signal(libc::SIGSEGV),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::PrimitiveBoundAfterInterfaceBoundCrashes => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/primitiveBoundAfterInterfaceBound.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Rejected,
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::WasmPrimitiveBoundAfterInterfaceBoundIsInvalid => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: include_str!("kotlinc_defects/primitiveBoundAfterInterfaceBound.kt"),
             java: &[],
@@ -1371,7 +1407,19 @@ fn kotlinc_wasm_outcome(target: CompilationTarget, source: &str) -> Option<Outco
     Some(match run? {
         Ok(answer) => Outcome::Answer(answer.trim_end_matches('\n').to_string()),
         Err(error) if error.starts_with("reference KLIB:") => Outcome::Rejected,
+        // kotlinc-wasm emitted a module the host refuses to compile: no program was built.
+        Err(error) if error.contains("CompileError: WebAssembly.Module()") => Outcome::Rejected,
         Err(error) if error.contains("RuntimeError: ") => Outcome::Trap,
+        // An uncaught Kotlin exception reaches Node as a `WebAssembly.Exception`, or on wasm-js
+        // as the JavaScript error the runtime made of it.
+        Err(error)
+            if error.contains("WebAssembly.Exception")
+                || error
+                    .lines()
+                    .any(|line| line.starts_with("kotlin.") && line.contains("Exception:")) =>
+        {
+            Outcome::Uncaught
+        }
         Err(error) => panic!("kotlinc {target:?}: {error}"),
     })
 }
@@ -1776,6 +1824,11 @@ fn krusty_native_outcome_and_diagnostics(
         if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&run.status) {
             return (Outcome::Signal(signal), diagnostics);
         }
+        // krusty's Native runtime ends an uncaught exception with the exit status a shell
+        // reports for a process that died of `abort()`, `128 + SIGABRT`.
+        if run.status.code() == Some(128 + libc::SIGABRT) {
+            return (Outcome::Signal(libc::SIGABRT), diagnostics);
+        }
         assert!(
             run.status.success(),
             "the krusty Native program exited with {}:\n{}",
@@ -2011,6 +2064,27 @@ fn kotlinc_native_compares_the_contexts_of_a_fused_conversion() {
         .expect("the fused conversion defect has a program");
     if let Some(outcome) = kotlinc_outcome(KotlincPlatform::Native, &case) {
         assert_eq!(outcome, case.fixed, "kotlinc on Native");
+    }
+}
+
+/// A type parameter with a non-nullable bound is as unchecked an `==` operand as a class type; one
+/// that `Any?` bounds keeps the test.
+#[test]
+fn a_bounded_type_parameter_operand_of_equality_is_unchecked_on_native() {
+    let case = Defect {
+        source: include_str!("kotlinc_defects/nonNullBoundEqualityOfNull.kt"),
+        ..defect(Quirk::NativeEqualityReceiverIsNotChecked)
+            .expect("the unchecked equality defect has a program")
+    };
+    if let Some(outcome) = kotlinc_outcome(KotlincPlatform::Native, &case) {
+        assert_eq!(outcome, case.with_defect, "kotlinc on Native");
+    }
+    if let Some(outcome) = krusty_outcome(KotlincPlatform::Native, &case, &[]) {
+        assert_eq!(outcome, case.with_defect, "krusty on Native");
+    }
+    let fix = QuirkKind::Defect.fix_argument().expect("a defect flag");
+    if let Some(outcome) = krusty_outcome(KotlincPlatform::Native, &case, &[fix]) {
+        assert_eq!(outcome, case.fixed, "krusty on Native with the fix");
     }
 }
 

@@ -140,6 +140,13 @@ impl Code {
         self
     }
 
+    /// The label in front of instruction `k` is one kotlinc's code generator placed that nothing
+    /// names, as the one after a variable's initializing store.
+    fn unnamed_label(mut self, k: usize) -> Code {
+        self.method.unnamed_labels.push(self.labels[k]);
+        self
+    }
+
     /// A named local in `slot` over instructions `[start, end)`.
     fn local(mut self, start: usize, end: usize, slot: u16) -> Code {
         self.method.local_variables.push(LocalVariable {
@@ -427,12 +434,12 @@ fn a_line_mark_between_store_and_load_does_not_intervene() {
 }
 
 #[test]
-fn another_locals_range_end_between_store_and_load_intervenes() {
-    // A catch variable ending between a `try` result's store and load leaves a label in kotlinc's
-    // instruction list. That label keeps the result in its temporary even though the catch local
-    // occupies another slot and no branch targets the boundary.
+fn another_locals_range_end_between_store_and_load_does_not_intervene() {
+    // kotlinc's `isIntervening` counts a label only when control flow reaches it. A catch variable
+    // ending between a `try` result's store and load leaves a label that nothing jumps to.
     let code = Code::new(&[op(ICONST_0), var(0x36, 1), var(0x15, 1), op(IRETURN)]).local(0, 2, 2);
-    assert_eq!(code.run(), None);
+    let expected = code.insns(&[op(ICONST_0), op(IRETURN)]);
+    assert_eq!(code.run(), Some(expected));
 }
 
 #[test]
@@ -1416,4 +1423,82 @@ fn an_instruction_is_stepped_again_only_when_its_incoming_state_changed() {
     let (found, steps) = analyze(&widening);
     assert_eq!(found, BTreeMap::from([(1, vec![2])]));
     assert_eq!(steps, 7);
+}
+
+#[test]
+fn single_load_across_local_end_folds_only_without_dead_arrival() {
+    let base = || Code::new(&[call("g"), astore(2), aload(2), op(ARETURN)]).local(0, 2, 1);
+
+    let folded = base()
+        .run()
+        .expect("no arrival blocks the single-load fold");
+    assert_eq!(folded, base().insns(&[call("g"), op(ARETURN)]));
+
+    let mut with_dead_arrival = base();
+    let end_label = with_dead_arrival.labels[2];
+    with_dead_arrival.method.dead_arrival_labels.push(end_label);
+    assert_eq!(with_dead_arrival.run(), None);
+}
+
+/// `lstore 2; nop; lload 2` with the `nop` on a line of its own, as kotlinc's `when` subject: the
+/// temporary is deleted with its load, and the first sweep keeps the `nop` the label its store
+/// leaves shields, so the line keeps an instruction.
+#[test]
+fn a_nop_after_a_variable_store_is_shielded_by_the_label_the_store_leaves() {
+    let ladd = 0x61;
+    let lload = |slot| var(0x16, slot);
+    let lstore = |slot| var(0x37, slot);
+    let code = Code::new(&[
+        op(LCONST_0),
+        op(LCONST_0),
+        op(ladd),
+        lstore(2),
+        op(NOP),
+        lload(2),
+        op(LCONST_0),
+        op(LRETURN),
+    ])
+    .line(0)
+    .line(3)
+    .line(5)
+    .unnamed_label(4);
+    let expected = code.insns(&[
+        op(LCONST_0),
+        op(LCONST_0),
+        op(ladd),
+        op(NOP),
+        op(LCONST_0),
+        op(LRETURN),
+    ]);
+    assert_eq!(code.run(), Some(expected));
+}
+
+/// kotlinc's first sweep matches raw neighbours: with no label between them, the `nop` after an
+/// instruction that does something goes, however its lines fall.
+#[test]
+fn a_nop_next_to_a_store_with_no_label_between_goes_with_the_temporary() {
+    let ladd = 0x61;
+    let lload = |slot| var(0x16, slot);
+    let lstore = |slot| var(0x37, slot);
+    let code = Code::new(&[
+        op(LCONST_0),
+        op(LCONST_0),
+        op(ladd),
+        lstore(2),
+        op(NOP),
+        lload(2),
+        op(LCONST_0),
+        op(LRETURN),
+    ])
+    .line(0)
+    .line(3)
+    .line(5);
+    let expected = code.insns(&[
+        op(LCONST_0),
+        op(LCONST_0),
+        op(ladd),
+        op(LCONST_0),
+        op(LRETURN),
+    ]);
+    assert_eq!(code.run(), Some(expected));
 }

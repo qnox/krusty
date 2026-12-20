@@ -339,7 +339,11 @@ impl BodyFirChecker<'_> {
         }
         let cause = self.expression_origin(expression)?;
         let target = self
-            .local_callable_ref(selected.stmt_id, cause)?
+            .local_callable_ref(
+                selected.stmt_id,
+                cause,
+                crate::resolve::capture_field_order::CaptureReadSite::Expr(expression),
+            )?
             .ok_or_else(|| {
                 self.failure(
                     self.file.expr_span(expression),
@@ -403,6 +407,7 @@ impl BodyFirChecker<'_> {
         &mut self,
         span: Option<Span>,
         cause: OriginId,
+        site: crate::resolve::capture_field_order::CaptureReadSite,
         selected: &ResolvedLocalFunctionCall,
         receiver: FirExprId,
         operands: &[ExprId],
@@ -414,7 +419,7 @@ impl BodyFirChecker<'_> {
             return Err(self.failure(span, BodyCheckFailureKind::UnsupportedCallShape));
         }
         let target = self
-            .local_callable_ref(selected.stmt_id, cause)?
+            .local_callable_ref(selected.stmt_id, cause, site)?
             .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
         let context_count = selected.sig.context_count.min(selected.sig.params.len());
         if selected.context_args.len() != context_count
@@ -497,6 +502,7 @@ impl BodyFirChecker<'_> {
         &mut self,
         statement: StmtId,
         origin: OriginId,
+        site: crate::resolve::capture_field_order::CaptureReadSite,
     ) -> Result<Option<FirLocalCallableRef>, BodyCheckFailure> {
         let Some(declaration) =
             body_local_callable_declaration(self.file, self.index, self.body.owner(), statement)
@@ -555,13 +561,32 @@ impl BodyFirChecker<'_> {
                 // A shared capture parameter carries the cell holder, not its Kotlin element. The
                 // enclosing class field already is that holder, so suppress the ordinary semantic
                 // dereference while publishing this physical closure operand.
-                let kind = self.class_storage_read_kind(
-                    ClassCaptureBinding {
-                        shared_cell: false,
-                        ..binding
-                    },
-                    origin,
-                )?;
+                let kind = if binding.shared_cell {
+                    self.class_storage_read_kind(
+                        ClassCaptureBinding {
+                            shared_cell: false,
+                            ..binding
+                        },
+                        origin,
+                    )?
+                } else {
+                    use crate::resolve::capture_field_order::{CaptureReadSite, ConstructionRead};
+                    let span = match site {
+                        CaptureReadSite::Expr(expression) => self.file.expr_span(expression),
+                        CaptureReadSite::Stmt(statement) => {
+                            self.file.stmt_spans.get(statement.0 as usize).copied()
+                        }
+                    };
+                    self.capture_read_kind_at(
+                        ConstructionRead::LocalCallable {
+                            site,
+                            callable: statement,
+                        },
+                        origin,
+                        span,
+                        binding,
+                    )?
+                };
                 arguments.push(self.body.add_expr(FirExpr {
                     origin,
                     ty: required.ty,

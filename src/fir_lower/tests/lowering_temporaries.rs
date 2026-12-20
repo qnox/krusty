@@ -278,3 +278,23 @@ fn array_constructor_function_value_is_held_after_the_array() {
         vec!["index", "array", "element index"]
     );
 }
+
+/// An inline `Array(size) { ... }` initializer lambda is spliced into its loop before local
+/// declarations lift, so it leaves no entry in `lifted_functions` and any nested lambda is
+/// flattened directly into the enclosing declaration's lifting sequence.
+#[test]
+fn array_constructor_inline_lambda_flattens_its_lifting_sequence() {
+    let ir = lower_single_source(
+        "fun f(n: Int): () -> Int { val a = Array(n) { i -> { i + 1 } }; return { a[0]() } }\n",
+        "ArrayConstructorFlattenedLifting",
+    );
+    assert_eq!(ir.lifted_functions.len(), 2);
+    assert!(ir
+        .lifted_functions
+        .values()
+        .all(|(_, site)| site.path.len() == 1));
+    assert_eq!(ir.lifting_sequences.len(), 1);
+    let entries = ir.lifting_sequences.values().next().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.values().all(|entry| entry.scope.is_none()));
+}

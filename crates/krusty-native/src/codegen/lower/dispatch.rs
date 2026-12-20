@@ -673,7 +673,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             ));
         };
         let ty = self.file.ir.classes[class as usize].fields[field as usize].ty;
-        self.load_field(object, class, field, ty).map(Some)
+        self.load_field(object, class, field, ty)
     }
 
     fn direct_property_write(
