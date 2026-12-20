@@ -162,6 +162,7 @@ pub(crate) fn check_preinferred_file_in_source_set_with_index(
             selected_stable_roots: None,
             selected_stable_bodies: None,
             selected_stable_default_containers: None,
+            metadata_classifiers: &[],
             fragment: SourceFragmentMode::Complete,
             streamed_cache: None,
         });

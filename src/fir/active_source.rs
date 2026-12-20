@@ -297,18 +297,7 @@ impl ActiveSourceDeclarations {
                     selected.insert(declaration);
                     break;
                 }
-                current = index
-                    .local_classifier_lexical_root(candidate)
-                    .or_else(|| {
-                        index
-                            .declaration_header(candidate)
-                            .and_then(|header| header.owner)
-                    })
-                    .or_else(|| {
-                        index
-                            .declaration_anchor(candidate)
-                            .and_then(|anchor| anchor.owner)
-                    });
+                current = index.lexical_owner_step(candidate);
             }
         }
         loop {
@@ -720,18 +709,7 @@ impl ActiveSourceDeclarations {
                 {
                     return true;
                 }
-                current = index
-                    .local_classifier_lexical_root(candidate)
-                    .or_else(|| {
-                        index
-                            .declaration_header(candidate)
-                            .and_then(|header| header.owner)
-                    })
-                    .or_else(|| {
-                        index
-                            .declaration_anchor(candidate)
-                            .and_then(|anchor| anchor.owner)
-                    });
+                current = index.lexical_owner_step(candidate);
             }
             false
         };

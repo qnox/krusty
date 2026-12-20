@@ -83,40 +83,11 @@ impl BodyLowering<'_> {
         }
     }
 
-    /// The static class of an unconverted receiver. An enum entry's body is a subclass of its
-    /// enum, and the checker types an instance of it as the enum itself. kotlinc names the entry
-    /// class for a member reached through that instance (`Both$ONE.getN`), as it does for any
-    /// subclass's `this`.
+    /// The static class of an unconverted receiver.
     fn unconverted_dispatch_class(&self, receiver: crate::fir::FirExprId) -> Option<TypeName> {
         let expression = self.body.expr(receiver)?;
-        if let Some(&class) = self
-            .receiver_classifier_declaration(&expression.kind)
-            .and_then(|declaration| self.ir.checked_enum_entry_classes.get(&declaration))
-        {
-            return Some(self.ir.classes[class as usize].fq_name_id());
-        }
         match expression.ty.get().non_null().kind() {
             TyKind::Obj(class, _) => Some(class),
-            _ => None,
-        }
-    }
-
-    /// The classifier declaration whose instance the body's own dispatch receiver is.
-    fn receiver_classifier_declaration(
-        &self,
-        receiver: &crate::fir::FirExprKind,
-    ) -> Option<crate::fir::DeclarationId> {
-        match receiver {
-            crate::fir::FirExprKind::ImplicitReceiver { current, depth }
-                if self.dispatch_receiver_slot().is_some_and(|dispatch| {
-                    self.implicit_receiver_slot(*current, *depth) == Some(dispatch)
-                }) =>
-            {
-                self.body.lexical_class_owner()
-            }
-            crate::fir::FirExprKind::EnclosingReceiver { path } if path.is_empty() => {
-                self.body.lexical_class_owner()
-            }
             _ => None,
         }
     }

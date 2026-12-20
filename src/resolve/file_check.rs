@@ -41,6 +41,7 @@ pub(super) struct IndexedFileCheck<'a, S: CheckerSymbolEnvironment + ?Sized> {
         Option<&'a crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
     pub(super) selected_stable_default_containers:
         Option<&'a crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
+    pub(super) metadata_classifiers: &'a [crate::fir::DeclarationId],
     pub(super) fragment: SourceFragmentMode,
     pub(super) streamed_cache: Option<&'a crate::fir::StreamedModuleProjectionCache>,
 }
