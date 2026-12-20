@@ -441,8 +441,8 @@ impl BodyLowering<'_, '_, '_> {
             // any, is between the values' own carriers.
             (Some(from), Some(to))
                 if from == to
-                    || self.file.classifiers.is_subclassifier(from, to)
-                    || self.file.classifiers.is_subclassifier(to, from) =>
+                    || values.is_carried_subclass(from, to)
+                    || values.is_carried_subclass(to, from) =>
             {
                 self.convert_carriers(
                     value,

@@ -2277,7 +2277,7 @@ fn stdlib_range_literal_membership_is_a_bounds_comparison_after_realization() {
     let module = crate::backend::BackendModuleFacts::from_classifiers([], [])
         .expect("no module classifiers");
     let classifiers = crate::backend::CheckedBackendClassifiers::new(&module, &libraries);
-    let mut ir = unit.into_ir();
+    let mut ir = unit.into_ir(libraries.declaration_bodies());
     let callables = crate::backend::CheckedBackendCallables::freeze_with_class_declarations(
         &ir,
         &libraries,

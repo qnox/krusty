@@ -408,6 +408,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         lowered_class_signatures: _,
         field_signatures: _,
         external_value_classes: _,
+        library_local_class_supertypes: _,
         external_value_class_declarations: _,
         classifier_roles: _,
         serialization_cache_methods: _,

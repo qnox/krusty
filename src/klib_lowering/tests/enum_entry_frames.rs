@@ -364,7 +364,7 @@ fn an_enum_constant_s_arguments_are_lowered_in_the_enum_s_initialization_frame()
     ));
 
     // The shared realization evaluates the lowered arguments as it does a source enum's.
-    let mut realized = unit.into_ir();
+    let mut realized = unit.into_ir(&demo.bodies);
     crate::backend::enums::realize(
         &mut realized,
         crate::backend::enums::Contract::KotlinNative,
@@ -525,7 +525,7 @@ fn an_enum_constant_omitting_a_defaulted_parameter_lowers_and_realizes_defaults(
     assert_eq!(class.enum_entries[1].args.len(), 2);
     assert!(class.enum_entries[1].default_parameters.is_empty());
 
-    let mut realized = unit.into_ir();
+    let mut realized = unit.into_ir(&demo.bodies);
     let mut callables = crate::backend::CheckedBackendCallables::default();
     crate::backend::enums::realize(
         &mut realized,

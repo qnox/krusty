@@ -529,6 +529,37 @@ pub(super) fn classifier_name(module: &str, signature: &KlibIrSignature) -> Opti
     )
 }
 
+/// The classes and interfaces the non-public class `name` of some library in `bodies` lists as its
+/// supertypes, when a library declares one by that name and its hierarchy is one the lowering
+/// admits. A class that only a type names is never installed, so this is where its hierarchy is
+/// read from its declaration.
+pub(crate) fn declared_supertypes(
+    bodies: &KlibDeclarationBodies,
+    name: TypeName,
+) -> Option<Vec<TypeName>> {
+    bodies.module_names().find_map(|module| {
+        let (arena, class) = bodies.module_local_class_where(module, |signature| {
+            classifier_name(module, signature) == Some(name)
+        })?;
+        let resolve = |signature: &KlibIrSignature| classifier(bodies, module, signature);
+        let outer = if crate::metadata::semantic::class_is_inner(class.base.flags) {
+            Some(arena.enclosing_class(class)?)
+        } else {
+            None
+        };
+        let formals = class_formals(arena, class, outer, &resolve).ok()?;
+        let headers =
+            authenticate_supertypes(bodies, module, arena, class, &formals.types, &resolve).ok()?;
+        Some(
+            headers
+                .supertypes
+                .iter()
+                .filter_map(|ty| ty.non_null().obj_internal())
+                .collect(),
+        )
+    })
+}
+
 /// The classifier `module` itself declares at `signature`, when that declaration is a class.
 pub(super) fn classifier(
     bodies: &KlibDeclarationBodies,
