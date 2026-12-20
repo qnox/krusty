@@ -67,7 +67,6 @@ pub(crate) fn publish_checked_type_use_annotations(
                 active_declarations: None,
                 selected_stable_roots: None,
                 selected_stable_bodies: None,
-                selected_metadata_classifiers: &[],
                 fragment: SourceFragmentMode::TypeUseAnnotations,
                 streamed_cache: None,
             })

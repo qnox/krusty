@@ -1177,45 +1177,72 @@ fn active_body_check_groups(
     // bounded Pass-2 reparse. A classifier with no executable body (most notably an interface or
     // annotation class) still needs one semantic group, and so does a top-level property or
     // function without one (a `lateinit var`, an `external fun`); tying metadata handoff to body
-    // presence silently dropped their annotations, `@set:JvmName` among them. This group selects
-    // no body and retains no syntax/FIR after the callback.
-    for declaration in active.stable_declarations().filter(|declaration| {
-        index
-            .declaration_header(*declaration)
-            .is_some_and(|header| match header.kind {
-                crate::fir::DeclarationKind::Classifier => true,
-                crate::fir::DeclarationKind::Property | crate::fir::DeclarationKind::Function => {
-                    index
+    // presence silently dropped their annotations, `@set:JvmName` among them. These metadata-only
+    // groups select no ordinary work and retain no syntax/FIR after the callback.
+    let non_local_roots = active
+        .stable_declarations()
+        .filter(|declaration| {
+            index
+                .declaration_header(*declaration)
+                .is_some_and(|header| match header.kind {
+                    crate::fir::DeclarationKind::Classifier => {
+                        !header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
+                    }
+                    crate::fir::DeclarationKind::Property
+                    | crate::fir::DeclarationKind::Function => index
                         .declaration_anchor(*declaration)
-                        .is_some_and(|anchor| anchor.owner.is_none())
-                }
-                _ => false,
-            })
-    }) {
+                        .is_some_and(|anchor| anchor.owner.is_none()),
+                    _ => false,
+                })
+        })
+        .collect::<Vec<_>>();
+    for declaration in non_local_roots {
         if groups.iter().any(|group| group.root == declaration) {
             continue;
         }
-        // A local classifier is checked with the body that declares it, so its metadata belongs
-        // to the innermost group whose root encloses it. A group of its own would check nothing.
-        let local = index
-            .declaration_header(declaration)
-            .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS));
-        let enclosing = local
-            .then(|| active.span(file, declaration))
-            .flatten()
-            .and_then(|classifier_span| {
-                groups
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, group)| !group.work.is_empty())
-                    .filter_map(|(position, group)| {
-                        active.span(file, group.root).map(|span| (position, span))
-                    })
-                    .filter(|(_, span)| {
-                        span.lo <= classifier_span.lo && classifier_span.hi <= span.hi
-                    })
-                    .min_by_key(|(_, span)| span.hi - span.lo)
-                    .map(|(position, _)| position)
+        groups.push(BodyCheckGroup {
+            root: declaration,
+            bodies: crate::fx_hash::HashSet::default(),
+            work: Vec::new(),
+            local_classifiers: Vec::new(),
+        });
+    }
+    // A local classifier is checked inside the enclosing group whose root declares it (including
+    // groups for Pass-1-retained inline callables whose own bodies are absent from `work`), so its
+    // metadata attaches alongside its construction site rather than creating an unentered group.
+    let local_classifiers = active
+        .stable_declarations()
+        .filter(|declaration| {
+            index
+                .declaration_header(*declaration)
+                .is_some_and(|header| {
+                    header.kind == crate::fir::DeclarationKind::Classifier
+                        && header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
+                })
+        })
+        .collect::<Vec<_>>();
+    for declaration in local_classifiers {
+        if groups.iter().any(|group| group.root == declaration) {
+            continue;
+        }
+        let target_root = ordinary_root(declaration, index);
+        let enclosing = groups
+            .iter()
+            .position(|group| group.root == target_root)
+            .or_else(|| {
+                active.span(file, declaration).and_then(|classifier_span| {
+                    groups
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(position, group)| {
+                            active.span(file, group.root).map(|span| (position, span))
+                        })
+                        .filter(|(_, span)| {
+                            span.lo <= classifier_span.lo && classifier_span.hi <= span.hi
+                        })
+                        .min_by_key(|(_, span)| span.hi - span.lo)
+                        .map(|(position, _)| position)
+                })
             });
         if let Some(position) = enclosing {
             groups[position].local_classifiers.push(declaration);
@@ -1301,17 +1328,25 @@ fn check_body_group(
     // class headers, captures, and local bindings are checked on their real tower rungs. They are
     // traversal-only: `group.work` still contains only the requested ordinary FIR bodies, and these
     // transient parser spans disappear with the callback.
-    for &body in &group.bodies {
-        let mut current = body;
-        while let Some(owner) = index
-            .declaration_header(current)
-            .and_then(|header| header.owner)
-            .or_else(|| {
-                index
-                    .declaration_anchor(current)
-                    .and_then(|anchor| anchor.owner)
-            })
-        {
+    for &declaration in group.bodies.iter().chain(group.local_classifiers.iter()) {
+        let mut current = declaration;
+        let mut seen = crate::fx_hash::HashSet::default();
+        while seen.insert(current) {
+            let Some(owner) = index
+                .local_classifier_lexical_root(current)
+                .or_else(|| {
+                    index
+                        .declaration_header(current)
+                        .and_then(|header| header.owner)
+                })
+                .or_else(|| {
+                    index
+                        .declaration_anchor(current)
+                        .and_then(|anchor| anchor.owner)
+                })
+            else {
+                break;
+            };
             if owner == group.root {
                 if !index
                     .declaration_header(owner)
@@ -1329,17 +1364,6 @@ fn check_body_group(
             current = owner;
         }
     }
-    let metadata_classifiers = std::iter::once(group.root)
-        .chain(group.local_classifiers.iter().copied())
-        .filter(|declaration| {
-            index
-                .declaration_header(*declaration)
-                .is_some_and(|header| {
-                    header.kind == crate::fir::DeclarationKind::Classifier
-                        && header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
-                })
-        })
-        .collect::<Vec<_>>();
     let mut info = crate::resolve::check_selected_declarations_in_pass_two(
         crate::resolve::SourceFileUnit {
             file: active_file,
@@ -1349,7 +1373,6 @@ fn check_body_group(
             declarations: &selected_roots,
             bodies: &selected_bodies,
             stable_bodies: &group.bodies,
-            metadata_classifiers: &metadata_classifiers,
         },
         active,
         symbols,
@@ -1428,7 +1451,6 @@ fn check_body_group(
             declarations: &selected_roots,
             bodies: &selected_bodies,
             stable_bodies: &group.bodies,
-            metadata_classifiers: &metadata_classifiers,
         },
         active,
         symbols,

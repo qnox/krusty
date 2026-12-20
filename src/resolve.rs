@@ -23557,7 +23557,6 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         active_declarations,
         selected_stable_roots,
         selected_stable_bodies,
-        selected_metadata_classifiers,
         fragment,
         streamed_cache,
     } = check;
@@ -23784,10 +23783,6 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
                 c.check_property(scope, p, d);
             }
         }
-    }
-    if !capture_discovery && !fragment.publishes_annotation_metadata() {
-        c.check_direct_inline_owned_anonymous_classes(&root, selected_stable_bodies);
-        c.fold_unentered_local_classifier_annotations(&root, selected_metadata_classifiers);
     }
     if !capture_discovery && !fragment.publishes_annotation_metadata() {
         for reference in &file.detached_type_refs {
@@ -24160,7 +24155,6 @@ pub(crate) struct SpanBodySelection<'a> {
     pub(crate) declarations: &'a crate::fx_hash::HashSet<Span>,
     pub(crate) bodies: &'a crate::fx_hash::HashSet<Span>,
     pub(crate) stable_bodies: &'a crate::fx_hash::HashSet<crate::fir::DeclarationId>,
-    pub(crate) metadata_classifiers: &'a [crate::fir::DeclarationId],
 }
 
 pub(crate) struct StableDefaultSelection<'a> {
@@ -24190,7 +24184,6 @@ pub(crate) fn check_preinferred_inline_declarations_at_with_index(
             active_declarations: Some(active_declarations),
             selected_stable_roots: None,
             selected_stable_bodies: Some(selection.stable_bodies),
-            selected_metadata_classifiers: selection.metadata_classifiers,
             fragment: SourceFragmentMode::InlinePreparation,
             streamed_cache: None,
         })
@@ -24220,7 +24213,6 @@ pub(crate) fn check_selected_declarations_in_pass_two(
             active_declarations: Some(active_declarations),
             selected_stable_roots: None,
             selected_stable_bodies: Some(selection.stable_bodies),
-            selected_metadata_classifiers: selection.metadata_classifiers,
             fragment: SourceFragmentMode::Complete,
             streamed_cache: Some(streamed_cache),
         })
@@ -24252,7 +24244,6 @@ pub(crate) fn check_signature_default_declarations_at_with_index(
             active_declarations: Some(active_declarations),
             selected_stable_roots: Some(selection.roots),
             selected_stable_bodies: Some(selection.defaults),
-            selected_metadata_classifiers: &[],
             fragment: SourceFragmentMode::SignatureDefaults,
             streamed_cache: None,
         })

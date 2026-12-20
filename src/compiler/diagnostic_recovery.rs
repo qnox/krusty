@@ -119,7 +119,6 @@ fn check_active_diagnostic_unit(
             declarations: &selected_roots,
             bodies: &selected_bodies,
             stable_bodies: &selected_stable_bodies,
-            metadata_classifiers: &[],
         },
         active,
         symbols,

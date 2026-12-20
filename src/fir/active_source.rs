@@ -779,27 +779,6 @@ impl ActiveSourceDeclarations {
             .is_some_and(|left| Some(left) == self.binding(right))
     }
 
-    /// The other stable identity that binds the same parser node and carries the repaired local
-    /// classifier header. An early ancestry alias and the published local class share a parser
-    /// binding; callers follow the published one. This does not walk the module.
-    pub(crate) fn same_parser_local_class(
-        &self,
-        candidate: DeclarationId,
-        index: &ResolvedModuleIndex,
-    ) -> Option<DeclarationId> {
-        let binding = self.binding(candidate)?;
-        self.by_binding
-            .get(&binding)?
-            .iter()
-            .copied()
-            .find(|other| {
-                *other != candidate
-                    && index
-                        .declaration_header(*other)
-                        .is_some_and(|header| header.flags.has(DeclarationFlags::LOCAL_CLASS))
-            })
-    }
-
     fn first_bound(&self, binding: ActiveDeclarationRef) -> Option<DeclarationId> {
         self.by_binding
             .get(&binding)

@@ -68,91 +68,6 @@ pub(super) struct CaptureDiscoveryScope {
     pub(super) class_plans: crate::fx_hash::HashMap<DeclId, ClassCapturePlan>,
 }
 
-/// Anonymous-class bodies nested under an inline callable are ordinary emission bodies, but their
-/// enclosing inline syntax was consumed in Pass 1. When one of those bodies is selected in
-/// Pass 2, enter its classifier directly from stable declaration ownership and the capture/type-
-/// parameter facts already published in Pass 1. This avoids reopening the inline body and avoids
-/// retaining an ordinary AST or resolver side table across the pass boundary.
-pub(super) fn selected_inline_owned_anonymous_classes(
-    file: &File,
-    index: &crate::fir::ResolvedModuleIndex,
-    active: Option<&crate::fir::ActiveSourceDeclarations>,
-    selected_bodies: &crate::fx_hash::HashSet<crate::fir::DeclarationId>,
-    anonymous: &AnonymousLexicalClassScope,
-) -> Vec<(DeclId, Vec<crate::fir::DeclarationId>)> {
-    let mut selected = HashMap::<DeclId, Vec<crate::fir::DeclarationId>>::default();
-    for &declaration in selected_bodies {
-        let mut current = Some(declaration);
-        let mut anonymous_class = None;
-        let mut inline_owners = Vec::new();
-        let mut seen = crate::fx_hash::HashSet::default();
-        while let Some(candidate) = current {
-            if !seen.insert(candidate) {
-                break;
-            }
-            let Some(candidate_anchor) = index.declaration_anchor(candidate) else {
-                break;
-            };
-            // A parser-hoisted anonymous/local classifier can have an early ancestry alias and a
-            // later published semantic declaration. Both bind the same active parser node, but only
-            // the latter has the repaired lexical owner. Follow that stable alias before walking
-            // outward; otherwise nested work appears orphaned before reaching its inline owner.
-            if candidate_anchor.kind == crate::fir::DeclarationKind::Classifier {
-                if let Some(canonical) =
-                    active.and_then(|active| active.same_parser_local_class(candidate, index))
-                {
-                    current = Some(canonical);
-                    continue;
-                }
-            }
-            if candidate_anchor.kind == crate::fir::DeclarationKind::Classifier
-                && anonymous_class.is_none()
-            {
-                let transient = active.and_then(|active| {
-                    active
-                        .class(file, candidate)
-                        .map(|(transient, _)| transient)
-                });
-                let retained_local = active.is_none()
-                    && index.declaration_header(candidate).is_some_and(|header| {
-                        header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
-                    });
-                let stable_anonymous = index.declaration_header(candidate).is_some_and(|header| {
-                    header
-                        .flags
-                        .has(crate::fir::DeclarationFlags::ANONYMOUS_OBJECT)
-                });
-                anonymous_class = transient.filter(|transient| {
-                    stable_anonymous || retained_local || anonymous.declarations.contains(transient)
-                });
-            }
-            if index
-                .callable_for_declaration(candidate)
-                .is_some_and(|callable| callable.is_inline())
-            {
-                inline_owners.push(candidate);
-            }
-            current = index
-                .declaration_header(candidate)
-                .and_then(|header| header.owner)
-                .or(candidate_anchor.owner);
-        }
-        if let Some(class) = anonymous_class.filter(|_| !inline_owners.is_empty()) {
-            let owners = selected.entry(class).or_default();
-            // Ownership was walked from the selected body outwards. Publish lexical type-
-            // parameter rungs outermost-first so an inner declaration shadows normally.
-            for owner in inline_owners.into_iter().rev() {
-                if !owners.contains(&owner) {
-                    owners.push(owner);
-                }
-            }
-        }
-    }
-    let mut selected = selected.into_iter().collect::<Vec<_>>();
-    selected.sort_by_key(|(declaration, _)| declaration.0);
-    selected
-}
-
 /// Capture discovery needs lexical state from the declaration containing each anonymous-object
 /// construction, but declarations are checked in isolated top-level scopes. Find those owners once
 /// so the scratch checker does not re-check every unrelated declaration in the file.
@@ -417,7 +332,6 @@ pub(super) fn discover_anonymous_object_captures_at(
         active_declarations: None,
         selected_stable_roots: None,
         selected_stable_bodies: None,
-        selected_metadata_classifiers: &[],
         fragment: SourceFragmentMode::Complete,
         streamed_cache: None,
     });
