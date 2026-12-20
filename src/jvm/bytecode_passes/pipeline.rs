@@ -175,6 +175,7 @@ impl Run {
                     method,
                     &self.constant_condition_labels,
                     context.post_coroutine,
+                    context.kept_for_inlining,
                 ) {
                     Some(done) => {
                         self.pinned = done.pinned;
