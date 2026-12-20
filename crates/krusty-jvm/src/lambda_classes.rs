@@ -1801,8 +1801,8 @@ fn declare_class(
             .then(|| default_argument_owner(ir, fid))
             .flatten()
     });
-    if class.enclosure.is_none() {
-        class.enclosure = default_stub_owner.map(krusty::ir::IrEnclosure::DefaultFunction);
+    if let Some(owner) = default_stub_owner {
+        class.enclosure = Some(krusty::ir::IrEnclosure::DefaultFunction(owner));
     }
     // Whatever inline function the class is written in, a caller in another package may construct
     // it, so it is public on the JVM; only a non-private owner publishes it in the Kotlin ABI.
