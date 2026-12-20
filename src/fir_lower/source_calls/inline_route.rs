@@ -5,6 +5,8 @@
 //! for compiled bodies ([`SameModuleInlining::CompiledBodies`]) receives the calls whose shape it
 //! inlines that way; every other call is expanded in IR, for a named reason.
 
+mod parameter_uses;
+
 use super::super::BodyLowering;
 use crate::fir::{
     CallableId, DeclarationFlags, FirBody, FirCapture, FirCaptureSource, LocalValueId,
@@ -154,7 +156,8 @@ impl BodyLowering<'_> {
         // it holds, as kotlinc's inliner does, when it does nothing else with it.
         let places_in_compiled_body = suspend_callee
             && !suspend_receiver
-            && self.invokes_only(
+            && parameter_uses::places_each_in_compiled_body(
+                self.ir,
                 function,
                 callable.shape.extension_receiver.is_some(),
                 &inlined_suspend_parameters,
@@ -172,43 +175,6 @@ impl BodyLowering<'_> {
             return Some(ExpansionReason::NoTemplate);
         };
         self.template_exclusion(function, body)
-    }
-
-    /// Whether the template of `function` only invokes the parameters at `positions` (among its
-    /// declared parameters, an extension receiver excluded): every read of one is the function
-    /// value of an invoke, and none is captured, stored, or passed on. Such a parameter is placed
-    /// at each invoke of the compiled body.
-    fn invokes_only(&self, function: FunId, extension_receiver: bool, positions: &[usize]) -> bool {
-        let Some(body) = self.ir.functions[function as usize].body else {
-            return false;
-        };
-        let function_ir = &self.ir.functions[function as usize];
-        let first = u32::from(function_ir.dispatch_receiver.is_some() && !function_ir.is_static)
-            + u32::from(extension_receiver);
-        let parameters: HashSet<u32> = positions
-            .iter()
-            .map(|&position| first + position as u32)
-            .collect();
-        let mut pending = vec![body];
-        let mut seen = HashSet::default();
-        while let Some(expression) = pending.pop() {
-            if !seen.insert(expression) {
-                continue;
-            }
-            match self.ir.expr(expression) {
-                IrExpr::GetValue(value) if parameters.contains(value) => return false,
-                IrExpr::InvokeFunction { func, args, .. }
-                    if matches!(self.ir.expr(*func),
-                        IrExpr::GetValue(value) if parameters.contains(value)) =>
-                {
-                    pending.extend(args.iter().copied());
-                }
-                _ => crate::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
-                    pending.push(child)
-                }),
-            }
-        }
-        true
     }
 
     /// What in the IR template `body` of the callee `function` keeps a call to it expanded in IR.
