@@ -938,6 +938,18 @@ impl<'a> KlibCalleeFacts<'a> {
         }
     }
 
+    /// Whether `identity` is `kotlinx.cinterop.typeOf<T>()`, which body lowering replaces with
+    /// the companion object of its type argument: no declaration of it is emitted or called.
+    pub(crate) fn cvariable_type_of(&self, identity: &KlibDependencyCallable) -> bool {
+        // Two selected declarations prove nothing; the call's own linking reports them.
+        match self.get(identity) {
+            Some(KlibCalleeFact::Selected(callables)) => callables[0]
+                .declared_signature()
+                .is_some_and(crate::libraries::DependencyCallableSignature::is_cvariable_type_of),
+            Some(KlibCalleeFact::Ambiguous) | None => false,
+        }
+    }
+
     /// The `suspendCoroutineUninterceptedOrReturn` call shape `identity` is, authenticated against
     /// its serialized declaration; `None` for any other declaration.
     pub(super) fn unintercepted_suspension(

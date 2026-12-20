@@ -247,6 +247,15 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// Whether this linker's selected declaration of `callee` is `kotlinx.cinterop.typeOf<T>()`,
+    /// which a body realizes as the companion object of its type argument.
+    fn cvariable_type_of(
+        &self,
+        _callee: &crate::libraries::KlibDeclarationSignature,
+    ) -> Lowered<bool> {
+        Ok(false)
+    }
+
     /// What decides whether a call of an inline function never returns. A linker that expands
     /// no dependency inline function proves none.
     fn inline_completion(&self) -> &dyn termination::InlineCompletion {

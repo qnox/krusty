@@ -74,6 +74,9 @@ fn validate_intrinsic(operation: &IrIntrinsic) -> Result<(), UndeterminedIrType>
         IrIntrinsic::EnumValueOf { classifier } => reject("enum valueOf classifier", *classifier),
         IrIntrinsic::EnumValues { classifier } => reject("enum values classifier", *classifier),
         IrIntrinsic::EnumEntries { classifier } => reject("enum entries classifier", *classifier),
+        IrIntrinsic::InteropTypeOf { classifier } => {
+            reject("interop typeOf classifier", *classifier)
+        }
         IrIntrinsic::TypeOf { ty } => reject("typeOf type argument", *ty),
         IrIntrinsic::GeneratedPropertyEquals { ty }
         | IrIntrinsic::GeneratedPropertyHash { ty }

@@ -385,6 +385,9 @@ fn intrinsic_type_operand_mut(operation: &mut IrIntrinsic) -> Option<&mut Ty> {
         | IrIntrinsic::EnumValues {
             classifier: operand,
         }
+        | IrIntrinsic::InteropTypeOf {
+            classifier: operand,
+        }
         | IrIntrinsic::EnumEntries {
             classifier: operand,
         }

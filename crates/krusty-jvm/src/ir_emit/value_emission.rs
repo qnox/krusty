@@ -943,6 +943,9 @@ impl super::Emitter<'_> {
                         self.mark_dispatch_line(e, code);
                         code.invokestatic(method, words, 1);
                     }
+                    krusty::ir::IrIntrinsic::InteropTypeOf { .. } => {
+                        unreachable!("a Kotlin/Native interop type cannot reach JVM emission")
+                    }
                     krusty::ir::IrIntrinsic::CoroutineContext => {
                         unreachable!(
                             "CoroutineContext intrinsic must be realized by the CPS pass before emit"
