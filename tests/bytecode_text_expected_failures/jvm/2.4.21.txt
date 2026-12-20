@@ -19,7 +19,6 @@ constructors/localPrimaryDefaults.kt
 coroutines/nonLocalReturn.kt
 coroutines/stateMachine/kt25893.kt
 coroutines/stateMachine/withTypeParameter.kt
-deadCodeElimination/unusedPrimitiveAndObjectEquals.kt
 enum/enumEntriesIntrinsicForJava.kt
 fieldsForCapturedValues/innerAndOuterThis.kt
 fieldsForCapturedValues/multipleExtensionReceivers.kt

@@ -293,9 +293,12 @@ impl BodyFirChecker<'_> {
         let Some(receiver_source) = receiver_source else {
             return Ok(None);
         };
-        let Some(protocol) = self.info.iterator_protocol(receiver_source).cloned() else {
+        let Some(mut protocol) = self.info.iterator_protocol(receiver_source).cloned() else {
             return Ok(None);
         };
+        // The iterator specialization belongs to a plain loop over the iterable itself; this
+        // loop's header is the `withIndex()` receiver's protocol.
+        protocol.receiver_next = None;
         let element_ty = self.resolved_type(span, protocol.elem_ty)?;
         if let Some(header) = self.progression_loop_header(
             element,
