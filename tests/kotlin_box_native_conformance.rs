@@ -495,6 +495,18 @@ fn native_math_floor_and_ceil_round_toward_the_right_infinity() {
 }
 
 #[test]
+fn native_dependency_annotation_property_read_runs() {
+    let source = include_str!("box_regressions/multimodule/dependencyAnnotationPropertyRead.kt");
+    super::box_reference_classes::checked_box(source, "dependencyAnnotationPropertyRead")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "dependencyAnnotationPropertyRead"),
+        Outcome::Pass,
+        "a property of a dependency's annotation instance must read through its exported accessor"
+    );
+}
+
+#[test]
 fn native_dependency_annotation_class_instance_check_runs() {
     let source = include_str!("box_regressions/multimodule/dependencyAnnotationInstanceCheck.kt");
     super::box_reference_classes::checked_box(source, "dependencyAnnotationInstanceCheck")
@@ -507,9 +519,52 @@ fn native_dependency_annotation_class_instance_check_runs() {
 }
 
 #[test]
+fn native_map_entry_call_reaches_whoever_made_the_entry() {
+    let source = include_str!("box_regressions/multimodule/mapEntryByMaker.kt");
+    super::box_reference_classes::checked_box(source, "mapEntryByMaker")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "mapEntryByMaker"),
+        Outcome::Pass,
+        "an entry of a library class and a runtime entry must each answer through their own members"
+    );
+}
+
+#[test]
+fn native_list_plus_assign_reaches_whoever_made_the_list() {
+    let source = include_str!("box_regressions/multimodule/mutableListAlgorithmsByMaker.kt");
+    super::box_reference_classes::checked_box(source, "mutableListAlgorithmsByMaker")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "mutableListAlgorithmsByMaker"),
+        Outcome::Pass,
+        "a list of a library class and a runtime list must each take `+=` through their own members"
+    );
+}
+
+#[test]
+fn native_library_body_calls_its_own_suspend_function() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodyCallsItsOwnSuspendFunction.kt");
+    super::box_reference_classes::checked_box(source, "DependencyBodyCallsItsOwnSuspendFunction")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyBodyCallsItsOwnSuspendFunction"),
+        Outcome::Pass,
+        "a library body must call a suspend function its library declares"
+    );
+}
+
+#[test]
 fn native_count_trailing_zero_bits_reaches_the_runtime() {
     let source = include_str!("box_regressions/countTrailingZeroBits.kt");
     expect_native_klib_box(source, "nativeCountTrailingZeroBits");
+}
+
+#[test]
+fn native_class_member_overriding_an_interface_member_dispatches_virtually() {
+    let source = include_str!("box_regressions/classMemberOverridesInterfaceMember.kt");
+    expect_native_klib_box(source, "nativeClassMemberOverridesInterfaceMember");
 }
 
 #[test]
@@ -529,6 +584,14 @@ fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
         ),
         Outcome::Pass,
         "a private class's constructor must reach the dependency superclass constructor"
+    );
+}
+
+#[test]
+fn native_library_object_literal_reads_a_lazy_delegated_property() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyDelegatesObjectLiteralProperty.kt"),
+        "DependencyBodyDelegatesObjectLiteralProperty",
     );
 }
 
@@ -1249,6 +1312,24 @@ fn native_official_dependency_constructor_literal_returns_early_runs() {
     );
 }
 
+/// A library body holds function references that kotlinc adapts to their expected function type.
+#[test]
+fn native_official_dependency_adapted_function_references_run() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyAdaptedFunctionReferences.kt"),
+        "DependencyAdaptedFunctionReferences",
+    );
+}
+
+/// A library member reads `name` of a bound function reference.
+#[test]
+fn native_official_dependency_reads_the_name_of_a_function_reference_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt"),
+        "DependencyReadsNameOfFunctionReference",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //
@@ -1379,6 +1460,36 @@ fn native_official_dependency_override_call_takes_the_inherited_default() {
     );
 }
 
+/// A library body builds an object literal whose `init` block runs a member of the literal.
+#[test]
+fn native_official_dependency_object_literal_with_an_init_block_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyObjectLiteralWithInitBlock.kt"),
+        "DependencyObjectLiteralWithInitBlock",
+    );
+}
+
+/// A library body calls a function and leaves out its `vararg`: the call passes an empty pack.
+#[test]
+fn native_official_dependency_body_call_leaving_out_a_vararg_passes_an_empty_pack() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyCallsVarargWithoutElements.kt"),
+        "DependencyBodyCallsVarargWithoutElements",
+    );
+}
+
+/// A library body stores a `!!` read into a nullable property, which kotlinc types as the
+/// property's nullable type.
+#[test]
+fn native_official_dependency_not_null_assertion_into_a_nullable_property_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt"
+        ),
+        "DependencyBodyAssertsNonNullIntoNullableProperty",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //
@@ -1420,6 +1531,17 @@ fn native_official_dependency_loops_over_stepped_range() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyBodyLoopsOverSteppedRange.kt"),
         "DependencyBodyLoopsOverSteppedRange",
+    );
+}
+
+/// A library body constructs a class private to its file that extends a standard library class.
+#[test]
+fn native_official_dependency_constructs_private_class_extending_library_class() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyConstructsPrivateClassExtendingLibraryClass.kt"
+        ),
+        "DependencyBodyConstructsPrivateClassExtendingLibraryClass",
     );
 }
 
@@ -2664,5 +2786,24 @@ fn native_links_a_library_s_value_classes_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryValueClasses.kt"),
         "nativeLibraryValueClasses",
+    );
+}
+
+#[test]
+fn native_calls_a_member_a_library_class_inherits_by_interface_delegation() {
+    let portable = include_str!("box_regressions/multimodule/libraryInterfaceDelegation.kt");
+    let stem = "libraryInterfaceDelegation";
+    super::box_reference_classes::checked_box(
+        &krusty::conformance::prepare_test_source(portable, TestTarget::Jvm),
+        stem,
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(
+            &krusty::conformance::prepare_test_source(portable, TestTarget::Native),
+            stem
+        ),
+        Outcome::Pass,
+        "a library class's delegated member must be callable from the consumer"
     );
 }

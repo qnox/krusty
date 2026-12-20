@@ -264,6 +264,20 @@ pub(super) fn published_function(
         enclosing,
     );
     function.default_values = loaded.defaults.get();
+    // Over every logical parameter, context parameters first, as the callee's parameter index
+    // counts them.
+    let composable = crate::types::type_name(crate::libraries::COMPOSABLE_ANNOTATION);
+    function.call_sig.composable_params = function
+        .semantic_params()
+        .iter()
+        .map(|parameter| {
+            matches!(
+                parameter.non_null().kind(),
+                crate::types::TyKind::Fun(signature)
+                    if signature.type_annotations().any(|annotation| annotation == composable)
+            )
+        })
+        .collect();
     // KLIB has no default-argument symbol: a declaration's defaults belong to its body, which the
     // declaring module's compilation realizes.
     function.callable.defaults_from_declaration =
