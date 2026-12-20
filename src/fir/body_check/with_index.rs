@@ -308,6 +308,7 @@ impl BodyFirChecker<'_> {
             Some(span),
             None,
             Some(super::properties::ExternalPropertyTarget {
+                declaring_receiver: None,
                 property: indexing.length.property,
                 receiver: Some(char_sequence),
                 parameters: Vec::new(),

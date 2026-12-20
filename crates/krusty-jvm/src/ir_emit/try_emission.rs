@@ -261,6 +261,13 @@ impl Emitter<'_> {
         if !diverges && self.emit_try_statement_block(branch, code) {
             return;
         }
+        if diverges && !self.discarding_diverges(branch) {
+            // A branch typed `Nothing` through a generic call is an erased value call; only the
+            // value form closes it with `KotlinNothingValueException`. Emitting it as a
+            // statement falls through into whatever follows the branch.
+            self.emit_value(branch, code);
+            return;
+        }
         self.emit(branch, code);
     }
 
