@@ -197,9 +197,7 @@ compileKotlinAgainstKotlin/inlineClasses/privateCompanionObjectValInDifferentMod
 compileKotlinAgainstKotlin/internalSetterOverridden.kt
 compileKotlinAgainstKotlin/jvm8/defaults/interop/enableAgainstNoCompatibility.kt
 compileKotlinAgainstKotlin/jvm8/defaults/interop/likeSpecialization.kt
-compileKotlinAgainstKotlin/jvm8/defaults/interop/newAndOldSchemes2.kt
 compileKotlinAgainstKotlin/jvm8/defaults/interop/newAndOldSchemes2Compatibility.kt
-compileKotlinAgainstKotlin/jvm8/defaults/interop/noCompatibilityAgainstEnable.kt
 compileKotlinAgainstKotlin/unsignedTypesInAnnotations.kt
 constants/divisionByZero.kt
 contextParameters/contextualAnonymousFunAsAnExpression.kt
@@ -588,7 +586,6 @@ initializers/initializers9.kt
 inline/LocalEntitiesInAnonymousObjectInInlineCallables.kt
 inline/blocksMaterialization.kt
 inline/callableReferenceOfLocalFun.kt
-inline/callableReferenceOfLocalKT77102.kt
 inline/coercionToUnit.kt
 inline/crossModuleTypeOf.kt
 inline/defaultArgsLateinitLowering.kt
@@ -663,7 +660,6 @@ inlineClasses/defaultFunctionsFromAnyForInlineClassGeneric.kt
 inlineClasses/defaultParameterValues/defaultParameterValuesOfInlineClassTypeBoxingGeneric.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFun.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunGeneric.kt
-inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClass.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClassGeneric.kt
 inlineClasses/dnnInValue.kt
 inlineClasses/equalityChecksGenericValueClassWrappingValueClass.kt
@@ -804,11 +800,9 @@ multiplatform/k2/basic/nameBasedDestructuringFullForm.kt
 multiplatform/k2/basic/nameBasedDestructuringShortForm.kt
 multiplatform/k2/basic/removeExpectDeclarationsFromMetadata.kt
 multiplatform/k2/complexMatchings/expectCtorlessFinalToActualUnit.kt
-multiplatform/k2/defaultArguments/inlineFunctionWithDefaultLambda.kt
 multiplatform/k2/hmpp/expectActualChainExtra3-3.kt
 multiplatform/k2/hmpp/expectRefinement.kt
 multiplatform/k2/kt66970.kt
-multiplatform/k2/migratedOldTests/mpp_default_args.kt
 multiplatform/k2/migratedOldTests/mpp_optional_expectation.kt
 multiplatform/k2/migratedOldTests/remap_expect_property_ref.kt
 nonLocalReturns/returnInsideTwoLambdas.kt
@@ -926,10 +920,8 @@ regressions/immediateFunctionLiteralOperands.kt
 regressions/immediateLambdaEscapingOperands.kt
 regressions/inlineCallsInInitializerLambda.kt
 regressions/inlineCompiledSuspendObjects.kt
-regressions/inlineDefaultEvaluatesNestedInlineCall.kt
 regressions/inlineDefaultLambdaCapturedByClosure.kt
 regressions/inlineDefaultStubRun.kt
-regressions/inlineJvmStaticDefaultStub.kt
 regressions/inlineLibraryFunctionReference.kt
 regressions/inlinePropertyReferenceIdentity.kt
 regressions/interfaceDelegateCaptureLifetimes.kt
