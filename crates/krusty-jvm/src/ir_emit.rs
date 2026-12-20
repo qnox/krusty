@@ -2155,6 +2155,7 @@ fn emit_class(
             e.this_uninitialized = true;
             e.regeneration_site = Some(bytecode_inline_call::RegenerationSite::constructor(
                 &ctor_desc,
+                metadata_policy::in_public_inline_scope(ir, c.enclosure),
                 env.signature_symbols,
             ));
             e.record_locals = byte_parity;

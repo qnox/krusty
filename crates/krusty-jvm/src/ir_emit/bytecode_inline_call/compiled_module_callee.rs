@@ -106,9 +106,10 @@ fn visit_callee(
         return;
     }
     let mut nested = Vec::new();
-    // The callee's own body and the methods of the classes it declares, which are compiled with
-    // it and inline their own same-module callees.
-    let declared_methods = ir
+    // The callee's own body and the code of the classes it declares, which is compiled with it and
+    // inlines its own same-module callees: their methods, constructor code and property
+    // initializers.
+    let declared_classes = ir
         .classes
         .iter()
         .filter(|class| {
@@ -116,10 +117,23 @@ fn visit_callee(
                 crate::inner_classes::scope_within(ir, scope, &|owner| owner == function)
             })
         })
-        .flat_map(|class| class.methods.iter().copied());
+        .collect::<Vec<_>>();
+    let declared_methods = declared_classes
+        .iter()
+        .flat_map(|class| class.methods.iter().copied())
+        .filter_map(|function| ir.functions.get(function as usize)?.body);
+    let declared_initializers = declared_classes.iter().flat_map(|class| {
+        class.init_body.into_iter().chain(
+            class
+                .properties
+                .iter()
+                .filter_map(|property| property.initializer),
+        )
+    });
     let mut pending = std::iter::once(function)
-        .chain(declared_methods)
         .filter_map(|function| ir.functions.get(function as usize)?.body)
+        .chain(declared_methods)
+        .chain(declared_initializers)
         .collect::<Vec<_>>();
     let mut seen = std::collections::HashSet::new();
     while let Some(expression) = pending.pop() {
