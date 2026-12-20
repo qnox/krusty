@@ -208,6 +208,15 @@ impl BodyLowering<'_, '_, '_> {
                 &export.signature,
             )
             .map_err(Unsupported::from)?;
+            if !defaults.is_empty() {
+                krusty::backend::authenticate_dependency_coroutine_call(
+                    source,
+                    callee,
+                    logical_result,
+                    &provider.export.signature,
+                )
+                .map_err(Unsupported::from)?;
+            }
         }
         if args.len() + defaults.len() != params.len() {
             return Err(
@@ -275,6 +284,7 @@ impl BodyLowering<'_, '_, '_> {
         } else {
             provider.export
         };
+        let coroutine = abi_export.signature.has_coroutine_abi();
         if abi_export.signature.parameters().len() != export.signature.parameters().len() {
             return Err(
                 "an inherited default provider whose operands disagree with its override".into(),
@@ -306,6 +316,7 @@ impl BodyLowering<'_, '_, '_> {
                         .klib_body_parameter_defaults
                         .map(|defaults| defaults.as_slice()),
                     declared: declared.len(),
+                    coroutine,
                 },
             )
             .map_err(Unsupported::from)?;
@@ -441,7 +452,6 @@ impl BodyLowering<'_, '_, '_> {
                 // A member's receiver leads the operands and a suspend declaration's continuation
                 // ends them; the masks number the parameters between.
                 let receiver_operands = call.unmasked_receiver_operands();
-                let coroutine = abi_export.signature.has_coroutine_abi();
                 let parameters = declared.len() - receiver_operands - usize::from(coroutine);
                 let masks = krusty::backend::default_arguments::omission_masks(
                     parameters,

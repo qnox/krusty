@@ -475,6 +475,7 @@ mod tests {
                 name: "T".to_owned(),
                 id: KotlinTypeParameterId(1),
                 nullable: false,
+                type_annotations: Box::default(),
             },
             vec![formal],
         );

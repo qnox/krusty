@@ -16,6 +16,7 @@ value class SiblingToken(val raw: String)
 
 open class OpenSiblingDepBase {
     open suspend fun produce(): SiblingToken = SiblingToken("OK")
+    open suspend fun withDefault(tag: String = "OK"): String = tag
 }
 
 fun runSiblingSuspend(block: suspend () -> String): String {
@@ -39,14 +40,19 @@ interface LocalSiblingSuspendInterface {
 
 class CombinedSiblingSuspendImpl : OpenSiblingDepBase(), LocalSiblingSuspendInterface
 
+class DerivedSiblingSuspendDefault : OpenSiblingDepBase() {
+    suspend fun extra(): String = withDefault()
+}
+
 fun box(): String = runSiblingSuspend {
     val combined: CombinedSiblingSuspendImpl = CombinedSiblingSuspendImpl()
     val localIface: LocalSiblingSuspendInterface = combined
     val fromCombined = localIface.produce().raw
     val direct = combined.produce().raw
-    if (fromCombined == "OK" && direct == "OK") {
+    val defaulted = DerivedSiblingSuspendDefault().extra()
+    if (fromCombined == "OK" && direct == "OK" && defaulted == "OK") {
         "OK"
     } else {
-        "fail: $fromCombined / $direct"
+        "fail: $fromCombined / $direct / $defaulted"
     }
 }
