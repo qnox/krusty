@@ -495,6 +495,18 @@ fn native_math_floor_and_ceil_round_toward_the_right_infinity() {
 }
 
 #[test]
+fn native_dependency_annotation_property_read_runs() {
+    let source = include_str!("box_regressions/multimodule/dependencyAnnotationPropertyRead.kt");
+    super::box_reference_classes::checked_box(source, "dependencyAnnotationPropertyRead")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "dependencyAnnotationPropertyRead"),
+        Outcome::Pass,
+        "a property of a dependency's annotation instance must read through its exported accessor"
+    );
+}
+
+#[test]
 fn native_dependency_annotation_class_instance_check_runs() {
     let source = include_str!("box_regressions/multimodule/dependencyAnnotationInstanceCheck.kt");
     super::box_reference_classes::checked_box(source, "dependencyAnnotationInstanceCheck")
@@ -1435,6 +1447,15 @@ fn native_official_dependency_override_call_takes_the_inherited_default() {
             "box_regressions/multimodule/DependencyBodyCallsOverrideWithInheritedDefault.kt"
         ),
         "DependencyBodyCallsOverrideWithInheritedDefault",
+    );
+}
+
+/// A library body builds an object literal whose `init` block runs a member of the literal.
+#[test]
+fn native_official_dependency_object_literal_with_an_init_block_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyObjectLiteralWithInitBlock.kt"),
+        "DependencyObjectLiteralWithInitBlock",
     );
 }
 
@@ -2755,5 +2776,24 @@ fn native_links_a_library_s_value_classes_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryValueClasses.kt"),
         "nativeLibraryValueClasses",
+    );
+}
+
+#[test]
+fn native_calls_a_member_a_library_class_inherits_by_interface_delegation() {
+    let portable = include_str!("box_regressions/multimodule/libraryInterfaceDelegation.kt");
+    let stem = "libraryInterfaceDelegation";
+    super::box_reference_classes::checked_box(
+        &krusty::conformance::prepare_test_source(portable, TestTarget::Jvm),
+        stem,
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(
+            &krusty::conformance::prepare_test_source(portable, TestTarget::Native),
+            stem
+        ),
+        Outcome::Pass,
+        "a library class's delegated member must be callable from the consumer"
     );
 }

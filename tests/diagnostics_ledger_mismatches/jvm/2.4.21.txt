@@ -4741,8 +4741,6 @@ compiler/testData/diagnostics/tests/settersGetters.kt
 compiler/testData/diagnostics/tests/shadowing/ShadowLambdaParameter.kt
 compiler/testData/diagnostics/tests/shadowing/ShadowLambdaParameterOld.kt
 compiler/testData/diagnostics/tests/shadowing/ShadowParameterInNestedBlockInFor.kt
-compiler/testData/diagnostics/tests/shadowing/ShadowVariableInFor.kt
-compiler/testData/diagnostics/tests/shadowing/ShadowVariableInForOld.kt
 compiler/testData/diagnostics/tests/shadowing/ShadowVariableInNestedBlock.kt
 compiler/testData/diagnostics/tests/shadowing/ShadowVariableInNestedClosure.kt
 compiler/testData/diagnostics/tests/signatureEnhancementCycleTypeBound.kt
