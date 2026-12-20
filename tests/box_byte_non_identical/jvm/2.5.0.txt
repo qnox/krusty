@@ -757,7 +757,6 @@ inlineClasses/defaultFunctionsFromAnyForInlineClassGeneric.kt
 inlineClasses/defaultParameterValues/defaultParameterValuesOfInlineClassTypeBoxingGeneric.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFun.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunGeneric.kt
-inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClass.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClassGeneric.kt
 inlineClasses/dnnInValue.kt
 inlineClasses/equalityChecksGenericValueClassWrappingValueClass.kt
@@ -917,11 +916,9 @@ multiplatform/k2/basic/nameBasedDestructuringFullForm.kt
 multiplatform/k2/basic/nameBasedDestructuringShortForm.kt
 multiplatform/k2/basic/removeExpectDeclarationsFromMetadata.kt
 multiplatform/k2/complexMatchings/expectCtorlessFinalToActualUnit.kt
-multiplatform/k2/defaultArguments/inlineFunctionWithDefaultLambda.kt
 multiplatform/k2/hmpp/expectActualChainExtra3-3.kt
 multiplatform/k2/hmpp/expectRefinement.kt
 multiplatform/k2/kt66970.kt
-multiplatform/k2/migratedOldTests/mpp_default_args.kt
 multiplatform/k2/migratedOldTests/mpp_optional_expectation.kt
 multiplatform/k2/migratedOldTests/remap_expect_property_ref.kt
 nonLocalReturns/returnInsideTwoLambdas.kt
@@ -1078,10 +1075,8 @@ regressions/immediateLambdaEscapingOperands.kt
 regressions/implicitItContext.kt
 regressions/inlineCallsInInitializerLambda.kt
 regressions/inlineCompiledSuspendObjects.kt
-regressions/inlineDefaultEvaluatesNestedInlineCall.kt
 regressions/inlineDefaultLambdaCapturedByClosure.kt
 regressions/inlineDefaultStubRun.kt
-regressions/inlineJvmStaticDefaultStub.kt
 regressions/inlineLibraryFunctionReference.kt
 regressions/inlineObjectRegeneratesNestedObjectWithSuperArgument.kt
 regressions/inlinePropertyReferenceIdentity.kt
@@ -1283,11 +1278,9 @@ vararg/evaluationOrder.kt
 vararg/varargInTailrec.kt
 versionOverloads/callableRefDefault.kt
 versionOverloads/companions.kt
-versionOverloads/contracts.kt
 versionOverloads/crossinlineNoinlineDefaults.kt
 versionOverloads/genericReturnCombinations.kt
 versionOverloads/generics.kt
-versionOverloads/inlineTrailingLambda.kt
 versionOverloads/memberTrailingLambdas.kt
 versionOverloads/multiFileDefaults.kt
 versionOverloads/valueClassSecondaryConstructor.kt

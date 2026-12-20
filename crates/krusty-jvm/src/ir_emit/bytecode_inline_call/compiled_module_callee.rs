@@ -453,7 +453,7 @@ impl Emitter<'_> {
                         .map(|(params, _)| params)
                         .unwrap_or_default()
                 }
-                Callee::LocalDefault(_) => {
+                Callee::LocalDefault(_) | Callee::ClassStaticDefault { .. } => {
                     krusty::jvm::physical_type::method_operand_tys(&callee.descriptor)
                         .map(|(params, _)| params)
                         .unwrap_or_default()
