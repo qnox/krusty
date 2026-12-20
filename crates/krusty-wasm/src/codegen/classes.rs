@@ -1539,8 +1539,8 @@ fn slot_types<'r>(
                 }
                 Slot::Function(function) => Some(method_type(module, ir, *function)?),
                 Slot::FieldGetter { class, field } => {
-                    let value = field_carrier(module, ir, *class, *field)?;
-                    Some(module.func_type(vec![REFERENCE], vec![value]))
+                    let results = field_getter_results(module, ir, *class, *field)?;
+                    Some(module.func_type(vec![REFERENCE], results))
                 }
                 Slot::FieldSetter { class, field } => {
                     let value = field_carrier(module, ir, *class, *field)?;
@@ -1717,7 +1717,29 @@ pub(super) fn constructor_argument_carrier(
     }
 }
 
-/// A shared capture field stores the cell. Every other field stores its declared carrier.
+/// Whether `field` of `class` stores Kotlin `Unit` as the singleton reference directly (not a
+/// shared capture cell).
+pub(super) fn is_unit_field(ir: &IrFile, class: ClassId, field: u32) -> bool {
+    !ir.shared_class_capture_fields.contains_key(&(class, field))
+        && ir.classes[class as usize].fields[field as usize].ty == Ty::Unit
+}
+
+/// Wasm result types of a synthesized getter for `field` of `class`: empty when the field holds
+/// Kotlin `Unit`, otherwise the single field carrier.
+pub(super) fn field_getter_results(
+    module: &mut Module,
+    ir: &IrFile,
+    class: ClassId,
+    field: u32,
+) -> Result<Vec<ValType>, Unsupported> {
+    if is_unit_field(ir, class, field) {
+        return Ok(Vec::new());
+    }
+    Ok(vec![field_carrier(module, ir, class, field)?])
+}
+
+/// A shared capture field stores the cell. Every other field stores its declared carrier, except
+/// `Unit`, which is carried as the runtime `Unit` singleton reference (`REFERENCE`).
 fn field_storage(
     module: &mut Module,
     ir: &IrFile,
@@ -1727,6 +1749,38 @@ fn field_storage(
 ) -> Result<Option<ValType>, Unsupported> {
     match ir.shared_class_capture_fields.get(&(class, field)) {
         Some(&element) => cell_reference(module, element).map(Some),
+        None if declared == Ty::Unit => Ok(Some(REFERENCE)),
         None => carrier(declared),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use krusty::ir::{IrClass, IrField};
+
+    #[test]
+    fn unit_typed_field_lays_out_as_reference_carrier_and_void_getter() {
+        let mut ir = IrFile::default();
+        let mut holder = IrClass::synthetic(krusty::types::type_name("app/ByUnit"));
+        holder
+            .fields
+            .push(IrField::new("s$delegate".to_owned(), Ty::Unit));
+        let class = ir.add_class(holder);
+        let mut module = Module::default();
+
+        assert_eq!(field_carrier(&mut module, &ir, class, 0), Ok(REFERENCE));
+        assert_eq!(
+            field_getter_results(&mut module, &ir, class, 0),
+            Ok(Vec::new())
+        );
+        let fields = own_fields(&mut module, &ir, class).expect("Unit field layout");
+        assert_eq!(
+            fields,
+            vec![FieldType {
+                storage: StorageType::Val(REFERENCE),
+                mutable: true,
+            }]
+        );
     }
 }

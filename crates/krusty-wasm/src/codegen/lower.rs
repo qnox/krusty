@@ -2253,10 +2253,18 @@ impl<'a> Body<'a> {
                 index,
             } => {
                 self.guarded_field_read(receiver, class, index)?;
-                // A field's storage instruction leaves its declared field type on the stack,
-                // whereas an inlined generic read (`WrapperDelegate<T>.value`) or `Unit` consumer
-                // may check at a substituted or carrier-free type.
-                let stored = self.ir.classes[class as usize].fields[index as usize].ty;
+                // A field's storage instruction leaves its declared field type on the stack (with
+                // `Unit` fields stored as a singleton reference), whereas an inlined generic read
+                // (`WrapperDelegate<T>.value`) or `Unit` consumer may check at a substituted or
+                // carrier-free type.
+                let declared = self.ir.classes[class as usize].fields[index as usize].ty;
+                let stored = if declared == Ty::Unit
+                    && !self.ir.shared_class_capture_fields.contains_key(&(class, index))
+                {
+                    Ty::nullable(Ty::Unit)
+                } else {
+                    declared
+                };
                 match self.type_of(id)? {
                     Some(target) => self.coerce_emitted_value(stored, target)?,
                     None if carrier(stored)?.is_some() => {
