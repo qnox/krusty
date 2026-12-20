@@ -42,7 +42,7 @@ impl BodyLowering<'_> {
         let index_read = self.ir.add_expr(IrExpr::GetValue(index));
         self.loop_call(
             get,
-            Some(receiver),
+            super::source_calls::DispatchOperand::plain(Some(receiver)),
             None,
             &[IrCheckedArgument::Expression {
                 parameter: 0,

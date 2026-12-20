@@ -1261,7 +1261,6 @@ compiler/testData/diagnostics/tests/controlFlowAnalysis/lambdaCaptureInConstruct
 compiler/testData/diagnostics/tests/controlFlowAnalysis/lambdaCaptureInJavaFunction.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/lambdaCaptureInitializedPropertyInOtherArgument.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/lambdaCaptureUninitializedInOtherArgument.kt
-compiler/testData/diagnostics/tests/controlFlowAnalysis/lambdaCaptureUninitializedLambda.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/lambdaCaptureUninitializedProperty.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/privateSetter.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/propertiesInitWithOtherInstance.kt
@@ -4798,8 +4797,6 @@ compiler/testData/diagnostics/tests/settersGetters.kt
 compiler/testData/diagnostics/tests/shadowing/ShadowLambdaParameter.kt
 compiler/testData/diagnostics/tests/shadowing/ShadowLambdaParameterOld.kt
 compiler/testData/diagnostics/tests/shadowing/ShadowParameterInNestedBlockInFor.kt
-compiler/testData/diagnostics/tests/shadowing/ShadowVariableInFor.kt
-compiler/testData/diagnostics/tests/shadowing/ShadowVariableInForOld.kt
 compiler/testData/diagnostics/tests/shadowing/ShadowVariableInNestedBlock.kt
 compiler/testData/diagnostics/tests/shadowing/ShadowVariableInNestedClosure.kt
 compiler/testData/diagnostics/tests/signatureEnhancementCycleTypeBound.kt
@@ -5326,7 +5323,6 @@ compiler/testData/diagnostics/tests/typealias/typeAliasConstructor.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorCrazyProjections.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorForInterface.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorForProjection.kt
-compiler/testData/diagnostics/tests/typealias/typeAliasConstructorForProjectionInSupertypes.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorInferenceInSupertypesList.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorTypeArgumentsInference.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorTypeArgumentsInferenceWithPhantomTypes.kt
