@@ -519,8 +519,6 @@ enum/kt44744.kt
 enum/kt46605.kt
 enum/kt7257.kt
 enum/kt7257_anonObjectInit.kt
-enum/kt7257_boundReference2.kt
-enum/kt7257_boundReferenceWithImplicitReceiver.kt
 enum/loop.kt
 enum/superCallInEnumLiteral.kt
 evaluate/doubleOperations.kt

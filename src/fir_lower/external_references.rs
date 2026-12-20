@@ -69,6 +69,7 @@ impl BodyLowering<'_> {
                 declaration,
             ));
         };
+        let enum_entry_owner = self.enum_entry_dispatch_class(dispatch_receiver);
         let dispatch_capture = dispatch_receiver
             .map(|receiver| self.expression_with_conversion(receiver.value, receiver.conversion))
             .transpose()?;
@@ -97,9 +98,14 @@ impl BodyLowering<'_> {
             let slot = captures.len() as u32;
             captures.push(value);
             capture_types.push(
-                receiver
-                    .expect("a checked bound reference has a receiver")
-                    .get(),
+                dispatch_capture
+                    .and(enum_entry_owner)
+                    .map(Ty::obj_name)
+                    .unwrap_or_else(|| {
+                        receiver
+                            .expect("a checked bound reference has a receiver")
+                            .get()
+                    }),
             );
             slot
         });
@@ -283,7 +289,7 @@ impl BodyLowering<'_> {
             extension_receiver_parameter: None,
             dispatch_receiver,
             dispatch_class: (!target_is_extension)
-                .then(|| Self::static_class(receiver))
+                .then(|| enum_entry_owner.or_else(|| Self::static_class(receiver)))
                 .flatten(),
             extension_receiver,
             arguments: &arguments,
@@ -313,7 +319,10 @@ impl BodyLowering<'_> {
             crate::ir::IrCallableReference {
                 target: crate::ir::IrCallableReferenceTarget::External {
                     declaration,
-                    receiver: receiver.map(crate::fir::ResolvedTy::get),
+                    receiver: dispatch_capture
+                        .and(enum_entry_owner)
+                        .map(Ty::obj_name)
+                        .or_else(|| receiver.map(crate::fir::ResolvedTy::get)),
                 },
                 adapter: function,
                 captures,
