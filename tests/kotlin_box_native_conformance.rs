@@ -1239,6 +1239,16 @@ fn an_eager_initialization_property_initializes_its_file_at_start() {
     assert_eq!(outcome, Outcome::Pass, "{stem}");
 }
 
+/// A library constructor initializes a property with an object literal whose member returns out of
+/// an inline lambda.
+#[test]
+fn native_official_dependency_constructor_literal_returns_early_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyConstructorLiteralReturns.kt"),
+        "DependencyConstructorLiteralReturns",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //

@@ -96,12 +96,12 @@ impl<'a> BodyLowering<'a> {
         self.publish_capture_facts(implementation, inputs, 0);
         // The body may return from this declaration when the closure is inlined into it, an
         // inline function included: its own inline calls are expanded in its body before any call
-        // of it is. A return from an object literal's member, or from a body whose result is not
-        // its declared one, stays unsupported.
+        // of it is. An object literal's member is such a declaration, returning its own result; a
+        // body whose result is not its declared one stays unsupported.
         let mut enclosing_returns = self.enclosing_returns.clone();
-        if self.member_return.is_none()
-            && !self.header.erases_result()
-            && self.header.body_result() == self.header.result()
+        if let (Some(member), Some(result)) = (&self.member_return, self.member_result) {
+            enclosing_returns.push((member.clone(), result));
+        } else if !self.header.erases_result() && self.header.body_result() == self.header.result()
         {
             enclosing_returns.push((self.function.symbol.clone(), self.header.result()));
         }
