@@ -118,13 +118,10 @@ mod backing_field_binding;
 pub(crate) mod dependency_annotation_defaults;
 mod dependency_body_call_edges;
 pub(crate) use anonymous_object_capture::discover_inline_anonymous_object_captures;
+use anonymous_object_capture::AnonymousCaptureCandidate;
 pub use anonymous_object_capture::{
     discover_anonymous_object_captures, AnonymousObjectCapture, AnonymousObjectCaptureSource,
     AnonymousObjectReceiverSource, ClassStorageSource,
-};
-use anonymous_object_capture::{
-    record_anonymous_construction_captures, AnonymousCaptureCandidate,
-    SelectedLocalCallableCaptures,
 };
 mod anonymous_receiver_labels;
 mod applied_hierarchy;
@@ -183,7 +180,7 @@ use candidate_display::{
     inaccessible_classifier_message,
 };
 mod capture_analysis;
-mod capture_field_order;
+pub(crate) mod capture_field_order;
 mod capture_storage;
 mod cast_erasure;
 mod cast_narrowing;
@@ -7296,21 +7293,7 @@ impl<'a> Checker<'a> {
                     .map(|(candidate, ..)| candidate.clone())
                     .collect::<Vec<_>>();
                 provisional_candidates.extend(candidates.iter().cloned());
-                let _ = record_anonymous_construction_captures(
-                    self.file,
-                    call,
-                    &self.anonymous_lexical_scope,
-                    &provisional_candidates,
-                    true,
-                    SelectedLocalCallableCaptures {
-                        calls: &self.resolved_calls,
-                        expressions: &self.expr_lowers,
-                        statements: &self.stmt_lowers,
-                        constructor_arguments: capture_storage::ConstructorArgumentUses::Candidates,
-                        forwarded: None,
-                    },
-                    &mut self.discovered_anonymous_captures,
-                );
+                self.record_provisional_anonymous_captures(call, &provisional_candidates);
                 self.refresh_anonymous_receiver_capture_fields(
                     declaration,
                     &provisional_candidates,
@@ -9403,11 +9386,11 @@ impl<'a> Checker<'a> {
                     } else {
                         if matches!(
                             origin,
-                            ReceiverFnValueOrigin::DispatchProperty { .. }
+                            ReceiverFnValueOrigin::Local
                                 | ReceiverFnValueOrigin::ClassStorage(_)
                                 | ReceiverFnValueOrigin::EnumEntryPropertyStorage { .. }
                         ) {
-                            // Commit a stored/property value read only after this function-value
+                            // Commit a lexical/storage value read only after this function-value
                             // candidate has not been rejected by receiver/context applicability.
                             // A later callable must inherit neither its callee read nor its argument
                             // expectations from the losing lexical value.

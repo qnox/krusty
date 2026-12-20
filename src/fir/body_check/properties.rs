@@ -2451,6 +2451,7 @@ impl BodyFirChecker<'_> {
                     checker.local_operator_call_on_value(
                         checker.file.expr_span(expression),
                         cause,
+                        crate::resolve::capture_field_order::CaptureReadSite::Expr(expression),
                         &selected,
                         operand,
                         &[],
