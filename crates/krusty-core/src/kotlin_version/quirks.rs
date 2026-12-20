@@ -1108,11 +1108,20 @@ quirks! {
     /// and reads the argument as the primitive, which its LLVM lowering rejects ("Types are
     /// different: 'ptr' and 'i32'", "Invalid record"). The JVM compiles it. Fixed, krusty
     /// compiles the call.
-    NativePrimitiveBoundAfterInterfaceBoundCrashes {
+    PrimitiveBoundAfterInterfaceBoundCrashes {
         since: None,
         fixed_in: None,
         kind: Defect,
         platforms: [Native],
+    }
+    /// kotlinc-wasm compiles the same call of a function with a primitive class bound after an
+    /// interface bound to a module the host refuses ("Invalid types for ref.cast"). Fixed, krusty
+    /// compiles the call.
+    WasmPrimitiveBoundAfterInterfaceBoundIsInvalid {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
     }
     /// Kotlin/Native's function reference `equals` compares the referenced declaration and then
     /// asks the bound receiver, even for the reference itself: a receiver whose `equals` answers

@@ -60,7 +60,6 @@ binaryOp/divisionByZero.kt
 boxingOptimization/checkcastAndInstanceOf.kt
 boxingOptimization/checkcastAndInstanceOf2.kt
 boxingOptimization/fold.kt
-boxingOptimization/kt46859.kt
 boxingOptimization/kt5844.kt
 boxingOptimization/safeCallWithElvis.kt
 boxingOptimization/safeCallWithElvisMultipleFiles.kt
@@ -148,8 +147,6 @@ casts/unitAsSafeAny.kt
 classLiteral/bound/sideEffect.kt
 classes/comanionObjectFieldVsClassField.kt
 classes/inheritSetAndHashSet.kt
-classes/kt1120.kt
-classes/kt1157.kt
 classes/kt1247.kt
 classes/kt2224.kt
 classes/kt471.kt
@@ -511,7 +508,6 @@ extensionFunctions/extensionFunctionAsAnExpression.kt
 extensionFunctions/extensionFunctionAsAnExpressionWithNestedType.kt
 extensionFunctions/extensionReceiverIsNotInlined.kt
 extensionFunctions/kt23675.kt
-extensionFunctions/kt3298.kt
 extensionProperties/extensionPropertyWithAnonymoesExtensionWithALabel.kt
 extensionProperties/extensionPropertyWithInline.kt
 extensionProperties/genericContextOverride.kt
@@ -633,7 +629,6 @@ inline/inline16.kt
 inline/inline21.kt
 inline/inline26.kt
 inline/inlineCallInsideStringTemplate.kt
-inline/iteratorOnInlineFunctionResult.kt
 inline/kt67024.kt
 inline/kt67866.kt
 inline/lambdaInDefaultValue.kt
@@ -779,13 +774,6 @@ inlineClasses/unboxParameterOfSuspendLambdaBeforeInvokeGeneric.kt
 inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
 inlineClasses/valueClassInValueClass.kt
 inlineClasses/valueClassInstanceOfNumberAndComparableInInlineFunction.kt
-inlineClasses/whenWithSubject.kt
-inlineClasses/whenWithSubjectGeneric.kt
-inlineEvaluationOrder/arrayAccess3.kt
-inlineEvaluationOrder/arrayAccessLhsDecomposed.kt
-inlineEvaluationOrder/arrayLiteral.kt
-inlineEvaluationOrder/arrayLiteralMultipleInlineCalls.kt
-inlineEvaluationOrder/arrayLiteralNested.kt
 inlineEvaluationOrder/for.kt
 inlineEvaluationOrder/logicalAnd.kt
 inlineEvaluationOrder/logicalAndOrMultipleInlineCalls.kt
@@ -870,9 +858,6 @@ nonLocalReturns/returnInsideTwoLambdas.kt
 nonLocalReturns/suspendConversion.kt
 objectExpression/expr2.kt
 objects/anonymousObjectPropertyInitialization.kt
-objects/companionObjectAccess/kt27117.kt
-objects/companionObjectAccess/kt27117_lv12.kt
-objects/companionObjectAccess/kt27117_lv13.kt
 objects/compoundAssignmentToArrayAccessToExtensionPropertyImportedFromObject.kt
 objects/compoundAssignmentToArrayAccessToPropertyImportedFromObject.kt
 objects/flist.kt
@@ -904,9 +889,6 @@ platformTypes/primitives/hashCode.kt
 platformTypes/primitives/inc.kt
 primitiveTypes/equalityWithObject/intEqualsNullableIntWithSmartCasts.kt
 primitiveTypes/equalityWithObject/whenNullableBoxed.kt
-primitiveTypes/equalsHashCodeToString.kt
-primitiveTypes/kt46864_double.kt
-primitiveTypes/kt46864_long.kt
 primitiveTypes/kt756.kt
 properties/augmentedAssignmentsAndIncrements.kt
 properties/backingField/backingFieldAndPropertyWithTheSameName.kt
@@ -927,8 +909,6 @@ properties/kt4373.kt
 properties/lateinit/accessorExceptionPublic.kt
 properties/primitiveOverrideDelegateAccessor.kt
 properties/privateAccessorOfOverriddenProperty.kt
-ranges/contains/evaluationOrderForCollection.kt
-ranges/contains/evaluationOrderForComparableRange.kt
 ranges/contains/evaluationOrderForNullableArgument.kt
 ranges/contains/inPrimitiveRange.kt
 ranges/contains/smartCastOnBothEndsGeneric.kt
@@ -990,7 +970,6 @@ regressions/generatedValueClassMembers.kt
 regressions/genericExtensionPropertyLosesToConcrete.kt
 regressions/immediateFunctionLiteralOperands.kt
 regressions/immediateLambdaEscapingOperands.kt
-regressions/implicitItContext.kt
 regressions/inlineCallsInInitializerLambda.kt
 regressions/inlineCompiledSuspendObjects.kt
 regressions/inlineDefaultEvaluatesNestedInlineCall.kt
@@ -1007,7 +986,6 @@ regressions/knownPrimaryConstructorRoles.kt
 regressions/kt10143.kt
 regressions/kt1172.kt
 regressions/kt15196.kt
-regressions/kt1779.kt
 regressions/kt2470.kt
 regressions/kt344.kt
 regressions/kt47279.kt
@@ -1135,7 +1113,6 @@ suspendConversion/suspendAndFunConversionInDisabledMode.kt
 suspendConversion/suspendConversionNullableCCE.kt
 suspendConversion/suspendConversionWithFunInterfaces.kt
 syntheticAccessors/inline.kt
-syntheticAccessors/superCallFromMultipleSubclasses.kt
 traits/doubleGenericDiamond.kt
 traits/receiverOfIntersectionType.kt
 try/finally12.kt

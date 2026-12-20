@@ -144,8 +144,9 @@ fn reference_type(
     function_type(arena, ty, None)
 }
 
-/// The same for the non-null, non-suspend function type `ty`: a reflective `KFunctionN` when
-/// `reflective` is `Some(true)`, a plain `FunctionN` when `Some(false)`, either when `None`.
+/// The same for the non-null, non-suspend function type `ty` that is reflective (`KFunctionN`)
+/// when `reflective` is `Some(true)`, a plain `FunctionN` when `Some(false)`, and either family
+/// when `None`.
 fn function_type(
     arena: &KlibIrArena,
     ty: KlibIrTypeId,

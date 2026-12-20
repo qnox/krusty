@@ -919,7 +919,17 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
-        Quirk::NativePrimitiveBoundAfterInterfaceBoundCrashes => Some(Defect {
+        Quirk::PrimitiveBoundAfterInterfaceBoundCrashes => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/primitiveBoundAfterInterfaceBound.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Rejected,
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::WasmPrimitiveBoundAfterInterfaceBoundIsInvalid => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: include_str!("kotlinc_defects/primitiveBoundAfterInterfaceBound.kt"),
             java: &[],
@@ -1381,6 +1391,8 @@ fn kotlinc_wasm_outcome(target: CompilationTarget, source: &str) -> Option<Outco
     Some(match run? {
         Ok(answer) => Outcome::Answer(answer.trim_end_matches('\n').to_string()),
         Err(error) if error.starts_with("reference KLIB:") => Outcome::Rejected,
+        // kotlinc-wasm emitted a module the host refuses to compile: no program was built.
+        Err(error) if error.contains("CompileError: WebAssembly.Module()") => Outcome::Rejected,
         Err(error) if error.contains("RuntimeError: ") => Outcome::Trap,
         Err(error) => panic!("kotlinc {target:?}: {error}"),
     })

@@ -2007,6 +2007,11 @@ pub struct IteratorProtocolTarget {
     pub iterator: Box<ResolvedOperatorCall>,
     pub has_next: Box<ResolvedOperatorCall>,
     pub next: Box<ResolvedOperatorCall>,
+    /// The `next()` of the iterable's own class, selected when the loop iterates a class that
+    /// implements `Iterator` through the identity `Iterator<T>.iterator()`. kotlinc's
+    /// `ForLoopsLowering.specializeIteratorIfPossible` then stores the iterable itself as the
+    /// iterator and calls this member instead of `next`, which is selected on `Iterator<T>`.
+    pub receiver_next: Option<Box<ResolvedOperatorCall>>,
     pub iter_ty: Ty,
     pub elem_ty: Ty,
     /// Where the `iterator()` and `next()` results carry `EnhancedNullability` for this iterable.
@@ -7152,8 +7157,12 @@ impl<'a> Checker<'a> {
                 let semantic_enclosing_receivers = self.implicit_receivers(scope);
                 let deferred_implicit_receivers = semantic_enclosing_receivers
                     .iter()
-                    .filter(|receiver| receiver.receiver_depth != usize::MAX)
                     .filter_map(|receiver| {
+                        if receiver.receiver_depth == usize::MAX
+                            || self.is_singleton_class_receiver(receiver)
+                        {
+                            return None;
+                        }
                         let depth = u32::try_from(receiver.receiver_depth).ok()?;
                         let identity = receiver.identity;
                         let extension_declaration = receiver.extension_receiver;
@@ -22938,7 +22947,6 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         import_levels,
         function_import_scope,
         this_unavailable: false,
-        in_property_initializer: false,
         suppress_receiver_capture_accounting: false,
         static_companion_this: None,
         static_singleton_this: None,
@@ -24774,8 +24782,6 @@ struct Checker<'a> {
     function_import_scope: crate::symbol_resolver::FunctionImportScope,
     /// Implicit `this` is unavailable: constructor delegation arguments and parameter defaults.
     this_unavailable: bool,
-    /// A property initializer is being checked, including the lambdas inside it.
-    in_property_initializer: bool,
     /// Anonymous super-constructor arguments are evaluated at the construction site. Receiver
     /// selections inside them must not count as uses of the anonymous object's enclosing instance.
     suppress_receiver_capture_accounting: bool,
@@ -25236,7 +25242,6 @@ struct BodyState {
     loop_labels: Vec<String>,
     loop_depth: usize,
     this_unavailable: bool,
-    in_property_initializer: bool,
     suppress_receiver_capture_accounting: bool,
     this_extension_receiver: Option<Span>,
     static_companion_this: Option<crate::symbol_resolver::ClassifierCompanionInstance>,
@@ -25663,7 +25668,6 @@ impl<'a> Checker<'a> {
             // initialized. An enclosing constructor-header restriction still applies at the
             // construction expression, but must not leak into the classifier's member bodies.
             this_unavailable: std::mem::replace(&mut self.this_unavailable, false),
-            in_property_initializer: std::mem::replace(&mut self.in_property_initializer, false),
             suppress_receiver_capture_accounting: std::mem::replace(
                 &mut self.suppress_receiver_capture_accounting,
                 false,
@@ -25691,7 +25695,6 @@ impl<'a> Checker<'a> {
         self.loop_labels = saved.loop_labels;
         self.loop_depth = saved.loop_depth;
         self.this_unavailable = saved.this_unavailable;
-        self.in_property_initializer = saved.in_property_initializer;
         self.suppress_receiver_capture_accounting = saved.suppress_receiver_capture_accounting;
         self.this_extension_receiver = saved.this_extension_receiver;
         self.static_companion_this = saved.static_companion_this;
@@ -33453,27 +33456,25 @@ impl<'a> Checker<'a> {
                             });
                         // An initializer has no function to return from: `return` in it is
                         // prohibited.
-                        let it = self.with_property_initializer(|c| {
-                            c.with_ret_allowed(Ty::Unit, false, |c| {
-                                match (prechecked_storage, declared) {
-                                    (Some(storage), _) => storage,
-                                    (None, Some(expected)) => {
-                                        // The declared type is the initializer's committed expected
-                                        // type: an `Int` constant expression adapts to a declared
-                                        // `Long` exactly as it does for a top-level property or a
-                                        // local.
-                                        let nominal =
-                                            c.expr_declared(&initializer_scope, init, expected);
-                                        c.recorded_expression_type_for_expected(
-                                            &initializer_scope,
-                                            init,
-                                            nominal,
-                                            expected,
-                                        )
-                                    }
-                                    (None, None) => c.expr(&initializer_scope, init),
+                        let it = self.with_ret_allowed(Ty::Unit, false, |c| {
+                            match (prechecked_storage, declared) {
+                                (Some(storage), _) => storage,
+                                (None, Some(expected)) => {
+                                    // The declared type is the initializer's committed expected
+                                    // type: an `Int` constant expression adapts to a declared
+                                    // `Long` exactly as it does for a top-level property or a
+                                    // local.
+                                    let nominal =
+                                        c.expr_declared(&initializer_scope, init, expected);
+                                    c.recorded_expression_type_for_expected(
+                                        &initializer_scope,
+                                        init,
+                                        nominal,
+                                        expected,
+                                    )
                                 }
-                            })
+                                (None, None) => c.expr(&initializer_scope, init),
+                            }
                         });
                         if declared.is_none() && it != Ty::Error {
                             let inferred = self.inferred_declaration_value_ty(init, it);

@@ -531,6 +531,19 @@ fn native_list_plus_assign_reaches_whoever_made_the_list() {
 }
 
 #[test]
+fn native_library_body_calls_its_own_suspend_function() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodyCallsItsOwnSuspendFunction.kt");
+    super::box_reference_classes::checked_box(source, "DependencyBodyCallsItsOwnSuspendFunction")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyBodyCallsItsOwnSuspendFunction"),
+        Outcome::Pass,
+        "a library body must call a suspend function its library declares"
+    );
+}
+
+#[test]
 fn native_count_trailing_zero_bits_reaches_the_runtime() {
     let source = include_str!("box_regressions/countTrailingZeroBits.kt");
     expect_native_klib_box(source, "nativeCountTrailingZeroBits");
