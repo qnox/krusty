@@ -27,6 +27,8 @@ use crate::common;
 use krusty::diag::DiagSink;
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 
+const TEMPLATE_CONSTANTS: &str =
+    include_str!("box_regressions/multimodule/DependencyTemplateFoldsConstants.kt");
 const INIT_BLOCK: &str =
     include_str!("box_regressions/multimodule/DependencyObjectLiteralWithInitBlock.kt");
 const NULLABLE_ASSERTION: &str =
@@ -94,6 +96,11 @@ fn a_dependency_builds_an_object_literal_with_an_init_block() {
 #[test]
 fn a_dependency_stores_a_not_null_assertion_into_a_nullable_property() {
     atomicfu_consumer_runs(NULLABLE_ASSERTION, &[]);
+}
+
+#[test]
+fn a_dependency_template_folds_constants_of_other_types() {
+    atomicfu_consumer_runs(TEMPLATE_CONSTANTS, &[]);
 }
 
 #[test]

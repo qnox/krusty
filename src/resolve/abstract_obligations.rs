@@ -197,7 +197,10 @@ fn delegated_function_key(
             .type_parameters
             .iter()
             .map(|parameter| {
-                semantic_bound_set(parameter.bounds.iter().map(|bound| bound.get()), &normalize)
+                semantic_bound_set(
+                    parameter.bounds.iter().map(|bound| bound.ty.get()),
+                    &normalize,
+                )
             })
             .collect(),
         receiver,
@@ -305,7 +308,10 @@ fn delegated_property_key(property: &crate::fir::ResolvedDelegatedProperty) -> P
             .type_parameters
             .iter()
             .map(|parameter| {
-                semantic_bound_set(parameter.bounds.iter().map(|bound| bound.get()), &normalize)
+                semantic_bound_set(
+                    parameter.bounds.iter().map(|bound| bound.ty.get()),
+                    &normalize,
+                )
             })
             .collect(),
         receiver,
