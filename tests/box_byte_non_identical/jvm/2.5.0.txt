@@ -150,8 +150,6 @@ casts/unitAsSafeAny.kt
 classLiteral/bound/sideEffect.kt
 classes/comanionObjectFieldVsClassField.kt
 classes/inheritSetAndHashSet.kt
-classes/kt1120.kt
-classes/kt1157.kt
 classes/kt1247.kt
 classes/kt2224.kt
 classes/kt471.kt
@@ -547,7 +545,6 @@ extensionFunctions/extensionFunctionAsAnExpression.kt
 extensionFunctions/extensionFunctionAsAnExpressionWithNestedType.kt
 extensionFunctions/extensionReceiverIsNotInlined.kt
 extensionFunctions/kt23675.kt
-extensionFunctions/kt3298.kt
 extensionProperties/extensionPropertyWithAnonymoesExtensionWithALabel.kt
 extensionProperties/extensionPropertyWithInline.kt
 extensionProperties/genericContextOverride.kt
@@ -908,9 +905,6 @@ nonLocalReturns/returnInsideTwoLambdas.kt
 nonLocalReturns/suspendConversion.kt
 objectExpression/expr2.kt
 objects/anonymousObjectPropertyInitialization.kt
-objects/companionObjectAccess/kt27117.kt
-objects/companionObjectAccess/kt27117_lv12.kt
-objects/companionObjectAccess/kt27117_lv13.kt
 objects/compoundAssignmentToArrayAccessToExtensionPropertyImportedFromObject.kt
 objects/flist.kt
 objects/interfaceCompanionObjectReference.kt
@@ -1192,7 +1186,6 @@ suspendConversion/suspendConversionNullableNpe.kt
 suspendConversion/suspendConversionWithFunInterfaces.kt
 syntheticAccessors/accessorForPrivatePropertyReference.kt
 syntheticAccessors/inline.kt
-syntheticAccessors/superCallFromMultipleSubclasses.kt
 topLevelInitializtion/suspendFunctionReferenceDoesNotTriggerFileInit.kt
 topLevelInitializtion/suspendLambdaInCompanionObjectDoesNotTriggerFileInit.kt
 topLevelInitializtion/suspendLambdaInObjectDoesNotTriggerFileInit.kt
