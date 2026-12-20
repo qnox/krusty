@@ -12,7 +12,7 @@ use crate::ir::{Callee, IrExpr, IrFile, IrIntrinsic};
 use crate::types::TypeName;
 
 /// Replace each `typeOf<T>()` whose `T` is a class with a companion object by that companion.
-pub fn realize(ir: &mut IrFile, classifiers: &dyn BackendClassifierSource) {
+pub fn realize(ir: &mut IrFile, classifiers: &dyn BackendClassifierSource) -> Result<(), String> {
     let mut seen = HashSet::default();
     let mut roots = crate::ir::emitted_body_roots(ir);
     roots.extend(super::enums::emitted_use_roots(ir));
@@ -32,8 +32,14 @@ pub fn realize(ir: &mut IrFile, classifiers: &dyn BackendClassifierSource) {
                 continue;
             };
             let (ret, classifier) = (*ret, *classifier);
-            let Some(companion) = companion_of(classifiers, classifier) else {
+            let class = classifier.non_null();
+            if class.is_ty_param() {
                 continue;
+            }
+            let Some(companion) = companion_of(classifiers, class) else {
+                return Err(format!(
+                    "`typeOf<{class:?}>()` has no companion object to read as its `CVariable.Type`"
+                ));
             };
             ir.exprs[expression as usize] = IrExpr::SingletonValue {
                 classifier: companion,
@@ -41,6 +47,7 @@ pub fn realize(ir: &mut IrFile, classifiers: &dyn BackendClassifierSource) {
             ir.set_logical_type(expression, ret);
         }
     }
+    Ok(())
 }
 
 /// The companion object of the class `classifier` names, when it is one.
