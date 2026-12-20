@@ -203,7 +203,7 @@ KT_MAP_CLASS(, kt_type_hash_map, "kotlin.collections.", "HashMap", KMap, kt_map_
              &kt_type_any, kt_map_vtable, kt_map_interfaces, kt_map_walk)
 KT_MAP_CLASS(, kt_type_hash_set, "kotlin.collections.", "HashSet", KMap, kt_map_offsets,
              &kt_type_abstract_mutable_set, kt_set_vtable, kt_set_interfaces, kt_map_walk)
-KT_MAP_CLASS(static, kt_type_map_entry_ref, "kotlin.collections.HashMap.", "EntryRef", KMapEntry,
+KT_MAP_CLASS(, kt_type_map_entry_ref, "kotlin.collections.HashMap.", "EntryRef", KMapEntry,
              kt_map_entry_offsets, &kt_type_any, kt_entry_vtable, kt_entry_interfaces, NULL)
 KT_MAP_CLASS(static, kt_type_keys_view, "kotlin.collections.", "HashMapKeys", KMapView,
              kt_map_view_offsets, &kt_type_abstract_mutable_set, kt_set_vtable,

@@ -28,17 +28,9 @@ enum DeclaringScope {
 }
 
 impl IrFile {
-    /// Whether the type operation `operation` against `tested`, emitted in `scope`, belongs to the
+    /// Whether a type operation against `tested`, emitted in `scope`, belongs to the
     /// template of the declaration that declares the reified parameter `tested` names.
-    pub fn is_reified_template_operation(
-        &self,
-        scope: IrEnclosure,
-        operation: ExprId,
-        tested: Ty,
-    ) -> bool {
-        if self.is_inline_copy(operation) {
-            return false;
-        }
+    pub fn is_reified_template_operation(&self, scope: IrEnclosure, tested: Ty) -> bool {
         let mut current = scope;
         // Each step leaves a function or a class for the scope that declares it, so a walk longer
         // than every function and class is a cycle in the recorded provenance.
@@ -50,6 +42,15 @@ impl IrFile {
                     if self.specialized_functions.contains_key(&function) {
                         return false;
                     }
+                    // A default-argument entry holds its declaration's defaults: it is the
+                    // declaration's own code.
+                    let function = self
+                        .default_entries
+                        .iter()
+                        .find_map(|(declaration, entry)| {
+                            (*entry == function).then_some(*declaration)
+                        })
+                        .unwrap_or(function);
                     match self.declaring_scope(function) {
                         // A lambda or anonymous function declares no type parameter of its own;
                         // one its signature captures continues the walk to its declaration.
@@ -111,7 +112,7 @@ impl IrFile {
             return DeclaringScope::Member(class as ClassId);
         }
         let inline_bodies = self.lambda_inline_body_nodes();
-        let mut nodes = self
+        let nodes = self
             .exprs
             .iter()
             .enumerate()
@@ -119,17 +120,26 @@ impl IrFile {
                 matches!(expression, IrExpr::Lambda { impl_fn, .. } if *impl_fn == function)
                     .then_some(node as ExprId)
             })
-            .filter(|node| !inline_bodies.contains(node));
-        let Some(node) = nodes.next() else {
+            .filter(|node| !inline_bodies.contains(node))
+            .collect::<Vec<_>>();
+        if nodes.is_empty() {
             return DeclaringScope::Declaration;
-        };
-        if nodes.next().is_some() || self.is_inline_copy(node) {
+        }
+        // An expansion's copy of a node is never the declaration, and every node of the lambda
+        // must name the scope that declares it, the same one: a node that records none is not
+        // proven to be the declaration's own.
+        if nodes.iter().any(|node| self.is_inline_copy(*node)) {
             return DeclaringScope::Unproven;
         }
-        self.callable_reference_enclosures
-            .get(&node)
-            .copied()
-            .map_or(DeclaringScope::Unproven, DeclaringScope::LambdaNode)
+        let mut enclosures = nodes
+            .iter()
+            .map(|node| self.callable_reference_enclosures.get(node).copied());
+        match enclosures.next().flatten() {
+            Some(first) if enclosures.all(|other| other == Some(first)) => {
+                DeclaringScope::LambdaNode(first)
+            }
+            _ => DeclaringScope::Unproven,
+        }
     }
 
     /// The nodes the inline bodies of lambda nodes hold. A lambda declares its inline body for
@@ -241,16 +251,16 @@ mod tests {
 
     #[test]
     fn a_declared_lambda_is_its_reified_declarations_template() {
-        let (ir, lambda, _, operation) = template();
+        let (ir, lambda, _, _) = template();
         let scope = IrEnclosure::Function(lambda);
-        assert!(ir.is_reified_template_operation(scope, operation, parameter().ty()));
+        assert!(ir.is_reified_template_operation(scope, parameter().ty()));
         let other = Ty::ty_param("\0tp:other:T", Ty::nullable(Ty::obj("kotlin/Any")));
-        assert!(!ir.is_reified_template_operation(scope, operation, other));
+        assert!(!ir.is_reified_template_operation(scope, other));
     }
 
     #[test]
     fn a_captured_signature_parameter_is_its_enclosing_declarations() {
-        let (mut ir, lambda, node, operation) = template();
+        let (mut ir, lambda, node, _) = template();
         ir.signatures.insert(
             lambda,
             IrGenericSig {
@@ -261,12 +271,12 @@ mod tests {
             },
         );
         let scope = IrEnclosure::Function(lambda);
-        assert!(ir.is_reified_template_operation(scope, operation, parameter().ty()));
+        assert!(ir.is_reified_template_operation(scope, parameter().ty()));
         ir.mark_inline_copy(node);
-        assert!(!ir.is_reified_template_operation(scope, operation, parameter().ty()));
+        assert!(!ir.is_reified_template_operation(scope, parameter().ty()));
 
         // A local function that captures `T` and no node creates is not the declaration either.
-        let (mut ir, _, _, operation) = template();
+        let (mut ir, _, _, _) = template();
         let local = function(&mut ir, "local");
         ir.signatures.insert(
             local,
@@ -277,29 +287,41 @@ mod tests {
                 supers: Vec::new(),
             },
         );
-        assert!(!ir.is_reified_template_operation(
-            IrEnclosure::Function(local),
-            operation,
-            parameter().ty()
-        ));
+        assert!(!ir.is_reified_template_operation(IrEnclosure::Function(local), parameter().ty()));
     }
 
     #[test]
-    fn code_an_expansion_copied_is_never_a_template() {
+    fn an_operation_copied_into_a_template_is_still_the_template() {
         let (mut ir, lambda, _, operation) = template();
         ir.mark_inline_copy(operation);
-        assert!(!ir.is_reified_template_operation(
-            IrEnclosure::Function(lambda),
-            operation,
-            parameter().ty()
-        ));
+        assert!(ir.is_reified_template_operation(IrEnclosure::Function(lambda), parameter().ty()));
+    }
 
-        let (mut ir, lambda, node, operation) = template();
+    #[test]
+    fn a_lambda_an_expansion_copied_is_never_a_template() {
+        let (mut ir, lambda, node, _) = template();
         ir.mark_inline_copy(node);
-        assert!(!ir.is_reified_template_operation(
-            IrEnclosure::Function(lambda),
-            operation,
-            parameter().ty()
-        ));
+        assert!(!ir.is_reified_template_operation(IrEnclosure::Function(lambda), parameter().ty()));
+    }
+
+    #[test]
+    fn a_default_argument_entry_is_its_declarations_template() {
+        let (mut ir, _, _, _) = template();
+        let entry = function(&mut ir, "checks$default");
+        ir.default_entries.insert(0, entry);
+        assert!(ir.is_reified_template_operation(IrEnclosure::Function(entry), parameter().ty()));
+        let unrelated = function(&mut ir, "other$default");
+        assert!(
+            !ir.is_reified_template_operation(IrEnclosure::Function(unrelated), parameter().ty())
+        );
+    }
+
+    #[test]
+    fn a_lambda_node_without_a_recorded_scope_is_not_proven_a_template() {
+        let (mut ir, lambda, node, _) = template();
+        let scope = IrEnclosure::Function(lambda);
+        assert!(ir.is_reified_template_operation(scope, parameter().ty()));
+        ir.callable_reference_enclosures.remove(&node);
+        assert!(!ir.is_reified_template_operation(scope, parameter().ty()));
     }
 }

@@ -1799,15 +1799,11 @@ impl Body<'_> {
     /// `is`, `!is` and `as?`.
     pub(super) fn type_test(
         &mut self,
-        operation: u32,
         op: IrTypeOp,
         arg: u32,
         target: Ty,
     ) -> Result<(), Unsupported> {
-        if self
-            .ir
-            .is_reified_template_operation(self.scope, operation, target)
-        {
+        if self.ir.is_reified_template_operation(self.scope, target) {
             // Only a reified declaration's own template tests its unsubstituted parameter; every
             // executed expansion tests the call's type argument instead. The template keeps the
             // operand's effects and then traps, as the declaration's own unlowerable body does.
