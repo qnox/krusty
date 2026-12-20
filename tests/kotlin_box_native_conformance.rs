@@ -2769,3 +2769,22 @@ fn native_links_a_library_s_value_classes_from_its_klib() {
         "nativeLibraryValueClasses",
     );
 }
+
+#[test]
+fn native_calls_a_member_a_library_class_inherits_by_interface_delegation() {
+    let portable = include_str!("box_regressions/multimodule/libraryInterfaceDelegation.kt");
+    let stem = "libraryInterfaceDelegation";
+    super::box_reference_classes::checked_box(
+        &krusty::conformance::prepare_test_source(portable, TestTarget::Jvm),
+        stem,
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(
+            &krusty::conformance::prepare_test_source(portable, TestTarget::Native),
+            stem
+        ),
+        Outcome::Pass,
+        "a library class's delegated member must be callable from the consumer"
+    );
+}
