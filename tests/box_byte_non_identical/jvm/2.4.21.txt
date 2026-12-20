@@ -121,7 +121,6 @@ callableReference/property/extensionPropertyInDelegatedSam.kt
 callableReference/property/extensionPropertyInSamInterface.kt
 callableReference/property/extensionPropertyPassedToDelegatedSam.kt
 callableReference/property/extensionPropertyWithExtensionType.kt
-callableReference/property/inEnum.kt
 callableReference/property/kt12044.kt
 callableReference/property/privateSetOuterClass.kt
 callableReference/property/privateSetterInsideClass.kt
@@ -335,7 +334,6 @@ coroutines/kt42028.kt
 coroutines/kt44781.kt
 coroutines/kt46813.kt
 coroutines/kt49168.kt
-coroutines/kt49317.kt
 coroutines/kt51530.kt
 coroutines/kt51718.kt
 coroutines/kt56407.kt
@@ -462,7 +460,6 @@ elvis/ofNonNullableResultType.kt
 elvis/withNothingConstraintAndExpectedType.kt
 enum/enumEntriesNameClashes.kt
 enum/kt20651_inlineLambda.kt
-enum/kt20651b.kt
 enum/kt44744.kt
 enum/kt46605.kt
 enum/kt7257.kt
@@ -615,9 +612,6 @@ inlineClass/defaultEquals.kt
 inlineClasses/UIntArraySortExample.kt
 inlineClasses/UIntArraySortExampleGeneric.kt
 inlineClasses/UIntSafeAsInt.kt
-inlineClasses/anonymousObjectAsDefaultParam.kt
-inlineClasses/anonymousObjectAsDefaultParamFull.kt
-inlineClasses/anonymousObjectAsDefaultParamSingleFile.kt
 inlineClasses/boundCallableReferencePassedToInlineFunction.kt
 inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric.kt
 inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric2.kt
@@ -709,8 +703,6 @@ inlineClasses/kt47762.kt
 inlineClasses/kt47762Generic.kt
 inlineClasses/kt47823.kt
 inlineClasses/kt71649.kt
-inlineClasses/mangledDefaultParameterFunction.kt
-inlineClasses/mangledDefaultParameterFunctionGeneric.kt
 inlineClasses/nullableWrapperEquality.kt
 inlineClasses/nullableWrapperEqualityGeneric.kt
 inlineClasses/nullableWrapperEqualityGeneric2.kt
@@ -753,7 +745,6 @@ intrinsics/kt12125_inc_2.kt
 intrinsics/kt8666.kt
 ir/anonymousClassLeak.kt
 ir/kt52677.kt
-ir/privateSignatures/enumEntryArguments.kt
 ir/privateSignatures/privateLeakThroughInline.kt
 ir/serializationRegressions/anonFakeOverride.kt
 javaInterop/objectMethods/cloneableClassWithoutClone.kt
@@ -810,7 +801,6 @@ multiplatform/k2/hmpp/expectRefinement.kt
 multiplatform/k2/kt66970.kt
 multiplatform/k2/migratedOldTests/mpp_default_args.kt
 multiplatform/k2/migratedOldTests/mpp_optional_expectation.kt
-multiplatform/k2/migratedOldTests/remap_expect_property_ref.kt
 nonLocalReturns/returnInsideTwoLambdas.kt
 nonLocalReturns/suspendConversion.kt
 objectExpression/expr2.kt
@@ -905,7 +895,6 @@ regressions/arrayListRange.kt
 regressions/arrayListValueMembers.kt
 regressions/arrayLiteralSpread.kt
 regressions/atomicCompareExchange.kt
-regressions/captureStorageDefaultMetadata.kt
 regressions/collectionLiteralForTypeVariableBuiltFromOtherBound.kt
 regressions/commonSupertypeContravariant.kt
 regressions/companionBlockFunctionValueClassResult.kt
