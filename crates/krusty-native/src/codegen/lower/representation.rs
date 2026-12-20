@@ -379,8 +379,7 @@ impl BodyLowering<'_, '_, '_> {
     /// Whether `classifier` is a `kotlinx.cinterop.NativePointed` class carried as its address,
     /// which boxes as the runtime's address box under a descriptor of its own.
     fn is_carried_pointed(&self, classifier: TypeName) -> bool {
-        krusty::backend::address_carriers::native_pointed_carrier(self.file.classifiers, classifier)
-            .is_some()
+        self.file.values.is_carried_class(classifier)
     }
 
     /// Where a boxed value class is laid out: by a class of this file, or by another file, which
