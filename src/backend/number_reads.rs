@@ -23,12 +23,8 @@ pub enum NumberReads {
 
 /// Replace each read of a declaration's erased numeric result with the selected `Number`
 /// conversion called on the reference cast to `Number`. Where the policy leaves a read to the
-/// reproduced exact-wrapper check of kotlinc's target
-/// ([`crate::kotlin_version::Quirk::GenericNumberAssertionChecksExactWrapper`]), the read stays.
-pub fn realize(ir: &mut IrFile, policy: NumberReads) -> Result<(), String> {
-    let exact_wrapper = ir
-        .reference
-        .has(crate::kotlin_version::Quirk::GenericNumberAssertionChecksExactWrapper);
+/// reproduced exact-wrapper check of kotlinc's target (`exact_wrapper`), the read stays.
+pub fn realize(ir: &mut IrFile, policy: NumberReads, exact_wrapper: bool) -> Result<(), String> {
     let (asserted, non_null) = match policy {
         NumberReads::Off => return Ok(()),
         NumberReads::UnderFix => (!exact_wrapper, !exact_wrapper),
@@ -38,7 +34,11 @@ pub fn realize(ir: &mut IrFile, policy: NumberReads) -> Result<(), String> {
         return Ok(());
     }
     let number = Ty::obj_name(crate::types::wk::number());
+    let folded = widened_reads(ir);
     for expression in 0..ir.exprs.len() {
+        if folded.contains(&(expression as ExprId)) {
+            continue;
+        }
         let Some((erased, target, check)) = erased_number_read(ir, expression as ExprId) else {
             continue;
         };
@@ -128,4 +128,29 @@ fn declaration_number(ir: &IrFile, coercion: ExprId, nullable: bool) -> Option<(
     ir.declared_call_result(*arg)
         .is_some_and(|declared| declared.non_null().is_ty_param())
         .then_some((*arg, primitive))
+}
+
+/// The numeric reads that a widening to the nullable type consumes as one reference conversion
+/// (`Object -> P -> P?`): reading the reference as `P` first would reject a `null` the pair keeps.
+fn widened_reads(ir: &IrFile) -> crate::fx_hash::HashSet<ExprId> {
+    ir.exprs
+        .iter()
+        .filter_map(|expression| match expression {
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand,
+                ..
+            } => {
+                let primitive = type_operand.nullable_primitive()?;
+                matches!(
+                    ir.expr(*arg),
+                    IrExpr::TypeOp { op: IrTypeOp::ImplicitCoercion, type_operand: inner, .. }
+                        if *inner == primitive
+                )
+                .then_some(*arg)
+            }
+            _ => None,
+        })
+        .collect()
 }

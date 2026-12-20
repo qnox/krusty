@@ -304,7 +304,11 @@ pub(super) fn prepare_common_ir(
         &file.classifiers,
         preparation.counted_loops,
     );
-    crate::backend::number_reads::realize(&mut file.ir, preparation.number_reads)
+    let exact_wrapper = file
+        .ir
+        .reference
+        .has(crate::kotlin_version::Quirk::GenericNumberAssertionChecksExactWrapper);
+    crate::backend::number_reads::realize(&mut file.ir, preparation.number_reads, exact_wrapper)
         .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     crate::backend::enums::publish_constants(&mut file.ir, &mut file.dependency_exports);
     let entries_factory = enum_entries_factory.map(|factory| {
