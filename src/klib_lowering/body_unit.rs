@@ -1517,14 +1517,23 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.sources.callees.same_type(left, right)
     }
 
-    fn parameter_variance(&self, owner: TypeName, index: usize) -> crate::types::TypeVariance {
-        crate::assignable::TypeOracle::type_param_variance(
-            &super::same_library_class::MaterializedClassModel {
-                classes: self.local_classes,
-                public: self.sources.callees.class_type_oracle(),
-            },
-            owner,
-            index,
+    fn is_subtype_through_local_classes(
+        &self,
+        parameters: &super::klib_types::KlibTypeParameters,
+        local_supertypes: &dyn Fn(Ty) -> Option<Vec<Ty>>,
+        sub: Ty,
+        sup: Ty,
+    ) -> bool {
+        let declared = self.declared_classes();
+        super::type_evidence::subtype_through_local_classes(
+            self.sources
+                .callees
+                .class_type_oracle()
+                .map(|_| &declared as &dyn crate::assignable::TypeOracle),
+            local_supertypes,
+            parameters,
+            sub,
+            sup,
         )
     }
 
