@@ -27,6 +27,9 @@ pub(super) struct StackWidths {
     slots: Vec<u8>,
     label_slots: Vec<Option<Vec<u8>>>,
     saved_inline_prefixes: Vec<Vec<u8>>,
+    /// The offsets at which an instruction was dropped as dead, as kotlinc's builder still has it
+    /// there until its constant-condition pass deletes it.
+    dropped_dead_at: crate::fx_hash::HashSet<usize>,
 }
 
 impl StackWidths {
@@ -243,13 +246,14 @@ impl CodeBuilder {
     /// Every instruction accounts for its stack effect here, written or dropped as dead.
     fn note_dropped_dead(&mut self) {
         if self.dead {
-            self.dropped_dead_at.insert(self.bytes.len());
+            let offset = self.bytes.len();
+            self.stack_widths.dropped_dead_at.insert(offset);
         }
     }
 
     /// Whether the builder dropped a dead instruction at `offset`.
     pub(crate) fn dropped_dead_instruction_at(&self, offset: usize) -> bool {
-        self.dropped_dead_at.contains(&offset)
+        self.stack_widths.dropped_dead_at.contains(&offset)
     }
 
     pub(super) fn adjust(&mut self, delta: i32) {

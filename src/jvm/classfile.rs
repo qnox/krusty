@@ -2044,9 +2044,6 @@ pub struct CodeBuilder {
     /// kotlinc's writer, which never sees the instruction, interns nothing; the method's pool
     /// entries are then laid out again like a rewritten method's.
     dropped_constant: bool,
-    /// The offsets at which an instruction was dropped as dead, as kotlinc's builder still has it
-    /// there until its constant-condition pass deletes it.
-    dropped_dead_at: HashSet<usize>,
     /// Labels bound while `dead` and NOT revived, by label id. They sit at the end of a dropped
     /// region, which is also where the next live instruction lands. Rewrites and side-table
     /// resolution must ignore them rather than attach dead ranges to that live instruction.
@@ -2100,7 +2097,6 @@ impl CodeBuilder {
             dead: false,
             kept_for_inlining: false,
             dropped_constant: false,
-            dropped_dead_at: HashSet::default(),
             dead_bound: Vec::new(),
             bind_sequence: Vec::new(),
             next_bind: 0,
