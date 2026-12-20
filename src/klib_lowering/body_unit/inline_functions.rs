@@ -22,7 +22,7 @@ use super::super::function_lowering::{function_header, prepared_inline_header, F
 use super::super::inline_templates::{expansion_modes, modifiers_with_receiver};
 
 /// Whether the serialized `function` is inline: every call of it is expanded, never made.
-fn declares_inline(function: &KlibIrFunction) -> bool {
+pub(super) fn declares_inline(function: &KlibIrFunction) -> bool {
     function.base.flags & crate::metadata::function_flags::IS_INLINE != 0
 }
 
