@@ -157,7 +157,6 @@ fn append_enclosure(
         | IrEnclosure::VersionWrapper { function, .. }
         | IrEnclosure::Lambda(function) => functions.push(function),
         IrEnclosure::Constructor { class, .. }
-        | IrEnclosure::PrimaryConstructorDefaults(class)
         | IrEnclosure::ClassInitializer(class)
         | IrEnclosure::Classifier(class) => classes.push(ir.classes[class as usize].fq_name),
         IrEnclosure::PropertyAccessor { property, setter } => {

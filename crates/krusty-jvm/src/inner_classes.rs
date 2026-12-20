@@ -597,8 +597,7 @@ fn enclosing_function(
         }
         IrEnclosure::ClassInitializer(class)
         | IrEnclosure::Classifier(class)
-        | IrEnclosure::Constructor { class, .. }
-        | IrEnclosure::PrimaryConstructorDefaults(class) => {
+        | IrEnclosure::Constructor { class, .. } => {
             return enclosing_function(ir, ir.classes[class as usize].enclosure?, declares);
         }
         IrEnclosure::PropertyAccessor { property, setter } => {
@@ -784,7 +783,6 @@ fn enclosure_reaches_inline(ir: &IrFile, start: Option<krusty::ir::IrEnclosure>)
                 pending.push(Some(krusty::ir::IrEnclosure::Function(function)));
             }
             krusty::ir::IrEnclosure::Constructor { class, .. }
-            | krusty::ir::IrEnclosure::PrimaryConstructorDefaults(class)
             | krusty::ir::IrEnclosure::ClassInitializer(class)
             | krusty::ir::IrEnclosure::Classifier(class) => {
                 if classes.insert(class) {

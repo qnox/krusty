@@ -332,7 +332,6 @@ impl BodyLowering<'_> {
                 None
                 | Some(
                     crate::ir::IrEnclosure::Constructor { .. }
-                    | crate::ir::IrEnclosure::PrimaryConstructorDefaults(_)
                     | crate::ir::IrEnclosure::File
                     | crate::ir::IrEnclosure::ClassInitializer(_)
                     | crate::ir::IrEnclosure::Classifier(_)

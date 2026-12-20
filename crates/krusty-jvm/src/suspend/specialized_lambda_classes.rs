@@ -119,10 +119,7 @@ fn specialized_declaration_path(ir: &IrFile, function: FunId, facade: &str) -> O
             path.push('>');
             path
         }
-        Some(
-            krusty::ir::IrEnclosure::Constructor { class, .. }
-            | krusty::ir::IrEnclosure::PrimaryConstructorDefaults(class),
-        ) => {
+        Some(krusty::ir::IrEnclosure::Constructor { class, .. }) => {
             format!("{}.<init>", class_path(ir, class))
         }
         Some(krusty::ir::IrEnclosure::ClassInitializer(class)) => {

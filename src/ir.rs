@@ -1068,9 +1068,6 @@ pub enum IrEnclosure {
     /// A source constructor. `ordinal == 0` is the primary declaration and later ordinals are
     /// secondary declarations in source order. Its physical descriptor remains backend-owned.
     Constructor { class: ClassId, ordinal: u32 },
-    /// The default-argument expressions of a class's primary constructor. They run in the
-    /// constructor's default-argument overload, which a backend with such an overload names.
-    PrimaryConstructorDefaults(ClassId),
     /// A top-level property initializer: the file itself.
     File,
     /// A classifier's property initializer or `init` block.

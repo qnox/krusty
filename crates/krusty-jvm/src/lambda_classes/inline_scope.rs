@@ -168,7 +168,6 @@ impl InlineScopes {
                 self.inline_owner(ir, class_scope(ir, class)?, visited)
             }
             IrEnclosure::Constructor { class, .. }
-            | IrEnclosure::PrimaryConstructorDefaults(class)
             | IrEnclosure::ClassInitializer(class)
             | IrEnclosure::Classifier(class) => {
                 self.inline_owner(ir, class_scope(ir, class)?, visited)
