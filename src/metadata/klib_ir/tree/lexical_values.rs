@@ -36,6 +36,19 @@ impl KlibIrArena {
         self.lexical_reads_from(pending, declarations)
     }
 
+    /// The value symbols reachable through a block of statements (an `init` block) and its nested
+    /// closures, and the callees they call or construct.
+    pub(crate) fn lexical_references_in_statements<'a>(
+        &'a self,
+        statements: &'a [KlibIrStatement],
+    ) -> (Vec<&'a KlibIrSymbol>, Vec<&'a KlibIrSymbol>) {
+        let mut pending = Vec::new();
+        let mut declarations = HashSet::default();
+        self.push_lexical_statements(statements, &mut declarations, &mut pending);
+        pending.reverse();
+        self.lexical_reads_from(pending, declarations)
+    }
+
     /// The value symbols a body reads and the function and constructor symbols it calls.
     fn lexical_reads_from(
         &self,
