@@ -298,16 +298,6 @@ pub(super) fn map_thunk_guards_bridge(
         && matches!(name, "get" | "containsKey" | "containsValue")
 }
 
-/// Whether a superclass is `kotlin.Number`, the other base the runtime owns that a source class
-/// may extend.
-///
-/// It carries NO state — every member it declares is an abstract conversion — so a subclass of it
-/// is laid out exactly as a subclass of `kotlin.Any` is, and the descriptor exists already: boxed
-/// primitives point at it so that `is Number` has something to compare.
-pub(super) fn is_number_base(owner: krusty::types::TypeName) -> bool {
-    classifier_matches(owner, "kotlin/Number")
-}
-
 /// How a `Throwable` constructor's single parameter supplies the message.
 pub(super) enum ThrowableMessage {
     /// `message: String?` — the string IS the message, and a `null` stays `null`.
@@ -1563,6 +1553,7 @@ pub(super) fn scalar_member(
             ("toDouble" | "doubleValue", []) => {
                 Some(("kt_number_to_double", vec![reference], Ty::Double))
             }
+            ("toChar", []) => Some(("kt_number_to_char", vec![reference], Ty::Char)),
             _ => None,
         };
     }
