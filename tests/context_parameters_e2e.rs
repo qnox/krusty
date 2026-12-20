@@ -5,6 +5,18 @@
 //! Same-file, runnable.
 use super::common;
 
+/// kotlinc's complete error ledger for a context clause on a class, compiled at language and API
+/// version 2.3, which does not have context parameters.
+fn assert_class_context_diagnosed_before_context_parameters(src: &str) {
+    let mut args = common::language_directives::kotlinc_args(src);
+    args.extend(
+        ["-language-version", "2.3", "-api-version", "2.3"]
+            .iter()
+            .map(|argument| argument.to_string()),
+    );
+    common::assert_errors_match_kotlinc(&[("Main.kt", src)], &args);
+}
+
 fn run(src: &str) -> Option<String> {
     common::compile_and_run_with_stdlib(src, "Main")
 }
@@ -1694,18 +1706,7 @@ fn contextual_class_retains_context_for_member_bodies() {
         class B { fun result(): String = value }
         fun box(): String = with(A("OK")) { B() }.result()
     "#;
-    assert_eq!(common::expect_box_run_with_stdlib(SRC, "Main"), "OK");
-}
-
-#[test]
-fn named_context_parameter_on_a_class_binds_its_member_body() {
-    const SRC: &str = r#"
-        // LANGUAGE: +ContextParameters
-        context(label: String)
-        class Holder { fun result(): String = label }
-        fun box(): String = with("OK") { Holder() }.result()
-    "#;
-    assert_eq!(common::expect_box_run_with_stdlib(SRC, "Main"), "OK");
+    assert_class_context_diagnosed_before_context_parameters(SRC);
 }
 
 #[test]
@@ -1721,7 +1722,7 @@ fn contextual_class_retains_multiple_contexts_in_source_order() {
             return value.result()
         }
     "#;
-    assert_eq!(common::expect_box_run_with_stdlib(SRC, "Main"), "OK");
+    assert_class_context_diagnosed_before_context_parameters(SRC);
 }
 
 #[test]
@@ -1747,7 +1748,7 @@ fn contextual_class_constructors_forward_the_same_context_prefix() {
             if (primary == "OK" && secondary == "OK" && defaulted == "OK") "OK" else "fail"
         }
     "#;
-    assert_eq!(common::expect_box_run_with_stdlib(SRC, "Main"), "OK");
+    assert_class_context_diagnosed_before_context_parameters(SRC);
 }
 
 #[test]

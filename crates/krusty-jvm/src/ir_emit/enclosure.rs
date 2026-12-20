@@ -174,7 +174,9 @@ pub(crate) fn enclosing_functions(
     use krusty::ir::IrEnclosure;
     std::iter::from_fn(move || loop {
         let function = match enclosure.take()? {
-            IrEnclosure::Function(function) => function,
+            IrEnclosure::Function(function) | IrEnclosure::VersionWrapper { function, .. } => {
+                function
+            }
             IrEnclosure::PropertyAccessor { property, setter } => {
                 realized_property_accessor(ir, property, setter)?
             }
@@ -218,6 +220,28 @@ pub(crate) fn scope_enclosure(
     match enclosure {
         krusty::ir::IrEnclosure::Function(function) => {
             function_enclosure(ir, override_results, function, facade)
+        }
+        krusty::ir::IrEnclosure::VersionWrapper { function, wrapper } => {
+            let (owner, _) = function_enclosure(ir, override_results, function, facade)?;
+            let kept = &ir
+                .facts(function)
+                .version_wrappers
+                .get(wrapper as usize)?
+                .kept;
+            let parameters = super::jvm_function_params(ir, function);
+            let kept_tys = kept
+                .iter()
+                .map(|&parameter| parameters[parameter])
+                .collect::<Vec<_>>();
+            let result = super::jvm_declared_ty(&override_results.physical_result(ir, function));
+            let file_class = ir.functions[function as usize].dispatch_receiver.is_none()
+                && !ir
+                    .classes
+                    .iter()
+                    .any(|class| class.methods.contains(&function));
+            let name =
+                crate::value_classes::member_names::overload_name(ir, function, kept, file_class);
+            Some((owner, Some((name, method_descriptor(&kept_tys, result)))))
         }
         // A suspend lambda realized as a class of its own became `Function` when its class was
         // declared; any other lambda belongs to the scope it is written in.

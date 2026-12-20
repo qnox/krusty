@@ -479,6 +479,20 @@ fn foreign_scope(ir: &IrFile, scope: krusty::ir::IrEnclosure) -> bool {
     })
 }
 
+/// The declaration scope owning `class`: its recorded enclosure, or for a continuation class,
+/// the suspend function whose machine it drives.
+pub(crate) fn class_declaration_scope(
+    ir: &IrFile,
+    class_id: krusty::ir::ClassId,
+    class: &krusty::ir::IrClass,
+) -> Option<krusty::ir::IrEnclosure> {
+    class.enclosure.or_else(|| {
+        ir.jvm_continuation_functions
+            .get(&class_id)
+            .map(|&owner| krusty::ir::IrEnclosure::Function(owner))
+    })
+}
+
 /// The inline function of another source file whose code declares `class`. That file writes the
 /// class; this one compiles it only when it inlines the function from its compiled body. A copy
 /// a call in this file specialized from such a class is this file's own.
@@ -486,13 +500,35 @@ pub(crate) fn foreign_declaration(
     ir: &IrFile,
     class: &krusty::ir::IrClass,
 ) -> Option<krusty::ir::FunId> {
+    let class_id = ir.class_id_by_name(class.fq_name);
+    // A continuation class belongs to the same file as the suspend function whose machine it drives:
+    // if that method lives on an anonymous/local class (including a call-site copy), follow that
+    // owning class so the method and its continuation never split across files.
+    if let Some(owner_fn) = class_id.and_then(|id| ir.jvm_continuation_functions.get(&id).copied())
+    {
+        if let Some(owners) = ir.class_method_owners.get(&owner_fn) {
+            let mut owner_foreign = owners
+                .iter()
+                .filter_map(|&owner| ir.classes.get(owner as usize))
+                .map(|owner_class| foreign_declaration(ir, owner_class));
+            if let Some(first) = owner_foreign.next() {
+                return owner_foreign
+                    .all(|other| other == first)
+                    .then_some(first)
+                    .flatten();
+            }
+        }
+        return enclosing_function(
+            ir,
+            krusty::ir::IrEnclosure::Function(owner_fn),
+            &|function| ir.foreign_inline_templates.contains(&function),
+        );
+    }
     let call_site_copy = class
         .lambda
         .as_ref()
         .is_some_and(|lambda| ir.specialized_functions.contains_key(&lambda.invoke))
-        || ir
-            .class_id_by_name(class.fq_name)
-            .is_some_and(|id| ir.specialized_anonymous_classes.contains_key(&id));
+        || class_id.is_some_and(|id| ir.specialized_anonymous_classes.contains_key(&id));
     if call_site_copy {
         return None;
     }
@@ -555,7 +591,7 @@ fn enclosing_function(
                 .find(|class| class.methods.contains(&function))?;
             return enclosing_function(ir, class.enclosure?, declares);
         }
-        IrEnclosure::Function(function) => function,
+        IrEnclosure::Function(function) | IrEnclosure::VersionWrapper { function, .. } => function,
         IrEnclosure::Lambda(function) => {
             return enclosing_function(ir, *ir.lambda_enclosures.get(&function)?, declares);
         }
@@ -722,6 +758,7 @@ fn enclosure_reaches_inline(ir: &IrFile, start: Option<krusty::ir::IrEnclosure>)
         };
         match scope {
             krusty::ir::IrEnclosure::Function(function)
+            | krusty::ir::IrEnclosure::VersionWrapper { function, .. }
             | krusty::ir::IrEnclosure::Lambda(function) => {
                 if !functions.insert(function) {
                     continue;
@@ -1196,5 +1233,170 @@ mod tests {
             "sample/FacadeKt",
             crate::ir_emit::LambdaClassLookup::Lowering(crate::ir_emit::LambdaModes::default()),
         );
+    }
+
+    #[test]
+    fn continuation_of_foreign_anonymous_class_is_declared_by_another_file() {
+        let mut ir = IrFile::default();
+        let foreign_fn = ir.add_fun(function("withRunner"));
+        ir.foreign_inline_templates.insert(foreign_fn);
+
+        let anon_name = type_name("sample/ProviderKt$withRunner$r$1");
+        let anon_go = ir.add_fun(krusty::ir::IrFunction {
+            name: "go".to_string(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: false,
+            dispatch_receiver: Some(anon_name),
+            param_checks: Vec::new(),
+        });
+        let mut anon = IrClass::synthetic(anon_name);
+        anon.enclosure = Some(IrEnclosure::Function(foreign_fn));
+        anon.methods.push(anon_go);
+        let anon_id = ir.add_class(anon);
+        ir.note_class_method(anon_id, anon_go);
+
+        let foreign_cont_id = ir.add_class(IrClass::synthetic(type_name(
+            "sample/ProviderKt$withRunner$r$1$go$1",
+        )));
+        ir.jvm_continuation_functions
+            .insert(foreign_cont_id, anon_go);
+
+        let local_fn = ir.add_fun(function("callIt"));
+        let copy_name = type_name("sample/ConsumerKt$callIt$$inlined$withRunner$1");
+        let copy_go = ir.add_fun(krusty::ir::IrFunction {
+            name: "go".to_string(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: false,
+            dispatch_receiver: Some(copy_name),
+            param_checks: Vec::new(),
+        });
+        let mut copy = IrClass::synthetic(copy_name);
+        copy.enclosure = Some(IrEnclosure::Function(local_fn));
+        copy.methods.push(copy_go);
+        let copy_id = ir.add_class(copy);
+        ir.note_class_method(copy_id, copy_go);
+        ir.specialized_anonymous_classes.insert(
+            copy_id,
+            krusty::ir::IrSpecializedAnonymousClass {
+                source: anon_id,
+                order: 0,
+                caller_declaration: krusty::fir::DeclarationId::from_raw(1),
+                caller: Some(IrEnclosure::Function(local_fn)),
+                caller_is_default: false,
+                caller_source_name: "callIt".to_string(),
+                inline_callee: krusty::ir::IrInlineCallee::Module(
+                    krusty::fir::CallableId::from_raw(0),
+                ),
+                inline_callee_source_name: "withRunner".to_string(),
+                inline_callee_default_entry: false,
+                crossinline_operands: Vec::new(),
+                parent: None,
+                method_clones: Default::default(),
+                bindings: Default::default(),
+                reified_bindings: Default::default(),
+                field_count: 0,
+                property_count: 0,
+                omitted_capture_fields: 0,
+                constructor_parameters: Vec::new(),
+                caller_property_uses: Vec::new(),
+                pending_property_roots: Vec::new(),
+            },
+        );
+        let copy_cont_id = ir.add_class(IrClass::synthetic(type_name(
+            "sample/ConsumerKt$callIt$$inlined$withRunner$1$1",
+        )));
+        ir.jvm_continuation_functions.insert(copy_cont_id, copy_go);
+
+        assert!(declared_by_another_file(
+            &ir,
+            &ir.classes[foreign_cont_id as usize]
+        ));
+        assert!(!declared_by_another_file(
+            &ir,
+            &ir.classes[copy_id as usize]
+        ));
+        assert!(!declared_by_another_file(
+            &ir,
+            &ir.classes[copy_cont_id as usize]
+        ));
+
+        let foreign_copy_name = type_name("sample/ProviderKt$foreign$$inlined$withRunner$1");
+        let foreign_copy_go = ir.add_fun(krusty::ir::IrFunction {
+            name: "go".to_string(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: false,
+            dispatch_receiver: Some(foreign_copy_name),
+            param_checks: Vec::new(),
+        });
+        let mut foreign_copy = IrClass::synthetic(foreign_copy_name);
+        foreign_copy.enclosure = Some(IrEnclosure::Function(foreign_fn));
+        foreign_copy.methods.push(foreign_copy_go);
+        let foreign_copy_id = ir.add_class(foreign_copy);
+        ir.note_class_method(foreign_copy_id, foreign_copy_go);
+        ir.specialized_anonymous_classes.insert(
+            foreign_copy_id,
+            krusty::ir::IrSpecializedAnonymousClass {
+                source: anon_id,
+                order: 1,
+                caller_declaration: krusty::fir::DeclarationId::from_raw(2),
+                caller: Some(IrEnclosure::Function(foreign_fn)),
+                caller_is_default: false,
+                caller_source_name: "foreign".to_string(),
+                inline_callee: krusty::ir::IrInlineCallee::Module(
+                    krusty::fir::CallableId::from_raw(0),
+                ),
+                inline_callee_source_name: "withRunner".to_string(),
+                inline_callee_default_entry: false,
+                crossinline_operands: Vec::new(),
+                parent: None,
+                method_clones: Default::default(),
+                bindings: Default::default(),
+                reified_bindings: Default::default(),
+                field_count: 0,
+                property_count: 0,
+                omitted_capture_fields: 0,
+                constructor_parameters: Vec::new(),
+                caller_property_uses: Vec::new(),
+                pending_property_roots: Vec::new(),
+            },
+        );
+        let foreign_copy_cont_id = ir.add_class(IrClass::synthetic(type_name(
+            "sample/ProviderKt$foreign$$inlined$withRunner$1$1",
+        )));
+        ir.jvm_continuation_functions
+            .insert(foreign_copy_cont_id, foreign_copy_go);
+
+        assert!(!declared_by_another_file(
+            &ir,
+            &ir.classes[foreign_copy_id as usize]
+        ));
+        assert!(!declared_by_another_file(
+            &ir,
+            &ir.classes[foreign_copy_cont_id as usize]
+        ));
+
+        // Shared-method ownership: when two classes both from the same foreign template own the
+        // method, the continuation belongs to that foreign template; when one owner is local (or
+        // templates disagree), it must be emitted in this file.
+        let mut second_foreign = IrClass::synthetic(type_name("sample/ProviderKt$withRunner$r$2"));
+        second_foreign.enclosure = Some(IrEnclosure::Function(foreign_fn));
+        second_foreign.methods.push(anon_go);
+        let second_foreign_id = ir.add_class(second_foreign);
+        ir.note_class_method(second_foreign_id, anon_go);
+        assert!(declared_by_another_file(
+            &ir,
+            &ir.classes[foreign_cont_id as usize]
+        ));
+        ir.note_class_method(copy_id, anon_go);
+        assert!(!declared_by_another_file(
+            &ir,
+            &ir.classes[foreign_cont_id as usize]
+        ));
     }
 }

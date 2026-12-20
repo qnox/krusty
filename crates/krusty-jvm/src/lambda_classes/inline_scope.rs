@@ -150,7 +150,9 @@ impl InlineScopes {
         visited: &mut HashSet<FunId>,
     ) -> Option<FunId> {
         match scope {
-            IrEnclosure::Function(function) | IrEnclosure::Lambda(function) => {
+            IrEnclosure::Function(function)
+            | IrEnclosure::VersionWrapper { function, .. }
+            | IrEnclosure::Lambda(function) => {
                 if ir.inline_fns.contains(&function) {
                     return Some(function);
                 }

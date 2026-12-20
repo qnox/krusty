@@ -16,6 +16,7 @@ pub(super) fn error_class_decl(span: Span) -> ClassDecl {
         annotation_args: Vec::new(),
         type_parameters: crate::ast::ClassTypeParameters::new(Vec::new(), Vec::new(), Vec::new()),
         context_params: Vec::new(),
+        rejected_context: None,
         lexical_type_parameter_captures: Vec::new(),
         props: Vec::new(),
         methods: Vec::new(),

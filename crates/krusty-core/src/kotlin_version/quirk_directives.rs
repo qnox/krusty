@@ -81,11 +81,18 @@ impl QuirkFixes {
     }
 
     /// `src` without its quirk directives, so a compiler reproduces every quirk, as kotlinc does.
+    /// Each directive becomes an empty comment, so every other line keeps its number, as the
+    /// reference compiler, which reads the directives as comments, numbers them.
     pub fn without_test_directives(src: &str) -> String {
         src.lines()
             .enumerate()
-            .filter(|(index, line)| !is_directive(directive_line(*index, line)))
-            .map(|(_, line)| format!("{line}\n"))
+            .map(|(index, line)| {
+                if is_directive(directive_line(index, line)) {
+                    "//\n".to_owned()
+                } else {
+                    format!("{line}\n")
+                }
+            })
             .collect()
     }
 }
@@ -110,7 +117,7 @@ mod tests {
         let stripped = QuirkFixes::without_test_directives(src);
         assert_eq!(
             stripped,
-            "// LANGUAGE: +CompanionBlocks\nfun box() = \"OK\"\n"
+            "//\n// LANGUAGE: +CompanionBlocks\n//\nfun box() = \"OK\"\n"
         );
         assert!(!stripped.lines().any(is_directive));
     }

@@ -153,7 +153,9 @@ fn append_enclosure(
     classes: &mut Vec<TypeName>,
 ) {
     match enclosure {
-        IrEnclosure::Function(function) | IrEnclosure::Lambda(function) => functions.push(function),
+        IrEnclosure::Function(function)
+        | IrEnclosure::VersionWrapper { function, .. }
+        | IrEnclosure::Lambda(function) => functions.push(function),
         IrEnclosure::Constructor { class, .. }
         | IrEnclosure::PrimaryConstructorDefaults(class)
         | IrEnclosure::ClassInitializer(class)
