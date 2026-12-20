@@ -654,6 +654,7 @@ fn external_property_function_reference_is_materialized_without_lookup() {
     let target = FirPropertyReferenceTarget::External {
         reflection_owner: Some(resolved(Ty::String)),
         getter: Box::new(FirPropertyTarget::External {
+            dispatch_type: None,
             property,
             receiver: Some(resolved(Ty::String)),
             parameters: Box::new([]),
@@ -769,6 +770,7 @@ fn external_member_extension_property_uses_published_receiver_coordinate() {
         ty: resolved(Ty::String),
         kind: FirExprKind::PropertyRead {
             target: FirPropertyTarget::External {
+                dispatch_type: None,
                 property,
                 receiver: Some(resolved(dispatch_ty)),
                 parameters: Box::new([resolved(Ty::Int)]),
@@ -843,6 +845,7 @@ fn external_super_property_dispatch_survives_common_lowering() {
         ty: resolved(Ty::Int),
         kind: FirExprKind::PropertyRead {
             target: FirPropertyTarget::External {
+                dispatch_type: None,
                 property,
                 receiver: Some(resolved(receiver_ty)),
                 parameters: Box::new([]),

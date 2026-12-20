@@ -747,7 +747,7 @@ fn member_functions<'a>(
 fn language_function_supertypes(
     declaration: &KlibDeclarationSignature,
 ) -> Vec<KlibPublicIdSignature> {
-    let KlibDeclarationSignature::Public(member) = declaration else {
+    let Some(member) = declaring_member(declaration) else {
         return Vec::new();
     };
     function_classifier_supertypes(member)

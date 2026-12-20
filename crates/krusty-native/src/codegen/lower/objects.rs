@@ -408,7 +408,10 @@ impl<'a> FileLowering<'a> {
                 let id = self.declare_slot_function(
                     &slot,
                     &owners,
-                    &format!("kt_declared_bridge_{target}_{target_slot}"),
+                    &match target_slot {
+                        Some(slot) => format!("kt_declared_bridge_{target}_{slot}"),
+                        None => format!("kt_declared_bridge_{target}_direct"),
+                    },
                     &params,
                     *result,
                 )?;
@@ -1485,10 +1488,14 @@ impl<'a> FileLowering<'a> {
         {
             let forwarded = super::super::super::captures::carried_parameters(self.ir, *target);
             let forwarded_ret = self.ir.functions[*target as usize].ret;
+            let bridge_target = match *target_slot {
+                Some(slot) => super::object_entries::BridgeTarget::Slot(slot),
+                None => super::object_entries::BridgeTarget::Function(*target),
+            };
             return self.define_converting_bridge(
                 (parameters, *result),
                 (&forwarded, forwarded_ret),
-                super::object_entries::BridgeTarget::Slot(*target_slot),
+                bridge_target,
                 &[],
                 &format!("bridge to `{}`", self.ir.functions[*target as usize].name),
                 id,

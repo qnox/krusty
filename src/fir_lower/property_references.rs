@@ -225,6 +225,7 @@ impl BodyLowering<'_> {
             }
             FirPropertyReferenceTarget::External { getter, .. } => {
                 let FirPropertyTarget::External {
+                    dispatch_type,
                     property,
                     receiver,
                     parameters,
@@ -241,6 +242,7 @@ impl BodyLowering<'_> {
                     return Err(FirLoweringFailure::UnsupportedPropertyReferenceTarget);
                 }
                 self.external_property_access(super::source_calls::ExternalPropertyRequest {
+                    dispatch_type: *dispatch_type,
                     target: *property,
                     dispatch: dispatch.clone(),
                     receiver_ty: *receiver,
