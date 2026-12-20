@@ -33,4 +33,22 @@ globalThis.hostUnsigned = (byte, short, int, long) => {
 };
 globalThis.hostWide = (visit) => visit(66, 1n, 4000000000, 18446744073709551615n);
 
+globalThis.hostPrivateAdd = (left, right) => left + right;
+globalThis.hostPrivateTick = (handler, delay) => {
+    if (delay !== 1) throw new Error("unexpected delay");
+    handler();
+};
+
 globalThis.hostNarrowCallback = (visit) => visit(255, 65535);
+
+globalThis.hostMaybeInt = (value) => (value === null ? null : value + 1);
+globalThis.hostMaybeBoolean = (value) => (value === null ? null : !value);
+globalThis.hostMaybeLong = (value) => (value === null ? null : value + 1n);
+globalThis.hostMaybeChar = (value) => (value === null ? null : value + 1);
+globalThis.hostMaybeUnsigned = (value) => (value === null ? null : value + 1);
+globalThis.hostNullableCallback = (visit) => {
+    if (visit(null, true) !== 7n || visit(null, false) !== null || visit(21, null) !== 42n) {
+        throw new Error("unexpected nullable callback results");
+    }
+    return 1;
+};

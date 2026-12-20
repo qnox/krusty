@@ -15,6 +15,7 @@ use crate::metadata::klib_ir::tree::{
 use crate::metadata::klib_ir::KlibIrSymbol;
 use crate::types::Ty;
 
+use super::super::class_initialization::ConstructorDelegation;
 use super::super::decline::KlibBodyDeclineReason;
 use super::super::function_lowering::FunctionHeader;
 use super::super::ir_builtins::IrBuiltinOperators;
@@ -52,8 +53,11 @@ impl<'a> BodyLowering<'a> {
         this: &KlibIrSymbol,
         statements: &[KlibIrStatement],
     ) -> Lowered<ExprId> {
-        let (temporaries, access, rest) =
-            super::super::class_initialization::constructor_delegation(self.arena, statements)?;
+        let ConstructorDelegation {
+            prefix: temporaries,
+            access,
+            statements: rest,
+        } = super::super::class_initialization::constructor_delegation(self.arena, statements)?;
         let mut prefix = Vec::new();
         for temporary in temporaries {
             prefix.push(self.statement(temporary)?);

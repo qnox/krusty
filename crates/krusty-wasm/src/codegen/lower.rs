@@ -1482,7 +1482,7 @@ impl<'a> Body<'a> {
             } => IrExpr::type_op(op, arg, erased),
             node => node,
         };
-        if let Some(result) = self.class_is_instance_expression(id, &node) {
+        if let Some(result) = self.class_is_instance_expression(&node) {
             return result;
         }
         if let Some(result) = self.library_member_expression(id, &node) {
@@ -2136,7 +2136,7 @@ impl<'a> Body<'a> {
                 args,
             } if let Callee::Intrinsic { operation, .. } = &**call_callee => {
                 if operation.enum_reflection_classifier().is_some_and(|classifier| {
-                    self.ir.is_reified_template_operation(self.scope, id, classifier)
+                    self.ir.is_reified_template_operation(self.scope, classifier)
                 }) {
                     // Only a reified declaration's own template reads the constants of its
                     // unsubstituted parameter. It keeps the arguments' effects, then traps as a
@@ -2603,7 +2603,7 @@ impl<'a> Body<'a> {
             } => self.invoke_function(func, &args, &params, ret)?,
             IrExpr::KClassLiteral {
                 classifier, value, ..
-            } => self.class_literal(id, classifier, value)?,
+            } => self.class_literal(classifier, value)?,
             IrExpr::LocalDelegateAccess(access) => self.local_delegate_access(id, access)?,
             IrExpr::LocalPropertyReference(reference) => {
                 self.local_property_reference(&reference)?

@@ -91,7 +91,7 @@ mod discarding;
 use discarding::discard;
 mod diverging_value_type;
 mod emit_options;
-use krusty::jvm::emission_readiness;
+use crate::inherited_default_realization as inherited;
 pub use krusty::jvm::emission_readiness::jvm_can_emit;
 pub(super) mod enclosure;
 mod enum_entry_construction;
@@ -1044,7 +1044,7 @@ fn emit_pass(
     env.run.machine_classes.borrow_mut().clear();
     env.run.regenerated_object_names.clear();
     env.run.entries_mappings.borrow_mut().clear();
-    if let Some(reason) = emission_readiness::decline_reason(ir) {
+    if let Some(reason) = inherited::decline_reason(ir, env.dependency_callables) {
         env.run.set_emit_error(reason);
         return None;
     }
