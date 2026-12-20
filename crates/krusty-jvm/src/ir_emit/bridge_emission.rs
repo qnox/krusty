@@ -1234,11 +1234,16 @@ fn emit_inherited_collection_bridge(
                     code.bind(pass);
                     continue;
                 }
-                if check.nullable {
-                    code.aload(slot);
-                    code.ifnull(pass);
-                }
                 code.aload(slot);
+                if check.nullable {
+                    // kotlinc's null shortcut: a null argument passes before the type test.
+                    let tested = code.new_label();
+                    code.dup();
+                    code.ifnonnull(tested);
+                    code.pop();
+                    code.goto(pass);
+                    code.bind(tested);
+                }
                 code.instance_of(cw.class_ref(&check.class_name));
                 code.ifne(pass);
                 emit_inherited_failure(
