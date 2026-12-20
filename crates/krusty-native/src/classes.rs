@@ -172,23 +172,26 @@ pub(super) fn field_storage_ty(
     index: u32,
 ) -> Result<Ty, Unsupported> {
     let declaration = &ir.classes[class as usize];
-    if values.is_value_class(declaration.fq_name)
+    let storage = if values.is_value_class(declaration.fq_name)
         && !is_carried_without_coordinate(declaration)
         && value_field(ir, class)? == index
     {
-        return values.underlying(declaration.fq_name).ok_or_else(|| {
+        values.underlying(declaration.fq_name).ok_or_else(|| {
             format!(
                 "a value class with no checked underlying type (`{}`)",
                 declaration.fq_name()
             )
-        });
-    }
-    Ok(super::captures::physical_ty(
-        ir,
-        class,
-        index,
-        declaration.fields[index as usize].ty,
-    ))
+        })?
+    } else {
+        super::captures::physical_ty(ir, class, index, declaration.fields[index as usize].ty)
+    };
+    // A `Unit` field holds the runtime `Unit` singleton as a traced reference slot so `Unit`
+    // delegates and properties store a valid reference without a zero-byte field representation.
+    Ok(if storage == Ty::Unit {
+        Ty::nullable(Ty::obj("kotlin/Any"))
+    } else {
+        storage
+    })
 }
 
 /// Whether a class is an enum: it extends `kotlin.Enum`, which no file declares.
@@ -1531,5 +1534,71 @@ mod tests {
             Some(0),
             "a familiar spelling without the recorded role remains an ordinary overload"
         );
+    }
+
+    #[test]
+    fn unit_typed_field_lays_out_as_traced_reference_slot() {
+        let mut ir = IrFile::default();
+        let mut holder = IrClass::synthetic(krusty::types::type_name("app/ByUnit"));
+        holder.fields = vec![field("s$delegate", Ty::Unit)];
+        let class = ir.add_class(holder);
+
+        let model = build(&ir).expect("layout");
+        let layout = model.layout(class);
+        assert_eq!(layout.fields.len(), 1);
+        assert_eq!(layout.fields[0].kind, CKind::Ref);
+        assert_eq!(layout.reference_offsets, vec![layout.fields[0].offset]);
+    }
+
+    #[test]
+    fn unit_typed_delegate_field_compiles_for_native() {
+        use krusty::compilation_target::CompilationTarget;
+        use krusty::diag::DiagSink;
+        use krusty::features::{LangFeatures, Session};
+        use krusty::frontend::{analyze_source_set_streaming, PlatformProvider, SourceInput};
+        use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+        use krusty::kotlin_version::KotlinVersion;
+        use krusty::language_version::LanguageVersion;
+
+        let source = r#"
+import kotlin.reflect.KProperty
+
+operator fun Unit.getValue(thisRef: Any?, property: KProperty<*>): String = "U"
+
+class ByUnit {
+    val s: String by Unit
+}
+
+fun main() {
+    if (ByUnit().s != "U") error("fail")
+}
+"#;
+        let target = crate::NativeTarget::new(crate::Arch::Aarch64, crate::Os::Linux);
+        let stdlib = krusty::toolchain::kotlin_stdlib_klib_or_reason(CompilationTarget::Native)
+            .unwrap_or_else(|reason| panic!("Native stdlib must be provisioned: {reason}"));
+        let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+            stdlib,
+            KlibStdlibSemantics::Native,
+        )])
+        .expect("open Native stdlib");
+        let lang = LanguageVersion::default_for(KotlinVersion::V2_5_0);
+        let features = LangFeatures::for_release(KotlinVersion::V2_5_0, lang, lang);
+        let inputs = [SourceInput::kotlin(source).with_file_stem("Sample")];
+        let platform = PlatformProvider::new(CompilationTarget::Native, Box::new(libraries));
+        let mut diags = DiagSink::new();
+        let analysis = analyze_source_set_streaming(
+            &inputs,
+            platform,
+            &Session::new(features, "sample"),
+            &mut diags,
+        );
+        assert_eq!(diags.diags.len(), 0, "{:?}", diags.diags);
+        let stems = vec!["Sample".to_string()];
+        let backend = crate::CraneliftBackend::new(target)
+            .with_entry(crate::Entry::Main)
+            .verified();
+        let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+        assert_eq!(diags.diags.len(), 0, "{:?}", diags.diags);
+        assert!(artifacts.iter().any(|(name, _)| name.ends_with(".o")));
     }
 }

@@ -1539,8 +1539,8 @@ fn slot_types<'r>(
                 }
                 Slot::Function(function) => Some(method_type(module, ir, *function)?),
                 Slot::FieldGetter { class, field } => {
-                    let value = field_carrier(module, ir, *class, *field)?;
-                    Some(module.func_type(vec![REFERENCE], vec![value]))
+                    let results = field_getter_results(module, ir, *class, *field)?;
+                    Some(module.func_type(vec![REFERENCE], results))
                 }
                 Slot::FieldSetter { class, field } => {
                     let value = field_carrier(module, ir, *class, *field)?;
@@ -1717,7 +1717,29 @@ pub(super) fn constructor_argument_carrier(
     }
 }
 
-/// A shared capture field stores the cell. Every other field stores its declared carrier.
+/// Whether `field` of `class` stores Kotlin `Unit` as the singleton reference directly (not a
+/// shared capture cell).
+pub(super) fn is_unit_field(ir: &IrFile, class: ClassId, field: u32) -> bool {
+    !ir.shared_class_capture_fields.contains_key(&(class, field))
+        && ir.classes[class as usize].fields[field as usize].ty == Ty::Unit
+}
+
+/// Wasm result types of a synthesized getter for `field` of `class`: empty when the field holds
+/// Kotlin `Unit`, otherwise the single field carrier.
+pub(super) fn field_getter_results(
+    module: &mut Module,
+    ir: &IrFile,
+    class: ClassId,
+    field: u32,
+) -> Result<Vec<ValType>, Unsupported> {
+    if is_unit_field(ir, class, field) {
+        return Ok(Vec::new());
+    }
+    Ok(vec![field_carrier(module, ir, class, field)?])
+}
+
+/// A shared capture field stores the cell. Every other field stores its declared carrier, except
+/// `Unit`, which is carried as the runtime `Unit` singleton reference (`REFERENCE`).
 fn field_storage(
     module: &mut Module,
     ir: &IrFile,
@@ -1727,6 +1749,87 @@ fn field_storage(
 ) -> Result<Option<ValType>, Unsupported> {
     match ir.shared_class_capture_fields.get(&(class, field)) {
         Some(&element) => cell_reference(module, element).map(Some),
+        None if declared == Ty::Unit => Ok(Some(REFERENCE)),
         None => carrier(declared),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use krusty::ir::{IrClass, IrField};
+
+    #[test]
+    fn unit_typed_field_lays_out_as_reference_carrier_and_void_getter() {
+        let mut ir = IrFile::default();
+        let mut holder = IrClass::synthetic(krusty::types::type_name("app/ByUnit"));
+        holder
+            .fields
+            .push(IrField::new("s$delegate".to_owned(), Ty::Unit));
+        let class = ir.add_class(holder);
+        let mut module = Module::default();
+
+        assert_eq!(field_carrier(&mut module, &ir, class, 0), Ok(REFERENCE));
+        assert_eq!(
+            field_getter_results(&mut module, &ir, class, 0),
+            Ok(Vec::new())
+        );
+        let fields = own_fields(&mut module, &ir, class).expect("Unit field layout");
+        assert_eq!(
+            fields,
+            vec![FieldType {
+                storage: StorageType::Val(REFERENCE),
+                mutable: true,
+            }]
+        );
+    }
+
+    #[test]
+    fn unit_typed_delegate_field_compiles_for_wasm() {
+        use krusty::compilation_target::CompilationTarget;
+        use krusty::diag::DiagSink;
+        use krusty::features::{LangFeatures, Session};
+        use krusty::frontend::{analyze_source_set_streaming, PlatformProvider, SourceInput};
+        use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+        use krusty::kotlin_version::KotlinVersion;
+        use krusty::language_version::LanguageVersion;
+
+        let source = r#"
+import kotlin.reflect.KProperty
+
+operator fun Unit.getValue(thisRef: Any?, property: KProperty<*>): String = "U"
+
+class ByUnit {
+    val s: String by Unit
+}
+
+fun main() {
+    if (ByUnit().s != "U") error("fail")
+}
+"#;
+        let stdlib = krusty::toolchain::kotlin_stdlib_klib_or_reason(CompilationTarget::WasmWasi)
+            .unwrap_or_else(|reason| panic!("Wasm stdlib must be provisioned: {reason}"));
+        let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+            stdlib,
+            KlibStdlibSemantics::Wasm,
+        )])
+        .expect("open Wasm stdlib");
+        let lang = LanguageVersion::default_for(KotlinVersion::V2_5_0);
+        let features = LangFeatures::for_release(KotlinVersion::V2_5_0, lang, lang);
+        let inputs = [SourceInput::kotlin(source).with_file_stem("Sample")];
+        let platform = PlatformProvider::new(CompilationTarget::WasmWasi, Box::new(libraries));
+        let mut diags = DiagSink::new();
+        let analysis = analyze_source_set_streaming(
+            &inputs,
+            platform,
+            &Session::new(features, "sample"),
+            &mut diags,
+        );
+        assert_eq!(diags.diags.len(), 0, "{:?}", diags.diags);
+        let stems = vec!["Sample".to_string()];
+        let backend = crate::WasmBackend::new(crate::WasmTarget::Wasi);
+        let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+        assert_eq!(diags.diags.len(), 0, "{:?}", diags.diags);
+        assert!(artifacts.iter().any(|(name, _)| name.ends_with(".wasm")));
     }
 }
