@@ -1651,6 +1651,22 @@ fn outcome(
     lane_outcome(lane, klib_route, scratch, file, stem, source)
 }
 
+/// The upstream corpus cases that exist to exercise a kotlinc defect, each with the defect it
+/// exercises. The Native and Wasm lanes compile such a case with that defect fixed: reproducing it
+/// would make kotlinc's own answer (an exception where Kotlin answers) the expected one, and
+/// `tests/kotlinc_defects_e2e.rs` proves both the defect in kotlinc and krusty's fix.
+const DEFECT_COVERED_CASES: &[(&str, krusty::kotlin_version::Quirk)] = &[(
+    "codegen/box/casts/objectToPrimitiveWithAssertion.kt",
+    krusty::kotlin_version::Quirk::GenericNumberAssertionChecksExactWrapper,
+)];
+
+fn quirk_covering(file: &Path) -> Option<krusty::kotlin_version::Quirk> {
+    DEFECT_COVERED_CASES
+        .iter()
+        .find(|(case, _)| file.ends_with(case))
+        .map(|&(_, quirk)| quirk)
+}
+
 /// What the lane makes of `source` once its oracles agree: krusty compiles and runs it.
 fn lane_outcome(
     lane: &dyn Lane,
@@ -1663,6 +1679,12 @@ fn lane_outcome(
     if let Some(reason) = lane.harness_limitation(&source) {
         return Outcome::Harness(reason.to_string());
     }
+    let source = match quirk_covering(file) {
+        Some(quirk) if lane.test_target() != TestTarget::Jvm => {
+            format!("// FIX_KOTLINC_DEFECTS: {}\n{source}", quirk.name())
+        }
+        _ => source,
+    };
     let source = match lane.test_target() {
         TestTarget::WasmJs | TestTarget::WasmWasi => {
             match krusty::conformance::with_wasm_additional_sources(&source, file) {
