@@ -72,10 +72,10 @@ fun box(): String {
     val printer = Printer()
     val model = Model(5)
     val shape: Shape = Circle("c")
-    val items = listOf("x", "y")
+    val items = "x y".split(" ")
     composition.setContent {
         Show(label, 1)
-        Show(label + "b", 2)
+        Show(label + shape.name(), 2)
         printer.render(label)
         Take(model)
         Take(Model(6))
@@ -84,7 +84,7 @@ fun box(): String {
         Items(items)
     }
     val expected = listOf(
-        "Show(a, 1)", "Show(ab, 2)", "render(a)", "Take(5)", "Take(6)", "Draw(c)", "Draw(d)",
+        "Show(a, 1)", "Show(ac, 2)", "render(a)", "Take(5)", "Take(6)", "Draw(c)", "Draw(d)",
         "Items(x, y)",
     )
     if (log != expected) return "FAIL: $log"
