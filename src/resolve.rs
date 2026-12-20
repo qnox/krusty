@@ -512,6 +512,7 @@ use type_parameter_owners::ty_param_names_into;
 mod checked_source_results;
 mod cyclic_upper_bounds;
 mod equality_operand;
+mod local_overload_clash;
 mod resolved_bound_view;
 mod type_argument_arity;
 mod uninferred_call_results;
@@ -22922,6 +22923,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         resolved_unsafe_variance_occurrences: HashSet::default(),
         resolved_declaration_type_parameters: HashMap::default(),
         lexical_type_parameter_bounds: Default::default(),
+        local_overload_clashes: Default::default(),
         applied_annotations: Default::default(),
         bound_annotation_identities: HashMap::default(),
         ret_ty: Ty::Unit,
@@ -24742,6 +24744,7 @@ struct Checker<'a> {
     /// Local functions have no stable module header, but assignability still needs the same bound
     /// inventory while their bodies are checked.
     lexical_type_parameter_bounds: type_parameter_bounds::LexicalBoundsIndex,
+    local_overload_clashes: local_overload_clash::LocalOverloadClashes,
     applied_annotations: annotation_applications::CheckedAnnotationApplications,
     /// Exact Pass-1 binding for each annotation occurrence owned by a bounded metadata fragment.
     /// The fragment consumes this handoff directly instead of reopening the temporary module
@@ -28948,25 +28951,6 @@ impl<'a> Checker<'a> {
                 .lookup_lexical_callable_overloads(scope, name)
                 .is_some_and(|overloads| !overloads.is_empty())
     }
-    /// Declare a local function in the CURRENT scope, appending to its overload set.
-    fn register_local_fun(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        name: &str,
-        stmt_id: StmtId,
-        sig: Signature,
-    ) {
-        let mut entries = scope
-            .own_binding(name, Ns::Function)
-            .map(|binding| binding.funs().to_vec())
-            .unwrap_or_default();
-        entries.push(LexicalCallable {
-            origin: LexicalCallableOrigin::Local(stmt_id),
-            signature: sig,
-        });
-        scope.rebind(name, Ns::Function, ScopeBinding::Funs(entries));
-    }
-
     fn register_lexical_member(
         &mut self,
         scope: &CheckerScope<'_>,
