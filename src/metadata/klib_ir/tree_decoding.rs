@@ -559,6 +559,10 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
             (None, None) => return Err(msg.error("expression has no operation")),
         };
         let mut kind = self.operation(number, &operation)?;
+        if let Some(rich) = super::reference_upgrade::upgrade_adapted_block(&self.arena, ty, &kind)
+        {
+            kind = rich;
+        }
         if let KlibIrExprKind::FunctionReference {
             access,
             reflection_target,

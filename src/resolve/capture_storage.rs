@@ -320,18 +320,14 @@ pub(super) fn anonymous_body_expressions(
 pub(super) fn anonymous_super_argument_constructor_use(
     file: &File,
     declaration: DeclId,
-    mut expression: ExprId,
+    expression: ExprId,
     constructor_uses: ConstructorArgumentUses<'_>,
 ) -> Option<ExprId> {
-    loop {
-        match file.expr(expression) {
-            Expr::As { operand, .. } | Expr::NotNull { operand } => expression = *operand,
-            Expr::Name(_) => return Some(expression),
-            _ if constructor_uses.retains_closure(file, declaration, expression) => {
-                return Some(expression)
-            }
-            _ => return None,
-        }
+    let expression = peel_super_type_operators(file, expression);
+    match file.expr(expression) {
+        Expr::Name(_) => Some(expression),
+        _ if constructor_uses.retains_closure(file, declaration, expression) => Some(expression),
+        _ => None,
     }
 }
 
@@ -881,8 +877,13 @@ impl Checker<'_> {
             }
         }
         // The enclosing instance goes FIRST: lowering identifies it by POSITION (field 0), which is
-        // what both an outer member read and a `this@Outer` go through.
-        if needs_outer {
+        // what both an outer member read and a `this@Outer` go through. A named singleton enclosing
+        // class is materialized directly as a singleton, so nested local classes never capture `this$0`.
+        if needs_outer
+            && !enclosing_receiver
+                .as_ref()
+                .is_some_and(|receiver| self.is_singleton_class_receiver(receiver))
+        {
             match (enclosing_instance, enclosing_instance_role) {
                 (Some(outer), Some(role)) => result.values.push(AnonymousObjectCapture {
                     enum_entry_storage: None,
@@ -1031,7 +1032,11 @@ impl Checker<'_> {
         {
             return AnonymousSuperDisposition::StayClosure;
         }
-        if checked_constant_expression(self.checked_constant_context(), core, ty).is_some() {
+        if super::constant_evaluation::is_checked_ir_constant(
+            self.checked_constant_context(),
+            core,
+            ty,
+        ) {
             return AnonymousSuperDisposition::StayConstant;
         }
         match self.anonymous_super_read_provenance.get(&core) {
@@ -1172,13 +1177,67 @@ pub(super) enum AnonymousSuperReadProvenance {
     },
 }
 
-/// The expression a cast or not-null assertion wraps. The anonymous constructor keeps that
-/// operator and reads the core value through it.
+/// The expression a cast operator wraps. kotlinc lowers `as` / `as?` as `IrTypeOperatorCall`,
+/// which stays in the anonymous constructor around a constant or read core value; `!!` is an
+/// `IrCall` (`CHECK_NOT_NULL`) evaluated at the construction site and forwarded.
 fn peel_super_type_operators(file: &File, mut expression: ExprId) -> ExprId {
-    loop {
-        match file.expr(expression) {
-            Expr::As { operand, .. } | Expr::NotNull { operand } => expression = *operand,
-            _ => return expression,
+    while let Expr::As { operand, .. } = file.expr(expression) {
+        expression = *operand;
+    }
+    expression
+}
+
+#[cfg(test)]
+mod tests {
+    fn forwarded_super_argument_count(source: &str) -> usize {
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let errors = diagnostics
+            .diags
+            .iter()
+            .filter(|diag| diag.severity == crate::diag::Severity::Error)
+            .collect::<Vec<_>>();
+        assert!(errors.is_empty(), "{source}: {errors:?}");
+        let info = info.expect("resolved type info");
+        let declaration = *file
+            .anonymous_object_classes
+            .values()
+            .next()
+            .expect("anonymous object declaration");
+        info.anonymous_forwarded_super_arguments
+            .get(&declaration)
+            .map_or(0, Vec::len)
+    }
+
+    #[test]
+    fn constant_null_super_arguments_stay_in_anonymous_constructor() {
+        for source in [
+            "open class Base(val p: Any?)\nfun make() = object : Base(null) {}",
+            "open class Base(val p: Any?)\nfun make() = object : Base((null)) {}",
+            "open class Base(val p: Any?)\nfun make() = object : Base(null as Base?) {}",
+            "open class Base(val p: Any?)\nfun make() = object : Base(null as? Base) {}",
+        ] {
+            assert_eq!(
+                forwarded_super_argument_count(source),
+                0,
+                "expected constant null to stay in constructor for {source}"
+            );
+        }
+    }
+
+    #[test]
+    fn not_null_assertion_and_branching_super_arguments_are_forwarded() {
+        for source in [
+            "open class Base(val p: Any?)\nfun make() = object : Base(null!!) {}",
+            "open class Base(val p: Any?)\nfun make() = object : Base(1!!) {}",
+            "open class Base(val p: Any?)\nfun make(x: Any?) = object : Base(x!!) {}",
+            "open class Base(val p: Any?)\nfun make(flag: Boolean) = object : Base(if (flag) null else null) {}",
+        ] {
+            assert_eq!(
+                forwarded_super_argument_count(source),
+                1,
+                "expected super argument to be forwarded for {source}"
+            );
         }
     }
 }

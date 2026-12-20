@@ -297,7 +297,7 @@ pub(super) enum Slot {
     DeclaredBridge {
         parameters: Box<[Ty]>,
         result: Ty,
-        target_slot: u32,
+        target_slot: Option<u32>,
         target: FunId,
     },
     /// See [`class_tables::Slot::LaidOutBridge`].
