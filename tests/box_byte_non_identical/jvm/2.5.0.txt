@@ -620,7 +620,6 @@ inline/LocalEntitiesInAnonymousObjectInInlineCallables.kt
 inline/blocksMaterialization.kt
 inline/callableReference.kt
 inline/callableReferenceOfLocalFun.kt
-inline/callableReferenceOfLocalKT77102.kt
 inline/coercionToUnit.kt
 inline/crossModuleTypeOf.kt
 inline/defaultArgsLateinitLowering.kt
@@ -1125,10 +1124,6 @@ suspendConversion/suspendConversionNullableNpe.kt
 suspendConversion/suspendConversionWithFunInterfaces.kt
 syntheticAccessors/accessorForPrivatePropertyReference.kt
 syntheticAccessors/inline.kt
-topLevelInitializtion/suspendFunctionReferenceDoesNotTriggerFileInit.kt
-topLevelInitializtion/suspendLambdaInCompanionObjectDoesNotTriggerFileInit.kt
-topLevelInitializtion/suspendLambdaInObjectDoesNotTriggerFileInit.kt
-topLevelInitializtion/suspendLambdaWithSuspendCallDoesNotTriggerFileInit.kt
 traits/doubleGenericDiamond.kt
 traits/receiverOfIntersectionType.kt
 try/finally9.kt
