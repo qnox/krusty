@@ -81,6 +81,10 @@ fn native_target_property(property: &str) -> Option<&'static str> {
 }
 
 fn native_target_directive(source: &str, directive: &str) -> bool {
+    native_directive_with_mode(source, directive, None)
+}
+
+fn native_directive_with_mode(source: &str, directive: &str, mode: Option<&str>) -> bool {
     source.lines().enumerate().any(|(index, line)| {
         let Some(tail) = super::directive_line(index, line)
             .trim()
@@ -100,9 +104,21 @@ fn native_target_directive(source: &str, directive: &str) -> bool {
             let Some((property, expected)) = condition.trim().split_once('=') else {
                 return false;
             };
-            native_target_property(property.trim()).is_some_and(|actual| actual == expected.trim())
+            let property = property.trim();
+            let actual = match (property, mode) {
+                ("optimizationMode", Some(mode)) => Some(mode),
+                _ => native_target_property(property),
+            };
+            actual.is_some_and(|actual| actual == expected.trim())
         })
     })
+}
+
+/// Whether kotlinc's own Native provider ignores the case in the debug build the Native oracle
+/// makes (`// IGNORE_NATIVE: optimizationMode=DEBUG`). Such a case has no kotlinc-native debug
+/// answer to reproduce: kotlinc-native's debug build is known to answer it wrongly.
+pub fn native_ignored_in_debug(source: &str) -> bool {
+    native_directive_with_mode(source, "IGNORE_NATIVE", Some("DEBUG"))
 }
 
 /// Target-invariant relevance checks from Kotlin's Native codegen-box provider.

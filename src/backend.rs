@@ -167,7 +167,7 @@ pub struct CommonIrPreparation {
     pub property_reference_values: bool,
     /// Realize the read of a number out of an erased generic result as a `Number` conversion
     /// call ([`number_reads::realize`]) instead of leaving it to the target's own box reads.
-    pub number_reads: bool,
+    pub number_reads: number_reads::NumberReads,
 }
 
 /// An unsupported checked shape or a failed invariant during common-IR preparation.

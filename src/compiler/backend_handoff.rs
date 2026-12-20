@@ -304,9 +304,7 @@ pub(super) fn prepare_common_ir(
         &file.classifiers,
         preparation.counted_loops,
     );
-    if preparation.number_reads {
-        crate::backend::number_reads::realize(&mut file.ir);
-    }
+    crate::backend::number_reads::realize(&mut file.ir, preparation.number_reads);
     crate::backend::enums::publish_constants(&mut file.ir, &mut file.dependency_exports);
     let entries_factory = enum_entries_factory.map(|factory| {
         let identity = provider

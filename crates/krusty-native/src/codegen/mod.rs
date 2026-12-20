@@ -265,7 +265,7 @@ impl Backend for CraneliftBackend {
             counted_loops: COUNTED_LOOPS,
             enums: krusty::backend::enums::Contract::KotlinNative,
             property_reference_values: false,
-            number_reads: true,
+            number_reads: krusty::backend::number_reads::NumberReads::NonNullAlways,
         })
     }
 

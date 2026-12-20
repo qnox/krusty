@@ -9,14 +9,32 @@
 use crate::ir::{ExprId, IrExpr, IrFile, IrTypeOp, NullCheck};
 use crate::types::Ty;
 
-/// Replace each not-null assertion of a declaration's erased numeric result with the selected
-/// `Number` conversion called on the reference cast to `Number`. A reproduced kotlinc defect that
-/// reads the exact wrapper leaves the assertion alone.
-pub fn realize(ir: &mut IrFile) {
-    if ir
+/// Which erased numeric reads a target realizes through `Number`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NumberReads {
+    /// The target reads erased numbers itself.
+    Off,
+    /// Both reads, only where the exact-wrapper check kotlinc's target makes is fixed.
+    UnderFix,
+    /// The non-null read always, as kotlinc's target makes it; the assertion's read only where the
+    /// exact-wrapper check is fixed.
+    NonNullAlways,
+}
+
+/// Replace each read of a declaration's erased numeric result with the selected `Number`
+/// conversion called on the reference cast to `Number`. Where the policy leaves a read to the
+/// reproduced exact-wrapper check of kotlinc's target
+/// ([`crate::kotlin_version::Quirk::GenericNumberAssertionChecksExactWrapper`]), the read stays.
+pub fn realize(ir: &mut IrFile, policy: NumberReads) {
+    let exact_wrapper = ir
         .reference
-        .has(crate::kotlin_version::Quirk::GenericNumberAssertionChecksExactWrapper)
-    {
+        .has(crate::kotlin_version::Quirk::GenericNumberAssertionChecksExactWrapper);
+    let (asserted, non_null) = match policy {
+        NumberReads::Off => return,
+        NumberReads::UnderFix => (!exact_wrapper, !exact_wrapper),
+        NumberReads::NonNullAlways => (!exact_wrapper, true),
+    };
+    if !asserted && !non_null {
         return;
     }
     let number = Ty::obj_name(crate::types::wk::number());
@@ -24,6 +42,9 @@ pub fn realize(ir: &mut IrFile) {
         let Some((erased, target, check)) = erased_number_read(ir, expression as ExprId) else {
             continue;
         };
+        if check.is_some() && !asserted || check.is_none() && !non_null {
+            continue;
+        }
         let Some(conversion) = ir.number_runtime.conversion(target).cloned() else {
             continue;
         };
