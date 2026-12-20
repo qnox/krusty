@@ -418,6 +418,9 @@ fn supertype_application(
             Some(_) => return Err(mismatch("an object repeats one overridden supertype")),
         }
     }
+    // Every class is a subtype of `kotlin.Any`, whether or not its serialized supertypes list it:
+    // an object literal that names no supertype overrides `toString`, `equals` and `hashCode`.
+    let found = found.or_else(|| (owner == crate::types::wk::any()).then(|| Ty::obj_name(owner)));
     found.ok_or_else(|| mismatch("an override's declaring type is not a supertype of the object"))
 }
 
@@ -2568,6 +2571,22 @@ mod tests {
                 &lookup
             ),
             Err(mismatch("an object repeats one overridden supertype")),
+        );
+    }
+
+    #[test]
+    fn every_object_is_a_supertype_application_of_any() {
+        let any = crate::types::wk::any();
+        let lookup = |_: Ty, _: TypeName| None;
+        assert_eq!(
+            supertype_application(&[], any, &lookup),
+            Ok(Ty::obj_name(any))
+        );
+        assert_eq!(
+            supertype_application(&[], type_name("fixture/Tag"), &lookup),
+            Err(mismatch(
+                "an override's declaring type is not a supertype of the object"
+            )),
         );
     }
 }
