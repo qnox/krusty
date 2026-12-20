@@ -332,7 +332,7 @@ class PureMap : java.util.HashMap<String, Int>()
 
 class Synchronized : java.util.Vector<String>()
 
-class Sorted : java.util.TreeMap<String, String>()
+class Sorted : java.util.TreeMap<String, Int>()
 
 class Linked : java.util.LinkedList<String>()
 
@@ -390,5 +390,35 @@ fn a_java_collection_subclass_tests_bridge_arguments_by_the_platform_type_of_its
             assert_eq!(found, block, "{class}: `{}`", block.0);
         }
         assert_eq!(bridges(&krusty).len(), bridges(&reference).len(), "{class}");
+    }
+}
+
+const PURE_MAP_DEFAULTS: &str = "package inherited
+
+class Sorted : java.util.TreeMap<String, Int>()
+
+class Boxed : java.util.AbstractMap<String, Int>() {
+    override val entries: MutableSet<MutableMap.MutableEntry<String, Int>>
+        get() = HashMap<String, Int>().entries
+}
+";
+
+/// The interface defaults a class inherits through a pure implementation (`TreeMap` over
+/// `NavigableMap`) are the builtin's own Kotlin members over the class's rigid type arguments, so
+/// a substituted `Int` is the primitive slot; through any other Java class its type arguments are
+/// platform types and the slot is the boxed reference.
+#[test]
+fn an_interface_default_under_a_pure_implementation_takes_the_kotlin_slots_like_kotlinc() {
+    let classes = common::classes_against_kotlinc_module(&[("PureDefaults.kt", PURE_MAP_DEFAULTS)]);
+    for class in ["inherited/Sorted", "inherited/Boxed"] {
+        let (reference, krusty) = classes.method_blocks(class);
+        let declarations = |blocks: &[(String, String)]| {
+            blocks
+                .iter()
+                .filter(|(declaration, _)| declaration.contains("getOrDefault"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(declarations(&krusty), declarations(&reference), "{class}");
     }
 }

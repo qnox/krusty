@@ -278,6 +278,11 @@ fn synthesize(
                 } else if !interface {
                     specification.parameter_accepts_null =
                         specification.declared_accepts_null.clone();
+                } else if !specification.mapped_jdk_member {
+                    // The builtin's own member over the pure implementation's rigid type
+                    // arguments: a substituted `Int` is the primitive slot.
+                    specification.parameters = specification.kotlin_parameters.clone();
+                    specification.slots = SlotMapping::Kotlin;
                 }
             }
             found.push(FoundMember {
@@ -394,6 +399,12 @@ struct BridgeMember {
     /// Whether each position admits null as the builtin states it, whatever the Java member that
     /// realizes it does (`parameter_accepts_null` also holds a mapped JDK member's platform types).
     declared_accepts_null: Vec<bool>,
+    /// The parameters as the builtin's Kotlin member states them (a substituted `Int` is `int`),
+    /// where `parameters` holds the Java reference slots under a Java superclass.
+    kotlin_parameters: Vec<Ty>,
+    /// A mutable-only JDK member kotlinc's mapped scope adds to the builtin as a Java declaration,
+    /// whose positions are platform types whatever class realizes it.
+    mapped_jdk_member: bool,
     parameter_names: Vec<String>,
     result: Ty,
     generic_result: Ty,
@@ -762,6 +773,13 @@ fn builtin_bridge_members(
                     .params
                     .iter()
                     .map(|ty| accepts_null || specialized_slot_accepts_null(*ty, &bindings))
+                    .collect(),
+                mapped_jdk_member: accepts_null,
+                kotlin_parameters: declaration
+                    .generic_sig
+                    .params
+                    .iter()
+                    .map(|ty| ty_subst(*ty, &bindings))
                     .collect(),
                 declared_accepts_null: declaration
                     .generic_sig
