@@ -142,24 +142,21 @@ fun box(): String {
 }
 "#;
 
-// A caller expanding an inline function's template splices its literal for each inline parameter,
-// which it reaches only through expanded bodies: a literal reading one, at any depth, keeps its
-// call expanded (`InlineParameterInLiteral`). A literal of the function's own, or one reading a
-// `noinline` parameter (a value the template keeps), leaves the call to the compiled-body inliner.
+// A literal reading an inline parameter of its enclosing function is no reason to expand: the
+// compiled body holds the parameter as an ordinary function value the literal captures, and the
+// inliner that regenerates the objects of a caller's call binds it to the caller's literal. Only
+// a literal that also holds a lambda of its own (`forwardsDeeper`) keeps its call expanded
+// (`InlineParameterInNestedLiteral`), until the backend regenerates the class of that lambda.
+// A literal of the function's own, or one reading a `noinline` parameter, is never expanded.
 // An anonymous context parameter binds no value, and the parameters after it are still recognized.
 #[test]
-fn literals_reading_an_inline_parameter_keep_their_call_expanded_in_the_template() {
+fn only_literals_reading_an_inline_parameter_and_holding_a_lambda_stay_expanded() {
     let ir = lowered_for_compiled_bodies(INLINE_PARAMETER_LITERALS);
     let (compiled, expanded) = routed_bodies(&ir);
-    let named = |names: &[&str], wanted: &str| names.contains(&wanted);
-    assert!(named(&expanded, "forwards"), "{expanded:?}");
-    assert!(named(&expanded, "forwardsDeeper"), "{expanded:?}");
-    assert!(named(&expanded, "forwardsInContext"), "{expanded:?}");
-    assert!(!named(&compiled, "forwards"), "{compiled:?}");
-    assert!(!named(&compiled, "forwardsDeeper"), "{compiled:?}");
-    assert!(!named(&compiled, "forwardsInContext"), "{compiled:?}");
-    assert!(named(&compiled, "ownLiteral"), "{compiled:?}");
-    assert!(named(&compiled, "notInlined"), "{compiled:?}");
+    for name in ["forwards", "forwardsInContext", "ownLiteral", "notInlined"] {
+        assert!(compiled.contains(&name), "{name}: {compiled:?}");
+    }
+    assert!(expanded.contains(&"forwardsDeeper"), "{expanded:?}");
 }
 
 const NESTED_TEMPLATES: &str = r#"import kotlin.enums.enumEntries

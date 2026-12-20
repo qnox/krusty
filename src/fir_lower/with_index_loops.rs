@@ -60,6 +60,7 @@ impl BodyLowering<'_> {
                 iterator,
                 has_next,
                 next,
+                receiver_next,
                 ..
             } => self.iterator_loop(IteratorLoopContract {
                 target,
@@ -70,6 +71,7 @@ impl BodyLowering<'_> {
                 iterator,
                 has_next,
                 next,
+                receiver_next: receiver_next.as_deref(),
                 body,
             }),
             FirLoopHeader::Progression {

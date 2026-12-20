@@ -2118,7 +2118,7 @@ fn instantiated_shape_selection<'a>(
             return CandidateSelectionWithTies::Selected(candidate);
         }
         CandidateSelectionWithTies::Ambiguous(candidates) => {
-            return CandidateSelectionWithTies::Ambiguous(candidates)
+            return by_declaration_specificity(src, candidates, args.len());
         }
         CandidateSelectionWithTies::None => {}
     }
