@@ -240,10 +240,20 @@ fn synthesize(
     }
     let mut dependency_faces = Vec::new();
     if dependency_known {
-        dependency_faces.extend(applied_builtin_faces(
-            classpath,
-            dependency_applied.unwrap_or(start),
-        ));
+        let applied = match dependency_applied {
+            Some(applied) => applied,
+            // With no source superclass the dependency superclass is the direct one.
+            None if sources.is_empty() => start,
+            None => {
+                return Err(crate::backend::SkipReason::InheritedCollectionBridges(
+                    format!(
+                        "missing checked applied superclass {}",
+                        dependency_start.render()
+                    ),
+                ));
+            }
+        };
+        dependency_faces.extend(applied_builtin_faces(classpath, applied));
     } else if sources.is_empty() {
         dependency_faces.extend(applied_builtin_faces(classpath, start));
     }
@@ -273,7 +283,7 @@ fn synthesize(
             SlotMapping::Kotlin,
         );
         for (specification, method) in
-            source_members(ir, override_results, node, &node_specifications)
+            source_members(ir, override_results, node, &node_specifications)?
         {
             let key = (method.name.clone(), method.descriptor.clone());
             if !seen.insert(key) {
@@ -617,7 +627,7 @@ fn source_members<'a>(
     override_results: &crate::override_results::OverrideResults,
     superclass: &SourceSuperclass<'_>,
     specifications: &'a [BridgeMember],
-) -> Vec<(&'a BridgeMember, InheritedMethod)> {
+) -> Result<Vec<(&'a BridgeMember, InheritedMethod)>, crate::backend::SkipReason> {
     let mut members = Vec::new();
     for &function_id in &superclass.class.methods {
         let function = &ir.functions[function_id as usize];
@@ -654,9 +664,28 @@ fn source_members<'a>(
         }) else {
             continue;
         };
+        // A member signs its semantic types separately only where they mention a type parameter;
+        // otherwise its declared types are the semantic ones. A generic member without the
+        // recorded signature is a lowering gap, not a signature to guess.
         let (parameters, result) = match ir.member_semantic_sigs.get(&function_id) {
             Some((parameters, result)) => (parameters.clone(), *result),
-            None => (function.params.clone(), function.ret),
+            None if !function
+                .params
+                .iter()
+                .chain(std::iter::once(&function.ret))
+                .any(|ty| krusty::types::ty_mentions_any_param(*ty)) =>
+            {
+                (function.params.clone(), function.ret)
+            }
+            None => {
+                return Err(crate::backend::SkipReason::InheritedCollectionBridges(
+                    format!(
+                        "missing checked member signature {}.{}",
+                        superclass.class.fq_name_id().render(),
+                        function.name
+                    ),
+                ));
+            }
         };
         members.push((
             specification,
@@ -668,7 +697,7 @@ fn source_members<'a>(
             },
         ));
     }
-    members
+    Ok(members)
 }
 
 /// The `(name, descriptor)` of every bridged member the interfaces listed before the superclass
