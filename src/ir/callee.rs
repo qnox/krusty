@@ -391,3 +391,21 @@ impl super::IrFile {
         }
     }
 }
+
+impl IrCheckedSubstitution {
+    /// The plain (non-reified) type argument `value` a plugin passes for the type parameter at
+    /// `ordinal` of the dependency function `callable`.
+    pub fn dependency_argument(
+        callable: crate::fir::ExternalCallableId,
+        ordinal: u32,
+        value: Ty,
+    ) -> Self {
+        Self {
+            parameter: crate::fir::FirTypeParameterRef::External { callable, ordinal },
+            reified: false,
+            value,
+            reified_runtime: value,
+            additional_bounds: Vec::new(),
+        }
+    }
+}

@@ -98,8 +98,8 @@ impl BodyLowering<'_> {
         }
         let symbol = variable.base.symbol.clone();
         let input = self.semantic(variable.ty)?;
-        if !input.is_nullable() || !ty.is_nullable() {
-            return Err(mismatch("a safe call is not over and of nullable types"));
+        if !ty.is_nullable() {
+            return Err(mismatch("a safe call has a non-null result type"));
         }
         let expression = self.arena.expr(conditional);
         let KlibIrExprKind::When {
@@ -144,17 +144,29 @@ impl BodyLowering<'_> {
             .locals
             .get(&symbol)
             .expect("the safe-call temporary was declared");
+        let proof = NullProvenRead::SafeCallTemporary(symbol.clone());
+        self.null_proven.insert(proof.clone());
+        let selector = self.expression(present.result);
+        self.null_proven.remove(&proof);
+        let selector = selector?;
+        // A producer can retain the safe-call wrapper after smart-casting its receiver. The
+        // authenticated absent branch is unreachable when even the snapshot's upper bound
+        // excludes null. Keep the snapshot and the nullable result without testing its carrier.
+        if !input.upper_bound_admits_null() {
+            let value = self.branch_value(selector, ty)?;
+            let block = self.ir.add_expr(IrExpr::Block {
+                stmts: vec![variable],
+                value: Some(value),
+            });
+            return Ok(self.typed(block, ty));
+        }
         let condition_read = self.ir.add_expr(IrExpr::GetValue(local.index));
         let null = self.ir.add_expr(IrExpr::Const(IrConst::Null));
         let condition =
             self.ir
                 .add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, condition_read, null));
         let null_result = self.ir.add_expr(IrExpr::Const(IrConst::Null));
-        let proof = NullProvenRead::SafeCallTemporary(symbol.clone());
-        self.null_proven.insert(proof.clone());
-        let selector = self.expression(present.result);
-        self.null_proven.remove(&proof);
-        let selector = self.coercion(selector?, ty);
+        let selector = self.coercion(selector, ty);
         let guarded = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(condition), null_result), (None, selector)],
             origin: crate::ir::IrWhenOrigin::SafeCallGuard {

@@ -171,7 +171,7 @@ pub(super) enum BridgedMember {
     DeclaredMethod {
         parameters: Box<[Ty]>,
         result: Ty,
-        target_slot: u32,
+        target_slot: Option<u32>,
         target: FunId,
     },
     /// A dependency interface's method that `target` overrides with a parameter that erases
