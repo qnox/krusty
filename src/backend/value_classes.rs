@@ -284,6 +284,25 @@ impl ValueClassInventory {
             .then_some(classifier)
     }
 
+    /// Whether `classifier` is a class the target carries as a value although its declaration is
+    /// not a `value class` ([`super::address_carriers`]).
+    pub fn is_carried_class(&self, classifier: TypeName) -> bool {
+        self.carried_supertypes.contains_key(&classifier)
+    }
+
+    /// The carried classes the carried class `classifier` directly extends.
+    pub fn carried_superclasses(
+        &self,
+        classifier: TypeName,
+    ) -> impl Iterator<Item = TypeName> + '_ {
+        self.carried_supertypes
+            .get(&classifier)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|supertype| self.is_carried_class(*supertype))
+    }
+
     /// Whether `ancestor` is the carried class `class` or one of the carried classes it extends,
     /// transitively.
     pub fn is_carried_subclass(&self, class: TypeName, ancestor: TypeName) -> bool {
