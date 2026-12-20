@@ -2868,7 +2868,7 @@ impl OpenLocal {
             } else if self.inline_operand {
                 code.add_inline_frame_operand(frame, entry);
             } else {
-                code.add_inline_frame_local(frame, entry);
+                code.add_inline_frame_local(frame, self.depth, entry);
             }
         } else {
             code.add_local_entry(entry.0, entry.1, entry.2, &entry.3, &entry.4);
