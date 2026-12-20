@@ -291,7 +291,7 @@ mod tests {
             }
         };
         let exact_type = |left, right| left == right;
-        let any = Ty::nullable(Ty::Any);
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
         let applied = Ty::obj_args_name(holder, &[any]);
         let projected = Ty::obj_args_name(holder, &[Ty::out_projection(any)]);
         assert_eq!(
