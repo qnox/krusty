@@ -1,8 +1,9 @@
 // WITH_STDLIB
 // WITH_COMPOSE
-// TARGET_BACKEND: JVM, NATIVE, WASM_JS
-// PLATFORM-SPECIFIC: wasm-wasi is not a target of this program because the Compose runtime publishes
-// no wasm-wasi KLIB; the same file runs on JVM, Native and wasm-js.
+// TARGET_BACKEND: JVM
+// PLATFORM-SPECIFIC: a composition on the KLIB targets needs the Compose runtime's dependency bodies
+// closed for Native and wasm-js (#5692, #5979 and #6274 carry it); this directive widens to
+// `JVM, NATIVE, WASM_JS` when they land (the Compose runtime publishes no wasm-wasi KLIB).
 // A composable call passes a local declared as `val renderer: Renderer<String> = StringRenderer(..)`,
 // whose stability kotlinc reads from the initializer, and a `var` local, whose stability it reads from
 // the declared type. Recomposing the lambda that makes both calls must skip a call whose arguments did
