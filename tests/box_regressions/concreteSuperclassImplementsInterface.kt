@@ -30,6 +30,18 @@ open class GE : GD<String>("K")
 
 class GF : GE(), GB
 
+interface IDef {
+    fun withDefault(x: Int = 1): Any
+}
+
+open class DefBase {
+    open fun withDefault(x: Int): String = "D$x"
+}
+
+open class DefMid : DefBase()
+
+class DefF : DefMid(), IDef
+
 fun box(): String {
     val f = F()
     val fs: String = f.foo()
@@ -49,6 +61,14 @@ fun box(): String {
     val ge: GE = gf
     if (gb.g() != "K" || gd.g() != "K" || ge.g() != "K") {
         return "FAIL_G"
+    }
+
+    val df = DefF()
+    val dDefault: String = df.withDefault()
+    val dExplicit: String = df.withDefault(2)
+    val di: IDef = df
+    if (dDefault != "D1" || dExplicit != "D2" || di.withDefault() != "D1") {
+        return "FAIL_DEF"
     }
 
     return fs + gs
