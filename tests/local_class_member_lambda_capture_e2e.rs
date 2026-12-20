@@ -3,8 +3,7 @@
 
 use super::common::{expect_box_ok_with_stdlib, expect_native_box, kotlinc_box_result};
 
-const MEMBER_LAMBDAS: &str =
-    include_str!("box_regressions/LocalClassMemberLambdaCapturesField.kt");
+const MEMBER_LAMBDAS: &str = include_str!("box_regressions/LocalClassMemberLambdaCapturesField.kt");
 
 #[test]
 fn member_lambdas_read_and_write_the_captured_values_on_every_backend() {
