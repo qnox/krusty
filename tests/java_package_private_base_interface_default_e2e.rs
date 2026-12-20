@@ -92,3 +92,26 @@ fn forwarder_in_the_subclass_matches_kotlinc() {
         "b/C: describe() instructions"
     );
 }
+
+/// An abstract package-private method of a Java base in another package stays an obligation of the
+/// concrete subclass, though nothing outside its package can implement it.
+#[test]
+fn invisible_abstract_java_member_is_still_rejected() {
+    let jdk = common::jdk_modules();
+    let sources = vec![(
+        "base/Base.java".to_string(),
+        "package base;\n\
+         public abstract class Base {\n\
+             abstract void packagePrivateFoo();\n\
+         }"
+        .to_string(),
+    )];
+    let (cp, _) = common::javac_compile(&sources, &[]).expect("javac failed on the Java fixture");
+    let src = "package impl\nimport base.*\n\nclass Impl : Base()\n";
+    let classpath = [cp, common::stdlib_jar()];
+    let diagnostics = common::front_end_diagnostics(src, &classpath, Some(jdk.as_path()));
+    assert_eq!(
+        diagnostics,
+        vec!["class 'Impl' is not abstract and does not implement abstract base class member:\nfun packagePrivateFoo(): Unit".to_string()]
+    );
+}

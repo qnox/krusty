@@ -935,9 +935,14 @@ fn members_in_hierarchy_for(
             // Private declarations belong only to their declaring classifier. They are not an
             // inaccessible inherited candidate: omitting them lets the scope tower continue to a
             // lexical outer receiver that may legally own the same name.
+            // Override validation reads every declaration, and an abstract member the class
+            // cannot see is still one it must implement (kotlinc reports it as inherited but
+            // invisible); only the members a call can reach follow package-private inheritance.
             let inherited = |visibility| match root_internal {
-                Some(root) => member_is_inherited_by(visibility, internal, root),
-                None => member_is_inheritable(visibility),
+                Some(root) if view == HierarchyMemberView::CallCandidates => {
+                    member_is_inherited_by(visibility, internal, root)
+                }
+                _ => member_is_inheritable(visibility),
             };
             current_functions
                 .overloads
