@@ -204,6 +204,7 @@ fn exhaustive_unit_switch_in_value_position_materializes_unit_per_arm_and_empty_
         stmts: vec![unit_switch],
         value: Some(unit_instance),
     });
+    ir.whens.unit_value_wrappers.insert(coerced_unit_switch);
     let unit_local = ir.add_expr(IrExpr::Variable {
         index: 1,
         init: Some(coerced_unit_switch),

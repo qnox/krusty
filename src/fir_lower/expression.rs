@@ -2194,6 +2194,19 @@ impl BodyLowering<'_> {
             stmts: vec![effect],
             value: Some(unit),
         });
+        if !positioned {
+            let inner_when = match self.ir.expr(effect) {
+                IrExpr::When { .. } => Some(effect),
+                IrExpr::Block {
+                    value: Some(when), ..
+                } if matches!(self.ir.expr(*when), IrExpr::When { .. }) => Some(*when),
+                _ => None,
+            };
+            if inner_when.is_some_and(|when| self.ir.whens.exhaustive.get(&when) == Some(&Ty::Unit))
+            {
+                self.ir.whens.unit_value_wrappers.insert(block);
+            }
+        }
         self.ir.set_logical_type(block, Ty::Unit);
         block
     }

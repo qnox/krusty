@@ -325,55 +325,27 @@ impl Emitter<'_> {
             && self.switch_plan(expression, branches).is_some()
     }
 
-    pub(super) fn yields_unit_switch(&self, expression: u32) -> bool {
-        if self.is_unit_switch(expression) {
-            return true;
-        }
-        let IrExpr::Block {
-            stmts,
-            value: Some(inner),
-        } = self.ir.expr(expression)
-        else {
-            return false;
-        };
-        !stmts.is_empty()
-            && !self.ir.is_inline_copy(expression)
-            && !self.ir.is_inline_result_boundary(expression)
-            && !self.ir.external_inline_expansions.contains(&expression)
-            && !self.ir.external_frame_closes.contains_key(&expression)
-            && !self.ir.inline_regions.contains(&expression)
-            && self.transformed_result(expression).is_none()
-            && !self.machine_suspensions.contains_key(&expression)
-            && self.yields_unit_switch(*inner)
-    }
-
-    pub(super) fn unit_switch_materialization_effect(
-        &self,
-        block: u32,
-        stmts: &[u32],
-        value: Option<u32>,
-    ) -> Option<u32> {
-        let [effect] = stmts else {
-            return None;
-        };
-        let unit = value?;
-        if !matches!(self.ir.expr(unit), IrExpr::UnitInstance)
-            || self.ir.source_line(unit).is_some()
-            || self.ir.start_line(unit).is_some()
-            || self.ir.retains_inline_unit_line(unit)
-            || self.ir.is_inline_copy(block)
-            || self.ir.is_inline_result_boundary(block)
-            || self.ir.external_inline_expansions.contains(&block)
-            || self.ir.external_frame_closes.contains_key(&block)
-            || self.ir.inline_regions.contains(&block)
-            || self.transformed_result(block).is_some()
-            || self.machine_suspensions.contains_key(&block)
-            || self.ir.evaluated_result_end_line(block).is_some()
-            || !self.yields_unit_switch(*effect)
-        {
+    /// If `block` is a common-lowering `Unit` wrapper around an exhaustive `Unit` switch, return
+    /// the inner expression so emission materializes `Unit.INSTANCE` in each switch arm instead
+    /// of emitting a trailing singleton after the join.
+    pub(super) fn unit_switch_wrapper_effect(&self, block: u32) -> Option<u32> {
+        if !self.ir.whens.unit_value_wrappers.contains(&block) {
             return None;
         }
-        Some(*effect)
+        let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
+            return None;
+        };
+        let [effect] = stmts.as_slice() else {
+            return None;
+        };
+        let when = match self.ir.expr(*effect) {
+            IrExpr::When { .. } => *effect,
+            IrExpr::Block {
+                value: Some(when), ..
+            } => *when,
+            _ => return None,
+        };
+        self.is_unit_switch(when).then_some(*effect)
     }
 
     /// A statement [`Self::is_unit_switch`] `when` that leaves its joined `Unit` on the stack: the

@@ -290,7 +290,7 @@ impl Emitter<'_> {
         value: Option<u32>,
         code: &mut CodeBuilder,
     ) {
-        if let Some(effect) = self.unit_switch_materialization_effect(block, stmts, value) {
+        if let Some(effect) = self.unit_switch_wrapper_effect(block) {
             self.emit_value(effect, code);
             return;
         }
