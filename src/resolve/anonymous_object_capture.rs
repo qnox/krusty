@@ -1695,6 +1695,7 @@ pub fn discover_anonymous_object_captures(
                 syms,
                 None,
                 None,
+                super::SourceFragmentMode::Complete,
             ));
         }
         discovered
@@ -1730,6 +1731,7 @@ pub(crate) fn discover_inline_anonymous_object_captures(
                 syms,
                 Some(declarations),
                 Some(bodies),
+                super::SourceFragmentMode::InlinePreparation,
             );
         }
     });

@@ -190,3 +190,37 @@ fn an_unresolved_context_receiver_is_not_published_as_a_lambda() {
         );
     }
 }
+
+#[test]
+fn inline_capture_discovery_handles_compacted_siblings_with_sam_conversion() {
+    let body = retained_inline_body(
+        "fun interface IntSupplier { fun get(): Int }\n\
+         interface Value { fun read(): Int }\n\
+         fun ordinary(x: Int): Int = x + 1\n\
+         fun callSupplier(s: IntSupplier): Int = s.get()\n\
+         inline fun make(seed: Int, noinline provider: () -> Int): Value {\n\
+             val converted = callSupplier(provider)\n\
+             return object : Value {\n\
+                 override fun read(): Int = seed + converted\n\
+             }\n\
+         }\n",
+    );
+    let object = anonymous_object(&body);
+    assert_eq!(object.captures.len(), 2, "{:?}", object.captures);
+    assert!(
+        object.captures.iter().all(|capture| capture.stored),
+        "expected both captured values stored: {:?}",
+        object.captures
+    );
+    let captured_sources = object
+        .captures
+        .iter()
+        .map(|capture| capture.source.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        captured_sources.contains(&FirLocalClassCaptureSource::Value(
+            body.parameters()[0].value
+        )),
+        "expected `seed` parameter capture in {captured_sources:?}"
+    );
+}
