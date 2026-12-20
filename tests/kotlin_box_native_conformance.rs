@@ -1299,6 +1299,15 @@ fn native_official_dependency_adapted_function_references_run() {
     );
 }
 
+/// A library member reads `name` of a bound function reference.
+#[test]
+fn native_official_dependency_reads_the_name_of_a_function_reference_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt"),
+        "DependencyReadsNameOfFunctionReference",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //

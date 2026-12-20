@@ -29,6 +29,8 @@ use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantic
 
 const NULLABLE_ASSERTION: &str =
     include_str!("box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt");
+const FUNCTION_REFERENCE_NAME: &str =
+    include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt");
 const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
 const NESTED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNestedLambdas.kt");
@@ -83,6 +85,11 @@ fn dependency_atomicfu_plain_property_references_update_their_field() {
 #[test]
 fn a_dependency_stores_a_not_null_assertion_into_a_nullable_property() {
     atomicfu_consumer_runs(NULLABLE_ASSERTION, &[]);
+}
+
+#[test]
+fn a_dependency_reads_the_name_of_a_function_reference() {
+    atomicfu_consumer_runs(FUNCTION_REFERENCE_NAME, &[]);
 }
 
 #[test]
