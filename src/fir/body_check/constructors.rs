@@ -208,30 +208,10 @@ impl BodyFirChecker<'_> {
                 member,
                 annotation,
                 context_args,
-                slots,
+                argument_slots,
+                omitted,
             } => {
                 let vararg = member.call_sig.vararg_index;
-                let argument_slots = arguments
-                    .iter()
-                    .map(|argument| {
-                        slots
-                            .iter()
-                            .position(|slot| *slot == Some(*argument))
-                            .or(vararg)
-                    })
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or_else(|| {
-                        self.failure(
-                            self.file.expr_span(expression),
-                            BodyCheckFailureKind::UnsupportedCallShape,
-                        )
-                    })?;
-                let omitted = omitted_constructor_parameters(
-                    &slots,
-                    context_args.len(),
-                    vararg,
-                    &member.call_sig,
-                );
                 let stable_declaration = member.stable_declaration.or_else(|| {
                     super::redeclared_members::redeclared_constructor_declaration(
                         self.index,
@@ -285,48 +265,20 @@ impl BodyFirChecker<'_> {
                 ctor,
                 annotation,
                 context_args,
+                argument_slots,
+                omitted,
                 args,
-            } => {
-                let slots = self
-                    .info
-                    .resolved_call_arg_slots
-                    .get(&expression)
-                    .cloned()
-                    .ok_or_else(|| {
-                        self.failure(
-                            self.file.expr_span(expression),
-                            BodyCheckFailureKind::UnsupportedCallShape,
-                        )
-                    })?;
-                let argument_slots = args
-                    .iter()
-                    .map(|argument| slots.iter().position(|slot| *slot == Some(*argument)))
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or_else(|| {
-                        self.failure(
-                            self.file.expr_span(expression),
-                            BodyCheckFailureKind::UnsupportedCallShape,
-                        )
-                    })?;
-                let vararg = ctor.declaration.call_sig.vararg_index;
-                let omitted = omitted_constructor_parameters(
-                    &slots,
-                    context_args.len(),
-                    vararg,
-                    &ctor.declaration.call_sig,
-                );
-                self.external_constructor_call(ExternalConstructorRequest {
-                    expression,
-                    arguments: &args,
-                    owner,
-                    outer,
-                    member: ctor.declaration,
-                    context_args,
-                    argument_slots,
-                    omitted,
-                    annotation,
-                })
-            }
+            } => self.external_constructor_call(ExternalConstructorRequest {
+                expression,
+                arguments: &args,
+                owner,
+                outer,
+                member: ctor.declaration,
+                context_args,
+                argument_slots,
+                omitted,
+                annotation,
+            }),
         }
     }
 
@@ -1185,26 +1137,6 @@ fn checked_delegation_target(
             })
         }
     }
-}
-
-/// Parameters the call left empty. An omitted `vararg` with no declared default is an empty
-/// array, so it stays out of this list. A declared default is a real omission.
-fn omitted_constructor_parameters(
-    slots: &[Option<ExprId>],
-    context_count: usize,
-    vararg: Option<usize>,
-    call_sig: &crate::libraries::CallSig,
-) -> Vec<usize> {
-    slots
-        .iter()
-        .enumerate()
-        .filter_map(|(parameter, slot)| {
-            let implicit_empty_vararg =
-                vararg == Some(parameter) && !call_sig.param_has_default(parameter);
-            (parameter >= context_count && slot.is_none() && !implicit_empty_vararg)
-                .then_some(parameter)
-        })
-        .collect()
 }
 
 fn add_constructor_delegation(
