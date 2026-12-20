@@ -1,3 +1,5 @@
+// TARGET_BACKEND: JVM_IR
+// PLATFORM-SPECIFIC: JVM call-site descriptor bytecode parity across diamond fake-override hierarchies.
 interface ParamBase<T> {
     fun test(p: T): String
     val T.prop: String
