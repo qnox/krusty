@@ -47,6 +47,26 @@ impl BodyLowering<'_> {
         proofs
     }
 
+    /// The reads `condition` proves non-null in `result`, the branch it guards. A block result
+    /// drops a mutable local's proof at its first store ([`Self::end_written_proofs`]), so the
+    /// local is proven for the statements before that store; any other result holds the proof
+    /// only when nothing in it can store to the local.
+    pub(super) fn branch_condition_proofs(
+        &self,
+        condition: KlibIrExprId,
+        result: KlibIrExprId,
+    ) -> Vec<NullProvenRead> {
+        let is_block = matches!(
+            self.arena.expr(result).kind,
+            KlibIrExprKind::Block { origin: None, .. }
+        );
+        if is_block {
+            self.region_condition_proofs(condition, true, &[])
+        } else {
+            self.region_condition_proofs(condition, true, &[KlibIrStatement::Expression(result)])
+        }
+    }
+
     fn collect_condition_proofs(
         &self,
         condition: KlibIrExprId,

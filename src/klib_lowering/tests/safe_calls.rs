@@ -678,3 +678,50 @@ fn a_stored_value_proof_does_not_outlive_the_block_that_entered_it() {
     );
     assert_eq!(demo.declined("f", &[]), IMPLICIT_CONVERSION);
 }
+
+/// `var a = p; if (a != null) { <statements> }` over a `Boolean?` parameter `p`, where the block
+/// reads `a` as `!a` and stores `null` to it in the order `read_first` gives.
+fn mutable_guard_with_a_store(read_first: bool) -> Demo {
+    demo(
+        &[("f", &[T::NullableBoolean], T::Boolean)],
+        move |_, body| {
+            let input = body.param(0);
+            let (declaration, symbol) = body.var(T::NullableBoolean, input);
+            let guarded = body.get(&symbol, T::NullableBoolean);
+            let is_null = null_test(body, guarded);
+            let is_not_null = body.builtin(not(), vec![is_null], None);
+            let read = body.get(&symbol, T::NullableBoolean);
+            let narrowed = body.builtin(not(), vec![read], None);
+            let discarded = KlibIrStatement::Expression(body.coerced(narrowed));
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            let store = body.set(&symbol, null);
+            let statements = if read_first {
+                vec![discarded, store]
+            } else {
+                vec![store, discarded]
+            };
+            let present = body.block(statements, T::Unit);
+            let absent = body.block(Vec::new(), T::Unit);
+            let guard = body.when_("IF", vec![(is_not_null, present)], absent, T::Unit);
+            let result = body.boolean(false);
+            Some(vec![
+                declaration,
+                KlibIrStatement::Expression(guard),
+                body.ret(result),
+            ])
+        },
+    )
+}
+
+#[test]
+fn a_mutable_local_stays_proven_in_a_branch_until_its_first_store() {
+    let mut unit = DependencyBodyUnit::default();
+    mutable_guard_with_a_store(true)
+        .lower(&mut unit, "f", &[])
+        .expect("the read comes before the store");
+    validated(unit.ir());
+    assert_eq!(
+        mutable_guard_with_a_store(false).declined("f", &[]),
+        "the KLIB body of `demo.f` (it converts a value implicitly)"
+    );
+}
