@@ -1129,19 +1129,9 @@ impl BodyLowering<'_> {
             Callee::External { target, .. } => Some(*target),
             _ => None,
         };
-        let expanded = match &callee {
-            Callee::Local(function) | Callee::LocalWithDefaults { function, .. }
-                if self.ir.inline_only_fns.contains(function) =>
-            {
-                Some(*function)
-            }
-            _ => None,
-        };
         // A backend calls a method with a dispatch slot through it, so a `super` call of one
         // names the dependency member the method implements, which is called without dispatch.
-        if let (None, CallDispatch::Direct(direct), Some(receiver)) =
-            (expanded, &dispatch, dispatch_receiver)
-        {
+        if let (CallDispatch::Direct(direct), Some(receiver)) = (&dispatch, dispatch_receiver) {
             match &callee {
                 Callee::Local(function) if self.ir.overridable_method(*function).is_some() => {
                     callee = self.super_callee(*function, direct.qualifier, receiver)?;
@@ -1158,21 +1148,28 @@ impl BodyLowering<'_> {
             }
         }
         let singleton_dispatch = linked.singleton_dispatch;
+        let expanded = match &callee {
+            Callee::Local(function) if self.ir.inline_only_fns.contains(function) => {
+                Some(*function)
+            }
+            _ => None,
+        };
         // A member dispatch reaches on an instance of a class this unit materializes, which a
         // subclass may override, is called through the class's dispatch table.
         let overridable = match (&callee, dispatch_receiver) {
-            // An authenticated inline-only member has a statically selected body. Its
-            // arguments may be inline lambdas that cannot be passed through a dispatch slot.
-            _ if expanded.is_some() || matches!(dispatch, CallDispatch::Direct(_)) => None,
+            _ if matches!(dispatch, CallDispatch::Direct(_)) => None,
             (Callee::Local(function), Some(receiver)) => self
                 .ir
                 .overridable_method(*function)
                 .map(|slot| (slot, receiver)),
             // A member call leaving arguments to their defaults is a method call whatever the
             // member's modality, as a source call of one is: its entry decides how it dispatches.
-            (Callee::LocalWithDefaults { function, .. }, Some(receiver)) => {
-                self.ir.method_slot(*function).map(|slot| (slot, receiver))
-            }
+            // An inline-only member is expanded where it is called and has no dispatch to enter.
+            (Callee::LocalWithDefaults { function, .. }, Some(receiver)) => self
+                .ir
+                .method_slot(*function)
+                .filter(|_| !self.ir.inline_only_fns.contains(function))
+                .map(|slot| (slot, receiver)),
             _ => None,
         };
         let call = match overridable {
