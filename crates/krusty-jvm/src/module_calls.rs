@@ -487,6 +487,53 @@ pub(super) fn realize_default_arguments(
     Some((parameters, physical, plan))
 }
 
+/// The operand plan of a call already lowered to a static member's `$default` stub, whose operands
+/// are the receiver, one per declared parameter, the mask words and the marker. A set mask bit
+/// marks an omitted parameter's placeholder.
+fn static_stub_plan(
+    ir: &IrFile,
+    function: krusty::ir::FunId,
+    args: &[ExprId],
+) -> Option<Vec<DefaultCallOperand>> {
+    let declared = ir.functions.get(function as usize)?.params.len();
+    let extension = usize::from(ir.extension_receiver_fns.contains(&function));
+    let logical = declared.checked_sub(1 + extension)?;
+    let words = logical.div_ceil(32).max(1);
+    let suffix = args.len().checked_sub(words + 1)?;
+    if suffix != declared || !matches!(
+            ir.exprs[*args.last()? as usize],
+            IrExpr::Const(krusty::ir::IrConst::Null)
+        ) {
+        return None;
+    }
+    let mut masks = Vec::with_capacity(words);
+    for &word in &args[suffix..suffix + words] {
+        let IrExpr::Const(krusty::ir::IrConst::Int(bits)) = ir.exprs[word as usize] else {
+            return None;
+        };
+        masks.push(bits);
+    }
+    let mut plan = vec![DefaultCallOperand::supplied(args[0])];
+    for (position, &operand) in args[1..suffix].iter().enumerate() {
+        let parameter = position.checked_sub(extension).map(|logical| logical as u32);
+        plan.push(match parameter {
+            None => DefaultCallOperand::supplied(operand),
+            Some(parameter)
+                if masks[parameter as usize / 32] & (1i32 << (parameter % 32)) != 0 =>
+            {
+                DefaultCallOperand::synthesized_default(operand, parameter)
+            }
+            Some(parameter) => DefaultCallOperand::supplied_parameter(operand, parameter),
+        });
+    }
+    plan.extend(
+        args[suffix..]
+            .iter()
+            .map(|&word| DefaultCallOperand::synthesized_abi(word)),
+    );
+    Some(plan)
+}
+
 /// The physical parameter types, operands and operand plan of a call that omits arguments.
 type RealizedDefaults = (Vec<krusty::types::Ty>, Vec<ExprId>, Vec<DefaultCallOperand>);
 
@@ -634,6 +681,40 @@ pub(super) fn realize_default_calls(
                     plan,
                 ))
             }
+            // A value-class member call lowered to its static `-impl$default` that inlines the
+            // member's compiled body passes the masks of that stub, which are the constants it
+            // already carries; the plan names the operands they fill.
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver: None,
+                ref args,
+            } if matches!(&**call_callee, Callee::Static { name, .. } if name.ends_with("$default"))
+                && ir.compiled_inline_call(raw as ExprId).is_some() =>
+            {
+                let Callee::Static { owner, .. } = &**call_callee else {
+                    unreachable!("guarded by the arm");
+                };
+                let function = ir
+                    .compiled_inline_call(raw as ExprId)
+                    .expect("guarded by the arm");
+                let failure = ModuleRealizationTarget::Function(function);
+                let plan = static_stub_plan(ir, function, args).ok_or(failure)?;
+                let declared = &ir.functions[function as usize];
+                let declaration = DefaultedDeclaration {
+                    owner: *owner,
+                    name: declared.name.clone(),
+                    descriptor: krusty::jvm::method_descriptors::ir_method_desc(
+                        &declared.params,
+                        &declared.ret,
+                    ),
+                };
+                default_call_operands.record_declaration(raw as ExprId, declaration);
+                ir.record_default_stub_call(raw as ExprId, false);
+                let target = ir.declared_callable(function);
+                ir.record_realized_member_target(raw as ExprId, Some(function), target);
+                default_call_operands.record(raw as ExprId, plan);
+                continue;
+            }
             IrExpr::Call {
                 callee: ref call_callee,
                 dispatch_receiver,
@@ -646,6 +727,21 @@ pub(super) fn realize_default_calls(
             {
                 let (_, args, plan) =
                     realize_local_default_arguments(ir, *function, defaults, args)?;
+                // A static member (a value class's `-impl`) that inlines its compiled body passes
+                // the masks of its `$default` stub; the receiver is already its first operand.
+                if ir.compiled_inline_call(raw as ExprId).is_some() {
+                    ir.record_default_stub_call(raw as ExprId, false);
+                    let declared = &ir.functions[*function as usize];
+                    let declaration = DefaultedDeclaration {
+                        owner: *owner,
+                        name: declared.name.clone(),
+                        descriptor: krusty::jvm::method_descriptors::ir_method_desc(
+                            &declared.params,
+                            &declared.ret,
+                        ),
+                    };
+                    default_call_operands.record_declaration(raw as ExprId, declaration);
+                }
                 Some((
                     IrExpr::Call {
                         callee: Box::new(Callee::ClassStaticDefault {

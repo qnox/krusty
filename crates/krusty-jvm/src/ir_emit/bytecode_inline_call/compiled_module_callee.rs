@@ -291,19 +291,33 @@ fn compile_callee(
                 let (declaration, defaults) =
                     crate::default_wrappers::member_function(ir, function)
                         .ok_or("a compiled inline callee has no default stub to inline")?;
-                method_defaults::emit_default_stub(
-                    method_defaults::DefaultStubSource {
-                        ir,
-                        fid: declaration,
-                        defaults,
-                    },
-                    Some(StaticOwner::of(Some(class))),
-                    &owner,
-                    facade,
-                    &mut cw,
-                    env,
-                    false,
-                );
+                let source = method_defaults::DefaultStubSource {
+                    ir,
+                    fid: declaration,
+                    defaults,
+                };
+                // A static member (a value class's `-impl`) has no `this`: its stub is the
+                // facade-style one keyed on its class, as the class writes it.
+                if ir.functions[declaration as usize].is_static {
+                    method_defaults::emit_facade_default_stub(
+                        source,
+                        StaticOwner::of(Some(class)),
+                        &owner,
+                        &mut cw,
+                        env,
+                        method_defaults::static_default_stub_marker(ir, declaration),
+                    );
+                } else {
+                    method_defaults::emit_default_stub(
+                        source,
+                        Some(StaticOwner::of(Some(class))),
+                        &owner,
+                        facade,
+                        &mut cw,
+                        env,
+                        false,
+                    );
+                }
             }
             None => {
                 let defaults = crate::default_wrappers::top_level_function(ir, function)
@@ -433,6 +447,12 @@ impl Emitter<'_> {
             // call of the facade's own stub, whose compiled descriptor lists them.
             let physical = match &**call_callee {
                 Callee::CrossFile { params, .. } => params.clone(),
+                // A value-class member's stub call names its own descriptor.
+                Callee::Static { descriptor, .. } => {
+                    krusty::jvm::physical_type::method_operand_tys(descriptor)
+                        .map(|(params, _)| params)
+                        .unwrap_or_default()
+                }
                 Callee::LocalDefault(_) => {
                     krusty::jvm::physical_type::method_operand_tys(&callee.descriptor)
                         .map(|(params, _)| params)

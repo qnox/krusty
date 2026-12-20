@@ -1977,10 +1977,6 @@ impl BodyLowering<'_> {
                     !self.ir.foreign_inline_templates.contains(&function)
                         && crate::ir::toplevel_default_stub_safe(self.ir, function)
                 }))
-            && self
-                .index
-                .enclosing_classifier(callable.declaration)
-                .is_none_or(|classifier| !self.ir.is_value_class_name(classifier.classifier))
             && function
                 .is_some_and(|function| !self.ir.foreign_inline_templates.contains(&function));
         let route = (callable.is_inline() && inherited_default_provider.is_none()).then(|| {
