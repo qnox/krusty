@@ -138,6 +138,7 @@ mod lambda_body_scope;
 mod lambda_class;
 pub(super) mod lambda_class_names;
 mod lambda_implementation_placement;
+mod lambda_rescue;
 pub(crate) use lambda_implementation_placement::reparent_lambda_impls;
 mod lambda_class_lookup;
 mod local_updates;
@@ -943,19 +944,13 @@ fn emit_all_with_class_meta_impl(
         optimizer_quirks: Some(ir.reference),
         ..opts.clone()
     };
-    // Discovery passes: emit everything not elided (plus any already-rescued must-inline impls),
-    // recording live closure implementations. A lambda spliced by the inliner emits neither
-    // realization. A MUST-INLINE message lambda whose call-site splice FELL BACK to a real
-    // `invokedynamic` (recorded in `used_lambdas`) must be rescued (`rescued_lambdas`); rescuing
-    // its previously elided body can expose another fallback call-site referencing an inner
-    // must-inline lambda, so iterate until the rescued set reaches a fixed point.
-    env.run.dead_lambdas.borrow_mut().clear();
-    let mut rescued = krusty::fx_hash::HashSet::default();
-    let (first, used, machines_to_build) = loop {
-        env.run.used_lambdas.borrow_mut().clear();
-        env.run.machine_plans.borrow_mut().clear();
-        env.run.rescued_lambdas.borrow_mut().clone_from(&rescued);
-        let pass_bytes = emit_pass(
+    let lambda_rescue::DiscoveredLambdas {
+        first,
+        used,
+        rescued,
+        machines_to_build,
+    } = lambda_rescue::discover_rescued_lambdas(ir, env.run, || {
+        emit_pass(
             ir,
             facade,
             env,
@@ -963,21 +958,8 @@ fn emit_all_with_class_meta_impl(
             opts,
             class_meta,
             EmissionPass::Discovery,
-        )?;
-        let used = env.run.used_lambdas.borrow().clone();
-        // A bare-return impl is never rescued — it is not a valid standalone method — and is not
-        // in `must_inline_lambdas`.
-        let next_rescued: krusty::fx_hash::HashSet<u32> = used
-            .iter()
-            .copied()
-            .filter(|fid| ir.must_inline_lambdas.contains(fid))
-            .collect();
-        if next_rescued == rescued {
-            let machines_to_build = !env.run.machine_plans.borrow().is_empty();
-            break (pass_bytes, used, machines_to_build);
-        }
-        rescued = next_rescued;
-    };
+        )
+    })?;
     // Dead = a lambda impl that no emitted closure references. Discovery emits facade and class code,
     // so this applies equally to helpers owned by a class: a lambda spliced into a constructor or
     // accessor must not leave a dead `$lambda` method behind. NB single iteration: an indy inside a
