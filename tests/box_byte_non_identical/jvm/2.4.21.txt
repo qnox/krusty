@@ -335,7 +335,6 @@ coroutines/kt42028.kt
 coroutines/kt44781.kt
 coroutines/kt46813.kt
 coroutines/kt49168.kt
-coroutines/kt49317.kt
 coroutines/kt51530.kt
 coroutines/kt51718.kt
 coroutines/kt56407.kt
@@ -615,9 +614,6 @@ inlineClass/defaultEquals.kt
 inlineClasses/UIntArraySortExample.kt
 inlineClasses/UIntArraySortExampleGeneric.kt
 inlineClasses/UIntSafeAsInt.kt
-inlineClasses/anonymousObjectAsDefaultParam.kt
-inlineClasses/anonymousObjectAsDefaultParamFull.kt
-inlineClasses/anonymousObjectAsDefaultParamSingleFile.kt
 inlineClasses/boundCallableReferencePassedToInlineFunction.kt
 inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric.kt
 inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric2.kt
@@ -709,8 +705,6 @@ inlineClasses/kt47762.kt
 inlineClasses/kt47762Generic.kt
 inlineClasses/kt47823.kt
 inlineClasses/kt71649.kt
-inlineClasses/mangledDefaultParameterFunction.kt
-inlineClasses/mangledDefaultParameterFunctionGeneric.kt
 inlineClasses/nullableWrapperEquality.kt
 inlineClasses/nullableWrapperEqualityGeneric.kt
 inlineClasses/nullableWrapperEqualityGeneric2.kt
@@ -810,7 +804,6 @@ multiplatform/k2/hmpp/expectRefinement.kt
 multiplatform/k2/kt66970.kt
 multiplatform/k2/migratedOldTests/mpp_default_args.kt
 multiplatform/k2/migratedOldTests/mpp_optional_expectation.kt
-multiplatform/k2/migratedOldTests/remap_expect_property_ref.kt
 nonLocalReturns/returnInsideTwoLambdas.kt
 nonLocalReturns/suspendConversion.kt
 objectExpression/expr2.kt
@@ -905,7 +898,6 @@ regressions/arrayListRange.kt
 regressions/arrayListValueMembers.kt
 regressions/arrayLiteralSpread.kt
 regressions/atomicCompareExchange.kt
-regressions/captureStorageDefaultMetadata.kt
 regressions/collectionLiteralForTypeVariableBuiltFromOtherBound.kt
 regressions/commonSupertypeContravariant.kt
 regressions/companionBlockFunctionValueClassResult.kt
