@@ -2861,14 +2861,19 @@ impl OpenLocal {
             let frame = self
                 .inline_frame
                 .expect("an inline frame marker has a frame identity");
-            code.insert_inline_frame_marker(frame, self.precedes_recorded_locals, entry);
+            code.insert_inline_frame_marker(
+                frame,
+                self.depth,
+                self.precedes_recorded_locals,
+                entry,
+            );
         } else if let Some(frame) = self.inline_frame {
             if self.destructured_parameter_component {
                 code.add_inline_frame_parameter_component(frame, entry);
             } else if self.inline_operand {
                 code.add_inline_frame_operand(frame, entry);
             } else {
-                code.add_inline_frame_local(frame, entry);
+                code.add_inline_frame_local(frame, self.depth, entry);
             }
         } else {
             code.add_local_entry(entry.0, entry.1, entry.2, &entry.3, &entry.4);
