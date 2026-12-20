@@ -13,7 +13,8 @@ pub(super) enum LocalEntryPlacement {
 
 #[derive(Clone, Copy)]
 pub(super) enum FrameLocalRole {
-    Body,
+    /// A local of the frame's body, declared in the block at this depth.
+    Body(usize),
     DestructuredParameterComponent,
     Operand,
 }
@@ -72,9 +73,10 @@ impl CodeBuilder {
     pub fn add_inline_frame_local(
         &mut self,
         frame: u64,
+        depth: usize,
         entry: (u16, Option<u16>, u16, String, String),
     ) {
-        self.add_frame_local(frame, FrameLocalRole::Body, entry);
+        self.add_frame_local(frame, FrameLocalRole::Body(depth), entry);
     }
 
     pub fn add_inline_frame_parameter_component(
@@ -116,7 +118,7 @@ impl CodeBuilder {
     pub fn order_destructured_lambda_locals(&mut self, frame: u64) {
         let rank = |placement: LocalEntryPlacement| match placement {
             LocalEntryPlacement::FrameLocal(owner, role) if owner == frame => Some(match role {
-                FrameLocalRole::Body => 0,
+                FrameLocalRole::Body(_) => 0,
                 FrameLocalRole::DestructuredParameterComponent => 2,
                 FrameLocalRole::Operand => 3,
             }),
@@ -158,8 +160,9 @@ impl CodeBuilder {
     ) {
         let marker_end = range_end(entry.0, entry.1);
         let position = if precede_recorded_locals {
-            // A local that ended before the marker closed with a nested block, ahead of the
-            // outermost scope the marker opens.
+            // A local of a block nested in the lambda's body closed with that block, ahead of the
+            // outermost scope the marker opens. The shallowest local the frame recorded is of that
+            // outermost scope.
             let frame_locals = || {
                 self.local_entries
                     .iter()
@@ -172,8 +175,21 @@ impl CodeBuilder {
                         )
                     })
             };
+            let outermost = frame_locals()
+                .filter_map(|(_, (_, placement))| match placement {
+                    LocalEntryPlacement::FrameLocal(_, FrameLocalRole::Body(depth)) => Some(*depth),
+                    _ => None,
+                })
+                .min();
+            let nested = |placement: &LocalEntryPlacement| {
+                matches!(
+                    placement,
+                    LocalEntryPlacement::FrameLocal(_, FrameLocalRole::Body(depth))
+                        if Some(*depth) > outermost
+                )
+            };
             let first_local = frame_locals()
-                .find(|(_, (recorded, _))| range_end(recorded.0, recorded.1) >= marker_end)
+                .find(|(_, (_, placement))| !nested(placement))
                 .map(|(position, _)| position);
             first_local.unwrap_or_else(|| {
                 let after_nested = frame_locals().next_back().map(|(position, _)| position + 1);
@@ -396,9 +412,9 @@ mod tests {
     fn a_function_marker_follows_a_local_that_ended_before_it() {
         let mut code = CodeBuilder::new(0);
         // forEach: `element` ends at 89; `$i$f$` and the receiver end at 93.
-        code.add_inline_frame_local(FRAME, local(68, 21, "element$iv"));
+        code.add_inline_frame_local(FRAME, 0, local(68, 21, "element$iv"));
         code.insert_inline_frame_marker(FRAME, false, local(44, 49, "$i$f$forEach"));
-        code.add_inline_frame_local(FRAME, local(42, 51, "$this$forEach$iv"));
+        code.add_inline_frame_local(FRAME, 0, local(42, 51, "$this$forEach$iv"));
         assert_eq!(
             names(&code),
             ["element$iv", "$i$f$forEach", "$this$forEach$iv"]
@@ -410,9 +426,9 @@ mod tests {
         let mut code = CodeBuilder::new(0);
         // use: the catch ends at 84; `closed`, `$i$f$`, and the receiver all end at 108.
         code.add_inline_frame_catch(FRAME, local(58, 26, "e$iv"));
-        code.add_inline_frame_local(FRAME, local(19, 89, "closed$iv"));
+        code.add_inline_frame_local(FRAME, 0, local(19, 89, "closed$iv"));
         code.insert_inline_frame_marker(FRAME, false, local(16, 92, "$i$f$consumeAndClose"));
-        code.add_inline_frame_local(FRAME, local(14, 94, "$this$consumeAndClose$iv"));
+        code.add_inline_frame_local(FRAME, 0, local(14, 94, "$this$consumeAndClose$iv"));
         assert_eq!(
             names(&code),
             [
@@ -428,7 +444,7 @@ mod tests {
     fn a_function_marker_precedes_a_local_separated_only_by_a_load() {
         let mut code = CodeBuilder::new(0);
         code.nop();
-        code.add_inline_frame_local(FRAME, local(0, 1, "closed$iv"));
+        code.add_inline_frame_local(FRAME, 0, local(0, 1, "closed$iv"));
         code.aload(5);
         code.insert_inline_frame_marker(FRAME, false, local(0, 3, "$i$f$consumeAndClose"));
         assert_eq!(names(&code), ["$i$f$consumeAndClose", "closed$iv"]);
@@ -437,7 +453,7 @@ mod tests {
     #[test]
     fn a_lambda_marker_stays_ahead_of_body_locals_that_end_with_it() {
         let mut code = CodeBuilder::new(0);
-        code.add_inline_frame_local(FRAME, local(26, 8, "r"));
+        code.add_inline_frame_local(FRAME, 0, local(26, 8, "r"));
         code.insert_inline_frame_marker(FRAME, true, local(29, 5, "$i$a$-consumeAndClose"));
         assert_eq!(names(&code), ["$i$a$-consumeAndClose", "r"]);
     }
