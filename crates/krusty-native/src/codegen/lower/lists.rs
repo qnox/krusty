@@ -243,6 +243,12 @@ fn list_symbol(
         {
             ("kt_mutable_list_set", vec![any(), Ty::Int, any()], any())
         }
+        // `ArrayList.ensureCapacity`: a hint about storage, which the runtime's list sizes itself.
+        ("ensureCapacity", [Ty::Int], Ty::Unit) if mutates => (
+            "kt_mutable_list_ensure_capacity",
+            vec![any(), Ty::Int],
+            Ty::Unit,
+        ),
         ("removeAt", [Ty::Int], ret) if mutates && ret.is_reference() => {
             ("kt_mutable_list_remove_at", vec![any(), Ty::Int], any())
         }

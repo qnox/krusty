@@ -139,7 +139,7 @@ impl Emitter<'_> {
         // materialization directly, so the optimizer can thread a constant into the `ifne`.
         if let Some(operand) = self.ir.negated_operand(expression) {
             self.at_comparison_line(expression, |this| {
-                this.emit_value(operand, code);
+                this.emit_value_with_pre_unbox_line(operand, Some(expression), code);
                 this.mark_comparison_decision(&[operand], code);
                 this.negate_material_bool(code);
             });

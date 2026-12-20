@@ -1175,6 +1175,27 @@ fn wasm_library_returns_a_set_of_an_anonymous_object_runs() {
 }
 
 #[test]
+fn wasm_library_reads_the_name_of_a_function_reference_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt");
+    let stem = "DependencyReadsNameOfFunctionReference";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the function reference name module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library read of a function reference name on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn wasm_library_annotation_class_instance_check_runs() {
     let source = include_str!("box_regressions/multimodule/dependencyAnnotationInstanceCheck.kt");
     let stem = "dependencyAnnotationInstanceCheck";
