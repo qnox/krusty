@@ -824,7 +824,10 @@ impl BodyLowering<'_> {
                         "a `super` call of an accessor this unit does not implement",
                     );
                 };
-                (KlibDeclarationSignature::Accessor(accessor.clone()), linked)
+                (
+                    KlibDeclarationSignature::Accessor(accessor.clone()),
+                    *linked,
+                )
             }
             KlibIrSignature::FileLocal { .. } | KlibIrSignature::TypeParameter { .. } => {
                 return unsupported("a `super` call of a member without a public signature")
@@ -1014,7 +1017,7 @@ impl BodyLowering<'_> {
                 context_count: linked.context_count,
                 class_type_parameters: &linked.class_type_parameters,
                 parameter_defaults: &linked.parameter_defaults,
-                vararg: None,
+                vararg: linked.vararg,
                 declaration: Some((&declared_parameters, &declared_formals)),
             },
         )?;
@@ -1083,6 +1086,15 @@ impl BodyLowering<'_> {
         }
         let suspend_result = match &callee {
             Callee::External { target, .. } if self.linker.is_suspend_callable(*target) => {
+                Some(operands.ret)
+            }
+            // A suspend function this unit declares keeps its call's source result too: the
+            // declaration's own result is not the call's where it names a type parameter. An
+            // inline one is expanded in place, so the call is no suspension point of its own.
+            Callee::Local(function) | Callee::LocalWithDefaults { function, .. }
+                if self.ir.suspend_funs.contains(function)
+                    && !self.ir.inline_only_fns.contains(function) =>
+            {
                 Some(operands.ret)
             }
             _ => None,
@@ -1524,7 +1536,7 @@ impl BodyLowering<'_> {
             LinkedAccessorCall::Property(linked) => linked,
             // An accessor the unit emits is called as any function of the unit is, binding its
             // own type parameters at the access's type arguments.
-            LinkedAccessorCall::Function(linked) => return self.linked_call(linked, access, ty),
+            LinkedAccessorCall::Function(linked) => return self.linked_call(*linked, access, ty),
             LinkedAccessorCall::Program {
                 property,
                 write,

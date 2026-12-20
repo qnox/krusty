@@ -28,8 +28,11 @@ pub enum SameModuleInlining {
 pub struct CompiledInlineOperands {
     /// The dispatch receiver of a member call, the body's `this`.
     pub receiver: Option<ExprId>,
-    /// One value per declared parameter, in parameter order.
+    /// One value per declared parameter in parameter order, except that a member call which omits
+    /// an argument supplies none for it (its `$default` stub's masks stand for it).
     pub arguments: Vec<ExprId>,
+    /// The declared parameter each of `arguments` is for.
+    pub parameters: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -40,6 +43,13 @@ pub(super) struct CompiledInlineCalls {
         Option<std::sync::Arc<dyn Fn(crate::types::TypeName) -> bool + Send + Sync>>,
     /// Each call kept for the backend → the function whose compiled body it inlines.
     calls: HashMap<ExprId, FunId>,
+    /// Each call of `calls` that passes its masks to the callee's `$default` stub → whether the
+    /// stub takes the member's receiver as its first operand (a `@JvmStatic` member's stub has
+    /// none).
+    default_stubs: HashMap<ExprId, bool>,
+    /// Each call of `default_stubs` to a static member's stub (a value class's `-impl$default`) →
+    /// the logical ordinals of the parameters it omits, which its mask words name.
+    omitted_parameters: HashMap<ExprId, Vec<u32>>,
     /// Each region expanded in IR from a same-module function's template → that function's module
     /// declaration. A cross-file callee's `FunId` is the caller file's imported copy, so only the
     /// module-wide callable names the template the same way in every file.
@@ -84,7 +94,15 @@ impl IrFile {
             SameModuleInlining::CompiledBodies
         );
         let operands = match self.expr(call) {
-            IrExpr::Call { args, .. } => args.len(),
+            // A call that omits arguments passes only the supplied ones; the omitted ones are
+            // named by its defaults list.
+            IrExpr::Call { callee, args, .. } => {
+                args.len()
+                    + match &**callee {
+                        crate::ir::Callee::LocalWithDefaults { defaults, .. } => defaults.len(),
+                        _ => 0,
+                    }
+            }
             IrExpr::MethodCall { args, .. } => args.len(),
             _ => panic!(
                 "expression {call} inlines function {function}'s compiled body but is no call"
@@ -147,22 +165,67 @@ impl IrFile {
                 dispatch_receiver,
                 args,
                 ..
-            } => Some(CompiledInlineOperands {
-                receiver: *dispatch_receiver,
-                arguments: args.clone(),
-            }),
+            } => {
+                // A call of a `$default` stub takes its member's receiver as the first operand.
+                let stub_receiver = self
+                    .compiled_inline_calls
+                    .default_stubs
+                    .get(&call)
+                    .copied()
+                    .unwrap_or(false);
+                let (receiver, arguments) = match args.split_first() {
+                    Some((&receiver, rest)) if stub_receiver => (Some(receiver), rest),
+                    _ => (*dispatch_receiver, args.as_slice()),
+                };
+                Some(CompiledInlineOperands {
+                    receiver,
+                    arguments: arguments.to_vec(),
+                    parameters: (0..arguments.len()).collect(),
+                })
+            }
             IrExpr::MethodCall { receiver, args, .. } => Some(CompiledInlineOperands {
                 receiver: Some(*receiver),
-                arguments: args
+                arguments: args.iter().flatten().copied().collect(),
+                parameters: args
                     .iter()
-                    .map(|argument| {
-                        argument
-                            .expect("a call inlined from a compiled body supplies every argument")
-                    })
+                    .enumerate()
+                    .filter_map(|(parameter, argument)| argument.map(|_| parameter))
                     .collect(),
             }),
             _ => None,
         }
+    }
+
+    /// Whether `call` passes its masks to the `$default` stub of the member it inlines, whose
+    /// first operand is that member's receiver.
+    pub fn calls_default_stub(&self, call: ExprId) -> bool {
+        self.compiled_inline_calls.default_stubs.contains_key(&call)
+    }
+
+    /// Record that `call`, inlined from a compiled body, passes its masks to the callee's `$default`
+    /// stub, which takes the member's receiver as its first operand when `receiver_first`.
+    pub fn record_default_stub_call(&mut self, call: ExprId, receiver_first: bool) {
+        debug_assert!(self.compiled_inline_call(call).is_some());
+        self.compiled_inline_calls
+            .default_stubs
+            .insert(call, receiver_first);
+    }
+
+    /// Record the logical parameter ordinals a call to a static member's `$default` stub omits.
+    pub fn record_static_default_stub_omissions(&mut self, call: ExprId, omitted: Vec<u32>) {
+        debug_assert!(self.calls_default_stub(call));
+        self.compiled_inline_calls
+            .omitted_parameters
+            .insert(call, omitted);
+    }
+
+    /// The logical parameter ordinals `call` omits when it calls a static member's `$default`
+    /// stub, `None` for any other call.
+    pub fn static_default_stub_omissions(&self, call: ExprId) -> Option<&[u32]> {
+        self.compiled_inline_calls
+            .omitted_parameters
+            .get(&call)
+            .map(Vec::as_slice)
     }
 
     /// Record that `region` is the template of the module callable `template` expanded in IR at a
@@ -210,6 +273,20 @@ impl IrFile {
     pub fn move_compiled_inline_call(&mut self, source: ExprId, target: ExprId) {
         if let Some(function) = self.compiled_inline_calls.calls.remove(&source) {
             self.compiled_inline_calls.calls.insert(target, function);
+            if let Some(stub) = self.compiled_inline_calls.default_stubs.remove(&source) {
+                self.compiled_inline_calls
+                    .default_stubs
+                    .insert(target, stub);
+            }
+            if let Some(omitted) = self
+                .compiled_inline_calls
+                .omitted_parameters
+                .remove(&source)
+            {
+                self.compiled_inline_calls
+                    .omitted_parameters
+                    .insert(target, omitted);
+            }
         }
     }
 }
@@ -221,9 +298,13 @@ impl InheritedFacts for CompiledInlineCalls {
             lowering: _,
             target_representation: _,
             calls,
+            default_stubs,
+            omitted_parameters,
             expansions,
         } = self;
         calls.inherit(source, target);
+        default_stubs.inherit(source, target);
+        omitted_parameters.inherit(source, target);
         expansions.inherit(source, target);
     }
 
@@ -232,14 +313,20 @@ impl InheritedFacts for CompiledInlineCalls {
             lowering: _,
             target_representation: _,
             calls,
+            default_stubs,
+            omitted_parameters,
             expansions,
         } = self;
         calls.relocate(source, target);
+        default_stubs.relocate(source, target);
+        omitted_parameters.relocate(source, target);
         expansions.relocate(source, target);
     }
 
     fn truncate_from(&mut self, first: ExprId) {
         self.calls.truncate_from(first);
+        self.default_stubs.truncate_from(first);
+        self.omitted_parameters.truncate_from(first);
         self.expansions.truncate_from(first);
     }
 }

@@ -276,7 +276,7 @@ fn forwarder(
             param_tys[0] = boxed_jvm;
             target_params[0] = if matches!(
                 realization,
-                Realization::DispatchHolder | Realization::DependencyHolder(_)
+                Realization::DispatchHolder | Realization::DependencyHolder { .. }
             ) {
                 Ty::Int
             } else {
@@ -347,8 +347,15 @@ fn forwarder(
     }
     let dispatch_interface = default.dispatch_interface;
     let (target_interface, target_owner, target_descriptor, dispatch) = match realization {
-        Realization::DependencyHolder(holder) => (
-            default.declaring_interface,
+        Realization::DependencyHolder {
+            holder,
+            republished,
+        } => (
+            if republished {
+                dispatch_interface
+            } else {
+                default.declaring_interface
+            },
             holder.owner.render(),
             holder.descriptor.clone(),
             ForwarderDispatch::HolderStatic,

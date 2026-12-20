@@ -19,6 +19,14 @@ use super::{
 
 mod virtual_call;
 
+pub(super) fn is_unit_or_void_result(ty: Ty) -> bool {
+    matches!(ty, Ty::Unit | Ty::Nothing)
+        || ty
+            .non_null()
+            .obj_internal()
+            .is_some_and(|name| name.matches("java/lang/Void"))
+}
+
 impl super::Emitter<'_> {
     /// Whether `class`, declared by another file of the module or by a dependency, is realized as a
     /// JVM interface.
@@ -739,21 +747,26 @@ impl super::Emitter<'_> {
                     let Some((owner, is_iface)) = virtual_owner else {
                         unreachable!("an ordinary virtual call selected its owner before operands");
                     };
-                    let (name, desc, result_narrow) = self
+                    let (name, desc, invoke_ret, result_narrow) = self
                         .ir
                         .jvm_overridden_call_realizations
                         .get(&e)
                         .map_or_else(
-                            || (name, desc.clone(), None),
+                            || (name, desc.clone(), ret, None),
                             |realization| {
+                                let invoke_ret = ty_from_descriptor_ret(&realization.descriptor);
                                 let narrow = (realization.kind
                                     != krusty::libraries::OverriddenCallKind::DelegatedForwarder
-                                    && realization.descriptor != desc
-                                    && ret.is_reference())
+                                    && invoke_ret != ret
+                                    && ret.is_reference()
+                                    && invoke_ret.is_reference()
+                                    && !is_unit_or_void_result(ret)
+                                    && !self.erased_results.contains(&e))
                                 .then(|| krusty::jvm::names::instanceof_internal_name(ret));
                                 (
                                     realization.physical_name.clone(),
                                     realization.descriptor.clone(),
+                                    invoke_ret,
                                     narrow,
                                 )
                             },
@@ -762,13 +775,15 @@ impl super::Emitter<'_> {
                         // Dispatch through an interface — `invokeinterface I.m`.
                         let m = self.cw.interface_methodref(&owner, &name, &desc);
                         self.mark_call_start(e, code);
-                        code.invokeinterface(m, aw, physical_call_result_words(ret));
+                        code.invokeinterface(m, aw, physical_call_result_words(invoke_ret));
                     } else {
                         let m = self.cw.methodref(&owner, &name, &desc);
                         self.mark_call_start(e, code);
-                        code.invokevirtual(m, aw, physical_call_result_words(ret));
+                        code.invokevirtual(m, aw, physical_call_result_words(invoke_ret));
                     }
-                    if let Some(internal) = result_narrow {
+                    if ret == Ty::Unit && invoke_ret != Ty::Unit {
+                        super::discard(invoke_ret, code);
+                    } else if let Some(internal) = result_narrow {
                         let class = self.cw.class_ref(&internal);
                         code.checkcast(class);
                     }
