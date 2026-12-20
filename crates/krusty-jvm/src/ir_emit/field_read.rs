@@ -65,7 +65,10 @@ impl Emitter<'_> {
         } else if field_in_static_storage(self.ir, class_decl, index as usize) {
             // A static-storage object field has no instance operand. Evaluate a non-trivial
             // receiver only for its effects.
-            if !self.reads_local_value(receiver) && !self.reads_singleton_receiver(receiver) {
+            if !self.reads_local_value(receiver)
+                && !self.reads_singleton_receiver(receiver)
+                && !self.reads_own_singleton_instance(receiver, class_decl.fq_name)
+            {
                 self.emit_value(receiver, code);
                 code.pop();
             }

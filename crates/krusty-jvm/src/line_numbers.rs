@@ -233,7 +233,7 @@ fn has_unsigned_result(ir: &IrFile, expression: ExprId) -> bool {
 }
 
 /// Whether `expression` was built by splicing an immediately invoked lambda or reference.
-fn is_direct_invoke_block(ir: &IrFile, expression: ExprId) -> bool {
+pub(crate) fn is_direct_invoke_block(ir: &IrFile, expression: ExprId) -> bool {
     matches!(
         ir.fir_origins.get(&expression),
         Some(IrNodeOrigin::Synthetic {

@@ -443,7 +443,11 @@ impl BodyFirChecker<'_> {
                         .is_some_and(<[Ty]>::is_empty) =>
             {
                 let target = self
-                    .local_callable_ref(local.stmt_id, origin)?
+                    .local_callable_ref(
+                        local.stmt_id,
+                        origin,
+                        crate::resolve::capture_field_order::CaptureReadSite::Stmt(statement),
+                    )?
                     .ok_or_else(|| {
                         self.failure(span, BodyCheckFailureKind::MissingStableCallTarget)
                     })?;

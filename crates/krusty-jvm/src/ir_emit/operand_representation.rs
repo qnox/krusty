@@ -35,6 +35,8 @@ pub(super) enum ErasedResult {
         holder: krusty::ir::ExprId,
         elem: Ty,
     },
+    /// A virtual call or property read whose fake-override realization widens its return slot.
+    OverriddenCall { key: krusty::ir::ExprId, slot: Ty },
 }
 
 /// The erased classification a block propagates from its value.
@@ -43,6 +45,8 @@ pub(super) enum ErasedBlockValue {
     Coerced { slot: Ty },
     /// The value is a function value's `invoke`, whose result is `Object`.
     Invocation,
+    /// The value is an overridden call whose realization widens its return slot.
+    OverriddenCall { key: krusty::ir::ExprId, slot: Ty },
 }
 
 /// How a reference value reaches a consumer's reference type.
@@ -139,6 +143,7 @@ impl Emitter<'_> {
         // still occupies the declaration's erased bound. Let this consumer choose whether that
         // bound needs narrowing; eagerly emitting the coercion can cast `Comparable` to `String`
         // and then back to `Comparable` for a function that returns the bound itself.
+        let mut distributed = false;
         let source = if matches!(
             self.erased_reference_result(expression),
             Some(
@@ -161,10 +166,13 @@ impl Emitter<'_> {
         ) {
             self.emit_consumed_operand(expression, code)
         } else {
-            self.emit_value(expression, code);
+            distributed = self.emit_value_distributing(expression, expected, code);
             self.value_ty(expression)
         };
         let target = ir_ty_to_jvm(&expected);
+        if distributed {
+            return;
+        }
         // A type-parameter local kept in its erased reference slot is read here as the
         // primitive the caller returns. The store boxed into that slot; this is the unbox.
         if source.is_reference() && target.is_jvm_scalar() {
@@ -278,16 +286,31 @@ impl Emitter<'_> {
                 Ty::obj("java/lang/Object")
             }
             Some(ErasedResult::BlockValue { result, inner }) => {
-                self.erased_results.insert(result);
+                let inserted_key = match inner {
+                    ErasedBlockValue::OverriddenCall { key, .. } => key,
+                    ErasedBlockValue::Coerced { .. } | ErasedBlockValue::Invocation => result,
+                };
+                let inserted = self.erased_results.insert(inserted_key);
                 self.emit_value(expression, code);
-                self.erased_results.remove(&result);
+                if inserted {
+                    self.erased_results.remove(&inserted_key);
+                }
                 match inner {
-                    ErasedBlockValue::Coerced { slot } => slot,
+                    ErasedBlockValue::Coerced { slot }
+                    | ErasedBlockValue::OverriddenCall { slot, .. } => slot,
                     ErasedBlockValue::Invocation => Ty::obj("java/lang/Object"),
                 }
             }
             Some(ErasedResult::SharedCell { holder, elem }) => {
                 self.emit_shared_cell_read(holder, elem, false, code)
+            }
+            Some(ErasedResult::OverriddenCall { key, slot }) => {
+                let inserted = self.erased_results.insert(key);
+                self.emit_value(expression, code);
+                if inserted {
+                    self.erased_results.remove(&key);
+                }
+                slot
             }
             Some(ErasedResult::Invocation) => {
                 // Scoped to this one emission: a copy of the node emitted elsewhere (a `finally`
@@ -377,6 +400,12 @@ impl Emitter<'_> {
                     result: *result,
                     inner: ErasedBlockValue::Invocation,
                 }),
+                Some(ErasedResult::OverriddenCall { key, slot }) => {
+                    Some(ErasedResult::BlockValue {
+                        result: *result,
+                        inner: ErasedBlockValue::OverriddenCall { key, slot },
+                    })
+                }
                 _ => None,
             },
             krusty::ir::IrExpr::TypeOp {
@@ -451,7 +480,25 @@ impl Emitter<'_> {
                     elem: *elem,
                 })
             }
-            _ => None,
+            _ => {
+                if self.boxed_call_result(expression).is_none() {
+                    if let Some(slot) = self.erased_override_result(expression) {
+                        if !super::value_emission::is_unit_or_void_result(value)
+                            && narrows(slot, value)
+                        {
+                            let key = match self.ir.expr(expression) {
+                                IrExpr::PropertyRead {
+                                    operation: Some(op),
+                                    ..
+                                } => *op,
+                                _ => expression,
+                            };
+                            return Some(ErasedResult::OverriddenCall { key, slot });
+                        }
+                    }
+                }
+                None
+            }
         }
     }
 
@@ -518,8 +565,15 @@ impl Emitter<'_> {
     /// (`Holder<Int>.get()` read as `Int`). Its value is already the box a reference consumer takes.
     pub(super) fn erased_scalar_result(
         &self,
-        expression: krusty::ir::ExprId,
+        mut expression: krusty::ir::ExprId,
     ) -> Option<(krusty::ir::ExprId, Ty)> {
+        while let Some(inner) = self
+            .ir
+            .negated_operand(expression)
+            .and_then(|neg| self.ir.negated_operand(neg))
+        {
+            expression = inner;
+        }
         let krusty::ir::IrExpr::TypeOp {
             op: krusty::ir::IrTypeOp::ImplicitCoercion,
             arg,

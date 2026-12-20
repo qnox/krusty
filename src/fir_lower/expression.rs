@@ -1441,6 +1441,14 @@ impl BodyLowering<'_> {
                 let unit_method = self.unit_method_lambda.take() == Some(expression_id);
                 let lambda = self.checked_lambda(*callable, body, suspend, unit_method)?;
                 self.record_generated_class_provenance(expression_id, lambda as usize);
+                // A lambda written in a parameter default is declared by the function that owns
+                // the default, though the default fragment itself has no enclosure for the
+                // classes it declares.
+                if self.enclosure.is_none() && self.in_default_argument {
+                    if let Some(owner) = self.expansion_enclosure {
+                        self.ir.callable_reference_enclosures.insert(lambda, owner);
+                    }
+                }
                 // Every lambda keeps its place in the naming walk, whether or not a target writes
                 // a class for it: a spliced lambda's inline-depth marker is spelled after it.
                 if let IrExpr::Lambda { impl_fn, .. } = self.ir.exprs[lambda as usize] {
@@ -2042,7 +2050,10 @@ impl BodyLowering<'_> {
                 }
             }
             FirConversionKind::FunctionValue { .. } => unreachable!("converted above"),
-            FirConversionKind::CoerceToUnit => self.unit_value_after_effect(expression, true),
+            FirConversionKind::CoerceToUnit => {
+                let positioned = source_type.canonical_semantic() != crate::types::Ty::Unit;
+                self.unit_value_after_effect(expression, positioned)
+            }
         };
         Ok((converted, None))
     }
@@ -2134,9 +2145,10 @@ impl BodyLowering<'_> {
     /// retains the source effect and names the language-level singleton; target backends decide how
     /// that singleton and a statement-like Unit result are represented physically.
     ///
-    /// `positioned` is whether the `Unit` is an explicit coercion to `Unit`, which kotlinc builds at
-    /// the expression's offsets. The `Unit` a widening to a supertype materializes has no source
-    /// position, so it marks no line.
+    /// `positioned` is whether the `Unit` comes from coercing a non-`Unit` expression to `Unit`,
+    /// which kotlinc builds at the expression's offsets. Materializing `Unit` after a `Unit`-valued
+    /// effect (whether for a `Unit` consumer or widening to a supertype) has no source position,
+    /// so it marks no line.
     fn unit_value_after_effect(&mut self, effect: ExprId, positioned: bool) -> ExprId {
         let unit = self.ir.add_expr(IrExpr::UnitInstance);
         if !positioned {
