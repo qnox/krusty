@@ -190,14 +190,15 @@ pub(crate) fn inlined_call_marks_where_it_starts(ir: &IrFile, expression: ExprId
     }
 }
 
-/// Whether `expression` is an external-inline expansion that is not a block: the callee's body is
-/// one instruction sequence around operands passed in place (`UInt.rangeTo`'s constructor call).
+/// Whether `expression` realizes an inlined call whose body runs in place around operands
+/// evaluated ahead of it rather than as an inline block (`UInt.rangeTo`, `UInt.compareTo`,
+/// `UInt.toInt`/`ULong.toLong`, `Char.code`).
 ///
 /// kotlinc generates such a call's operands before it marks its line, so the call's mark follows
-/// the operands' own and is written only if they left another line in effect.
+/// the operands' own via [`CodeBuilder::mark_in_place_call_line`] and is skipped at the node's
+/// start and at any invoke inside its expanded body.
 pub(crate) fn is_in_place_expansion(ir: &IrFile, expression: ExprId) -> bool {
-    ir.external_inline_expansions.contains(&expression)
-        && !matches!(ir.expr(expression), IrExpr::Block { .. })
+    realizes_inlined_call(ir, expression) && !matches!(ir.expr(expression), IrExpr::Block { .. })
 }
 
 /// Whether `expression` realizes an inlined call in place (`SyntheticOriginKind::InlinedCall`) or
@@ -241,4 +242,54 @@ pub(crate) fn is_direct_invoke_block(ir: &IrFile, expression: ExprId) -> bool {
             ..
         })
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_in_place_expansion;
+    use krusty::fir::{OriginId, SyntheticOriginKind};
+    use krusty::ir::{Callee, IrExpr, IrFile, IrIntrinsic, IrNodeOrigin, IrTypeOp};
+    use krusty::types::Ty;
+
+    #[test]
+    fn non_block_inlined_calls_are_in_place_expansions() {
+        let mut ir = IrFile::default();
+        let arg = ir.add_expr(IrExpr::GetValue(0));
+        let inlined_origin = || IrNodeOrigin::Synthetic {
+            cause: OriginId::from_raw(0),
+            kind: SyntheticOriginKind::InlinedCall,
+        };
+        let inlined_coercion =
+            ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, arg, Ty::ULong));
+        ir.fir_origins.insert(inlined_coercion, inlined_origin());
+        let plain_coercion =
+            ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, arg, Ty::ULong));
+
+        let make_call = |ir: &mut IrFile| {
+            ir.add_expr(IrExpr::Call {
+                callee: Box::new(Callee::Intrinsic {
+                    operation: IrIntrinsic::UnsignedCompare { operand: Ty::UInt },
+                    ret: Ty::Int,
+                }),
+                dispatch_receiver: None,
+                args: vec![arg, arg],
+            })
+        };
+        let inlined_call = make_call(&mut ir);
+        ir.fir_origins.insert(inlined_call, inlined_origin());
+        let plain_call = make_call(&mut ir);
+
+        let inlined_block = ir.add_expr(IrExpr::Block {
+            stmts: Vec::new(),
+            value: Some(arg),
+        });
+        ir.fir_origins.insert(inlined_block, inlined_origin());
+        ir.external_inline_expansions.insert(inlined_block);
+
+        assert!(is_in_place_expansion(&ir, inlined_coercion));
+        assert!(is_in_place_expansion(&ir, inlined_call));
+        assert!(!is_in_place_expansion(&ir, plain_coercion));
+        assert!(!is_in_place_expansion(&ir, plain_call));
+        assert!(!is_in_place_expansion(&ir, inlined_block));
+    }
 }

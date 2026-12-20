@@ -894,15 +894,10 @@ properties/primitiveOverrideDelegateAccessor.kt
 properties/privateAccessorOfOverriddenProperty.kt
 ranges/contains/inPrimitiveRange.kt
 ranges/contains/smartCastOnBothEndsGeneric.kt
-ranges/contains/uintInUByteRangeWithPossibleOverflow.kt
-ranges/contains/uintInUShortRangeWithPossibleOverflow.kt
 ranges/forInIndices/forInArrayListIndices.kt
 ranges/forInIndices/kt43159_GenericArray.kt
 ranges/kt37370.kt
 ranges/kt37370a.kt
-ranges/unsigned/kt35004.kt
-ranges/unsigned/literal/maxValueMinusTwoToMaxValue.kt
-ranges/unsigned/literal/progressionDownToMinValue.kt
 ranges/unsigned/nullableLoopParameter/progressionExpression.kt
 reflection/functions/genericOverriddenFunction.kt
 reflection/kClassCompanion.kt
@@ -1132,9 +1127,6 @@ unitConversion/unitConversionWithKotlinSam.kt
 unitConversion/unitConversionWithSamSubtype.kt
 unsignedTypes/boxedUnsignedEqualsZero.kt
 unsignedTypes/forEachIndexedInListOfUInts.kt
-unsignedTypes/forInUnsignedDownTo.kt
-unsignedTypes/forInUnsignedRangeLiteral.kt
-unsignedTypes/forInUnsignedUntil.kt
 unsignedTypes/implicitIntegerCoercionNamedArg.kt
 unsignedTypes/implicitIntegerCoercionOverloadResolutionAmbiguity.kt
 unsignedTypes/inUnsignedRange.kt

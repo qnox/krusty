@@ -446,7 +446,6 @@ impl Emitter<'_> {
                         code.restore_stack(&entry_stack);
                         continue;
                     }
-                    self.mark_line_before_converted_arm(*body, code);
                     if !self.emit_when_arm(
                         *body,
                         is_stmt,

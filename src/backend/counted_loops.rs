@@ -291,7 +291,7 @@ fn finish_membership(
     expression: ExprId,
     contains: IrExpr,
     first_generated: usize,
-    inlined_calls: &[(ExprId, SyntheticOriginKind)],
+    inlined_calls: &[ExprId],
     derived_constants: &[DerivedConstant],
 ) {
     ir.exprs[expression as usize] = contains;
@@ -344,7 +344,7 @@ struct Realizer<'a> {
     until_steps: UntilSteps,
     next_slot: u32,
     unsigned_compare: Option<IrRuntimeFunction>,
-    inlined_calls: Vec<(ExprId, SyntheticOriginKind)>,
+    inlined_calls: Vec<ExprId>,
     represented: Vec<ExprId>,
     /// Constants built from a written constant, which keep its source offsets.
     derived_constants: Vec<DerivedConstant>,
@@ -585,8 +585,7 @@ impl Realizer<'_> {
             return value;
         }
         let converted = self.add(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, ty));
-        self.inlined_calls
-            .push((converted, SyntheticOriginKind::InlinedCall));
+        self.inlined_calls.push(converted);
         converted
     }
 
@@ -622,8 +621,7 @@ impl Realizer<'_> {
     /// Mark `call` as one kotlinc inlines, where the target realizes those as such.
     fn inlined_call(&mut self, call: ExprId) {
         if self.inlining == HeaderInlining::Kotlinc {
-            self.inlined_calls
-                .push((call, SyntheticOriginKind::InlinedCall));
+            self.inlined_calls.push(call);
         }
     }
 
@@ -657,8 +655,7 @@ impl Realizer<'_> {
         )
     }
 
-    /// A call of a member function resolution selected, on `receiver`. The JVM marks it as one
-    /// kotlinc inlines.
+    /// A call of a member function resolution selected, on `receiver`.
     fn runtime_member_call(&mut self, function: &IrRuntimeFunction, receiver: ExprId) -> ExprId {
         let call = self.add_checked(
             IrExpr::Call {
@@ -680,10 +677,6 @@ impl Realizer<'_> {
         // The declaration has no parameters of its own: a static realization prepends the receiver.
         self.ir.call_declared_params.insert(call, Box::new([]));
         self.ir.call_declared_ret.insert(call, function.result);
-        if self.inlining == HeaderInlining::Kotlinc {
-            self.inlined_calls
-                .push((call, SyntheticOriginKind::InlinedConversion));
-        }
         call
     }
 
@@ -848,17 +841,18 @@ fn record_generated_origins(
     ir: &mut IrFile,
     source: ExprId,
     first_generated: usize,
-    inlined_calls: &[(ExprId, SyntheticOriginKind)],
+    inlined_calls: &[ExprId],
 ) {
     let Some(origin) = ir.fir_origins.get(&source).copied() else {
         return;
     };
     let cause = origin.fir_origin();
     for raw in first_generated..ir.exprs.len() {
-        let kind = inlined_calls
-            .iter()
-            .find_map(|&(call, kind)| (call == raw as ExprId).then_some(kind))
-            .unwrap_or(SyntheticOriginKind::GeneratedControlFlow);
+        let kind = if inlined_calls.contains(&(raw as ExprId)) {
+            SyntheticOriginKind::InlinedCall
+        } else {
+            SyntheticOriginKind::GeneratedControlFlow
+        };
         ir.fir_origins.insert(
             raw as ExprId,
             crate::ir::IrNodeOrigin::Synthetic { cause, kind },

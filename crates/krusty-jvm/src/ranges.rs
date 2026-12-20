@@ -84,6 +84,9 @@ pub(super) fn realize(
                     .insert(expression as ExprId, start_type);
                 ir.external_inline_expansions
                     .remove(&(expression as ExprId));
+                // This `Callee::External` call will be bytecode-inlined directly rather than expanded
+                // in place in IR, so drop any `InlinedCall` provenance carried from the range node.
+                clear_inlined_call_origin(ir, expression as ExprId);
                 continue;
             }
             return Err(failure);
@@ -180,6 +183,18 @@ fn coerce(ir: &mut IrFile, cause: ExprId, value: ExprId, source: Ty, target: Ty)
     let value = ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, target));
     copy_expression_facts(ir, cause, value);
     value
+}
+
+/// Downgrade `SyntheticOriginKind::InlinedCall` on `expression` to a plain FIR origin when an
+/// expansion is realized outside in-place IR inlining (for example, bytecode inlining).
+fn clear_inlined_call_origin(ir: &mut IrFile, expression: ExprId) {
+    if let Some(IrNodeOrigin::Synthetic {
+        cause,
+        kind: SyntheticOriginKind::InlinedCall,
+    }) = ir.fir_origins.get(&expression).copied()
+    {
+        ir.fir_origins.insert(expression, IrNodeOrigin::Fir(cause));
+    }
 }
 
 /// Give a part of the realized construction (a coerced bound, a trailing `null`, the physical call
