@@ -2564,10 +2564,43 @@ where
     let Some(signature) = ir.signatures.get(&function) else {
         return Ok(Box::default());
     };
-    let declared = signature.declared_type_parameters().collect::<Vec<_>>();
+    let declared = signature
+        .declared_type_parameters()
+        .map(|formal| formal.semantic_name.as_str())
+        .collect::<Vec<_>>();
     if declared.is_empty() {
         return Ok(Box::default());
     }
+    let arguments =
+        bind_declared_type_arguments(index, &declared, substitutions).map_err(|parameter| {
+            super::FirLoweringFailure::DuplicateLocalTypeArgument {
+                function,
+                parameter,
+            }
+        })?;
+    let actual = arguments.iter().flatten().count();
+    arguments
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .map(Vec::into_boxed_slice)
+        .ok_or(super::FirLoweringFailure::MissingLocalTypeArguments {
+            function,
+            expected: declared.len(),
+            actual,
+        })
+}
+
+/// Binds each declared type parameter, named by its semantic name, to its single checked
+/// substitution. A slot stays `None` when the call has no substitution for it; the error is the
+/// semantic name of a parameter substituted twice.
+pub(super) fn bind_declared_type_arguments<B>(
+    index: &crate::fir::ResolvedModuleIndex,
+    declared: &[&str],
+    substitutions: impl IntoIterator<Item = (crate::fir::FirTypeParameterRef, Ty, B)>,
+) -> Result<Vec<Option<Ty>>, String>
+where
+    B: IntoIterator<Item = Ty>,
+{
     let mut arguments = vec![None; declared.len()];
     for (parameter, primary, additional_bounds) in substitutions {
         let crate::fir::FirTypeParameterRef::Module(parameter) = parameter else {
@@ -2576,17 +2609,11 @@ where
         let Some(semantic) = index.type_parameter_semantic_name(parameter) else {
             continue;
         };
-        let Some(slot) = declared
-            .iter()
-            .position(|formal| formal.semantic_name == semantic)
-        else {
+        let Some(slot) = declared.iter().position(|formal| *formal == semantic) else {
             continue;
         };
         if arguments[slot].is_some() {
-            return Err(super::FirLoweringFailure::DuplicateLocalTypeArgument {
-                function,
-                parameter: semantic.to_owned(),
-            });
+            return Err(semantic.to_owned());
         }
         let mut additional = additional_bounds.into_iter().peekable();
         let value = if additional.peek().is_none() {
@@ -2598,16 +2625,7 @@ where
         };
         arguments[slot] = Some(value);
     }
-    let actual = arguments.iter().flatten().count();
-    arguments
-        .into_iter()
-        .collect::<Option<Vec<_>>>()
-        .map(Vec::into_boxed_slice)
-        .ok_or(super::FirLoweringFailure::MissingLocalTypeArguments {
-            function,
-            expected: declared.len(),
-            actual,
-        })
+    Ok(arguments)
 }
 
 /// A lambda literal, or a callable reference whose adapter is that literal, stays in the argument

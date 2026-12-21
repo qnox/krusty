@@ -309,7 +309,7 @@ pub enum IrSuperCallKind {
 }
 
 /// The member a [`Callee::Virtual`] dispatches to, as the frontend selected it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IrVirtualTarget {
     /// A checker-selected current-module or dependency function.
     Function(crate::fir::ResolvedFunctionOverrideTarget),
@@ -321,6 +321,8 @@ pub enum IrVirtualTarget {
     DelegatedFunction {
         member: crate::fir::ResolvedDelegatedMemberId,
         overridden: crate::fir::ResolvedFunctionOverrideTarget,
+        /// Checked type arguments for the forwarder's own declared type parameters.
+        type_arguments: Box<[crate::types::Ty]>,
     },
     /// The getter of an interface-delegation property forwarder selected for a concrete receiver.
     DelegatedPropertyGetter {

@@ -442,7 +442,14 @@ impl BodyLowering<'_, '_, '_> {
                         );
                     }
                 }
-                self.virtual_call(*owner, name, params.as_ref(), *target, receiver, args)
+                self.virtual_call(
+                    *owner,
+                    name,
+                    params.as_ref(),
+                    target.clone(),
+                    receiver,
+                    args,
+                )
             }
             Callee::Special {
                 owner,

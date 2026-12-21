@@ -1413,7 +1413,7 @@ pub(super) fn realize(
                             params: params.clone(),
                             interface: *interface,
                             module_target: Some(*target),
-                            target: *virtual_target,
+                            target: virtual_target.clone(),
                         }),
                         dispatch_receiver,
                         args,

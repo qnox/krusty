@@ -113,6 +113,31 @@ impl BodyLowering<'_> {
             .first()
             .map(|edge| edge.target)
             .ok_or_else(missing)?;
+        let declared = forwarder
+            .type_parameters
+            .iter()
+            .map(|parameter| parameter.semantic_name.as_ref())
+            .collect::<Vec<&str>>();
+        let list = super::source_calls::bind_declared_type_arguments(
+            self.index,
+            &declared,
+            call.substitutions.iter().map(|substitution| {
+                (
+                    substitution.parameter,
+                    substitution.value.get(),
+                    substitution
+                        .additional_bounds
+                        .iter()
+                        .map(|bound| bound.get()),
+                )
+            }),
+        )
+        .map_err(|_| missing())?
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(missing)?
+        .into_boxed_slice();
+        let type_arguments = list;
         let call_expr = self.ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::Virtual {
                 owner: owner_fq,
@@ -124,6 +149,7 @@ impl BodyLowering<'_> {
                 target: Some(IrVirtualTarget::DelegatedFunction {
                     member: forwarder_id,
                     overridden,
+                    type_arguments,
                 }),
             }),
             dispatch_receiver: Some(dispatch_receiver),
@@ -297,6 +323,10 @@ pub(super) fn rewrite_same_file_delegated_calls(
         let Some(&(class, index)) = forwarder_methods.get(&key) else {
             continue;
         };
+        let type_arguments = match target {
+            IrVirtualTarget::DelegatedFunction { type_arguments, .. } => type_arguments.clone(),
+            _ => Box::default(),
+        };
         let receiver = *receiver;
         let args = std::mem::take(args).into_iter().map(Some).collect();
         *expr = IrExpr::MethodCall {
@@ -304,7 +334,7 @@ pub(super) fn rewrite_same_file_delegated_calls(
             index,
             receiver,
             args,
-            type_arguments: Box::default(),
+            type_arguments,
         };
     }
 }
