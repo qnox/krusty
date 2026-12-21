@@ -48,6 +48,8 @@ mod captured_storage;
 mod checked_facts;
 pub(crate) use checked_facts::emit_all_with_checked_classifiers;
 mod class_lambda_reflection;
+mod class_writers;
+use class_writers::{new_registered_writer, new_registered_writer_generic};
 mod class_literals;
 mod class_mode_lambda_members;
 mod class_pool_seed;
@@ -826,30 +828,6 @@ fn emit_jvm_interface_companion_surface(
 /// A `ClassWriter` with the per-file [`EmitOptions`] stamped on: the one place emission builds a writer.
 fn new_writer(internal: &str, super_internal: &str, opts: &EmitOptions) -> ClassWriter {
     new_writer_generic(internal, None, super_internal, opts)
-}
-
-/// [`new_writer_generic`] for a class of the file's nest: it carries the nest's `InnerClasses`
-/// candidates from creation, and `ClassWriter::finish` keeps the rows its own class file mentions.
-fn new_registered_writer_generic(
-    env: &EmitEnv,
-    internal: &str,
-    signature: Option<&str>,
-    super_internal: &str,
-    opts: &EmitOptions,
-) -> ClassWriter {
-    let mut cw = new_writer_generic(internal, signature, super_internal, opts);
-    env.inner_classes.register(&mut cw);
-    cw
-}
-
-/// [`new_registered_writer_generic`] without a generic `Signature`.
-fn new_registered_writer(
-    env: &EmitEnv,
-    internal: &str,
-    super_internal: &str,
-    opts: &EmitOptions,
-) -> ClassWriter {
-    new_registered_writer_generic(env, internal, None, super_internal, opts)
 }
 
 /// The writer for a DECLARED classifier — class, data class, object, interface, enum, enum-entry
