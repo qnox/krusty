@@ -1015,7 +1015,6 @@ compiler/testData/diagnostics/tests/contextParameters/multiplatform/extensionFun
 compiler/testData/diagnostics/tests/contextParameters/multiplatform/extensionPropertyWithContextInExpectActual.kt
 compiler/testData/diagnostics/tests/contextParameters/multiplatform/funWithContextInExpectActual.kt
 compiler/testData/diagnostics/tests/contextParameters/multiplatform/overloadWithContext.kt
-compiler/testData/diagnostics/tests/contextParameters/multiplatform/propertyWithContextInExpectActual.kt
 compiler/testData/diagnostics/tests/contextParameters/operators/baseOperatorsWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/operators/infixOperator.kt
 compiler/testData/diagnostics/tests/contextParameters/operators/infixOperatorOnTypeWithContext.kt
@@ -3614,7 +3613,6 @@ compiler/testData/diagnostics/tests/multiplatform/actualTypealiasCycle.kt
 compiler/testData/diagnostics/tests/multiplatform/actualTypealiasForNotExpectClass.kt
 compiler/testData/diagnostics/tests/multiplatform/actualTypealiasToNonexistent.kt
 compiler/testData/diagnostics/tests/multiplatform/actualTypealiasToSpecialAnnotation.kt
-compiler/testData/diagnostics/tests/multiplatform/actualTypealiasWithoutExpect.kt
 compiler/testData/diagnostics/tests/multiplatform/actualTypealias_defaultParamsIncompatibility.kt
 compiler/testData/diagnostics/tests/multiplatform/actualWithoutExpectWhenExpectIsFakeOverride.kt
 compiler/testData/diagnostics/tests/multiplatform/aliasedRepeatedAnnotationInMultiplatform.kt
@@ -3624,7 +3622,6 @@ compiler/testData/diagnostics/tests/multiplatform/annotationArgArrayVsVararg.kt
 compiler/testData/diagnostics/tests/multiplatform/arrayLimitationsInJvm.kt
 compiler/testData/diagnostics/tests/multiplatform/arraySort.kt
 compiler/testData/diagnostics/tests/multiplatform/callConflictsOnExpectAndActualWeaklyCompatible.kt
-compiler/testData/diagnostics/tests/multiplatform/checkNoActualForExpectInLastModule.kt
 compiler/testData/diagnostics/tests/multiplatform/complexMatchings/expectCtorlessFinalToActualObject.kt
 compiler/testData/diagnostics/tests/multiplatform/complexMatchings/expectCtorlessFinalToActualObjectViaTypealias.kt
 compiler/testData/diagnostics/tests/multiplatform/defaultArguments/annotations.kt
@@ -3711,7 +3708,6 @@ compiler/testData/diagnostics/tests/multiplatform/generic/typeParameterBoundsDif
 compiler/testData/diagnostics/tests/multiplatform/headerClass/actualClassWithDefaultValuesInAnnotationViaTypealias.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/actualClassWithDifferentConstructors.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/actualMethodInExpectClass.kt
-compiler/testData/diagnostics/tests/multiplatform/headerClass/actualMissing.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/baseExpectClassWithoutConstructor.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/dontOverrideMethodsFromInterfaceInCommonCode.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/equalsOverrideInActualInterface.kt
@@ -3737,7 +3733,6 @@ compiler/testData/diagnostics/tests/multiplatform/headerClass/nestedClasses.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/nestedClassesWithErrors.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/noImplKeywordOnMember.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/privateMembers.kt
-compiler/testData/diagnostics/tests/multiplatform/headerClass/smartCastOnExpectClass.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/superClass.kt
 compiler/testData/diagnostics/tests/multiplatform/headerFunInNonHeaderClass.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/actualizeSubtypeBeforeSupertype.kt
@@ -3777,8 +3772,6 @@ compiler/testData/diagnostics/tests/multiplatform/inlineClasses/valueClassNotFin
 compiler/testData/diagnostics/tests/multiplatform/inlineClasses/valueClassWithInapplicableParameterType.kt
 compiler/testData/diagnostics/tests/multiplatform/java/actualJavaSealedClass.kt
 compiler/testData/diagnostics/tests/multiplatform/java/atomicTypes.kt
-compiler/testData/diagnostics/tests/multiplatform/java/implicitJavaActualizationAllowed.kt
-compiler/testData/diagnostics/tests/multiplatform/java/implicitJavaActualizationDisallowed.kt
 compiler/testData/diagnostics/tests/multiplatform/java/implicitJavaActualization_multipleActuals.kt
 compiler/testData/diagnostics/tests/multiplatform/java/inheritedJavaMembers.kt
 compiler/testData/diagnostics/tests/multiplatform/java/varPropertyAgainstJavaField.kt
@@ -3787,10 +3780,6 @@ compiler/testData/diagnostics/tests/multiplatform/kt54827.kt
 compiler/testData/diagnostics/tests/multiplatform/kt64045.kt
 compiler/testData/diagnostics/tests/multiplatform/kt64045_2.kt
 compiler/testData/diagnostics/tests/multiplatform/lenientMode/supported.kt
-compiler/testData/diagnostics/tests/multiplatform/lenientMode/unsupported.kt
-compiler/testData/diagnostics/tests/multiplatform/missingActual.kt
-compiler/testData/diagnostics/tests/multiplatform/missingActualOnlySubclassIsNotActualized.kt
-compiler/testData/diagnostics/tests/multiplatform/missingActualWithFunctionCallInPlatformModule.kt
 compiler/testData/diagnostics/tests/multiplatform/modifierApplicability.kt
 compiler/testData/diagnostics/tests/multiplatform/nestedClassViaActualTypealiasIncompatibilities.kt
 compiler/testData/diagnostics/tests/multiplatform/nestedClassViaActualTypealiasWithTypeParam.kt
@@ -3825,10 +3814,7 @@ compiler/testData/diagnostics/tests/multiplatform/superCallDefaultArguments.kt
 compiler/testData/diagnostics/tests/multiplatform/topLevelFun/conflictingHeaderDeclarations.kt
 compiler/testData/diagnostics/tests/multiplatform/topLevelFun/conflictingImplDeclarations.kt
 compiler/testData/diagnostics/tests/multiplatform/topLevelFun/expectActualExtension.kt
-compiler/testData/diagnostics/tests/multiplatform/topLevelFun/headerAndImplInDIfferentPackages.kt
 compiler/testData/diagnostics/tests/multiplatform/topLevelFun/headerDeclarationWithBody.kt
-compiler/testData/diagnostics/tests/multiplatform/topLevelFun/headerWithoutImpl.kt
-compiler/testData/diagnostics/tests/multiplatform/topLevelFun/implDeclarationWithoutBody.kt
 compiler/testData/diagnostics/tests/multiplatform/topLevelFun/implWithoutHeader.kt
 compiler/testData/diagnostics/tests/multiplatform/topLevelFun/inlineFun.kt
 compiler/testData/diagnostics/tests/multiplatform/topLevelFun/valueParameterModifiers.kt

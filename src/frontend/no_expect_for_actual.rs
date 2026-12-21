@@ -247,8 +247,9 @@ pub(super) fn report_unmarked_implementations(
             continue;
         };
         diags.set_file(file);
-        diags.error(
+        diags.error_named(
             name,
+            crate::diag::names::ACTUAL_MISSING,
             "declaration must be marked with 'actual'.".to_string(),
         );
     }
@@ -773,8 +774,9 @@ pub(super) fn report_unactualized_members(
             (subject, _) => subject,
         };
         match subject {
-            Ok(rendered) => diags.error(
+            Ok(rendered) => diags.error_named(
                 actual.name,
+                crate::diag::names::NO_ACTUAL_CLASS_MEMBER_FOR_EXPECTED_CLASS,
                 crate::diagnostic_wording::no_actual_class_members(&rendered, &listing),
             ),
             Err(unreachable) => diags.internal_error(
@@ -841,8 +843,9 @@ pub(super) fn report(
                     candidates::expect_listing(stable, counterparts.rejected, counterparts.written)
                 });
                 match listing {
-                    Ok(listing) => diags.error(
+                    Ok(listing) => diags.error_named(
                         actual.name,
+                        crate::diag::names::ACTUAL_WITHOUT_EXPECT,
                         crate::diagnostic_wording::actual_without_expect(&rendered, &listing),
                     ),
                     Err(unreachable) => diags.internal_error(
