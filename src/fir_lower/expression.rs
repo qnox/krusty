@@ -1454,27 +1454,8 @@ impl BodyLowering<'_> {
                 value,
                 conversion,
             } => {
-                let capture = self
-                    .capture_slots
-                    .get(&(
-                        *enclosing_depth,
-                        crate::fir::FirCaptureSource::Value(*source),
-                    ))
-                    .cloned()
-                    .ok_or(FirLoweringFailure::MissingCapture {
-                        enclosing_depth: *enclosing_depth,
-                        source: crate::fir::FirCaptureSource::Value(*source),
-                    })?;
                 let value = self.expression_with_conversion(*value, *conversion)?;
-                if capture.shared_cell {
-                    self.shared_cell_write(capture.slot, capture.ty, value)
-                } else {
-                    return Err(FirLoweringFailure::UnsharedCaptureWrite {
-                        origin,
-                        enclosing_depth: *enclosing_depth,
-                        source: *source,
-                    });
-                }
+                self.captured_value_write(*enclosing_depth, *source, value, origin)?
             }
             FirExprKind::LocalCall {
                 target,
@@ -1501,7 +1482,9 @@ impl BodyLowering<'_> {
                     crate::types::TyKind::Fun(signature) if signature.suspend
                 );
                 let unit_method = self.unit_method_lambda.take() == Some(expression_id);
-                let lambda = self.checked_lambda(*callable, body, suspend, unit_method)?;
+                let direct_inlined = self.direct_inlined_lambdas.contains(&expression_id);
+                let lambda =
+                    self.checked_lambda(*callable, body, suspend, unit_method, direct_inlined)?;
                 self.record_generated_class_provenance(expression_id, lambda as usize);
                 // A lambda written in a parameter default is declared by the function that owns
                 // the default, though the default fragment itself has no enclosure for the

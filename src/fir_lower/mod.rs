@@ -87,6 +87,7 @@ mod safe_call_equality;
 mod sam_conversions;
 #[cfg(test)]
 mod sam_target_tests;
+mod shared_cells;
 mod sink;
 mod source_calls;
 mod statement;
@@ -112,7 +113,7 @@ pub(crate) use source_calls::{
 };
 
 use crate::fir::{BodyOwnerId, FirBody, FirExprId, FirStatementId, ResolvedModuleIndex};
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{ExprId, IrExpr, IrFile, IrNodeOrigin, IrTypeOp};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -441,6 +442,7 @@ struct BodyLowering<'a> {
     /// so an argument keeps its provenance however an inline expansion stages it.
     crossinline_reads: HashMap<ExprId, u32>,
     implicit_receiver_capture_slots: Vec<(crate::fir::FirImplicitReceiverCapture, u32)>,
+    direct_inlined_lambdas: HashSet<FirExprId>,
     shared_locals: HashMap<crate::fir::LocalValueId, crate::fir::ResolvedTy>,
     /// Checked source-binding reassignment facts, inventoried before expression lowering so every
     /// declaration form has the same answer independent of lowering order.
@@ -719,6 +721,9 @@ struct CaptureSlot {
     slot: u32,
     ty: crate::fir::ResolvedTy,
     shared_cell: bool,
+    /// The capture belongs to a directly-inlined lambda whose enclosing body kept this mutable
+    /// binding out of a shared cell, so writes update `slot` directly instead of `Ref$*`.
+    direct_mutable: bool,
     /// The captured declaration is a `val` or a parameter, which no code can reassign.
     stable: bool,
     /// When the captured declaration is a `crossinline` parameter: its value slot in the inline
@@ -759,6 +764,8 @@ impl<'a> BodyLowering<'a> {
             published_local_callables,
         } = scopes;
         let first_expression = ir.exprs.len();
+        let direct_inlined_lambdas = shared_cells::direct_inlined_lambdas(body);
+        let shared_locals = shared_cells::shared_locals_for_body(body, &direct_inlined_lambdas);
         let context_parameter_count = u32::try_from(body.context_receiver_types().len())
             .expect("too many FIR context parameters");
         let context_value_count = body.context_value_count();
@@ -813,7 +820,8 @@ impl<'a> BodyLowering<'a> {
             capture_slots,
             crossinline_reads: HashMap::default(),
             implicit_receiver_capture_slots,
-            shared_locals: directly_shared_locals(body),
+            direct_inlined_lambdas,
+            shared_locals,
             binding_stability: binding_stability::inventory(body),
             local_class_captures: HashMap::default(),
             local_callable_scopes,
@@ -1104,60 +1112,6 @@ fn lower_captured_receiver(
             }
         }
     }
-}
-
-fn directly_shared_locals(
-    body: &FirBody,
-) -> HashMap<crate::fir::LocalValueId, crate::fir::ResolvedTy> {
-    let mut shared = HashMap::default();
-    let add = |shared: &mut HashMap<_, _>, nested: &FirBody| {
-        for capture in nested
-            .captures()
-            .iter()
-            .filter(|capture| capture.enclosing_depth == 0 && capture.shared_cell)
-        {
-            if let Some(source) = capture.source.value() {
-                shared.insert(source, capture.ty);
-            }
-        }
-    };
-    let add_class = |shared: &mut HashMap<_, _>, captures: &[crate::fir::FirLocalClassCapture]| {
-        for capture in captures.iter().filter(|capture| capture.shared_cell) {
-            if let crate::fir::FirLocalClassCaptureSource::Value(source) = &capture.source {
-                shared.insert(*source, capture.ty);
-            }
-        }
-    };
-    for raw in 0..body.statement_count() {
-        let statement = crate::fir::FirStatementId::from_raw(
-            u32::try_from(raw).expect("too many FIR statements"),
-        );
-        if let Some(crate::fir::FirStatementKind::LocalFunction { body, .. }) =
-            body.statement(statement).map(|statement| &statement.kind)
-        {
-            add(&mut shared, body);
-        }
-        if let Some(crate::fir::FirStatementKind::LocalDeclaration { captures, .. }) =
-            body.statement(statement).map(|statement| &statement.kind)
-        {
-            add_class(&mut shared, captures);
-        }
-    }
-    for raw in 0..body.expression_count() {
-        let expression =
-            crate::fir::FirExprId::from_raw(u32::try_from(raw).expect("too many FIR expressions"));
-        if let Some(crate::fir::FirExprKind::Lambda { body, .. }) =
-            body.expr(expression).map(|expression| &expression.kind)
-        {
-            add(&mut shared, body);
-        }
-        if let Some(crate::fir::FirExprKind::AnonymousObject(object)) =
-            body.expr(expression).map(|expression| &expression.kind)
-        {
-            add_class(&mut shared, &object.captures);
-        }
-    }
-    shared
 }
 
 /// How a callable's body is returned, beyond its checked result.
