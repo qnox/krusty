@@ -466,6 +466,14 @@ fn publish_property(
     Ok(())
 }
 
+pub(crate) fn publish_module_classifier(
+    index: &ResolvedModuleIndex,
+    ir: &mut IrFile,
+    classifier: TypeName,
+) -> Result<(), FirFileLoweringFailure> {
+    publish_classifier(index, ir, classifier)
+}
+
 fn publish_classifier(
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
@@ -635,15 +643,64 @@ pub(super) fn publish_referenced(
                 callee: call_callee,
                 ..
             } if let Callee::Virtual {
-                module_target: Some(target),
-                ..
-            }
-            | Callee::Super {
-                declaration: Some(crate::fir::ResolvedFunctionOverrideTarget::Module(target)),
+                module_target,
+                target,
                 ..
             } = &**call_callee =>
             {
-                callables.insert(*target);
+                if let Some(target) = module_target {
+                    callables.insert(*target);
+                }
+                match target {
+                    Some(
+                        crate::ir::IrVirtualTarget::Function(
+                            crate::fir::ResolvedFunctionOverrideTarget::Module(callable),
+                        )
+                        | crate::ir::IrVirtualTarget::DelegatedFunction {
+                            overridden: crate::fir::ResolvedFunctionOverrideTarget::Module(callable),
+                            ..
+                        },
+                    ) => {
+                        callables.insert(*callable);
+                    }
+                    Some(
+                        crate::ir::IrVirtualTarget::PropertyGetter(
+                            crate::fir::ResolvedPropertyOverrideTarget::Module(property),
+                        )
+                        | crate::ir::IrVirtualTarget::PropertySetter(
+                            crate::fir::ResolvedPropertyOverrideTarget::Module(property),
+                        )
+                        | crate::ir::IrVirtualTarget::DelegatedPropertyGetter {
+                            overridden: crate::fir::ResolvedPropertyOverrideTarget::Module(property),
+                            ..
+                        }
+                        | crate::ir::IrVirtualTarget::DelegatedPropertySetter {
+                            overridden: crate::fir::ResolvedPropertyOverrideTarget::Module(property),
+                            ..
+                        },
+                    ) => {
+                        properties.insert(*property);
+                    }
+                    _ => {}
+                }
+            }
+            IrExpr::Call {
+                callee: call_callee,
+                ..
+            } if let Callee::Super {
+                declaration, kind, ..
+            } = &**call_callee =>
+            {
+                if let Some(crate::fir::ResolvedFunctionOverrideTarget::Module(target)) =
+                    declaration
+                {
+                    callables.insert(*target);
+                }
+                if let crate::ir::IrSuperCallKind::PropertyGetter(property)
+                | crate::ir::IrSuperCallKind::PropertySetter(property) = kind
+                {
+                    properties.insert(*property);
+                }
             }
             IrExpr::Checked(checked_op)
                 if let IrCheckedOperation::PropertyRead { target, .. }
@@ -766,6 +823,63 @@ pub(super) fn publish_referenced(
             crate::fir::ResolvedPropertyOverrideTarget::External(_) => None,
         }
     }));
+    // Declaration headers for overrides and delegations of sibling-file superclasses, so JVM bridge
+    // inheritance deduplication reads the same internal/boxed facts as the superclass's own file.
+    let local_classes: HashSet<TypeName> = ir.classes.iter().map(|class| class.fq_name).collect();
+    let mut seen_superclasses = HashSet::default();
+    let mut record_sibling_superclass = |superclass: TypeName| {
+        let Some(declaration) = index.classifier_declaration(superclass) else {
+            return;
+        };
+        let Some(header) = index.classifier_header(declaration) else {
+            return;
+        };
+        for edge in index.function_overrides(declaration) {
+            for target in [edge.implementation, edge.overridden] {
+                if let crate::fir::ResolvedFunctionOverrideTarget::Module(callable) = target {
+                    callables.insert(callable);
+                }
+            }
+        }
+        for edge in index.property_overrides(declaration) {
+            for target in [edge.implementation, edge.overridden] {
+                if let crate::fir::ResolvedPropertyOverrideTarget::Module(property) = target {
+                    properties.insert(property);
+                }
+            }
+        }
+        for delegation in &header.interface_delegations {
+            for member in &delegation.members {
+                match member {
+                    crate::fir::ResolvedDelegatedMember::Function(function) => {
+                        for overridden in &function.overridden {
+                            if let crate::fir::ResolvedFunctionOverrideTarget::Module(callable) =
+                                overridden.target
+                            {
+                                callables.insert(callable);
+                            }
+                        }
+                    }
+                    crate::fir::ResolvedDelegatedMember::Property(property) => {
+                        for overridden in &property.overridden {
+                            if let crate::fir::ResolvedPropertyOverrideTarget::Module(property) =
+                                overridden.target
+                            {
+                                properties.insert(property);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    for class in &ir.classes {
+        for &superclass in ir.superclass_chain(class.fq_name) {
+            if !local_classes.contains(&superclass) && seen_superclasses.insert(superclass) {
+                record_sibling_superclass(superclass);
+            }
+        }
+    }
     // A class this file declares in place of a KLIB dependency's class of its identity exports
     // its members, whose signatures the program links a library's references to.
     for &declaration in ir.checked_classifier_classes.keys() {

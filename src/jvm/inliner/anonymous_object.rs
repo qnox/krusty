@@ -749,7 +749,10 @@ pub fn regenerate(
     let call_site = regeneration.call_site;
     cw.seed_class(call_site.owner);
     cw.seed_name_and_type(call_site.method, call_site.descriptor);
-    cw.set_enclosing_method(call_site.owner, call_site.method, call_site.descriptor);
+    cw.set_enclosure(
+        call_site.owner,
+        Some((call_site.method, call_site.descriptor)),
+    );
     // The machine's spill fields and `@DebugMetadata`, which the transformer adds to the
     // continuation once it built the machine. A spill field the original's own machine declared
     // is already copied.
@@ -895,7 +898,7 @@ fn plan_lambdas<'a>(
     if regeneration.lambdas.is_empty() {
         return Ok(PlannedLambdas::default());
     }
-    let mut names = FieldNames::of(regeneration.original);
+    let mut names = FieldNames::of(regeneration.original, regeneration.reference);
     let lambdas_capture_outer = regeneration.lambdas.iter().any(|passed| {
         passed
             .lambda

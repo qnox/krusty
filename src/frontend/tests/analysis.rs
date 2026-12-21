@@ -222,6 +222,7 @@ impl ExistingLibrary {
                 annotation_targets: None,
                 mapped_collection: None,
                 mapped_builtin: false,
+                is_external: false,
                 annotation_element_defaults: Vec::new(),
                 deprecation: None,
             })
@@ -972,7 +973,7 @@ fn unrelated_inferred_return_arity_diagnostic_keeps_return_type() {
     assert!(diagnostics
         .diags
         .iter()
-        .any(|diagnostic| { diagnostic.msg == "too many arguments for 'fun inferred(): Int'." }));
+        .any(|diagnostic| { diagnostic.msg == "Too many arguments for 'fun inferred(): Int'." }));
 }
 
 #[test]
@@ -2236,4 +2237,77 @@ fn anonymous_object_captures_a_local_typed_by_a_declared_return() {
                   \u{20}   object { fun get(): Item = item }\n\
                   }";
     assert_eq!(editor_diagnostics(source), Vec::new());
+}
+
+#[test]
+fn unit_lambda_with_broken_tail_still_publishes_enclosing_return_type() {
+    let source = "fun wrap(block: () -> Unit): Int = 0\n\
+                  fun f() = wrap { broken() }\n\
+                  fun useF(): String = f()";
+    assert_eq!(
+        editor_diagnostics(source),
+        vec![
+            (
+                0,
+                source.find("broken").expect("broken") as u32,
+                "Unresolved reference 'broken'.".to_string(),
+            ),
+            (
+                0,
+                source.rfind("f()").expect("f()") as u32,
+                "Return type mismatch: expected 'String', actual 'Int'.".to_string(),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn unit_lambda_with_recursive_tail_still_reports_recursive_problem() {
+    let source = "fun wrap(block: () -> Unit): Int = 0\n\
+                  fun f() = wrap { f() }";
+    assert_eq!(
+        editor_diagnostics(source),
+        vec![(
+            0,
+            source.find("wrap { f() }").expect("wrap call") as u32,
+            "type checking has run into a recursive problem. Easiest workaround: specify the types of your declarations explicitly.".to_string(),
+        )]
+    );
+}
+
+#[test]
+fn out_of_range_integer_literal_in_contextual_lambda_return_is_rejected() {
+    let source = "fun takeByte(block: (Int) -> Byte): Int = 0\n\
+                  fun f() = takeByte { 1000 }";
+    assert_eq!(
+        editor_diagnostics(source),
+        vec![(
+            0,
+            source.find("1000").expect("literal") as u32,
+            "Return type mismatch: expected 'Byte', actual 'Int'.".to_string(),
+        )]
+    );
+}
+
+#[test]
+fn build_list_unit_lambda_with_broken_tail_keeps_earlier_constraints() {
+    let source = "class Box<T> { fun add(v: T) {} }\n\
+                  fun <T> buildBox(block: Box<T>.() -> Unit): Box<T> = Box()\n\
+                  fun f() = buildBox { add(1); broken() }\n\
+                  fun useF(): Box<String> = f()";
+    assert_eq!(
+        editor_diagnostics(source),
+        vec![
+            (
+                0,
+                source.find("broken").expect("broken") as u32,
+                "Unresolved reference 'broken'.".to_string(),
+            ),
+            (
+                0,
+                source.rfind("f()").expect("f()") as u32,
+                "Return type mismatch: expected 'Box<String>', actual 'Box<Int>'.".to_string(),
+            ),
+        ]
+    );
 }

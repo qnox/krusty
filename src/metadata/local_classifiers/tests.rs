@@ -90,14 +90,25 @@ fn initializer_objects_keep_the_entry_namespace_across_generated_segments() {
 }
 
 #[test]
-fn a_literal_dollar_stays_part_of_its_declared_segment() {
+fn local_nested_dollar_encodes_as_dot_while_non_local_owner_keeps_dollar() {
     let mut ir = IrFile::default();
     let entry = entry(&mut ir, "ENTRY$part");
     let object = initializer_object(&mut ir, entry, "storage$value");
     let inner = member(&mut ir, object, "Inner$part");
     assert_eq!(
         encoded_id(&ir, inner),
-        "sample/Choice.ENTRY$part.storage$value.1.Inner$part"
+        "sample/Choice.ENTRY.part.storage.value.1.Inner.part"
+    );
+
+    let top = crate::types::type_name_child(type_name("sample"), "Host$Top");
+    ir.add_class(IrClass::synthetic(top));
+    let top_entry = member(&mut ir, top, "ENTRY$part");
+    let top_entry_id = ir.class_id_by_name(top_entry).expect("entry class");
+    ir.classes[top_entry_id as usize].is_enum_entry = true;
+    let top_inner = member(&mut ir, top_entry, "Inner$part");
+    assert_eq!(
+        encoded_id(&ir, top_inner),
+        "sample/Host$Top.ENTRY.part.Inner.part"
     );
 }
 
@@ -194,4 +205,18 @@ fn anonymous_provenance_does_not_classify_named_or_enum_entry_declarations() {
         "sample/Choice.ENTRY.storage.1"
     );
     assert_eq!(encoded_id(&ir, object), "sample/Choice$ENTRY$other$1");
+}
+
+#[test]
+fn nested_serializer_of_local_class_encodes_dollar_as_dot() {
+    let mut ir = IrFile::default();
+    let local = type_name("sample/MainKt$foo$Local");
+    let mut class = IrClass::synthetic(local);
+    class.is_local_class = true;
+    ir.add_class(class);
+    let serializer = member(&mut ir, local, "$serializer");
+    assert_eq!(
+        encoded_id(&ir, serializer),
+        "sample/MainKt$foo$Local..serializer"
+    );
 }

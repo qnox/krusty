@@ -84,6 +84,23 @@ fn report_inapplicable_callable_candidates(
         ) {
             return Some(Ty::Error);
         }
+        if let Some(parameters) = &argument_parameters {
+            let arguments = args
+                .iter()
+                .map(|&argument| checker.expr_types[argument.0 as usize])
+                .collect::<Vec<_>>();
+            if checker
+                .report_only_input_types_violation(
+                    call,
+                    candidate,
+                    (None, &explicit_type_args),
+                    (&arguments, parameters),
+                )
+                .is_some()
+            {
+                return Some(Ty::Error);
+            }
+        }
         if checker.report_rejected_explicit_type_argument_bounds(
             call,
             candidate,

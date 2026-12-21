@@ -119,7 +119,8 @@ macro_rules! quirks {
             since: $since:expr,
             fixed_in: $fixed_in:expr,
             kind: $kind:ident,
-            platforms: [$($platform:ident),* $(,)?] $(,)?
+            platforms: [$($platform:ident),* $(,)?]
+            $(, corpus_cases: [$($case:literal),* $(,)?])? $(,)?
         }
     )*) => {
         /// One release-specific kotlinc behavior. See the module documentation.
@@ -152,6 +153,26 @@ macro_rules! quirks {
                 match self {
                     $(Quirk::$name => &[$(KotlincPlatform::$platform),*],)*
                 }
+            }
+
+            /// The upstream corpus cases (paths relative to `compiler/testData/codegen/box`) that
+            /// exist to exercise this quirk. kotlinc's own answer to such a case is the defect or
+            /// platform behavior, so a lane compiles it with the quirk fixed; the quirk's fixture
+            /// proves both the kotlinc behavior and krusty's fix.
+            pub const fn corpus_cases(self) -> &'static [&'static str] {
+                match self {
+                    $(Quirk::$name => &[$($($case),*)?],)*
+                }
+            }
+
+            /// The quirk that declares the corpus case at `path`, if any.
+            pub fn covering_corpus_case(path: &str) -> Option<Quirk> {
+                Self::ALL.iter().copied().find(|quirk| {
+                    quirk
+                        .corpus_cases()
+                        .iter()
+                        .any(|case| path.ends_with(&format!("/{case}")))
+                })
             }
 
             /// The quirk's name, as a fix argument names it.
@@ -659,6 +680,15 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Kotlin 2.5 writes the parameters of a callable reference's adapter into a KLIB with the
+    /// `ADAPTER_PARAMETER_FOR_CALLABLE_REFERENCE` origin; through 2.4 they are ordinary `DEFINED`
+    /// value parameters.
+    KlibReferenceAdapterParametersHaveAdapterOrigin {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Native, WasmJs, WasmWasi],
+    }
     /// Through 2.4 a JVM callable reference's adapter can restore its reference line at its
     /// return. Kotlin 2.5 gives the rich adapter's synthetic return undefined source offsets.
     JvmCallableReferenceAdapterReturnHasSourceLine {
@@ -969,6 +999,17 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
+    /// `val x: Int = f()!!` over `fun <T> f() = 1L as T` reads the erased result as the exact
+    /// wrapper on kotlinc-native (debug mode) and kotlinc-wasm, so the `Long` throws
+    /// `ClassCastException`. kotlinc on the JVM null-checks the object and reads it through
+    /// `Number.intValue`, which answers `1`. `-Xfix-kotlinc-defects` gives the JVM's answer.
+    GenericNumberAssertionChecksExactWrapper {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native, WasmJs, WasmWasi],
+        corpus_cases: ["casts/objectToPrimitiveWithAssertion.kt"],
+    }
     /// When a nullable primitive safe call passes its smart-cast value through an inline scope
     /// function whose result returns the receiver (`value?.also {}`), kotlinc-wasm unboxes and
     /// re-boxes the returned integer (`returned === original` is `false`). kotlinc on the JVM
@@ -1069,6 +1110,47 @@ quirks! {
     /// (`null as Int`) still checks the box. Only the Wasm backend tests it.
     NullablePrimitiveUnboxTraps {
         since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
+    /// A copy of an inline function's anonymous object that renames its own outer instance
+    /// (`this$0$inline_fun`) numbers the new field after how many fields share the base name, so
+    /// beside a declared field of the numbered name it declares one name twice and the JVM refuses
+    /// the class (`ClassFormatError`). Fixed, the copy skips every name the class holds.
+    InlineObjectRenamedFieldRepeatsADeclaredName {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm],
+    }
+    /// Kotlin/Native compiles `a == b` for a non-nullable `a` as a call of `a.equals(b)` that
+    /// tests nothing, so a `null` an unchecked cast let into that type (an unchecked generic
+    /// result, a type variable inferred as an intersection of incompatible bounds) is read through
+    /// address zero and the program dies of `SIGSEGV`. The JVM compares `null` safely.
+    NativeEqualityReceiverIsNotChecked {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
+    /// kotlinc-native fails to compile a call of a function with a type parameter whose first
+    /// bound is an interface and whose later bound is a primitive class
+    /// (`<X> where X : Comparable<Int>, X : Int`): it erases the parameter through the interface
+    /// and reads the argument as the primitive, which its LLVM lowering rejects ("Types are
+    /// different: 'ptr' and 'i32'", "Invalid record"). The JVM compiles it. Fixed, krusty
+    /// compiles the call.
+    PrimitiveBoundAfterInterfaceBoundCrashes {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
+    /// kotlinc-wasm compiles the same call of a function with a primitive class bound after an
+    /// interface bound to a module the host refuses ("Invalid types for ref.cast"). Fixed, krusty
+    /// compiles the call.
+    WasmPrimitiveBoundAfterInterfaceBoundIsInvalid {
+        since: Some(KotlinVersion::V2_5_0),
         fixed_in: None,
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
@@ -1309,6 +1391,22 @@ impl QuirkFixes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quirk_declares_the_corpus_cases_that_exercise_it() {
+        assert_eq!(
+            Quirk::covering_corpus_case(
+                "/x/compiler/testData/codegen/box/casts/objectToPrimitiveWithAssertion.kt"
+            ),
+            Some(Quirk::GenericNumberAssertionChecksExactWrapper)
+        );
+        assert_eq!(
+            Quirk::covering_corpus_case(
+                "/x/codegen/box/casts/otherObjectToPrimitiveWithAssertion.kt"
+            ),
+            None
+        );
+    }
 
     #[test]
     fn each_registered_quirk_can_be_selected_and_removed_independently() {
