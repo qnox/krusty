@@ -651,9 +651,6 @@ compiler/testData/diagnostics/tests/classObjects/selfCallsInCompanionSuperConstr
 compiler/testData/diagnostics/tests/classObjects/typeParameterBoundsInAnonymousObject.kt
 compiler/testData/diagnostics/tests/classObjects/typeParametersInAnnonymousObject.kt
 compiler/testData/diagnostics/tests/classObjects/typeParametersInObject.kt
-compiler/testData/diagnostics/tests/classpathSubstitution/cyclicSupertype.kt
-compiler/testData/diagnostics/tests/classpathSubstitution/cyclicSupertype2.kt
-compiler/testData/diagnostics/tests/classpathSubstitution/cyclicSupertypeBetweenModules.kt
 compiler/testData/diagnostics/tests/collectionLiteralInLambdaReturningAnnotation.kt
 compiler/testData/diagnostics/tests/collectionLiterals/cfg/clArgumentInfluencesOverload.kt
 compiler/testData/diagnostics/tests/collectionLiterals/cfg/contractFromInsideCollectionLiteral.kt
@@ -1380,19 +1377,13 @@ compiler/testData/diagnostics/tests/crvFull/voidOverrides.kt
 compiler/testData/diagnostics/tests/curlyBraceInClassName.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/classIndirectlyInheritsNested.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/classInheritsNested.kt
-compiler/testData/diagnostics/tests/cyclicHierarchy/commonSupertypeForCyclicAndUsualTypes.kt
-compiler/testData/diagnostics/tests/cyclicHierarchy/commonSupertypeForCyclicTypes.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/cyclicHierarchy.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/javaJavaCycle.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/javaJavaNested.kt
-compiler/testData/diagnostics/tests/cyclicHierarchy/javaKotlinJavaCycle.kt
-compiler/testData/diagnostics/tests/cyclicHierarchy/kotlinJavaCycle.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/kotlinJavaKotlinCycle.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/kotlinJavaNestedCycle.kt
-compiler/testData/diagnostics/tests/cyclicHierarchy/kt303.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/objectInheritsNested.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/twoClassesWithNestedCycle.kt
-compiler/testData/diagnostics/tests/cyclicHierarchy/withTypeAlias.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/withTypeAlias2.kt
 compiler/testData/diagnostics/tests/dataClassNonPublicConstructor/deprecationPhase1_incompatibleAnnotations.kt
 compiler/testData/diagnostics/tests/dataClassNonPublicConstructor/deprecationPhase1_inlineFun.kt
@@ -2054,7 +2045,6 @@ compiler/testData/diagnostics/tests/extraCheckers/unused/localVariable.kt
 compiler/testData/diagnostics/tests/extraCheckers/unused/manyLocalVariables.kt
 compiler/testData/diagnostics/tests/extraCheckers/unused/valueIsNeverRead.kt
 compiler/testData/diagnostics/tests/fakeExpression.kt
-compiler/testData/diagnostics/tests/fakeRecursiveSupertype.kt
 compiler/testData/diagnostics/tests/fakeRecursiveTypealias.kt
 compiler/testData/diagnostics/tests/falseAlwaysTrueIsCheck.kt
 compiler/testData/diagnostics/tests/falseNegativeDuplicateDefaultValues1.kt
@@ -5897,7 +5887,6 @@ compiler/testData/diagnostics/testsWithStdLib/pcla/upperBoundViolation_noReporti
 compiler/testData/diagnostics/testsWithStdLib/problems.kt
 compiler/testData/diagnostics/testsWithStdLib/problems/ComputeIfAbsentOnConcurrentMap.kt
 compiler/testData/diagnostics/testsWithStdLib/problems/DnnTypeInConcurrentMap.kt
-compiler/testData/diagnostics/testsWithStdLib/problems/KJKComplexHierarchyNestedLoop.kt
 compiler/testData/diagnostics/testsWithStdLib/problems/LambdaInConcurrentMap.kt
 compiler/testData/diagnostics/testsWithStdLib/problems/MethodCallsInConcurrentHashMap.kt
 compiler/testData/diagnostics/testsWithStdLib/problems/NamedParameterInConcurrentMap.kt

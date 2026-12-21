@@ -15070,7 +15070,7 @@ mod tests {
                 .copied()
                 .map(|span| (
                     span,
-                    "cycle in supertypes and/or containing declarations detected."
+                    "Cycle in supertypes and/or containing declarations detected."
                 ))
                 .collect::<Vec<_>>()
         );
