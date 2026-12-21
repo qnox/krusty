@@ -222,6 +222,7 @@ impl ExistingLibrary {
                 annotation_targets: None,
                 mapped_collection: None,
                 mapped_builtin: false,
+                is_external: false,
                 annotation_element_defaults: Vec::new(),
                 deprecation: None,
             })

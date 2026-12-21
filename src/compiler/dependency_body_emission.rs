@@ -185,7 +185,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         return Vec::new();
     };
     if !support_state.accepts_snapshot(snapshot) {
-        diags.error(
+        diags.internal_error(
             Span::new(0, 0),
             "internal error: one target emission session cannot combine different KLIB provider snapshots",
         );
@@ -201,7 +201,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
     let accessors = match accessor_numbering::program_accessors(platform, &selected) {
         Ok(accessors) => accessors,
         Err(error) => {
-            diags.error(Span::new(0, 0), format!("internal error: {error}"));
+            diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
             return Vec::new();
         }
     };
@@ -212,7 +212,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
     {
         Ok(selected) => selected,
         Err(error) => {
-            diags.error(Span::new(0, 0), format!("internal error: {error}"));
+            diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
             return Vec::new();
         }
     };
@@ -220,7 +220,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         .iter()
         .any(|use_| use_.file.callables.klib_type_hierarchy().is_none())
     {
-        diags.error(
+        diags.internal_error(
             Span::new(0, 0),
             "internal error: checked KLIB bodies have no frozen class-hierarchy facts",
         );
@@ -231,7 +231,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         match emitted_roots::emitted_dependency_callables(use_.file) {
             Ok(callables) => emitted_dependency_callables.extend(callables),
             Err(error) => {
-                diags.error(Span::new(0, 0), format!("internal error: {error}"));
+                diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
                 return Vec::new();
             }
         }
@@ -262,7 +262,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             ) {
                 Ok(facts) => facts,
                 Err(identity) => {
-                    diags.error(
+                    diags.internal_error(
                         Span::new(0, 0),
                         format!(
                             "internal error: checked KLIB body graph has no exact member facts for {identity:?}"
@@ -363,7 +363,10 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                     let root = match accessor_numbering::program_numbered(root, &accessors) {
                         Ok(root) => root,
                         Err(error) => {
-                            diags.error(Span::new(0, 0), format!("internal error: {error}"));
+                            diags.internal_error(
+                                Span::new(0, 0),
+                                format!("internal error: {error}"),
+                            );
                             return Vec::new();
                         }
                     };
@@ -376,7 +379,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 }
             }
             Err(error) => {
-                diags.error(Span::new(0, 0), format!("internal error: {error}"));
+                diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
                 return Vec::new();
             }
         }
@@ -468,7 +471,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 }
             }
             Err(error) => {
-                diags.error(Span::new(0, 0), format!("internal error: {error}"));
+                diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
                 return Vec::new();
             }
         }
@@ -528,7 +531,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         match emitted_roots::dispatched_source_calls(use_.file) {
             Ok(calls) => dispatched_calls.extend(calls),
             Err(error) => {
-                diags.error(Span::new(0, 0), format!("internal error: {error}"));
+                diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
                 return Vec::new();
             }
         }
@@ -717,21 +720,21 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             continue;
         }
         if requires_intrinsic_link && !links_emitted_support(unit.ir(), &externals) {
-            diags.error(
+            diags.internal_error(
             Span::new(0, 0),
             "internal error: authenticated KLIB intrinsic roots lowered without an exact intrinsic or emitted-support edge",
         );
             return Vec::new();
         }
         if let Err(error) = unit.ir().validate_determined_types() {
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 format!("internal error: dependency bodies have an undetermined type: {error:?}"),
             );
             return Vec::new();
         }
         if let Err(error) = unit.ir().validate_semantic_contracts() {
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 format!("internal error: dependency bodies violate common IR contracts: {error:?}"),
             );
@@ -839,7 +842,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             }
         }
         if let Err(error) = class_declarations::record(&unit, platform, &callees, &mut exports) {
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 format!("internal error: cannot publish materialized class declarations: {error}"),
             );
@@ -902,7 +905,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 .declared_class_self_type(unit.ir().classes[constructor.class as usize].fq_name)
                 .is_none()
             {
-                diags.error(
+                diags.internal_error(
                     Span::new(0, 0),
                     "internal error: an allocating constructor lost its checked class self type",
                 );
@@ -920,14 +923,14 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         for (identity, _) in &closed {
             let Some((_external, realization)) = platform.external_callable_by_dependency(identity)
             else {
-                diags.error(
+                diags.internal_error(
                 Span::new(0, 0),
                 "internal error: a lowered KLIB dependency body has no exact provider realization",
             );
                 return Vec::new();
             };
             if realization.dependency_callable.as_ref() != Some(identity) {
-                diags.error(
+                diags.internal_error(
                     Span::new(0, 0),
                     "internal error: a KLIB dependency body realization changed its exact identity",
                 );
@@ -943,7 +946,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 (Some(ty), Some(classifier)) => Some(PublishedSingletonDispatch { ty, classifier }),
                 (None, None) => None,
                 _ => {
-                    diags.error(
+                    diags.internal_error(
                     Span::new(0, 0),
                     "internal error: an authenticated singleton KLIB body lost its exact classifier",
                 );
@@ -960,7 +963,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                         .as_ref()
                         .is_some_and(|contract| contract.is_value)
                 {
-                    diags.error(
+                    diags.internal_error(
                         Span::new(0, 0),
                         "internal error: a constructor emitted as a unit function is not a value class's box construction",
                     );
@@ -974,7 +977,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         }
         for (identity, _) in &constructors {
             let Some((_, realization)) = platform.external_callable_by_dependency(identity) else {
-                diags.error(
+                diags.internal_error(
                     Span::new(0, 0),
                     "internal error: an allocating constructor has no exact provider declaration",
                 );
@@ -983,7 +986,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             if realization.dependency_callable.as_ref() != Some(identity)
                 || realization.kind != crate::libraries::ExternalCallableKind::Constructor
             {
-                diags.error(
+                diags.internal_error(
                     Span::new(0, 0),
                     "internal error: an allocating constructor changed its provider role",
                 );
@@ -992,7 +995,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             published.push((identity.clone(), PublishedDependency::AllocatingConstructor));
         }
         if let Err(identity) = unit.record_builtin_implementation_facts(&callees) {
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 format!(
                     "internal error: checked KLIB body has conflicting builtin implementation facts for {identity:?}"
@@ -1009,7 +1012,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 continue;
             }
             let Some((_, realization)) = platform.external_callable_by_dependency(identity) else {
-                diags.error(
+                diags.internal_error(
                     Span::new(0, 0),
                     "internal error: an emitted initializer has no exact provider declaration",
                 );
@@ -1026,7 +1029,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                     .as_ref()
                     .is_some_and(|contract| contract.matches_owner(&identity.module, class.fq_name))
             {
-                diags.error(
+                diags.internal_error(
                     Span::new(0, 0),
                     "internal error: an emitted initializer changed its constructor owner contract",
                 );
@@ -1045,7 +1048,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         ) {
             Ok(callables) => callables,
             Err(error) => {
-                diags.error(
+                diags.internal_error(
                     Span::new(0, 0),
                     format!(
                     "internal error: cannot freeze an already-emitted KLIB support call: {error:?}"
@@ -1059,7 +1062,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             .filter(|_| backend.appends_char_sequences_by_index())
         {
             if let Err(error) = callables.freeze_char_sequence_protocol(protocol, platform) {
-                diags.error(
+                diags.internal_error(
                     Span::new(0, 0),
                     format!("internal error: cannot freeze the CharSequence members: {error:?}"),
                 );
@@ -1072,7 +1075,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             &dispatched_classes,
             &[],
         ) {
-            diags.error(Span::new(0, 0), format!("internal error: {error}"));
+            diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
             return Vec::new();
         }
         if let Err(identity) = super::builtin_implementations::record_checked(
@@ -1080,7 +1083,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             unit.ir(),
             crate::resolve::RepresentedOverrides::new(platform, &dispatched_classes),
         ) {
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 format!(
                     "internal error: checked KLIB IR has no builtin implementation facts for external member {identity:?}"
@@ -1118,7 +1121,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             support_state.emitted.contains_key(identity)
                 || support_state.in_progress.contains_key(identity)
         }) {
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 "internal error: one dependency body has two support-unit owners",
             );
@@ -1215,7 +1218,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                     &statics,
                     &initialized_files,
                 );
-                diags.error(Span::new(0, 0), format!("internal error: {reason}"));
+                diags.internal_error(Span::new(0, 0), format!("internal error: {reason}"));
                 return Vec::new();
             }
         };
@@ -1305,14 +1308,14 @@ fn rebound_externals(
     for (identity, published) in emitted.iter().chain(in_progress) {
         let Some((external, realization)) = platform.external_callable_by_dependency(identity)
         else {
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 "internal error: an emitted KLIB support identity is absent from the current module provider",
             );
             return None;
         };
         if realization.dependency_callable.as_ref() != Some(identity) {
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 "internal error: the current module provider rebound a different KLIB support identity",
             );
@@ -1327,7 +1330,7 @@ fn rebound_externals(
                 let Some(crate::types::SemanticCallableOwner::Classifier(owner)) =
                     realization.declaration_owner
                 else {
-                    diags.error(
+                    diags.internal_error(
                         Span::new(0, 0),
                         "internal error: an emitted initializer lost its declaring classifier",
                     );
@@ -1342,7 +1345,7 @@ fn rebound_externals(
                             && contract.signature == class_identity.signature
                     })
                 {
-                    diags.error(Span::new(0, 0), "internal error: an emitted initializer changed its authenticated class contract");
+                    diags.internal_error(Span::new(0, 0), "internal error: an emitted initializer changed its authenticated class contract");
                     return None;
                 }
                 EmittedDependencyCallable::constructor_initializer(external)
@@ -1355,7 +1358,7 @@ fn rebound_externals(
                 )
             }
             _ => {
-                diags.error(Span::new(0, 0), "internal error: the current module provider changed an emitted dependency role");
+                diags.internal_error(Span::new(0, 0), "internal error: the current module provider changed an emitted dependency role");
                 return None;
             }
         };
@@ -1417,7 +1420,7 @@ fn prepare_bodyless_externals(
         }
         Err(error) => {
             prep.diags
-                .error(Span::new(0, 0), format!("internal error: {error}"));
+                .internal_error(Span::new(0, 0), format!("internal error: {error}"));
             return false;
         }
     }
@@ -1578,7 +1581,7 @@ fn prepare_bodyless_externals(
             Ok(initializations) => edges.extend(initializations),
             Err(error) => {
                 prep.diags
-                    .error(Span::new(0, 0), format!("internal error: {error}"));
+                    .internal_error(Span::new(0, 0), format!("internal error: {error}"));
                 return false;
             }
         }
@@ -1592,7 +1595,7 @@ fn prepare_bodyless_externals(
             Ok(constructors) => prep.pending.extend(constructors),
             Err(error) => {
                 prep.diags
-                    .error(Span::new(0, 0), format!("internal error: {error}"));
+                    .internal_error(Span::new(0, 0), format!("internal error: {error}"));
                 return false;
             }
         }
@@ -1608,7 +1611,7 @@ fn prepare_bodyless_externals(
             Ok(None) => {}
             Err(error) => {
                 prep.diags
-                    .error(Span::new(0, 0), format!("internal error: {error}"));
+                    .internal_error(Span::new(0, 0), format!("internal error: {error}"));
                 return false;
             }
         }
@@ -1836,7 +1839,7 @@ impl BodylessExternalPreparation<'_, '_> {
             Ok(false) => {}
             Err(error) => {
                 self.diags
-                    .error(Span::new(0, 0), format!("internal error: {error}"));
+                    .internal_error(Span::new(0, 0), format!("internal error: {error}"));
                 return false;
             }
         }
@@ -1867,7 +1870,7 @@ impl BodylessExternalPreparation<'_, '_> {
             Ok(_) => {}
             Err(error) => {
                 self.diags
-                    .error(Span::new(0, 0), format!("internal error: {error}"));
+                    .internal_error(Span::new(0, 0), format!("internal error: {error}"));
                 return false;
             }
         }
@@ -1893,7 +1896,7 @@ impl BodylessExternalPreparation<'_, '_> {
             return true;
         }
         if !self.capabilities.target_realizes_bodyless {
-            self.diags.error(
+            self.diags.internal_error(
                 Span::new(0, 0),
                 format!(
                     "internal error: the target cannot realize a bodyless KLIB support dependency: {callee:?}"
@@ -1936,14 +1939,14 @@ fn provider_external(
 ) -> Option<EmittedDependencyCallable> {
     let Some((external, realization)) = platform.external_callable_by_dependency(callee) else {
         crate::trace_compiler!("lower", "missing exact bodyless KLIB provider: {callee:?}");
-        diags.error(
+        diags.internal_error(
             Span::new(0, 0),
             "internal error: a bodyless KLIB dependency has no exact provider realization",
         );
         return None;
     };
     if realization.dependency_callable.as_ref() != Some(callee) {
-        diags.error(
+        diags.internal_error(
             Span::new(0, 0),
             "internal error: a bodyless KLIB dependency realization changed its exact identity",
         );

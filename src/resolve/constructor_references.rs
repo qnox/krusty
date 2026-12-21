@@ -119,7 +119,7 @@ impl Checker<'_> {
     }
 
     fn reject_selected_constructor_reference(&mut self, expression: ExprId) -> Ty {
-        self.diags.error(
+        self.diags.internal_error(
             self.span(expression),
             "cannot reference constructor: its selected declaration or argument plan is incomplete",
         );
