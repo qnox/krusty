@@ -363,10 +363,7 @@ pub(super) fn emit_suspend_lambda_class(
     ));
     cw.set_access(visibility | 0x0010 | 0x0020); // [PUBLIC |] FINAL | SUPER
     if let Some((owner, method)) = class_enclosure(ir, env.override_results, c, facade) {
-        match method {
-            Some((name, descriptor)) => cw.set_enclosing_method(&owner, &name, &descriptor),
-            None => cw.set_enclosing_class(&owner),
-        }
+        super::enclosure::write_enclosure(&mut cw, &owner, method.as_ref());
     }
     let origin = super::enclosure::start_inline_body_source_map(
         ir,

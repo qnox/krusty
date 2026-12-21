@@ -689,6 +689,7 @@ fn delegated_property_declaration(
 ) -> Option<ResolvedDelegatedPropertyDeclaration> {
     Some(ResolvedDelegatedPropertyDeclaration {
         target: declared.target,
+        external_property: property.getter.external_property_identity,
         owner: property.owner,
         ty: ResolvedTy::new(declared.ty).ok()?,
         applied_ty: ResolvedTy::new(applied_ty).ok()?,
