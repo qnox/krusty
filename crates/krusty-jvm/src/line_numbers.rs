@@ -27,6 +27,11 @@
 //! the same offset included.
 
 mod intrinsic_calls;
+mod sites;
+
+pub(crate) use sites::{
+    visit_break_continue, visit_const, visit_try, visit_when, NodeLines, SiteMark,
+};
 
 pub(crate) use intrinsic_calls::{inversion_mask_line, states_line_before_operands};
 
@@ -68,10 +73,13 @@ pub(crate) fn marks_line_at_start(ir: &IrFile, expression: ExprId) -> bool {
         IrExpr::PrimitiveBinOp { .. } => !has_unsigned_result(ir, expression),
         // A block of no statements realizing an invocation in place around such a block marks
         // the invocation's line there.
-        IrExpr::Block { stmts, value } => match stmts.first() {
-            Some(&first) => matches!(ir.expr(first), IrExpr::InlineFrameMarker),
-            None => value.is_some_and(|value| opens_inline_frame(ir, value)),
-        },
+        IrExpr::Block { stmts, value } => {
+            (is_direct_invoke_block(ir, expression) && ir.is_unit_only_scaffolding(expression))
+                || match stmts.first() {
+                    Some(&first) => matches!(ir.expr(first), IrExpr::InlineFrameMarker),
+                    None => value.is_some_and(|value| opens_inline_frame(ir, value)),
+                }
+        }
         // A property read or write is realized as a call of its accessor, which marks at its
         // invoke; one realized as a field access marks where its realization is chosen, as
         // kotlinc's `visitFieldAccess` does before the receiver.
@@ -101,6 +109,13 @@ pub(crate) fn marks_line_at_start(ir: &IrFile, expression: ExprId) -> bool {
         IrExpr::Vararg { elements, .. } => {
             !elements.is_empty()
                 || (ir.source_line(expression).is_some() && ir.factory_line(expression).is_none())
+        }
+        // A branchless non-exhaustive `when {}` emits no instructions (kotlinc's fir2ir emits no
+        // `IrWhen` for it), so it carries no start line either.
+        IrExpr::When { branches, .. }
+            if branches.is_empty() && !ir.whens.exhaustive.contains_key(&expression) =>
+        {
+            false
         }
         _ => true,
     }
@@ -227,4 +242,15 @@ fn opens_inline_frame(ir: &IrFile, expression: ExprId) -> bool {
 fn has_unsigned_result(ir: &IrFile, expression: ExprId) -> bool {
     ir.logical_type(expression)
         .is_some_and(|ty| ty.canonical_semantic().non_null().is_unsigned())
+}
+
+/// Whether `expression` was built by splicing an immediately invoked lambda or reference.
+pub(crate) fn is_direct_invoke_block(ir: &IrFile, expression: ExprId) -> bool {
+    matches!(
+        ir.fir_origins.get(&expression),
+        Some(IrNodeOrigin::Synthetic {
+            kind: SyntheticOriginKind::DirectInvokeBlock,
+            ..
+        })
+    )
 }

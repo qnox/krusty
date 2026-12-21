@@ -23,6 +23,7 @@ mod builtin_operation_tests;
 mod call_result_tests;
 #[cfg(test)]
 mod call_target_tests;
+mod callable_reference_adapters;
 mod char_sequence_loops;
 mod checked;
 mod checked_arguments;
@@ -34,6 +35,7 @@ mod constant_evaluation;
 mod construction_target_tests;
 mod constructors;
 mod data_classes;
+mod delegated_calls;
 mod delegated_properties;
 mod dependency_templates;
 #[cfg(test)]

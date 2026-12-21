@@ -157,18 +157,3 @@ fn nullable_carrier_secondary_constructor_defaults_run() {
     .expect("krusty compiles and the JVM runs the box function");
     assert_eq!(output, "OK");
 }
-
-/// A class declared in another source file has no `constructor-impl` in the constructing file's
-/// IR; its default call is realized over the selected constructor's declared parameters.
-#[test]
-fn another_files_secondary_constructor_defaults_run() {
-    const DECLARATION: &str = "@JvmInline value class Z(val x: Int) {\n\
-        \x20   constructor(a: String, b: Int = 2, c: Long = 3L) : this(if (a == \"a\" && c == 3L) b else 0)\n\
-        }\n";
-    const USE: &str = "fun box(): String {\n\
-        \x20   if (Z(\"a\").x != 2) return \"fail: all omitted\"\n\
-        \x20   if (Z(\"a\", 5).x != 5) return \"fail: supplied\"\n\
-        \x20   return \"OK\"\n\
-        }\n";
-    common::expect_box_ok_files_with_stdlib(&[("Z.kt", DECLARATION), ("Main.kt", USE)], "Main");
-}

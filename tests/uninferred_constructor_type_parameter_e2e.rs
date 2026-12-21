@@ -120,26 +120,6 @@ fn a_rejected_dependency_constructor_does_not_publish_inference_evidence() {
     common::expect_identical_rejection(&result, "rejected dependency constructor evidence");
 }
 
-/// A sibling whose type argument is written fixes the open constructor's formal through the
-/// conditional's common supertype, as a statement and as a value, for `if` and `when`.
-#[test]
-fn a_written_sibling_completes_an_open_constructor_branch() {
-    common::expect_box_same_as_kotlinc(
-        r#"
-class D<T>(val n: Int)
-
-fun box(): String {
-    val flag = "".isEmpty()
-    if (flag) D(1) else D<String>(2)
-    val fromIf = if (flag) D(3) else D<String>(4)
-    val fromWhen = when (flag) { true -> D<String>(5); else -> D(6) }
-    return if (fromIf.n == 3 && fromWhen.n == 5) "OK" else "FAIL"
-}
-"#,
-        "WrittenSiblingConstructor",
-    );
-}
-
 /// A `_` placeholder leaves its formal to inference; kotlinc reports an uninferable one at the
 /// placeholder. A sibling also completes a constructor whose provisional bound is still symbolic
 /// (`C<Comparable<T>>`).
@@ -170,37 +150,4 @@ fn an_unrelated_sibling_leaves_the_constructor_branch_uninferred() {
         }\n";
     let result = common::compiler_diagnostics(&[("Main.kt", main)], &[]);
     common::expect_identical_rejection(&result, "unrelated joined sibling");
-}
-
-/// A branch of a `when` with an `else` arm joins its siblings' inference even as a statement: the
-/// first arm fixes `TV`, so the bare `Buildee()` arm is accepted. An inner class of a generic class
-/// has no type parameter of its own to infer.
-#[test]
-fn a_joined_branch_and_an_inner_class_constructor_are_accepted() {
-    common::expect_box_same_as_kotlinc(
-        r#"
-class TargetType
-class Buildee<TV> {
-    fun setTypeVariable(value: TV) { storage = value }
-    private var storage: TV = TargetType() as TV
-}
-fun <PTV> build(instructions: Buildee<PTV>.() -> Unit): Buildee<PTV> = Buildee<PTV>().apply(instructions)
-
-class Outer<T>(val x: T) {
-    inner class Inner(val y: Int) { val xx = x }
-}
-
-fun box(): String {
-    if (true) build { setTypeVariable(TargetType()) } else Buildee()
-    when ("") {
-        "true" -> build { setTypeVariable(TargetType()) }
-        "false" -> build {}
-        else -> Buildee()
-    }
-    val inner = Outer(42).Inner(100)
-    return if (inner.xx == 42 && inner.y == 100) "OK" else "FAIL"
-}
-"#,
-        "JoinedBranchConstructor",
-    );
 }

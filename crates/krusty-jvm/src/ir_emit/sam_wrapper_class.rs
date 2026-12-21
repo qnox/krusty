@@ -35,13 +35,7 @@ pub(super) fn emit_sam_wrapper_class(
         .unzip();
     let mut cw = new_writer(&class, OBJECT, opts);
     cw.set_access(0x1030 | u16::from(wrapper.public_inline)); // PUBLIC? | FINAL | SUPER | SYNTHETIC
-    if let Some((owner, method)) = class_enclosure(ir, env.override_results, c, facade) {
-        match method {
-            Some((name, descriptor)) => cw.set_enclosing_method(&owner, &name, &descriptor),
-            None => cw.set_enclosing_class(&owner),
-        }
-    }
-    env.inner_classes.register(&mut cw);
+    super::enclosure::enclose_class(ir, env, c, facade, &mut cw);
     cw.add_interface(&interface);
     if wrapper.function_adapter {
         cw.add_interface(FUNCTION_ADAPTER);
@@ -79,7 +73,7 @@ pub(super) fn emit_sam_wrapper_class(
         &[(field.name.as_str(), field_descriptor.as_str())],
     );
     if wrapper.public_inline {
-        finish_code_sig::<0x0001>(
+        env.run.finish_code_sig::<0x0001>(
             &mut cw,
             "<init>",
             &constructor,
@@ -88,7 +82,7 @@ pub(super) fn emit_sam_wrapper_class(
             constructor_signature.as_deref(),
         );
     } else {
-        finish_code_sig::<0x0000>(
+        env.run.finish_code_sig::<0x0000>(
             &mut cw,
             "<init>",
             &constructor,

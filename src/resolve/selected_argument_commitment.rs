@@ -714,7 +714,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn report_inconsistent_parameter_defaults(&mut self, call: ExprId) {
-        self.diags.error(
+        self.diags.internal_error(
             self.span(call),
             "selected callable's default-value flags do not match its parameters".to_string(),
         );
@@ -843,7 +843,7 @@ impl Checker<'_> {
                 }
                 None => return false,
             };
-            self.diags.error(
+            self.diags.internal_error(
                 span,
                 "selected callable's default-value flags do not match its parameters".to_string(),
             );

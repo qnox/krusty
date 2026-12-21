@@ -97,7 +97,8 @@ impl<'a> FileLowering<'a> {
             }
             krusty::backend::CheckedIrUnitKind::DependencySupport => {
                 self.exported.contains(&class)
-                    || self.dependency_signatures.classifier(class).is_some()
+                    || (self.dependency_signatures.classifier(class).is_some()
+                        && !self.runtime_owns_instances(class))
             }
         };
         if !named {
@@ -113,6 +114,13 @@ impl<'a> FileLowering<'a> {
             .declare_data(&symbol, Linkage::Hidden, false, false)
             .map_err(|error| declined!("declaring `{symbol}` ({error})"))?;
         Ok((descriptor, Some(symbol)))
+    }
+
+    /// Whether the runtime, not this file, makes the instances of `class`: an unsigned array's
+    /// instances are the runtime's views, which wear the runtime's descriptor even when this file
+    /// declares the class to lower the library's members of it.
+    fn runtime_owns_instances(&self, class: ClassId) -> bool {
+        Ty::obj_name(self.ir.classes[class as usize].fq_name).is_unsigned_array()
     }
 
     /// The descriptor of the class of this file that `target` names. An unsigned array names none:
@@ -846,11 +854,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// example) `Integer` would reject the `Long` that Kotlin's following `Number.intValue`
     /// accepts.
     pub(super) fn asserted_declaration_number(&self, expression: u32) -> Option<(u32, Ty)> {
-        if !self
-            .file
-            .ir
-            .declaration_result_coercions
-            .contains(&expression)
+        if self.checks_exact_number_wrapper()
+            || !self
+                .file
+                .ir
+                .declaration_result_coercions
+                .contains(&expression)
         {
             return None;
         }
@@ -872,6 +881,16 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return None;
         }
         Some((*arg, primitive))
+    }
+
+    /// Whether this module reproduces kotlinc-native's exact-wrapper check of an erased generic
+    /// number result (`Quirk::GenericNumberAssertionChecksExactWrapper`), instead of the JVM's
+    /// read through `Number`.
+    fn checks_exact_number_wrapper(&self) -> bool {
+        self.file
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::GenericNumberAssertionChecksExactWrapper)
     }
 
     /// Read an erased reference as a non-null Kotlin number. The cast to `Number` is observable:

@@ -7,39 +7,7 @@
 
 use super::common;
 
-const SINGLE_FILE: &str = "annotation class BeforeAll\n\
-annotation class Tag(val value: String)\n\
-\n\
-class Suite {\n\
-    companion object {\n\
-        private val prefix = \"s\"\n\
-        @JvmStatic @BeforeAll fun setup(name: String, count: Int): String = prefix + name + count\n\
-        @JvmStatic @Tag(\"t\") fun <T> echo(value: T?): T? = value\n\
-        @JvmStatic fun touch(note: String?) {\n\
-            println(note)\n\
-        }\n\
-        fun plain(): Int = 3\n\
-    }\n\
-    fun viaInstance(): String = setup(\"i\", 1)\n\
-}\n\
-\n\
-object Registry {\n\
-    val base = 5\n\
-    @JvmStatic fun offset(x: Int): Int = x + base + helper()\n\
-    fun helper(): Int = 1\n\
-    @JvmStatic fun describe(label: String): String = label + this.base\n\
-    @JvmStatic fun padded(a: Int, b: Int = 4): Int = a + b\n\
-    fun callsStatic(): Int = offset(1) + padded(1)\n\
-}\n\
-\n\
-fun box(): String {\n\
-    val registry = Registry\n\
-    val total = Registry.offset(1) + registry.offset(2) + Registry.padded(1) + Registry.padded(1, 2) +\n\
-        Registry.callsStatic()\n\
-    Suite.touch(null)\n\
-    val text = Suite.setup(\"x\", 2) + Suite.echo(\"e\") + Suite().viaInstance() + Registry.describe(\"d\")\n\
-    return if (total == 35 && text == \"sx2esi1d5\") \"OK\" else \"fail $total $text\"\n\
-}\n";
+const SINGLE_FILE: &str = include_str!("box_regressions/objectStaticsAndCompanionBridgesRun.kt");
 
 const LIBRARY_FILE: &str = "object Counter {\n\
     val start = 10\n\
@@ -167,11 +135,6 @@ fun box(): String {\n\
 fn object_statics_and_companion_bridges_match_kotlinc() {
     let classes = common::classes_against_kotlinc_module(&[("Static.kt", SINGLE_FILE)]);
     assert_eq!(classes.differences(), Vec::<String>::new());
-}
-
-#[test]
-fn object_statics_and_companion_bridges_run() {
-    common::expect_box_ok_with_stdlib(SINGLE_FILE, "jvm static members");
 }
 
 #[test]

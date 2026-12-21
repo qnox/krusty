@@ -255,6 +255,25 @@ impl Body<'_> {
             self.code.local_set(local);
             saved.push(local);
         }
+        // A nullable conversion of a function value stays null: only a present function is
+        // wrapped, as the interface's own `null` is the conversion's answer for no function.
+        let wraps_nullable =
+            sam.is_some_and(|target| target.nullable && target.wraps_function_value);
+        if wraps_nullable {
+            // A nullable conversion wraps exactly the one function reference it converts.
+            let [ValType::Ref { .. }] = captured_types.as_slice() else {
+                return Err(
+                    "a nullable function-value conversion that does not capture its one function"
+                        .into(),
+                );
+            };
+            self.code
+                .local_get(saved[0])
+                .ref_is_null()
+                .if_(BlockType::Value(REFERENCE))
+                .ref_null(HeapType::None)
+                .else_();
+        }
         self.code.global_get(table);
         match equality {
             FunctionEquality::Identity => {
@@ -300,6 +319,9 @@ impl Body<'_> {
             self.code.local_get(local);
         }
         self.code.struct_new(structure);
+        if wraps_nullable {
+            self.code.end();
+        }
         Ok(FunctionValueClass {
             class,
             entry: invoke,
@@ -1065,6 +1087,14 @@ impl Body<'_> {
     ) -> Result<bool, Unsupported> {
         let tested = ty.non_null();
         let nullable = ty.is_nullable();
+        // The host owns an external interface's values, and kotlinc's bridge casts to it unchecked.
+        if tested.obj_internal().is_some_and(|classifier| {
+            self.classifiers.classifier(classifier).is_some_and(|fact| {
+                fact.role == Some(krusty::types::ClassifierRole::ExternalInterface)
+            })
+        }) {
+            return Ok(false);
+        }
         // A library value class with no nominal box layout supplies its carrier directly.
         // Its logical classifier cannot be tested at this boundary.
         if let Some(classifier) = tested.obj_internal() {

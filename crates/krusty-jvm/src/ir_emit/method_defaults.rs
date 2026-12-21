@@ -247,8 +247,12 @@ pub(super) fn emit_default_stub(
     } else {
         default_stub_access(ir, fid)
     };
-    emitter.cw.add_method(access, &stub_name, &stub_desc, &code);
-    mark_stub_deprecated(ir, fid, emitter.cw, &stub_name, &stub_desc);
+    if env
+        .run
+        .add_method(emitter.cw, access, &stub_name, &stub_desc, &code)
+    {
+        mark_stub_deprecated(ir, fid, emitter.cw, &stub_name, &stub_desc);
+    }
 }
 
 /// kotlinc repeats the classic `Deprecated` attribute of a `@Deprecated` function on its
@@ -334,7 +338,7 @@ pub(super) fn emit_primitive_box_if_needed(
 /// Whether `expr` already ends in a value-class `box-impl` (or its null-safe wrapper).
 /// kotlinc treats boxing an unboxed value class into a reference supertype default slot as
 /// the coercion itself and emits no trailing `checkcast` before storing the slot.
-fn is_value_class_box_result(ir: &IrFile, expr: ExprId) -> bool {
+pub(super) fn is_value_class_box_result(ir: &IrFile, expr: ExprId) -> bool {
     match ir.expr(expr) {
         IrExpr::Call { callee, .. } => match callee.as_ref() {
             Callee::ValueClassAdapter {
@@ -776,10 +780,15 @@ pub(super) fn emit_facade_default_stub(
     ));
     stub_params.push(marker);
     let descriptor = method_descriptor(&stub_params, ret);
-    emitter
-        .cw
-        .add_method(default_stub_access(ir, fid), &stub_name, &descriptor, &code);
-    mark_stub_deprecated(ir, fid, emitter.cw, &stub_name, &descriptor);
+    if env.run.add_method(
+        emitter.cw,
+        default_stub_access(ir, fid),
+        &stub_name,
+        &descriptor,
+        &code,
+    ) {
+        mark_stub_deprecated(ir, fid, emitter.cw, &stub_name, &descriptor);
+    }
 }
 
 /// The JVM name of a call to `bridge_name` (`foo$default`). A non-private inline body publishes
@@ -801,6 +810,44 @@ pub(super) fn default_call_name(
 ///
 /// The default prefix has used the mask, and kotlinc's inlined body allocates its first local in
 /// that slot. The temporary leases stay: stack maps at the prefix still describe the entry locals.
+fn unbox_stub_parameters(
+    emitter: &mut Emitter<'_>,
+    code: &mut CodeBuilder,
+    copied: &CopiedInlineBody<'_>,
+) {
+    let ir = emitter.ir;
+    let boxed = default_stub_boxed_parameters(ir, copied.fid);
+    let mut indices = boxed.keys().copied().collect::<Vec<_>>();
+    indices.sort_unstable();
+    // A member stub's values follow its receiver in the slot map; a facade stub's lead it.
+    let receiver = usize::from(copied.receiver_value);
+    for index in indices {
+        let (Some(real), Some(&(slot, stub))) = (
+            copied.parameters.get(index),
+            emitter.slots.get(&((index + receiver) as u32)),
+        ) else {
+            panic!(
+                "a stub's boxed parameter {index} of function {} has no parameter slot",
+                copied.fid
+            );
+        };
+        let real = krusty::jvm::physical_type::ir_ty_to_jvm(real);
+        if real == stub {
+            continue;
+        }
+        load(stub, slot, code);
+        emit_adapted_unbox(ir, emitter.cw, &boxed, index, real, stub, code);
+        let target = emitter
+            .frame
+            .enter_temp(super::frame_map::TempRole::InlineArgument, real)
+            .slot();
+        store(real, target, code);
+        emitter
+            .slots
+            .insert((index + receiver) as u32, (target, real));
+    }
+}
+
 fn release_default_stub_suffix(
     emitter: &mut Emitter<'_>,
     parameter_count: usize,
@@ -877,6 +924,10 @@ fn emit_copied_inline_body(
     // The mask and marker parameters sit in the slots the body reuses. The default prefix has
     // already recorded its stack map against the method's entry locals, so the frame cursor can
     // return to the first of those slots.
+    // A parameter the stub takes boxed (a value class, or a primitive-bounded type parameter with
+    // a default) is unboxed into a fresh local the body reads, as kotlinc's inlined call binds its
+    // argument.
+    unbox_stub_parameters(emitter, code, &copied);
     release_default_stub_suffix(emitter, copied.stub_parameter_count, copied.mask_count);
     // A default expression may have moved the current line into its own body. The ordinary
     // method-entry checks resume at the declaration signature; `mark_line` naturally deduplicates

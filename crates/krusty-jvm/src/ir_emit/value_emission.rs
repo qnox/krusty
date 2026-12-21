@@ -19,6 +19,14 @@ use super::{
 
 mod virtual_call;
 
+pub(super) fn is_unit_or_void_result(ty: Ty) -> bool {
+    matches!(ty, Ty::Unit | Ty::Nothing)
+        || ty
+            .non_null()
+            .obj_internal()
+            .is_some_and(|name| name.matches("java/lang/Void"))
+}
+
 impl super::Emitter<'_> {
     /// Whether `class`, declared by another file of the module or by a dependency, is realized as a
     /// JVM interface.
@@ -258,7 +266,9 @@ impl super::Emitter<'_> {
                     |parameter: usize| synthesized.get(parameter).copied().unwrap_or(false);
                 // A local class takes its captures, which lead its arguments, in its physical order.
                 let args = capture_order::physical_for(self.ir, *internal, args.clone());
-                if self.emit_nullable_sam_wrapper_new(e, *internal, &args, code) {
+                if self.emit_nullable_sam_wrapper_new(e, *internal, &args, code)
+                    || self.emit_literal_sam_wrapper_new(e, *internal, &args, code)
+                {
                     return;
                 }
                 // Each argument is materialized at the constructor parameter it fills.
@@ -474,19 +484,12 @@ impl super::Emitter<'_> {
                                         self.ir.fir_origins.get(&e),
                                     )
                                 });
-                            let source = match self.emit_erased_scalar_box(argument, physical, code)
-                            {
-                                Some(erased) => erased,
-                                None => {
-                                    if in_place {
-                                        self.with_inline_operand_lines(argument, |emitter| {
-                                            emitter.emit_value(argument, code);
-                                        });
-                                    } else {
-                                        self.emit_value(argument, code);
-                                    }
-                                    self.value_ty(argument)
-                                }
+                            let source = if in_place {
+                                self.with_inline_operand_lines(argument, |emitter| {
+                                    emitter.emit_slot_operand(argument, physical, code)
+                                })
+                            } else {
+                                self.emit_slot_operand(argument, physical, code)
                             };
                             self.adapt_physical_constructor_operand_for(
                                 e, parameter, argument, source, physical, code,
@@ -550,8 +553,31 @@ impl super::Emitter<'_> {
                     // boxed the same way.
                     let args = args.clone();
                     // The stub takes its receiver as an ordinary parameter of the owner's type.
-                    self.emit_operand_at_slot(*receiver, Ty::obj_name(c.fq_name), code);
-                    let mut stub_params = vec![Ty::obj_name(c.fq_name)];
+                    // `emit_operand_at_slot` only coerces smart-cast wrappers; coerce subtype
+                    // receivers directly here, matching `kotlinc` (skipping the trailing
+                    // `checkcast` only when a value-class `box-impl` directly boxes into a
+                    // non-generic supertype).
+                    let receiver_slot = Ty::obj_name(c.fq_name);
+                    let receiver_ty = self.emit_operand_at_slot(*receiver, receiver_slot, code);
+                    let owner_is_generic = self
+                        .ir
+                        .class_signature_name(c.fq_name)
+                        .is_some_and(|signature| !signature.type_params.is_empty());
+                    if owner_is_generic
+                        || !method_defaults::is_value_class_box_result(self.ir, *receiver)
+                    {
+                        if self.is_carried_value(receiver_ty) {
+                            if !krusty::jvm::names::same_type_descriptor(receiver_ty, receiver_slot)
+                                && owner != "java/lang/Object"
+                            {
+                                let class = self.cw.class_ref(&owner);
+                                code.checkcast(class);
+                            }
+                        } else {
+                            self.coerce_reference_on_stack(receiver_ty, receiver_slot, code);
+                        }
+                    }
+                    let mut stub_params = vec![receiver_slot];
                     stub_params
                         .extend(self.emit_default_call_arguments(e, fid, &args, &param_tys, code));
                     let aw: i32 = stub_params.iter().map(|t| slot_words(*t) as i32).sum();
@@ -721,18 +747,24 @@ impl super::Emitter<'_> {
                     let Some((owner, is_iface)) = virtual_owner else {
                         unreachable!("an ordinary virtual call selected its owner before operands");
                     };
-                    let (name, desc, result_narrow) = self
+                    let (name, desc, invoke_ret, result_narrow) = self
                         .ir
                         .jvm_overridden_call_realizations
                         .get(&e)
                         .map_or_else(
-                            || (name, desc.clone(), None),
+                            || (name, desc.clone(), ret, None),
                             |realization| {
-                                let narrow = (realization.descriptor != desc && ret.is_reference())
-                                    .then(|| krusty::jvm::names::instanceof_internal_name(ret));
+                                let invoke_ret = ty_from_descriptor_ret(&realization.descriptor);
+                                let narrow = (invoke_ret != ret
+                                    && ret.is_reference()
+                                    && invoke_ret.is_reference()
+                                    && !is_unit_or_void_result(ret)
+                                    && !self.erased_results.contains(&e))
+                                .then(|| krusty::jvm::names::instanceof_internal_name(ret));
                                 (
                                     realization.physical_name.clone(),
                                     realization.descriptor.clone(),
+                                    invoke_ret,
                                     narrow,
                                 )
                             },
@@ -741,13 +773,15 @@ impl super::Emitter<'_> {
                         // Dispatch through an interface — `invokeinterface I.m`.
                         let m = self.cw.interface_methodref(&owner, &name, &desc);
                         self.mark_call_start(e, code);
-                        code.invokeinterface(m, aw, physical_call_result_words(ret));
+                        code.invokeinterface(m, aw, physical_call_result_words(invoke_ret));
                     } else {
                         let m = self.cw.methodref(&owner, &name, &desc);
                         self.mark_call_start(e, code);
-                        code.invokevirtual(m, aw, physical_call_result_words(ret));
+                        code.invokevirtual(m, aw, physical_call_result_words(invoke_ret));
                     }
-                    if let Some(internal) = result_narrow {
+                    if ret == Ty::Unit && invoke_ret != Ty::Unit {
+                        super::discard(invoke_ret, code);
+                    } else if let Some(internal) = result_narrow {
                         let class = self.cw.class_ref(&internal);
                         code.checkcast(class);
                     }
@@ -1046,6 +1080,7 @@ impl super::Emitter<'_> {
                 Callee::Module { .. }
                 | Callee::ModuleDefaultEntry { .. }
                 | Callee::ModuleConstructorDefaultEntry { .. }
+                | Callee::DependencySupportEntry { .. }
                 | Callee::ModuleWithDefaults { .. }
                 | Callee::LocalWithDefaults { .. }
                 | Callee::ClassStaticWithDefaults { .. }

@@ -2196,6 +2196,7 @@ impl JvmLibraries {
                     .then(|| classpath_annotation_targets(&ci)),
                 mapped_collection: None,
                 mapped_builtin: is_mapped_builtin,
+                is_external: false,
                 annotation_element_defaults: annotation_element_defaults(&ci),
                 deprecation,
             })
@@ -2247,6 +2248,23 @@ fn function_interface_signature(
             (&*signature.params, signature.ret)
         });
     Some(Ty::fun(params.to_vec(), ret))
+}
+
+/// Whether kotlinc treats the Java class `info` as purely implementing a Kotlin mutable collection
+/// interface (see `pure_implementations`): a class that does is typed over rigid type variables,
+/// where any other Java class's variables are platform types.
+pub fn purely_implements_mapped_collection(info: &crate::jvm::classreader::ClassInfo) -> bool {
+    let formals = info
+        .signature
+        .as_deref()
+        .and_then(parse_class_gsig)
+        .map_or(0, |(formals, _, _)| formals.len());
+    super::pure_implementations::purely_implemented_collection(
+        info.this_class,
+        &info.annotations,
+        formals,
+    )
+    .is_some()
 }
 
 pub fn parse_method_desc(desc: &str) -> Option<(Vec<Ty>, Ty)> {
@@ -3265,12 +3283,11 @@ impl JvmLibraries {
                     }
                     let (params, ret) = parse_method_desc(&method.descriptor)?;
                     // A dispatched member's base descriptor excludes its receiver while its static
-                    // `$default` bridge prepends one. A direct interface-holder or value-class
-                    // realization already carries that receiver in the base descriptor.
+                    // `$default` bridge prepends one. A direct static realization already matches
+                    // its `$default` bridge's receiver shape (either carrying the receiver in both,
+                    // or omitting it in both for an object's `@JvmStatic` member).
                     let prefix = match member.realization {
-                        crate::libraries::MemberRealization::Direct {
-                            pass_receiver: true,
-                        } => params.as_slice(),
+                        crate::libraries::MemberRealization::Direct { .. } => params.as_slice(),
                         _ => params.get(1..).unwrap_or_default(),
                     };
                     if !prefix.starts_with(&base_params) {
@@ -4847,7 +4864,7 @@ mod tests {
         );
         assert_eq!(
             libs.canonical_source_type_name(type_name("java/lang/String")),
-            type_name("kotlin/String")
+            type_name("java/lang/String")
         );
         assert_eq!(
             libs.canonical_source_type_name(type_name("java/lang/Void")),

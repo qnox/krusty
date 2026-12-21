@@ -784,17 +784,25 @@ fn a_concatenation_of_literals_lowers_as_its_folded_source_does() {
     }
 }
 
+/// A constant of another type than `String` in a template is folded into the literal text around
+/// it, as checked FIR lowering folds it.
 #[test]
-fn a_string_template_checked_fir_folds_declines() {
+fn a_template_constant_of_another_type_folds_into_its_text_as_source_does() {
     let demo = demo(&[("f", &[T::Int], T::String)], |_, body| {
+        let first = body.string("n=");
         let one = body.int(1);
+        let flag = body.boolean(true);
         let a = body.param(0);
-        let value = body.concat(vec![one, a]);
+        let value = body.concat(vec![first, one, flag, a]);
         Some(vec![body.ret(value)])
     });
     assert_eq!(
-        demo.declined("f", &[]),
-        "the KLIB body of `demo.f` (it uses a string template with a constant of another type)"
+        lowered(&demo, "f", &[]),
+        source_body(
+            "fun f(a: Int): String {\n return \"n=${1}${true}$a\"\n}\n",
+            "f",
+            1
+        )
     );
 }
 
