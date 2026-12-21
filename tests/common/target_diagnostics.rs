@@ -97,10 +97,11 @@ pub fn diagnostic_locations(src: &str, records: &[krusty::diag::Diagnostic]) -> 
         .collect()
 }
 
-/// Assert that krusty's errors carry kotlinc's factory names at kotlinc's positions, in kotlinc's
-/// order. kotlinc's names come from its own run with `-Xrender-internal-diagnostic-names`; a krusty
-/// error without a name compares as `<unnamed>`, so a message that merely reads like kotlinc's
-/// cannot stand in for the factory it belongs to.
+/// Assert that krusty reports exactly kotlinc's diagnostics for `src`: the same count, in the same
+/// order, each with kotlinc's severity, position, factory name and message. kotlinc's side is its
+/// own run with `-Xrender-internal-diagnostic-names`, which prints `[NAME]` before each message; a
+/// krusty report without a name renders without it and so differs, and a message that merely reads
+/// like kotlinc's cannot stand in for the factory it belongs to.
 pub fn assert_error_names_match_kotlinc(src: &str) {
     let records = front_end_diagnostic_records_for(
         krusty::compilation_target::CompilationTarget::Jvm,
@@ -108,15 +109,18 @@ pub fn assert_error_names_match_kotlinc(src: &str) {
         &[common::stdlib_jar()],
         Some(common::jdk_modules().as_path()),
     );
-    let krusty: Vec<(u32, u32, String)> = records
+    let krusty: Vec<String> = records
         .iter()
-        .filter(|diagnostic| diagnostic.severity == krusty::diag::Severity::Error)
         .map(|diagnostic| {
             let (line, column) = krusty::diag::line_col(src, diagnostic.span.lo);
-            let name = diagnostic
-                .name
-                .map_or_else(|| "<unnamed>".to_string(), |name| name.to_string());
-            (line as u32, column as u32, name)
+            let severity = match diagnostic.severity {
+                krusty::diag::Severity::Error => "error",
+                _ => "warning",
+            };
+            format!(
+                "{line}:{column}: {severity}: {}",
+                diagnostic.message(krusty::diag::DiagnosticNames::Rendered)
+            )
         })
         .collect();
     let reference = compiler_diagnostics_with_reference_args(
@@ -124,29 +128,22 @@ pub fn assert_error_names_match_kotlinc(src: &str) {
         &[],
         &["-Xrender-internal-diagnostic-names".to_string()],
     );
-    let kotlinc: Vec<(u32, u32, String)> = reference
+    let kotlinc: Vec<String> = reference
         .reference_stderr
         .lines()
         .filter_map(|line| {
             let rest = &line[line.find("Main.kt:")? + "Main.kt:".len()..];
             let (line_no, rest) = rest.split_once(':')?;
             let (column, rest) = rest.split_once(':')?;
-            let rest = rest.strip_prefix(" error: [")?;
-            let (name, _) = rest.split_once(']')?;
-            Some((
-                line_no.parse().ok()?,
-                column.parse().ok()?,
-                name.to_string(),
-            ))
+            let rest = rest.strip_prefix(' ')?;
+            let is_diagnostic = rest.starts_with("error: ") || rest.starts_with("warning: ");
+            is_diagnostic.then(|| format!("{line_no}:{column}: {rest}"))
         })
         .collect();
     assert!(
-        !kotlinc.is_empty(),
+        kotlinc.iter().any(|line| line.contains(": error: [")),
         "kotlinc reported no named error: {}",
         reference.reference_stderr
     );
-    assert_eq!(
-        krusty, kotlinc,
-        "krusty's error names and positions against kotlinc's"
-    );
+    assert_eq!(krusty, kotlinc, "krusty's diagnostics against kotlinc's");
 }
