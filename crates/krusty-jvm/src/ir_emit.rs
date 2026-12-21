@@ -2344,41 +2344,11 @@ fn emit_class(
     // kotlinc adds a script's `main` with the script's own members, so it precedes every member
     // a later lowering adds: the lifted local functions and lambdas, bridges, and accessors.
     // A script that declares a function named `main` gets no generated one, whatever its shape.
-    let mut script_main = c.is_script
-        && !c.methods.iter().any(|&function| {
-            !ir.lifted_functions.contains_key(&function)
-                && ir.functions[function as usize].name == "main"
-        });
-    // The members a lowering adds later (the lifted functions, lambdas, and enclosing super
-    // accessors) follow `@JvmOverloads`.
-    let mut after_primary = after_primary;
-    let mut lifted = after_primary.split_off(
-        after_primary
-            .iter()
-            .position(|member| {
-                matches!(
-                    member,
-                    SourceOrderedMember::Function(function)
-                        if ir.lifted_functions.contains_key(function)
-                            || env.super_accessors.contains_function(*function)
-                )
-            })
-            .unwrap_or(after_primary.len()),
-    );
-    let super_accessor_members = lifted.split_off(
-        lifted
-            .iter()
-            .position(|member| {
-                matches!(
-                    member,
-                    SourceOrderedMember::Function(function)
-                        if env.super_accessors.contains_function(*function)
-                )
-            })
-            .unwrap_or(lifted.len()),
-    );
-    let overload_sites = jvm_overloads::sites(&after_primary);
-    for member in after_primary {
+    let mut script_main = script_main::needed(ir, c);
+    let post_primary =
+        member_schedule::split_post_primary_members(ir, after_primary, env.super_accessors);
+    let overload_sites = jvm_overloads::sites(&post_primary.declared);
+    for member in post_primary.declared {
         emit_scheduled_member(&member_emission, member, &mut cw);
     }
     // Inherited interface default forwarders precede `@JvmOverloads` and lifted callables.
@@ -2386,8 +2356,9 @@ fn emit_class(
     jvm_overloads::emit_class_overloads(ir, c, ctor_access, &overload_sites, facade, &mut cw, env);
     // kotlinc writes the no-argument constructor an all-default primary constructor gets before
     // the lambdas it lifts for the class: local functions precede it, lambdas follow it.
-    let default_constructor_slot = member_schedule::default_constructor_slot(ir, &lifted);
-    for (index, member) in lifted.into_iter().enumerate() {
+    let default_constructor_slot =
+        member_schedule::default_constructor_slot(ir, &post_primary.lifted);
+    for (index, member) in post_primary.lifted.into_iter().enumerate() {
         if script_main
             && matches!(member, SourceOrderedMember::Function(function) if ir.lifted_functions.contains_key(&function))
         {
@@ -2411,7 +2382,7 @@ fn emit_class(
     );
     jvm_static_members::emit_companion_bridges(ir, c, &mut cw, env);
     bridge_emission::emit_bridges(ir, c, &mut cw, env);
-    for member in super_accessor_members {
+    for member in post_primary.super_accessors {
         emit_scheduled_member(&member_emission, member, &mut cw);
     }
     accessor_emission_order::emit(ir, c, &fq_name, facade, env, &mut cw);

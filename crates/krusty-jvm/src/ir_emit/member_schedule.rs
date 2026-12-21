@@ -786,5 +786,50 @@ pub(super) fn property_annotation_marker_fids(
         .collect()
 }
 
+pub(super) struct PostPrimaryMembers<'a> {
+    pub(super) declared: Vec<SourceOrderedMember<'a>>,
+    pub(super) lifted: Vec<SourceOrderedMember<'a>>,
+    pub(super) super_accessors: Vec<SourceOrderedMember<'a>>,
+}
+
+/// Split post-primary members into declared members (eligible for `@JvmOverloads`), lifted
+/// functions/lambdas, and enclosing super accessors (which follow bridges).
+pub(super) fn split_post_primary_members<'a>(
+    ir: &IrFile,
+    mut after_primary: Vec<SourceOrderedMember<'a>>,
+    super_accessors: &crate::module_calls::SuperAccessors,
+) -> PostPrimaryMembers<'a> {
+    let mut lifted = after_primary.split_off(
+        after_primary
+            .iter()
+            .position(|member| {
+                matches!(
+                    member,
+                    SourceOrderedMember::Function(function)
+                        if ir.lifted_functions.contains_key(function)
+                            || super_accessors.contains_function(*function)
+                )
+            })
+            .unwrap_or(after_primary.len()),
+    );
+    let super_accessors = lifted.split_off(
+        lifted
+            .iter()
+            .position(|member| {
+                matches!(
+                    member,
+                    SourceOrderedMember::Function(function)
+                        if super_accessors.contains_function(*function)
+                )
+            })
+            .unwrap_or(lifted.len()),
+    );
+    PostPrimaryMembers {
+        declared: after_primary,
+        lifted,
+        super_accessors,
+    }
+}
+
 #[cfg(test)]
 mod tests;

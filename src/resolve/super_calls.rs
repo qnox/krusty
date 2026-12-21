@@ -208,6 +208,9 @@ impl Checker<'_> {
                 })?
         };
         let mut receiver = self.resolve_this_label_receiver(scope, index);
+        // `resolve_this_label_receiver` returns flow-narrowed `ty` on `this` (`if (this is Sub)`).
+        // `super` resolution inspects the lexical class's direct supertypes, never a subclass view.
+        receiver.ty = receiver.declared_ty;
         receiver.class_receiver = true;
         Some(receiver)
     }

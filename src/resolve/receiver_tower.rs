@@ -257,7 +257,7 @@ impl Checker<'_> {
                     semantic_receivers.iter().find(|receiver| {
                         self.this_labels[idx].2
                             && receiver.class_receiver
-                            && receiver.ty.canonical_semantic() == ty.canonical_semantic()
+                            && receiver.declared_ty.canonical_semantic() == ty.canonical_semantic()
                     })
                 })
                 .or_else(|| {
