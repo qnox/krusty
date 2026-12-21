@@ -31,6 +31,9 @@ pub(super) type PrivateClassIdentity<'a> =
 pub(super) struct Application {
     bindings: Vec<(KlibIrSymbol, KotlinType)>,
     own: Option<Vec<KlibIrSymbol>>,
+    /// The type parameters of the member being matched, which the mangler numbers after those of
+    /// its class.
+    member: Vec<KlibIrSymbol>,
 }
 
 impl Application {
@@ -74,6 +77,7 @@ impl Application {
         Self {
             bindings,
             own: self.own.clone(),
+            member: Vec::new(),
         }
     }
 
@@ -111,11 +115,11 @@ impl Application {
                     }
                     return Some(bound);
                 }
-                let position = self
-                    .own
-                    .as_ref()?
-                    .iter()
-                    .position(|own| own == classifier)?;
+                let own = self.own.as_deref().unwrap_or_default();
+                let position = match own.iter().position(|own| own == classifier) {
+                    Some(position) => position,
+                    None => own.len() + self.member.iter().position(|own| own == classifier)?,
+                };
                 Some(KotlinType::Param {
                     name: String::new(),
                     id: KotlinTypeParameterId(position as u64),
@@ -159,8 +163,8 @@ impl Application {
     }
 
     /// The member id `function`, a member of a supertype, has as a fake override of the inheriting
-    /// class. Only a member function without a context or type parameter and without a vararg,
-    /// whose extension receiver and every parameter this spells, has one.
+    /// class. Only a member function without a context parameter and without a vararg, whose
+    /// extension receiver, every parameter and every type parameter bound this spells, has one.
     pub(super) fn member_id(
         &self,
         arena: &KlibIrArena,
@@ -170,7 +174,6 @@ impl Application {
         if function.constructor
             || function.dispatch_receiver.is_none()
             || !function.context_parameters.is_empty()
-            || !function.type_parameters.is_empty()
             || function
                 .regular_parameters
                 .iter()
@@ -178,26 +181,55 @@ impl Application {
         {
             return None;
         }
+        let scope = Self {
+            member: function
+                .type_parameters
+                .iter()
+                .map(|parameter| parameter.base.symbol.clone())
+                .collect(),
+            ..self.clone()
+        };
+        let own = scope.own.as_ref().map_or(0, Vec::len);
         let receiver = match &function.extension_receiver {
-            Some(receiver) => Some(self.written(arena, receiver.ty, private_class)?),
+            Some(receiver) => Some(scope.written(arena, receiver.ty, private_class)?),
             None => None,
         };
         let parameters = function
             .regular_parameters
             .iter()
-            .map(|parameter| self.written(arena, parameter.ty, private_class))
+            .map(|parameter| scope.written(arena, parameter.ty, private_class))
             .collect::<Option<Vec<_>>>()?;
+        // A bound the default `Any?` states is left out, as the mangler reads an empty list.
+        let bounds = function
+            .type_parameters
+            .iter()
+            .map(|parameter| {
+                parameter
+                    .supertypes
+                    .iter()
+                    .map(|&bound| scope.written(arena, bound, private_class))
+                    .filter(|bound| !matches!(bound, Some(KotlinType::Class { internal, nullable: true, args, .. }) if internal == "kotlin/Any" && args.is_empty()))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let type_parameters = bounds
+            .iter()
+            .enumerate()
+            .map(|(position, bounds)| TypeParameterShape {
+                id: KotlinTypeParameterId((own + position) as u64),
+                bounds: bounds.iter().collect(),
+            })
+            .collect();
         let shape = CallableShape {
             name: &function.name,
             contexts: Vec::new(),
             receiver: receiver.as_ref(),
             params: parameters.iter().collect(),
             vararg: None,
-            type_parameters: Vec::new(),
+            type_parameters,
             expect: false,
             placement: Placement::Ordinary,
         };
-        let own = self.own.as_ref().map_or(0, Vec::len);
         let classes = [ClassScope {
             name: "",
             type_parameters: (0..own)
