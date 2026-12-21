@@ -545,6 +545,18 @@ pub(super) trait CallLinker {
     /// producer-checked body uses a value of the one where the other is expected for.
     fn is_subtype(&self, parameters: &KlibTypeParameters, sub: Ty, sup: Ty) -> bool;
 
+    /// [`Self::is_subtype`] with the hierarchy of the classes the body declares itself: `local`
+    /// gives the direct supertypes of one, and the model has no other evidence of it.
+    fn is_subtype_over(
+        &self,
+        parameters: &KlibTypeParameters,
+        sub: Ty,
+        sup: Ty,
+        _local: &dyn Fn(Ty) -> Option<Vec<Ty>>,
+    ) -> bool {
+        self.is_subtype(parameters, sub, sup)
+    }
+
     /// Whether `left` and `right` are one type in the calling compilation's class model, apart
     /// from projections that restate their parameter's declaration-site variance.
     fn same_type(&self, left: Ty, right: Ty) -> bool;
@@ -1337,30 +1349,12 @@ impl<'a> BodyLowering<'a> {
             || self
                 .linker
                 .is_subtype(self.header.type_parameters(), subtype, supertype)
-            || self.function_subtype(subtype, supertype)
-    }
-
-    /// Whether the function type `subtype` is one of the function type `supertype` through a
-    /// class declared in this body: its parameters accept the supertype's, which the classifier
-    /// model the call's linker proves cannot see, and its result is one of the supertype's.
-    fn function_subtype(&self, subtype: Ty, supertype: Ty) -> bool {
-        use crate::types::TyKind;
-        let (TyKind::Fun(sub), TyKind::Fun(sup)) =
-            (subtype.non_null().kind(), supertype.non_null().kind())
-        else {
-            return false;
-        };
-        (!subtype.is_nullable() || supertype.is_nullable())
-            && sub.params.len() == sup.params.len()
-            && sub.context_count == sup.context_count
-            && sub.has_receiver == sup.has_receiver
-            && sub.suspend == sup.suspend
-            && sup
-                .params
-                .iter()
-                .zip(&sub.params)
-                .all(|(wanted, accepted)| self.is_supertype_of(*accepted, *wanted))
-            && self.is_supertype_of(sup.ret, sub.ret)
+            || self.linker.is_subtype_over(
+                self.header.type_parameters(),
+                subtype,
+                supertype,
+                &|ty| self.local_class_supertypes(ty).map(Iterator::collect),
+            )
     }
 
     /// Lower `id` as a value used where `expected` is. The serialized body states every

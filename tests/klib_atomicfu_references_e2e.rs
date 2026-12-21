@@ -37,8 +37,9 @@ const FUNCTION_REFERENCE_NAME: &str =
     include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt");
 const GENERIC_CONSTRUCTOR_REFERENCE: &str =
     include_str!("box_regressions/multimodule/DependencyReferencesGenericConstructor.kt");
-const PRIVATE_SETUP: &str =
-    include_str!("box_regressions/multimodule/DependencyBuildsAnObjectLiteralThroughAPrivateSetup.kt");
+const PRIVATE_SETUP: &str = include_str!(
+    "box_regressions/multimodule/DependencyBuildsAnObjectLiteralThroughAPrivateSetup.kt"
+);
 const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
 const NESTED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNestedLambdas.kt");
