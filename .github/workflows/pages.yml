@@ -32,6 +32,26 @@ on:
       # The badge endpoints are packaged by these scripts.
       - "scripts/package-release-badges.sh"
       - "scripts/conformance-badge.sh"
+  # A pull request builds and tests the browser compiler and the site without publishing, so a break in
+  # the crates they use surfaces before it lands.
+  pull_request:
+    paths:
+      - "site/**"
+      - ".github/workflows/pages.yml"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "crates/krusty-browser/**"
+      - "crates/krusty-core/**"
+      - "crates/krusty-wasm/**"
+      - "src/plugins/compose/boxes/corpus.txt"
+      - "scripts/sort-kotlin-versions.sh"
+      # The compatibility page is built from these.
+      - "docs/COMPATIBILITY.md"
+      - "crates/krusty-core/src/kotlin_version/quirks.rs"
+      - "kotlin-versions"
+      # The badge endpoints are packaged by these scripts.
+      - "scripts/package-release-badges.sh"
+      - "scripts/conformance-badge.sh"
   schedule:
     - cron: '0 7 * * *'
   workflow_run:
@@ -48,7 +68,8 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
+  # A pull request run never cancels, or waits for, a publish.
+  group: ${{ github.event_name == 'pull_request' && format('pages-pr-{0}', github.event.pull_request.number) || 'pages' }}
   cancel-in-progress: true
 
 jobs:
@@ -145,6 +166,7 @@ jobs:
   # A job of its own: deploy-pages looks the artifact up through the run's artifact list, which can
   # still be empty a second after the upload in the same job returns (run 44893087513).
   deploy:
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     environment:
