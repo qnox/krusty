@@ -6,6 +6,7 @@ import fixture.host.counterAsAny
 import fixture.host.composed
 import fixture.host.counted
 import fixture.host.described
+import fixture.host.factory
 import fixture.host.flipped
 import fixture.host.functionResult
 import fixture.host.hostFunctionText
@@ -43,7 +44,7 @@ fun main() {
             nullableScalars() && nullableCallback() == 1 && castCounter() == 42 && bridgedCounter() == 42 &&
             sourceCastKeepsHostValue() && referenceCallback() == 1 && composed() == 12 &&
             hostFunctionText() == "fixture.host.__JsClosureToKotlinClosure_((Int)->Int)" &&
-            functionResult() == 7
+            functionResult() == 7 && factory() == 21
         ) "OK" else "FAIL"
     )
 }

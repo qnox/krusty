@@ -508,9 +508,6 @@ fn define_function_value_entry(
     callbacks: &[IrJsExternalCallback],
 ) -> Result<u32, Unsupported> {
     let (params, ret) = (&signature.params[..], signature.ret);
-    if matches!(callback.result, IrJsExternalType::Function { .. }) {
-        return Err("a function value that a JavaScript function answers".into());
-    }
     let first_local = params.len() as u32 + 1;
     let mut locals = Vec::new();
     let mut call = ImportCall::default();
