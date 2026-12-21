@@ -154,7 +154,7 @@ mod tests {
     #[test]
     fn a_jvm_static_check_runs_on_the_jvm_only() {
         let subject = jvm_static_function(FunctionHost::Elsewhere);
-        let message = "2..12 only members in named objects and companion objects can be annotated \
+        let message = "2..12 Only members in named objects and companion objects can be annotated \
                        with '@JvmStatic'.";
         assert_eq!(run_function(CompilationTarget::Jvm, &subject), [message]);
         assert!(run_function(CompilationTarget::Native, &subject).is_empty());
