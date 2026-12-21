@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use krusty::diag::{DiagSink, DiagnosticName, Severity, Span};
+use krusty::diag::{DiagSink, DiagnosticKind, DiagnosticName, Severity, Span};
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::classreader::parse_class;
 
@@ -112,6 +112,7 @@ pub(super) struct ReportedFile {
 pub(super) struct ReportedDiagnostic {
     pub(super) name: Option<DiagnosticName>,
     pub(super) severity: Severity,
+    pub(super) kind: DiagnosticKind,
     pub(super) span: Span,
 }
 
@@ -155,6 +156,7 @@ fn record_reported(inputs: &[krusty::source::SourceInput<'_>], diags: &DiagSink)
                     .map(|diagnostic| ReportedDiagnostic {
                         name: diagnostic.name,
                         severity: diagnostic.severity,
+                        kind: diagnostic.kind,
                         span: diagnostic.span,
                     })
                     .collect(),

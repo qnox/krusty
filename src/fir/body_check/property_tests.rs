@@ -103,6 +103,7 @@ fn top_level_property_read_keeps_only_its_stable_property_identity() {
         extension_receiver,
         context_arguments: _,
         substitutions,
+        ..
     } = &body
         .expr(root_expression(&body))
         .expect("root expression")
@@ -349,6 +350,7 @@ fn dependency_static_field_read_keeps_only_its_provider_identity() {
         extension_receiver,
         context_arguments,
         substitutions,
+        ..
     } = &body.expr(property).expect("static field read").kind
     else {
         panic!("a selected dependency field must become checked property FIR")

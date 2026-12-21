@@ -32,6 +32,7 @@ pub(super) fn error_class_decl(span: Span) -> ClassDecl {
         singleton: false,
         enum_entries: Vec::new(),
         is_fun_interface: false,
+        is_external: false,
         modality: crate::ast::Modality::Final,
         final_modifier: false,
         inner_of: None,

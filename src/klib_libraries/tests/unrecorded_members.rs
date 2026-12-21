@@ -10,17 +10,16 @@ use crate::types::type_name;
 /// (an internal or private one) is read as a private class member: only its class's bodies call it.
 #[test]
 fn a_member_with_no_provider_record_is_a_private_class_member_of_its_published_class() {
-    let Ok(klibs) = crate::conformance::plugin_corpus::named("compose")
+    let klibs = crate::conformance::plugin_corpus::named("compose")
         .klib_runtime_libraries(CompilationTarget::WasmJs)
-    else {
-        return;
-    };
-    let Some(path) = klibs.into_iter().find(|path| {
-        path.file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with("runtime-wasm-js-"))
-    }) else {
-        return;
-    };
+        .expect("the compose runtime KLIB for wasm-js is provisioned");
+    let path = klibs
+        .into_iter()
+        .find(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("runtime-wasm-js-"))
+        })
+        .expect("the compose runtime KLIBs include the wasm-js runtime");
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
     let bodies = libraries.declaration_bodies();
     let class = libraries

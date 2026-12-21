@@ -62,6 +62,7 @@ fn reversed_members() -> (IrFile, Fixture) {
             defaults: vec![None, None],
             arguments: AnnotationArgumentProvenance::from_selected(2, &[1, 0], &[]).unwrap(),
             scopes: vec![None],
+            external: false,
         },
     );
     let root = ir.add_expr(IrExpr::Block {
