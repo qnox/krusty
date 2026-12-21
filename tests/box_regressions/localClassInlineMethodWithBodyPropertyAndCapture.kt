@@ -79,11 +79,15 @@ class ClassMethodLocalCapture(private val classTag: String) {
         class LocalWorker {
             var localState = 10
 
+            private fun inferredSiblingHelper() = "$localState"
+
+            private fun unusedSibling(): String = "unused"
+
             private inline fun combine(block: () -> Int): String {
                 val tag = classTag
                 count += block()
                 localState += 1
-                return "$tag:$localTag:$count:$localState"
+                return "$tag:$localTag:$count:${inferredSiblingHelper()}"
             }
 
             fun execute(): String = combine { 2 }

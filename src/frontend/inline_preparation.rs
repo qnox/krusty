@@ -35,15 +35,12 @@ impl crate::fir::CheckedBodySink for InlineNestedBodyCollector {
     }
 }
 
-fn publish_inline_owners(
-    owners: &[crate::fir::DeclarationId],
+fn sorted_local_inline_owners(
     local_inline_owners: &crate::fx_hash::HashSet<crate::fir::DeclarationId>,
 ) -> Vec<crate::fir::DeclarationId> {
-    let mut combined = owners.to_vec();
-    combined.extend(local_inline_owners.iter().copied());
-    combined.sort_unstable();
-    combined.dedup();
-    combined
+    let mut owners = local_inline_owners.iter().copied().collect::<Vec<_>>();
+    owners.sort_unstable();
+    owners
 }
 
 fn inline_payload_roots(
@@ -649,15 +646,18 @@ pub(super) fn from_checked_analysis(
             );
             return None;
         }
-        let published_owners =
-            publish_inline_owners(owners, &selection.local_inline_owners[raw_source]);
+        let enclosing_classifiers =
+            sorted_local_inline_owners(&selection.local_inline_owners[raw_source]);
         if let Err(declarations) = crate::resolve::publish_checked_inline_local_signatures(
-            file,
-            source,
+            crate::resolve::SourceFileUnit {
+                file,
+                file_index: raw_source as u32,
+            },
             symbols,
             info,
             &mut index,
-            &published_owners,
+            owners,
+            &enclosing_classifiers,
             None,
         ) {
             crate::trace_compiler!(
@@ -928,15 +928,18 @@ pub(super) fn streaming(
                     .checked_parameters
                     .record(source, info.checked_parameter_types(file));
             }
-            let published_owners =
-                publish_inline_owners(owners, &selection.local_inline_owners[raw_source]);
+            let enclosing_classifiers =
+                sorted_local_inline_owners(&selection.local_inline_owners[raw_source]);
             if let Err(declarations) = crate::resolve::publish_checked_inline_local_signatures(
-                file,
-                source,
+                crate::resolve::SourceFileUnit {
+                    file,
+                    file_index: raw_source as u32,
+                },
                 symbols,
                 &info,
                 &mut index,
-                &published_owners,
+                owners,
+                &enclosing_classifiers,
                 Some(&active),
             ) {
                 crate::trace_compiler!(

@@ -350,6 +350,7 @@ mod member_extension_selection;
 pub use member_extension_properties::MemberExtPropSig;
 use member_extension_properties::MemberExtensionProperty;
 mod assignment_targets;
+mod checked_declaration_references;
 mod conflicting_overload_displays;
 mod member_overload_clash;
 mod missing_dependency_supertypes;
