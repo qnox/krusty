@@ -3301,7 +3301,7 @@ pub(crate) fn lower_value_classes(
                 BoxOp::Unbox(_) => "Unbox",
                 BoxOp::UnboxNull(_) => "UnboxNull",
                 BoxOp::Narrow(_) => "Narrow",
-                BoxOp::StringOf(_) => "StringOf",
+                BoxOp::StringOf(..) => "StringOf",
                 BoxOp::StringOfNull(_) => "StringOfNull",
             }
         );
@@ -3331,7 +3331,7 @@ pub(crate) fn lower_value_classes(
                 fresh += 1;
             }
             BoxOp::Narrow(x) => narrow_wrap(ir, id, x),
-            BoxOp::StringOf(x) => to_string_wrap(ir, id, x, &under),
+            BoxOp::StringOf(x, concat) => to_string_wrap(ir, id, concat, x, &under),
             BoxOp::StringOfNull(x) => {
                 to_string_wrap_nullable(ir, id, x, &under, fresh);
                 fresh += 1;
