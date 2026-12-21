@@ -27,6 +27,8 @@ struct Args<'a> {
     multiplatform: bool,
     /// Whether both compilers render each diagnostic's factory name (`[NAME] message`).
     render_names: bool,
+    /// Extra arguments for krusty alone, where it spells a setting differently from kotlinc.
+    krusty: &'a [&'a str],
 }
 
 /// Run both compilers over the files already written into `dir` and return both complete ledgers.
@@ -70,6 +72,11 @@ fn both_reports(
                 .then_some("-XXLanguage:+MultiPlatformProjects")
                 .into_iter()
                 .chain(args.render_names.then_some("-Xrender-internal-diagnostic-names"))
+                .chain(
+                    args.krusty
+                        .iter()
+                        .copied(),
+                )
                 .chain(["-no-stdlib", "-cp"]),
         )
         .arg(common::stdlib_jar())
@@ -148,6 +155,7 @@ fn both(source: &str, stem: &str) -> (Vec<Reported>, Vec<Reported>) {
             reference: &[],
             multiplatform: true,
             render_names: false,
+            krusty: &[],
         },
     )
 }
@@ -201,6 +209,7 @@ fn split_reports(
             reference: &["-Xexpect-actual-classes", &common_sources],
             multiplatform: true,
             render_names: false,
+            krusty: &[],
         },
     )
 }
@@ -500,6 +509,7 @@ fn the_check_needs_the_multiplatform_feature() {
             reference: &[],
             multiplatform: false,
             render_names: false,
+            krusty: &[],
         },
     );
     assert_eq!(krusty, reference, "the complete ledgers must agree");
@@ -2624,6 +2634,7 @@ fn named_split_reports(
             reference: &["-Xexpect-actual-classes", &common_flag],
             multiplatform: true,
             render_names: true,
+            krusty: &[],
         },
     )
 }
@@ -2653,21 +2664,11 @@ fn assert_named_identical(
 #[test]
 fn an_expect_without_actual_is_named_no_actual_for_expect() {
     assert_named_identical(
-        {
-            let dir = common::scratch_dir().expect("scratch dir");
-            let file = dir.join("NamedNoActual.kt");
-            std::fs::write(&file, "expect fun answer(): Int\n").expect("write the fixture");
-            both_reports(
-                &dir,
-                "NamedNoActual",
-                Args {
-                    sources: std::slice::from_ref(&file),
-                    reference: &[],
-                    multiplatform: true,
-                    render_names: true,
-                },
-            )
-        },
+        named_fragment_reports(
+            "NamedNoActual",
+            "expect fun answer(): Int\n",
+            "fun unrelated() {}\n",
+        ),
         &["NO_ACTUAL_FOR_EXPECT"],
     );
 }
@@ -2724,4 +2725,42 @@ fn an_implementation_without_actual_is_named_actual_missing() {
         ),
         &["ACTUAL_MISSING"],
     );
+}
+
+/// A common and a platform fragment named to both compilers with the fragment arguments they share,
+/// so the module a diagnostic spells is the fragment's own name on both sides.
+fn named_fragment_reports(
+    stem: &str,
+    common_source: &str,
+    platform_source: &str,
+) -> (Vec<Reported>, Vec<Reported>) {
+    let dir = common::scratch_dir().expect("scratch dir");
+    let write = |name: &str, source: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, source).expect("write a fragment");
+        path
+    };
+    let common_path = write("common.kt", common_source);
+    let platform_path = write("platform.kt", platform_source);
+    let arguments = [
+        "-Xfragments=common,main".to_string(),
+        format!("-Xfragment-sources=common:{}", common_path.display()),
+        format!("-Xfragment-sources=main:{}", platform_path.display()),
+        "-Xfragment-refines=main:common".to_string(),
+    ];
+    let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
+    let sources = [common_path, platform_path];
+    let mut reference = vec!["-Xexpect-actual-classes"];
+    reference.extend(&arguments);
+    both_reports(
+        &dir,
+        stem,
+        Args {
+            sources: &sources,
+            reference: &reference,
+            multiplatform: true,
+            render_names: true,
+            krusty: &arguments,
+        },
+    )
 }
