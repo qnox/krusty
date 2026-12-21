@@ -1080,10 +1080,7 @@ fn property_reference_writer(
         super::enclosure::in_inline_function_scope(ir, c),
     ));
     cw.set_access(0x1000 | 0x0010 | 0x0020 | public); // SYNTHETIC | FINAL | SUPER
-    if let Some((owner, method)) = class_enclosure(ir, env.override_results, c, facade) {
-        super::enclosure::write_enclosure(&mut cw, &owner, method.as_ref());
-    }
-    env.inner_classes.register(&mut cw);
+    super::enclosure::enclose_class(ir, env, c, facade, &mut cw);
     cw
 }
 
