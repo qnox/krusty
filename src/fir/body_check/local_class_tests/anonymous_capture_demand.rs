@@ -1139,3 +1139,77 @@ fn member_lambdas_capture_the_class_field_values_not_the_instance() {
     );
     assert_eq!(lambda.implicit_receiver_captures(), []);
 }
+
+#[test]
+fn nested_anonymous_object_in_delegated_property_drops_provisional_receiver_overlay() {
+    let source = r#"
+        // WITH_STDLIB
+        interface Item { fun f(): Int }
+        interface Holder { fun read(): Item; fun readAny(): Any }
+        class Factory {
+            fun make(): Holder = object : Holder {
+                val item: Item by lazy { object : Item { override fun f(): Int = 1 } }
+                val anyItem: Any by lazy { object : Item { override fun f(): Int = 2 } }
+                override fun read(): Item = item
+                override fun readAny(): Any = anyItem
+            }
+        }
+    "#;
+    let inputs = [crate::source::SourceInput::kotlin(source).with_file_stem("FirLocalCapture")];
+    let mut prepared = super::super::test_support::prepare_fir_source(
+        &inputs,
+        0,
+        super::super::test_support::jvm_stdlib_semantics(),
+        &crate::features::LangFeatures::new(),
+    );
+    let mut sink = StreamedBodySink::default();
+    prepared
+        .check_all_bodies(&mut sink)
+        .expect("delegated nested anonymous object must type-check and build clean FIR");
+    let index = prepared.index;
+    let bodies: Vec<FirBody> = sink.0.into_iter().map(|(_, body)| body).collect();
+    let find_object = |property_name: &str| {
+        let property = bodies
+            .iter()
+            .find(|body| {
+                index.declaration_name(DeclarationId::from_raw(body.owner().raw()))
+                    == Some(property_name)
+            })
+            .unwrap_or_else(|| panic!("checked delegate body for {property_name}"));
+        let lambda = (0..property.expression_count())
+            .find_map(
+                |raw| match &property.expr(FirExprId::from_raw(raw as u32))?.kind {
+                    FirExprKind::Lambda { body, .. } => Some(body),
+                    _ => None,
+                },
+            )
+            .expect("lazy initializer lambda");
+        let object = (0..lambda.expression_count())
+            .find_map(
+                |raw| match &lambda.expr(FirExprId::from_raw(raw as u32))?.kind {
+                    FirExprKind::AnonymousObject(object) => Some(object),
+                    _ => None,
+                },
+            )
+            .expect("nested anonymous object inside delegate initializer");
+        (lambda.captures().to_vec(), object.captures.clone())
+    };
+    let (item_lambda_captures, item_object_captures) = find_object("item");
+    assert!(
+        item_lambda_captures.is_empty(),
+        "lazy lambda should not capture unused enclosing receivers: {item_lambda_captures:?}"
+    );
+    assert!(
+        item_object_captures.is_empty(),
+        "nested anonymous object should not conserve provisional overlay captures: {item_object_captures:?}"
+    );
+    let (any_lambda_captures, any_object_captures) = find_object("anyItem");
+    assert!(
+        any_lambda_captures.is_empty(),
+        "retried delegate lazy lambda should not capture unused receivers: {any_lambda_captures:?}"
+    );
+    assert!(
+        any_object_captures.is_empty(),
+        "retried delegate nested object should not conserve provisional overlay captures: {any_object_captures:?}"
+    );
+}

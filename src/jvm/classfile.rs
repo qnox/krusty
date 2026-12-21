@@ -57,6 +57,7 @@ pub use inner_classes::{InnerClassDetails, InnerClassResolver, InnerClassSpec};
 pub use {
     copied_class::CopyError,
     inner_classes::{DeclarationPaths, TableOrders},
+    local_variables::InlineLocalScope,
     stack_widths::StackSnapshot,
 };
 
@@ -2067,6 +2068,11 @@ pub struct CodeBuilder {
     /// of the code that follows, so the line never describes an instruction a rewrite inserts
     /// right after the label.
     marker_ends: Vec<usize>,
+    /// The offsets of labels kotlinc's code generator and inliner place that no jump, line number,
+    /// local variable or protected range names: the one `visitVariable` marks after a local's
+    /// initializing store (a temporary's too), and the ones of an inlined body. Only the first sweep
+    /// of the temporaries pass sees them, before it removes the unused labels.
+    unnamed_labels: Vec<usize>,
     /// Whether each open `beforeInlineCall`/`beforeInlineCallWithReservedLocals` was emitted while
     /// live, so a diverging body still emits its balancing closing `afterInlineCall`.
     inline_bracket_live: Vec<bool>,
@@ -2105,6 +2111,7 @@ impl CodeBuilder {
             dead_line: Default::default(),
             inlined_bytecode: false,
             marker_ends: Vec::new(),
+            unnamed_labels: Vec::new(),
             inline_bracket_live: Vec::new(),
         }
     }
@@ -2113,6 +2120,13 @@ impl CodeBuilder {
     pub fn mark_marker_end(&mut self) {
         if !self.dead {
             self.marker_ends.push(self.bytes.len());
+        }
+    }
+
+    /// A label nothing names stands here (see [`Self::unnamed_labels`]).
+    pub fn mark_unnamed_label(&mut self) {
+        if !self.dead {
+            self.unnamed_labels.push(self.bytes.len());
         }
     }
 

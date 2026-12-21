@@ -95,6 +95,7 @@ impl Emitter<'_> {
             return Some(local);
         }
         local.explicit_end.get_or_insert(end);
+        local.lambda_outermost = body_local;
         scope.closed.push(local);
         None
     }
