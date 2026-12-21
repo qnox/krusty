@@ -232,7 +232,7 @@ fn an_orphaned_descriptor_keeps_name_and_type_component_order() {
         code.ireturn();
     });
     let after = writer.cp.slot_count();
-    writer.set_enclosing_method("Owner", "outer", "()V");
+    writer.set_enclosure("Owner", Some(("outer", "()V")));
     let class = writer.finish();
     let relaid = [RelaidMethod {
         index: 0,

@@ -765,6 +765,39 @@ impl crate::assignable::TypeOracle for DeclaredClassModel<'_> {
     }
 }
 
+/// A class model `inner` extended with the hierarchy of the classes a body declares itself:
+/// `local` gives the direct supertypes of such a class, and every other class is `inner`'s.
+pub(super) struct BodyDeclaredClassModel<'a> {
+    pub(super) local: &'a dyn Fn(Ty) -> Option<Vec<Ty>>,
+    pub(super) inner: &'a dyn crate::assignable::TypeOracle,
+}
+
+impl crate::assignable::TypeOracle for BodyDeclaredClassModel<'_> {
+    fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
+        (self.local)(ty).unwrap_or_else(|| self.inner.direct_supertypes(ty))
+    }
+
+    fn same_class_name(&self, left: TypeName, right: TypeName) -> bool {
+        self.inner.same_class_name(left, right)
+    }
+
+    fn type_param_variance(&self, owner: TypeName, index: usize) -> TypeVariance {
+        self.inner.type_param_variance(owner, index)
+    }
+
+    fn type_param_upper_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty> {
+        self.inner.type_param_upper_bounds(owner, index)
+    }
+
+    fn platform_flexible_upper_bound(&self, lower: Ty) -> Ty {
+        self.inner.platform_flexible_upper_bound(lower)
+    }
+
+    fn type_variable_bounds(&self, name: &str) -> Vec<Ty> {
+        self.inner.type_variable_bounds(name)
+    }
+}
+
 /// The supertypes the materialized class `sub` names declares, at the type arguments `sub`
 /// applies to the class. `None` when `sub` is not a materialized local class.
 fn applied_local_supertypes(
