@@ -63,7 +63,9 @@ mod fresh_values;
 mod host_imports;
 pub use host_imports::IrHostImport;
 mod js_externals;
-pub use js_externals::{IrJsExternal, IrJsExternalOperation, IrJsExternalType};
+pub use js_externals::{
+    IrJsExternal, IrJsExternalCallback, IrJsExternalOperation, IrJsExternalType,
+};
 mod expect_actualization;
 pub(crate) use expect_actualization::actualized_classifier_identities;
 mod expression_copy;

@@ -1762,7 +1762,10 @@ impl Body<'_> {
         matches!(carrier(tested), Ok(Some(ValType::Ref { .. })))
             && tested != Ty::Unit
             && self.classifiers.classifier(name).is_none_or(|fact| {
-                fact.value_declaration.is_none() && fact.value_underlying.is_none()
+                fact.value_declaration.is_none()
+                    && fact.value_underlying.is_none()
+                    // The host owns an external interface's values: `as` leaves them unchecked.
+                    && fact.role != Some(krusty::types::ClassifierRole::ExternalInterface)
             })
     }
 

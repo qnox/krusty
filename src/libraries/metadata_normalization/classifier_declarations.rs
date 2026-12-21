@@ -300,6 +300,7 @@ pub(crate) fn classifier_shape(
             .then(|| declared_targets(&class.annotations)),
         mapped_collection: None,
         mapped_builtin: false,
+        is_external: false,
         annotation_element_defaults: Vec::new(),
         deprecation: None,
     })
