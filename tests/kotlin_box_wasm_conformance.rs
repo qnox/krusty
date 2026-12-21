@@ -1195,6 +1195,26 @@ fn wasm_library_reads_the_name_of_a_function_reference_runs() {
 }
 
 #[test]
+fn wasm_library_when_subject_proves_non_null_runs() {
+    let source = include_str!("box_regressions/multimodule/DependencyWhenSubjectProvesNonNull.kt");
+    let stem = "DependencyWhenSubjectProvesNonNull";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the when subject module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library when subject proof on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn wasm_library_references_a_generic_class_constructor_runs() {
     let source =
         include_str!("box_regressions/multimodule/DependencyReferencesGenericConstructor.kt");

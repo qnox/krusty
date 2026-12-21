@@ -1334,6 +1334,15 @@ fn native_official_dependency_template_folds_constants_of_other_types_runs() {
     );
 }
 
+/// A library `when` over a nullable parameter proves it non-null in its `else` branch.
+#[test]
+fn native_official_dependency_when_subject_proves_non_null_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyWhenSubjectProvesNonNull.kt"),
+        "DependencyWhenSubjectProvesNonNull",
+    );
+}
+
 /// A library body holds function references that kotlinc adapts to their expected function type.
 #[test]
 fn native_official_dependency_adapted_function_references_run() {

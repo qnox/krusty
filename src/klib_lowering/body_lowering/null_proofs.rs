@@ -128,6 +128,11 @@ impl BodyLowering<'_> {
         let KlibIrExprKind::GetValue { symbol, .. } = &self.arena.expr(read).kind else {
             return None;
         };
+        // A compiler temporary that names a stable value (a `when` subject) is read as that value,
+        // so its test proves the value itself.
+        if let Some((_, initializer)) = self.compiler_alias(symbol) {
+            return self.tested_value_proof(initializer, mutable);
+        }
         self.stable_value_proof(symbol, mutable)
     }
 
