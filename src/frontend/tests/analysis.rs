@@ -222,6 +222,7 @@ impl ExistingLibrary {
                 annotation_targets: None,
                 mapped_collection: None,
                 mapped_builtin: false,
+                is_external: false,
                 annotation_element_defaults: Vec::new(),
                 deprecation: None,
             })
@@ -972,7 +973,7 @@ fn unrelated_inferred_return_arity_diagnostic_keeps_return_type() {
     assert!(diagnostics
         .diags
         .iter()
-        .any(|diagnostic| { diagnostic.msg == "too many arguments for 'fun inferred(): Int'." }));
+        .any(|diagnostic| { diagnostic.msg == "Too many arguments for 'fun inferred(): Int'." }));
 }
 
 #[test]

@@ -319,6 +319,15 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// Whether `callee` is `kotlin.isInitialized`, the extension property of `KProperty0<*>`
+    /// that tests a `lateinit` property. Template linkers keep an ordinary call.
+    fn lateinit_initialization(
+        &self,
+        _callee: &crate::libraries::KlibDeclarationSignature,
+    ) -> Lowered<bool> {
+        Ok(false)
+    }
+
     /// The atomic array element access `callee` is, when its exact declaration is the target
     /// stdlib's authenticated intrinsic over an array. Template linkers keep an ordinary call.
     fn atomic_array_element(
@@ -544,6 +553,18 @@ pub(super) trait CallLinker {
     /// Whether `sub` is a subtype of `sup` in the calling compilation's semantic model, which a
     /// producer-checked body uses a value of the one where the other is expected for.
     fn is_subtype(&self, parameters: &KlibTypeParameters, sub: Ty, sup: Ty) -> bool;
+
+    /// [`Self::is_subtype`] with the hierarchy of the classes the body declares itself: `local`
+    /// gives the direct supertypes of one, and the model has no other evidence of it.
+    fn is_subtype_over(
+        &self,
+        parameters: &KlibTypeParameters,
+        sub: Ty,
+        sup: Ty,
+        _local: &dyn Fn(Ty) -> Option<Vec<Ty>>,
+    ) -> bool {
+        self.is_subtype(parameters, sub, sup)
+    }
 
     /// Whether `left` and `right` are one type in the calling compilation's class model, apart
     /// from projections that restate their parameter's declaration-site variance.
@@ -977,6 +998,7 @@ impl<'a> BodyLowering<'a> {
             }
             KlibIrExprKind::FunctionReference { .. } => return unsupported("a function reference"),
             KlibIrExprKind::RichFunctionReference {
+                bound_values,
                 invoke,
                 overridden,
                 origin,
@@ -989,7 +1011,9 @@ impl<'a> BodyLowering<'a> {
                     let lowered = self.callable_reference(reference, ty)?;
                     return Ok(self.typed(lowered, ty));
                 }
-                if !super::closure_forms::unbound_rich_reference(&expression.kind) {
+                if !super::closure_forms::unbound_rich_reference(&expression.kind)
+                    && !super::closure_forms::adapted_rich_reference(self.arena, expression)
+                {
                     return unsupported("a bound or reflective rich function reference");
                 }
                 let ty = self.ty(expression, "closure")?;
@@ -1004,7 +1028,7 @@ impl<'a> BodyLowering<'a> {
                         *invoke,
                         overridden,
                         ty,
-                        origin.as_deref(),
+                        super::closure_forms::closure_origin(self.arena, expression, origin),
                     );
                 };
                 // A suspend lambda overrides `SuspendFunctionN.invoke`, any other `FunctionN.invoke`.
@@ -1026,7 +1050,8 @@ impl<'a> BodyLowering<'a> {
                         "a rich closure does not override its function invocation",
                     ));
                 }
-                (self.closure(*invoke, ty, origin.as_deref())?, ty)
+                let form = super::closure_forms::closure_origin(self.arena, expression, origin);
+                (self.closure(*invoke, ty, form, bound_values)?, ty)
             }
             // A reference to a property of this member's class designates its field for the
             // atomic access that consumes it, directly or as a lambda's result; the class's
@@ -1227,7 +1252,7 @@ impl<'a> BodyLowering<'a> {
             }
             KlibIrExprKind::FunctionExpression { function, origin } => {
                 let ty = self.ty(expression, "closure")?;
-                (self.closure(*function, ty, origin.as_deref())?, ty)
+                (self.closure(*function, ty, origin.as_deref(), &[])?, ty)
             }
             KlibIrExprKind::DynamicMember { .. } => return unsupported("a dynamic member access"),
             KlibIrExprKind::DynamicOperator { .. } => return unsupported("a dynamic operator"),
@@ -1268,6 +1293,14 @@ impl<'a> BodyLowering<'a> {
     fn local_class_subtype(&self, actual: Ty, expected: Ty) -> bool {
         if actual.is_nullable() && !expected.is_nullable() {
             return false;
+        }
+        // A serialized type of such a class applies the type parameters of the declaration it is
+        // local to, which the class itself does not declare: it names the same class.
+        if self.local_class(actual).is_some()
+            && actual.non_null().kotlin_class_internal()
+                == expected.non_null().kotlin_class_internal()
+        {
+            return true;
         }
         let parameters = self.header.type_parameters();
         self.local_class_supertypes(actual)
@@ -1325,6 +1358,12 @@ impl<'a> BodyLowering<'a> {
             || self
                 .linker
                 .is_subtype(self.header.type_parameters(), subtype, supertype)
+            || self.linker.is_subtype_over(
+                self.header.type_parameters(),
+                subtype,
+                supertype,
+                &|ty| self.local_class_supertypes(ty).map(Iterator::collect),
+            )
     }
 
     /// Lower `id` as a value used where `expected` is. The serialized body states every

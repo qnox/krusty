@@ -30,6 +30,8 @@ mod constructors;
 mod control_flow_tests;
 #[cfg(test)]
 mod delegate_tests;
+#[cfg(test)]
+mod delegated_forwarder_tests;
 mod delegates;
 mod destructure;
 #[cfg(test)]
@@ -103,6 +105,7 @@ mod when_expressions;
 mod when_sam_tests;
 mod with_index;
 
+pub(crate) use calls::{ExternalParameterSignature, ExternalReceiverParameter};
 pub(crate) use driver::check_and_dispatch_active_body_in_session;
 pub(crate) use driver::check_and_dispatch_signature_defaults_in_session;
 pub use driver::{
@@ -440,6 +443,7 @@ fn check_body_unit_with_parameters_and_defaults(
         checker.body.push_root(statement);
     }
     checker.body.finalize_capture_forwarding();
+    checker.body.resolve_delegated_forwarders(index);
     checker
         .body
         .order_nested_capture_parameters(checker.origins);
@@ -713,9 +717,11 @@ impl BodyFirChecker<'_> {
             | FirExprKind::LateinitRead { .. }
             | FirExprKind::ClassStorageRead { .. }
             | FirExprKind::ConstructorCaptureRead { .. }
+            | FirExprKind::ClassStorageCaptureRead { .. }
             | FirExprKind::ConstructorContextRead { .. }
             | FirExprKind::ClassStorageSharedRead { .. }
             | FirExprKind::ClassStorageSharedWrite { .. }
+            | FirExprKind::ClassStorageCaptureSharedWrite { .. }
             | FirExprKind::ConstructorCaptureSharedWrite { .. }
             | FirExprKind::EnclosingClassStorageRead { .. }
             | FirExprKind::CapturedClassStorageRead { .. }
@@ -1466,8 +1472,17 @@ impl BodyFirChecker<'_> {
                         let target = self.enclosing_property(expression)?;
                         let cause = self.expression_origin(expression)?;
                         let span = self.file.expr_span(expression);
-                        let dispatch_receiver =
-                            self.backing_field_dispatch_receiver(target, cause, span)?;
+                        let object = self
+                            .info
+                            .implicit_receiver_selections
+                            .get(&expression)
+                            .and_then(|selected| selected.object_receiver.clone());
+                        let dispatch_receiver = self.backing_field_dispatch_receiver(
+                            target,
+                            cause,
+                            span,
+                            object.as_ref(),
+                        )?;
                         let storage_ty = self.resolved_type(
                             span.ok_or_else(|| {
                                 self.failure(None, BodyCheckFailureKind::MissingSourceSpan)
@@ -1609,10 +1624,11 @@ impl BodyFirChecker<'_> {
                                         cause,
                                         SyntheticOriginKind::GeneratedControlFlow,
                                     );
+                                    let string_ty = ResolvedTy::new(Ty::String)
+                                        .expect("String is a publishable FIR type");
                                     self.body.add_expr(FirExpr {
                                         origin,
-                                        ty: ResolvedTy::new(Ty::String)
-                                            .expect("String is a publishable FIR type"),
+                                        ty: string_ty,
                                         kind: FirExprKind::Call(FirCall {
                                             target: FirCallTarget::Intrinsic {
                                                 operation: FirIntrinsic::UnsignedToString {
@@ -1620,8 +1636,7 @@ impl BodyFirChecker<'_> {
                                                 },
                                                 receiver: Some(value_type),
                                                 parameters: Box::new([]),
-                                                result: ResolvedTy::new(Ty::String)
-                                                    .expect("String is a publishable FIR type"),
+                                                result: string_ty,
                                             },
                                             dispatch_receiver: Some(FirReceiver {
                                                 value,
@@ -1631,6 +1646,7 @@ impl BodyFirChecker<'_> {
                                             parameter_types: Box::new([]),
                                             arguments: Box::new([]),
                                             substitutions: Box::new([]),
+                                            delegated_forwarder: None,
                                         }),
                                     })
                                 } else {
@@ -2405,10 +2421,12 @@ impl BodyFirChecker<'_> {
                     Some(StmtLowering::BackingFieldWrite { .. })
                 ) {
                     let target = self.enclosing_property_for_statement(statement)?;
+                    let object = self.backing_field_write_object(statement);
                     let dispatch_receiver = self.backing_field_dispatch_receiver(
                         target,
                         origin,
                         self.file.stmt_spans.get(statement.0 as usize).copied(),
+                        object.as_ref(),
                     )?;
                     FirExprKind::BackingFieldWrite {
                         target,
@@ -2480,38 +2498,29 @@ impl BodyFirChecker<'_> {
                     // A deferred `val` assigned from an `init` block or a constructor body. The
                     // checker already committed the owner and type; the write is a direct backing
                     // field store, exactly as an initializer would have been.
+                    let span = self.file.stmt_spans.get(statement.0 as usize).copied();
                     let target = match enum_entry_property {
                         Some(selected) => self.selected_enum_entry_property(*selected),
                         None => self.classifier_property_named(name),
                     }
                     .ok_or_else(|| {
-                        self.failure(
-                            self.file.stmt_spans.get(statement.0 as usize).copied(),
-                            BodyCheckFailureKind::MissingStablePropertyTarget,
-                        )
+                        self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget)
                     })?;
-                    let dispatch_receiver = self.backing_field_dispatch_receiver(
-                        target,
-                        origin,
-                        self.file.stmt_spans.get(statement.0 as usize).copied(),
-                    )?;
-                    let header = self.index.property(target).ok_or_else(|| {
-                        self.failure(
-                            self.file.stmt_spans.get(statement.0 as usize).copied(),
-                            BodyCheckFailureKind::MissingStablePropertyTarget,
-                        )
-                    })?;
+                    // The resolver selects no receiver for this write: it runs in the owner's own
+                    // constructor or `init` frame (an inline lambda there stays in that frame), so
+                    // the owner is the current `this`, never a receiver captured across a callable
+                    // boundary that could name the object value instead.
+                    let dispatch_receiver =
+                        self.backing_field_dispatch_receiver(target, origin, span, None)?;
+                    let missing_target =
+                        || self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget);
+                    let header = self.index.property(target).ok_or_else(missing_target)?;
                     if enum_entry_property.is_some() && header.mutable {
                         let value_target = self
                             .index
                             .signature(header.declaration)
                             .map(|signature| signature.result)
-                            .ok_or_else(|| {
-                                self.failure(
-                                    self.file.stmt_spans.get(statement.0 as usize).copied(),
-                                    BodyCheckFailureKind::MissingStablePropertyTarget,
-                                )
-                            })?;
+                            .ok_or_else(missing_target)?;
                         let checked_value = self.expression(*value)?;
                         let conversion = self.selected_value_conversion(
                             *value,
@@ -2527,6 +2536,7 @@ impl BodyFirChecker<'_> {
                             value: checked_value,
                             conversion,
                             substitutions: Box::new([]),
+                            delegated_forwarder: None,
                         }
                     } else {
                         FirExprKind::BackingFieldWrite {
