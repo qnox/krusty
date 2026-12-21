@@ -4,6 +4,8 @@
 //! frontend checks have passed, so a clash is only reachable once the module has no frontend
 //! error. Each check is one module reporting one kotlinc diagnostic through the shared
 //! [`Reporter`], over a [`ClashSubject`] that carries the facts the representation passes chose.
+//! The passes already hold kotlinc's offset for each clash, so the checks report at
+//! `Position::Exact`.
 
 mod accidental_override;
 mod conflicting_inherited_jvm_declarations;
@@ -29,6 +31,8 @@ const JVM_CHECKS: &[JvmCheck] = &[
 
 /// Run every JVM check over `subject`, reporting into `diags`.
 pub(crate) fn run(subject: &ClashSubject<'_>, diags: &mut DiagSink) {
+    // No suppression policies: every JVM check is an error, which `@Suppress` cannot silence. The
+    // first warning-severity JVM check threads the declaration's policies through the subject.
     let mut reporter = Reporter::new(diags, subject.ir.reference, &[]);
     for check in JVM_CHECKS {
         check(subject, &mut reporter);

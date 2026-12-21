@@ -31,9 +31,22 @@ pub enum Position {
     Modifier(ModifierKeyword),
     /// The application of the annotation with this resolved identity.
     Annotation(TypeName),
+    /// This exact range, for a check that already holds the position kotlinc reports on. The
+    /// JVM clash checks use it: the representation passes locate each clashing declaration
+    /// (its signature, or the class name for a signature no declaration owns) as one offset.
+    Exact(Span),
 }
 
 impl SourceSpans {
+    /// A declaration known only by one range.
+    pub fn at(span: Span) -> Self {
+        Self {
+            default: span,
+            modifiers: Vec::new(),
+            annotations: Vec::new(),
+        }
+    }
+
     pub fn locate(&self, position: Position) -> Span {
         let found = match position {
             Position::Modifier(keyword) => self
@@ -44,6 +57,7 @@ impl SourceSpans {
                 .annotations
                 .iter()
                 .find_map(|(applied, span)| (*applied == identity).then_some(*span)),
+            Position::Exact(span) => Some(span),
         };
         found.unwrap_or(self.default)
     }
@@ -97,22 +111,6 @@ impl<'d> Reporter<'d> {
             }
             _ => self.diags.error_named(span, name, message),
         }
-    }
-
-    /// Report `name` at an exact `span`, for a check that already holds the position kotlinc
-    /// reports on. Severity and suppression are as for [`Reporter::report`].
-    pub fn report_at(&mut self, span: Span, name: DiagnosticName, message: impl Into<String>) {
-        let spans = SourceSpans {
-            default: span,
-            modifiers: Vec::new(),
-            annotations: Vec::new(),
-        };
-        self.report(
-            &spans,
-            name,
-            Position::Modifier(ModifierKeyword::Open),
-            message,
-        );
     }
 
     /// Report a check whose kotlinc name is not yet recorded.
