@@ -1407,7 +1407,6 @@ compiler/testData/diagnostics/tests/dataClasses/emptyConstructor.kt
 compiler/testData/diagnostics/tests/dataClasses/errorTypesInDataClasses.kt
 compiler/testData/diagnostics/tests/dataClasses/extensionComponentsOnNullable.kt
 compiler/testData/diagnostics/tests/dataClasses/extensionComponentsOnNullableOld.kt
-compiler/testData/diagnostics/tests/dataClasses/implementMethodsFromInterface.kt
 compiler/testData/diagnostics/tests/dataClasses/implementTraitWhichHasFinalComponent1.kt
 compiler/testData/diagnostics/tests/dataClasses/innerDataClass.kt
 compiler/testData/diagnostics/tests/dataClasses/innerOuterDataClass.kt
@@ -4051,7 +4050,6 @@ compiler/testData/diagnostics/tests/override/dnnOverridesFlexibleOff.kt
 compiler/testData/diagnostics/tests/override/intersectionOfAbstractAndOpen.kt
 compiler/testData/diagnostics/tests/override/kt12358.kt
 compiler/testData/diagnostics/tests/override/kt12467.kt
-compiler/testData/diagnostics/tests/override/kt12482.kt
 compiler/testData/diagnostics/tests/override/kt1862.kt
 compiler/testData/diagnostics/tests/override/kt2052.kt
 compiler/testData/diagnostics/tests/override/kt4763.kt
@@ -4203,7 +4201,6 @@ compiler/testData/diagnostics/tests/problems/kt28430.kt
 compiler/testData/diagnostics/tests/problems/kt2880.kt
 compiler/testData/diagnostics/tests/problems/kt29019.kt
 compiler/testData/diagnostics/tests/problems/kt30955.kt
-compiler/testData/diagnostics/tests/problems/kt32063.kt
 compiler/testData/diagnostics/tests/problems/kt33857.kt
 compiler/testData/diagnostics/tests/problems/kt34064.kt
 compiler/testData/diagnostics/tests/problems/kt3474.kt
@@ -4571,7 +4568,6 @@ compiler/testData/diagnostics/tests/samConversions/samConversionWithCallableRefe
 compiler/testData/diagnostics/tests/samConversions/samConversionWithCallableReferencePreciseLowerConstraints.kt
 compiler/testData/diagnostics/tests/samConversions/samConversionWithCondition.kt
 compiler/testData/diagnostics/tests/samConversions/samConversionWithConditionJava.kt
-compiler/testData/diagnostics/tests/samConversions/samConversionWithJavaFlexibleType.kt
 compiler/testData/diagnostics/tests/samConversions/samConversionsWithSmartCasts.kt
 compiler/testData/diagnostics/tests/samConversions/samWithEquals.kt
 compiler/testData/diagnostics/tests/samConversions/starProjectedTypesAndExplicitLambdaParameters.kt
@@ -6078,7 +6074,6 @@ compiler/testData/diagnostics/testsWithStdLib/purelyImplementedCollection/mapsWi
 compiler/testData/diagnostics/testsWithStdLib/purelyImplementedCollection/mapsWithNullableValues.kt
 compiler/testData/diagnostics/testsWithStdLib/reflection/noReflectionInClassPath.kt
 compiler/testData/diagnostics/testsWithStdLib/regression/ea65206.kt
-compiler/testData/diagnostics/testsWithStdLib/regression/ea66827_dataClassWrongToString.kt
 compiler/testData/diagnostics/testsWithStdLib/regression/ea70485_functionTypeInheritor.kt
 compiler/testData/diagnostics/testsWithStdLib/regression/ea70880_illegalJvmName.kt
 compiler/testData/diagnostics/testsWithStdLib/regression/kt10001.kt
