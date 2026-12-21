@@ -1383,6 +1383,17 @@ fn native_official_dependency_calls_a_default_body_of_a_private_nested_interface
     );
 }
 
+/// A library member references the constructor of a class private to its enclosing class.
+#[test]
+fn a_native_library_references_a_private_nested_class_constructor() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyReferencesAPrivateNestedClassConstructor.kt"
+        ),
+        "DependencyReferencesAPrivateNestedClassConstructor",
+    );
+}
+
 /// A library body holds function references that kotlinc adapts to their expected function type.
 #[test]
 fn native_official_dependency_adapted_function_references_run() {
