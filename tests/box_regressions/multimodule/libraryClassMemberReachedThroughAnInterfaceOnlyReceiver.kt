@@ -1,22 +1,20 @@
 // WITH_STDLIB
-// MODULE: lib
-package lib
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class Amount(val value: Double)
 
-fun decodeValue(value: String): Any {
-    return when (value[0]) {
-        'F' -> String::toFloat
-        'B' -> String::toBoolean
-        'I' -> String::toInt
-        else -> throw IllegalArgumentException("Unexpected value prefix: ${value[0]}")
-    }(value.substring(2))
+interface Decoder<FROM, TO> {
+    fun decode(source: FROM): TO
 }
 
-// MODULE: main(lib)
-import lib.*
+class StringToAmount : Decoder<String, Amount> {
+    override fun decode(source: String) = Amount(source.toDouble())
+}
 
 fun box(): String {
-    if (decodeValue("I:42") != 42) return "int"
-    if (decodeValue("F:1.5") != 1.5f) return "float"
-    if (decodeValue("B:true") != true) return "boolean"
+    val decoder = StringToAmount()
+    val amount = decoder.decode("2019")
+    if (amount.value != 2019.0) return "decode: $amount"
+    val viaReference = "7".let(decoder::decode)
+    if (viaReference.value != 7.0) return "reference: $viaReference"
     return "OK"
 }

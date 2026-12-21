@@ -568,6 +568,17 @@ fn native_class_member_overriding_an_interface_member_dispatches_virtually() {
 }
 
 #[test]
+fn native_library_loop_over_a_chosen_progression_calls_the_runtime_primitive_iterator() {
+    let source = include_str!("box_regressions/multimodule/libraryLoopOverChosenProgression.kt");
+    super::box_reference_classes::checked_box(source, "libraryLoopOverChosenProgression")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "libraryLoopOverChosenProgression"),
+        Outcome::Pass,
+    );
+}
+
+#[test]
 fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyConstructsPrivateClassBelowDependencyClass.kt"
