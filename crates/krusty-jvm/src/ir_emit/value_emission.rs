@@ -755,9 +755,7 @@ impl super::Emitter<'_> {
                             || (name, desc.clone(), ret, None),
                             |realization| {
                                 let invoke_ret = ty_from_descriptor_ret(&realization.descriptor);
-                                let narrow = (realization.kind
-                                    != krusty::libraries::OverriddenCallKind::DelegatedForwarder
-                                    && invoke_ret != ret
+                                let narrow = (invoke_ret != ret
                                     && ret.is_reference()
                                     && invoke_ret.is_reference()
                                     && !is_unit_or_void_result(ret)

@@ -42,12 +42,12 @@ pub fn no_actual_for_expect(
                 std::borrow::Cow::Owned(format!("{}.{name}", package.render().replace('/', ".")))
             });
         format!(
-            "the 'expect' declaration '{name}' from '<{declaration_module}> for {platform}' has no \
+            "The 'expect' declaration '{name}' from '<{declaration_module}> for {platform}' has no \
              'actual' declaration in module '<{compilation_module}> for {platform}'."
         )
     } else {
         format!(
-            "the 'expect' declaration '{name}' has no 'actual' declaration in module \
+            "The 'expect' declaration '{name}' has no 'actual' declaration in module \
              '<{declaration_module}> for {platform}'."
         )
     }
@@ -274,6 +274,15 @@ pub(crate) fn instance_access_before_super_call() -> NamedMessage {
     }
 }
 
+/// `RETURN_NOT_ALLOWED`: a `return` that would leave a frame it may not, such as one from a lambda
+/// that is not inlined into the function around it.
+pub(crate) fn return_not_allowed() -> NamedMessage {
+    NamedMessage {
+        name: names::RETURN_NOT_ALLOWED,
+        message: "'return' is prohibited here.".to_string(),
+    }
+}
+
 /// `CANNOT_CHECK_FOR_ERASED`: a runtime type test whose target's arguments the operand's type does
 /// not prove.
 pub(crate) fn cannot_check_for_erased(rendered: &str) -> NamedMessage {
@@ -288,6 +297,14 @@ pub fn no_value_for_parameter(parameter: &str) -> NamedMessage {
     NamedMessage {
         name: names::NO_VALUE_FOR_PARAMETER,
         message: format!("No value passed for parameter '{parameter}'."),
+    }
+}
+
+/// `TOO_MANY_ARGUMENTS`: a call with more arguments than the callee `declaration` declares.
+pub fn too_many_arguments(declaration: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::TOO_MANY_ARGUMENTS,
+        message: format!("Too many arguments for '{declaration}'."),
     }
 }
 

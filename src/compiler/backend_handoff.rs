@@ -53,7 +53,16 @@ pub(super) fn checked_ir_file<'a>(
 ) -> Option<CheckedIrFile<'a>> {
     let mut ir = completed.ir;
     if let Some(defaults) = module.source_annotation_defaults {
-        defaults.place_copied_defaults(&mut ir, source, module.text);
+        if let Err(interface) = defaults.place_copied_defaults(&mut ir, source, module.text) {
+            diags.error(
+                Span::new(0, 0),
+                format!(
+                    "internal error: annotation construction of '{}' is missing its selected module constructor",
+                    interface.render()
+                ),
+            );
+            return None;
+        }
     }
     let classifiers = CheckedBackendClassifiers::new(module_facts, symbols.semantic_platform());
     // Plugin-generated declarations are part of the file every target receives.
