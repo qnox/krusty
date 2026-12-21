@@ -11,7 +11,6 @@ annotations/instances/annotationWithTypeParameters.kt
 annotations/instances/inInlineFunction.kt
 annotations/instances/instanceEquality.kt
 annotations/instances/multimoduleTypeParams.kt
-annotations/instances/nested.kt
 annotations/instances/repeatableInstantiation.kt
 annotations/instances/varargInAnnotationParameterInstantiation.kt
 annotations/recursiveAnnotationWithVarargAndDefaultValue.kt
