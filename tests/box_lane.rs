@@ -1698,24 +1698,31 @@ fn outcome(
                 let unfixed = krusty::kotlin_version::QuirkFixes::without_test_directives(&source);
                 let reproduced =
                     lane_outcome(lane, &KlibRoute::new(false), scratch, file, stem, unfixed);
-                if !dies_before_answering(&reproduced) {
+                // kotlinc-wasm's own module the host refuses to compile is a program never built:
+                // krusty rejects it, as it rejects what kotlinc-native cannot compile.
+                let unbuildable = error.contains("CompileError: WebAssembly.Module()")
+                    && matches!(reproduced, Outcome::Frontend(_));
+                if !dies_before_answering(&reproduced) && !unbuildable {
                     return Outcome::Harness(format!(
                         "without its quirk keys, krusty's program must die as {compiler}'s does \
                          ({error}), got {reproduced:?}"
                     ));
                 }
             }
-            // kotlinc rejected or failed compiling the program, as a quirk can make it do (a
-            // compiler crash): krusty must reject it too without the keys.
+            // kotlinc rejected or crashed compiling the program, as a quirk can make it do: krusty
+            // must reject it too without the keys.
             Ok(super::box_klib_bytes::ReferenceAnswer::Rejected(reason)) if names_fixes => {
-                let unfixed = krusty::kotlin_version::QuirkFixes::without_test_directives(&source);
-                let reproduced =
-                    lane_outcome(lane, &KlibRoute::new(false), scratch, file, stem, unfixed);
-                if !matches!(reproduced, Outcome::Frontend(_)) {
-                    return Outcome::Harness(format!(
-                        "without its quirk keys, krusty must reject the program as {compiler} \
-                         does ({reason}), got {reproduced:?}"
-                    ));
+                if let Some(failure) =
+                    rejection_without_keys(lane, scratch, file, stem, &source, compiler, &reason)
+                {
+                    return failure;
+                }
+            }
+            Ok(super::box_klib_bytes::ReferenceAnswer::Crashed(reason)) if names_fixes => {
+                if let Some(failure) =
+                    rejection_without_keys(lane, scratch, file, stem, &source, compiler, &reason)
+                {
+                    return failure;
                 }
             }
             Ok(super::box_klib_bytes::ReferenceAnswer::Returned(answer)) if answer == "OK" => {}
@@ -1729,12 +1736,38 @@ fn outcome(
                     "the pinned {compiler} oracle rejected the program: {reason}"
                 ));
             }
+            Ok(super::box_klib_bytes::ReferenceAnswer::Crashed(reason)) => {
+                return Outcome::Harness(format!(
+                    "the pinned {compiler} oracle crashed on the program: {reason}"
+                ));
+            }
             Err(error) => {
                 return Outcome::Harness(format!("required {compiler} oracle: {error}"));
             }
         }
     }
     lane_outcome(lane, klib_route, scratch, file, stem, source)
+}
+
+/// `Some(failure)` unless `source` without its quirk keys is rejected, as the reference compiler
+/// rejected or crashed on it for `reason`.
+fn rejection_without_keys(
+    lane: &dyn Lane,
+    scratch: &Path,
+    file: &Path,
+    stem: &str,
+    source: &str,
+    compiler: &str,
+    reason: &str,
+) -> Option<Outcome> {
+    let unfixed = krusty::kotlin_version::QuirkFixes::without_test_directives(source);
+    let reproduced = lane_outcome(lane, &KlibRoute::new(false), scratch, file, stem, unfixed);
+    (!matches!(reproduced, Outcome::Frontend(_))).then(|| {
+        Outcome::Harness(format!(
+            "without its quirk keys, krusty must reject the program as {compiler} does \
+             ({reason}), got {reproduced:?}"
+        ))
+    })
 }
 
 /// What the lane makes of `source` once its oracles agree: krusty compiles and runs it.
@@ -1749,6 +1782,23 @@ fn lane_outcome(
     if let Some(reason) = lane.harness_limitation(&source) {
         return Outcome::Harness(reason.to_string());
     }
+    // A case the quirks table declares as exercising a quirk compiles with that quirk fixed:
+    // reproducing it would make kotlinc's own exception (or other defect answer) the expected one.
+    let source = match krusty::kotlin_version::Quirk::covering_corpus_case(&file.to_string_lossy())
+        .filter(|quirk| {
+            quirk
+                .platforms()
+                .contains(&lane.test_target().kotlinc_platform())
+        }) {
+        Some(quirk) => {
+            let directive = match quirk.kind() {
+                krusty::kotlin_version::QuirkKind::Defect => "FIX_KOTLINC_DEFECTS",
+                _ => "JVM_PLATFORM_BEHAVIOR",
+            };
+            format!("// {directive}: {}\n{source}", quirk.name())
+        }
+        None => source,
+    };
     let source = match lane.test_target() {
         TestTarget::WasmJs | TestTarget::WasmWasi => {
             match krusty::conformance::with_wasm_additional_sources(&source, file) {

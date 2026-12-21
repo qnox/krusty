@@ -898,6 +898,15 @@ impl Checker<'_> {
         self.diags.error(span, "unresolved label.".to_string());
     }
 
+    /// Report a `this@label` that names no enclosing receiver. kotlinc words it `unresolved label.`
+    /// and anchors it on the `@label` that follows `this`, like an unresolved `return@label`.
+    pub(super) fn report_unresolved_this_label(&mut self, expression: ExprId, label: &str) {
+        let written = self.span(expression);
+        let at = written.lo + "this".len() as u32;
+        let span = Span::new(at, at + 1 + label.len() as u32);
+        self.diags.error(span, "unresolved label.".to_string());
+    }
+
     /// The same in expression position (`x ?: return@Missing`), which reaches the checker through a
     /// different site and so carries its own span.
     pub(super) fn report_unresolved_expression_label(&mut self, expression: ExprId) {
