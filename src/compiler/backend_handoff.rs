@@ -88,7 +88,7 @@ pub(super) fn checked_ir_file<'a>(
     ) {
         Ok(callables) => callables,
         Err(error) => {
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 format!("internal error: cannot freeze dependency declaration facts: {error:?}"),
             );
@@ -100,7 +100,7 @@ pub(super) fn checked_ir_file<'a>(
             if let Err(error) =
                 callables.freeze_char_sequence_protocol(protocol, symbols.semantic_platform())
             {
-                diags.error(
+                diags.internal_error(
                     Span::new(0, 0),
                     format!("internal error: cannot freeze the CharSequence members: {error:?}"),
                 );
@@ -114,7 +114,7 @@ pub(super) fn checked_ir_file<'a>(
         module.dispatched_classes,
         &source_read_objects(&ir),
     ) {
-        diags.error(Span::new(0, 0), format!("internal error: {error}"));
+        diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
         return None;
     }
     if let Err(identity) = super::builtin_implementations::record_checked(
@@ -125,7 +125,7 @@ pub(super) fn checked_ir_file<'a>(
             module.dispatched_classes,
         ),
     ) {
-        diags.error(
+        diags.internal_error(
             Span::new(0, 0),
             format!(
                 "internal error: checked IR has no builtin implementation facts for external member {identity:?}"
@@ -177,7 +177,7 @@ pub(super) fn checked_ir_file<'a>(
             provider.external_callable(identity)
         })
     {
-        diags.error(
+        diags.internal_error(
             Span::new(0, 0),
             format!("internal error: cannot freeze plugin runtime declaration facts: {error:?}"),
         );

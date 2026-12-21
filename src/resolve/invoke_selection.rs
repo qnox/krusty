@@ -111,7 +111,7 @@ impl Checker<'_> {
                         property,
                         receiver_identity,
                     ) {
-                        self.diags.error(
+                        self.diags.internal_error(
                             self.span(expression),
                             "selected enum-entry property has no declaring receiver",
                         );
@@ -1029,7 +1029,7 @@ impl Checker<'_> {
             },
             result_constraint,
         ) else {
-            self.diags.error(
+            self.diags.internal_error(
                 self.call_callee_name_span(call),
                 "the selected invoke operator is not applicable to the completed arguments"
                     .to_string(),
@@ -1050,7 +1050,7 @@ impl Checker<'_> {
             .as_deref()
             != Some(argument_parameters)
         {
-            self.diags.error(
+            self.diags.internal_error(
                 self.call_callee_name_span(call),
                 "the selected invoke operator changed its argument mapping".to_string(),
             );
