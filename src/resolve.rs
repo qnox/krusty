@@ -5256,7 +5256,7 @@ impl<'a> Checker<'a> {
         let property = match selection {
             TopLevelPropertySelection::Selected(property) => property,
             TopLevelPropertySelection::MissingContext(missing, names) => {
-                self.diags.error(
+                self.no_context_argument(
                     self.member_name_span(expression, name),
                     format!(
                         "no context argument for '{}' found.",
@@ -13453,7 +13453,7 @@ impl<'a> Checker<'a> {
                     target_span,
                     format!("overload resolution ambiguity for property '{name}'"),
                 ),
-                PropertyWriteSelection::MissingContext(missing, names) => self.diags.error(
+                PropertyWriteSelection::MissingContext(missing, names) => self.no_context_argument(
                     target_span,
                     format!(
                         "No context argument for '{}' found.",
@@ -13774,7 +13774,7 @@ impl<'a> Checker<'a> {
                             target_span,
                             format!("overload resolution ambiguity for property '{name}'"),
                         ),
-                        PropertyWriteSelection::MissingContext(..) => self.diags.error(
+                        PropertyWriteSelection::MissingContext(..) => self.no_context_argument(
                             target_span,
                             format!("No context argument for '{name}' found."),
                         ),
@@ -33856,7 +33856,7 @@ impl<'a> Checker<'a> {
     }
 
     fn report_missing_context(&mut self, call: ExprId, callable: String) -> Ty {
-        self.diags.error(
+        self.no_context_argument(
             self.call_callee_name_span(call),
             format!("No context argument for '{callable}' found."),
         );
@@ -33869,7 +33869,7 @@ impl<'a> Checker<'a> {
         missing: MissingContextParameter,
         names: &[String],
     ) -> Ty {
-        self.diags.error(
+        self.no_context_argument(
             self.call_callee_name_span(call),
             format!(
                 "no context argument for '{}' found.",
@@ -38170,7 +38170,7 @@ impl<'a> Checker<'a> {
                                 self.span(target),
                                 format!("overload resolution ambiguity for property '{name}'"),
                             ),
-                            PropertyWriteSelection::MissingContext(..) => self.diags.error(
+                            PropertyWriteSelection::MissingContext(..) => self.no_context_argument(
                                 self.span(target),
                                 format!("No context argument for '{name}' found."),
                             ),
@@ -39374,7 +39374,7 @@ impl<'a> Checker<'a> {
                             Ty::Error
                         }
                         TopLevelPropertySelection::MissingContext(missing, names) => {
-                            self.diags.error(
+                            self.no_context_argument(
                                 self.span(e),
                                 format!(
                                     "no context argument for '{}' found.",

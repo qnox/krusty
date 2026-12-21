@@ -1033,7 +1033,6 @@ compiler/testData/diagnostics/tests/contextParameters/multiplatform/funWithConte
 compiler/testData/diagnostics/tests/contextParameters/multiplatform/overloadWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/operators/baseOperatorsWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/operators/infixOperator.kt
-compiler/testData/diagnostics/tests/contextParameters/operators/infixOperatorOnTypeWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/operators/invokeOnTypeWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/overloadAmbiguity.kt
 compiler/testData/diagnostics/tests/contextParameters/overloads/IdenticalDeclarations.kt
@@ -1055,7 +1054,6 @@ compiler/testData/diagnostics/tests/contextParameters/overrides/intersectionOver
 compiler/testData/diagnostics/tests/contextParameters/overrides/nameCanBeChangedInOverride.kt
 compiler/testData/diagnostics/tests/contextParameters/overrides/orderAndTypeOfContextsInOverride.kt
 compiler/testData/diagnostics/tests/contextParameters/receiverShadowed2.kt
-compiler/testData/diagnostics/tests/contextParameters/smartcast/onContextParameters.kt
 compiler/testData/diagnostics/tests/contextParameters/smartcast/onPropertyWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/smartcast/withCallInPlaceContract.kt
 compiler/testData/diagnostics/tests/contextParameters/smoke.kt
@@ -1064,7 +1062,6 @@ compiler/testData/diagnostics/tests/contextParameters/specificity/callableRefere
 compiler/testData/diagnostics/tests/contextParameters/specificity/generics.kt
 compiler/testData/diagnostics/tests/contextParameters/specificity/implicitInvokeCall.kt
 compiler/testData/diagnostics/tests/contextParameters/specificity/overrides.kt
-compiler/testData/diagnostics/tests/contextParameters/specificity/specificityInExpectAndActual.kt
 compiler/testData/diagnostics/tests/contextParameters/specificity/subtyping.kt
 compiler/testData/diagnostics/tests/contextParameters/specificity/transaction.kt
 compiler/testData/diagnostics/tests/contextSensitiveResolutionUsingExpectedType/alignmentWithCollectionLiterals/boundsFromFunctionTypeAtoms.kt

@@ -604,7 +604,7 @@ impl Checker<'_> {
                 target_span,
                 format!("overload resolution ambiguity for property '{name}'"),
             ),
-            TopLevelPropertySelection::MissingContext(..) => self.diags.error(
+            TopLevelPropertySelection::MissingContext(..) => self.no_context_argument(
                 target_span,
                 format!("No context argument for '{name}' found."),
             ),
