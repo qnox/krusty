@@ -216,6 +216,7 @@ impl Parser<'_> {
             Stmt::Local {
                 is_var: false,
                 name: RECEIVER.to_string(),
+                name_span: start,
                 ty: None,
                 init: receiver,
             },
@@ -339,6 +340,7 @@ impl Parser<'_> {
             Stmt::Local {
                 is_var: true,
                 name: VALUE.to_string(),
+                name_span: start,
                 ty: None,
                 init: target_read,
             },
@@ -353,6 +355,7 @@ impl Parser<'_> {
                 Stmt::Local {
                     is_var: false,
                     name: ORIGINAL.to_string(),
+                    name_span: start,
                     ty: None,
                     init: original_init,
                 },

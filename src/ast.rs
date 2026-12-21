@@ -331,6 +331,9 @@ pub enum Stmt {
     Local {
         is_var: bool,
         name: String,
+        /// Span of the name identifier, where kotlinc reports a conflicting declaration. A
+        /// generated local carries the span of the construct that introduced it.
+        name_span: Span,
         ty: Option<TypeRef>,
         init: ExprId,
     },
@@ -339,6 +342,8 @@ pub enum Stmt {
     /// (whose initializer is mandatory).
     LocalLateinit {
         name: String,
+        /// Span of the name identifier, like [`Stmt::Local::name_span`].
+        name_span: Span,
         ty: TypeRef,
     },
     /// `val`/`var name (: type)? by delegate` — a local delegated property. Reads route through the
@@ -347,6 +352,8 @@ pub enum Stmt {
     LocalDelegate {
         is_var: bool,
         name: String,
+        /// Span of the name identifier, like [`Stmt::Local::name_span`].
+        name_span: Span,
         ty: Option<TypeRef>,
         delegate: ExprId,
         /// Span of the `by` keyword. A diagnostic about the delegate's suitability AS a delegate is
