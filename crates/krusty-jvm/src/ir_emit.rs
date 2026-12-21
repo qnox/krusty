@@ -5509,7 +5509,10 @@ impl<'a> Emitter<'a> {
             // A write is a statement: it leaves nothing on the stack, so nothing is discarded after it.
             IrExpr::PropertyWrite { .. } => Ty::Unit,
             IrExpr::GetStatic(i) => ir_ty_to_jvm(&self.ir.statics[*i as usize].ty),
-            IrExpr::New { internal, .. } => Ty::obj_name(*internal),
+            IrExpr::New { internal, .. } => self
+                .ir
+                .physical_type(e)
+                .map_or(Ty::obj_name(*internal), |physical| jvm_value_ty(&physical)),
             IrExpr::MethodCall { class, index, .. } => {
                 let fid = self.ir.classes[*class as usize].methods[*index as usize];
                 call_ret_ty(&self.ir.functions[fid as usize].ret)
@@ -5583,8 +5586,16 @@ impl<'a> Emitter<'a> {
             IrExpr::StaticInstance { ty, .. } => {
                 Ty::obj_name(self.ir.classes[*ty as usize].fq_name)
             }
-            IrExpr::SingletonValue { classifier } => Ty::obj_name(*classifier),
-            IrExpr::ExternalStaticInstance { ty, .. } => Ty::obj_name(*ty),
+            IrExpr::SingletonValue { classifier } => self
+                .ir
+                .physical_type(e)
+                .map_or(Ty::obj_name(*classifier), |physical| {
+                    jvm_value_ty(&physical)
+                }),
+            IrExpr::ExternalStaticInstance { ty, .. } => self
+                .ir
+                .physical_type(e)
+                .map_or(Ty::obj_name(*ty), |physical| jvm_value_ty(&physical)),
             // The static field's JVM type, from its descriptor.
             IrExpr::ExternalStaticField { descriptor, .. } => {
                 krusty::jvm::physical_type::descriptor_operand_ty(descriptor)

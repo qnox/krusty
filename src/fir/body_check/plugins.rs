@@ -17,7 +17,7 @@ impl BodyFirChecker<'_> {
             crate::plugins::PluginExpressionPlan::Operation(plan) => plan,
             crate::plugins::PluginExpressionPlan::Synthesized(operand) => {
                 self.record_expression_suspension(expression);
-                return self.synthesized_plugin_operand_with_origin(span, cause, cause, operand);
+                return self.synthesized_plugin_operand(span, cause, operand);
             }
         };
         let types = plan
@@ -71,6 +71,14 @@ impl BodyFirChecker<'_> {
         )
     }
 
+    fn plugin_operand_origin(&mut self, cause: OriginId) -> OriginId {
+        let origin = self
+            .origins
+            .synthetic(cause, SyntheticOriginKind::PluginOperand);
+        self.body.record_plugin_operand_origin(origin);
+        origin
+    }
+
     /// Materialize one operand a plugin plan composed from frontend-selected declarations. A
     /// selected call keeps its stable module or dependency identity, so lowering realizes exactly
     /// that declaration on its singleton receiver; nothing downstream selects a member again.
@@ -80,19 +88,7 @@ impl BodyFirChecker<'_> {
         cause: OriginId,
         operand: crate::plugins::PluginSynthesizedOperand,
     ) -> Result<FirExprId, BodyCheckFailure> {
-        let origin = self
-            .origins
-            .synthetic(cause, SyntheticOriginKind::PluginOperand);
-        self.synthesized_plugin_operand_with_origin(span, cause, origin, operand)
-    }
-
-    fn synthesized_plugin_operand_with_origin(
-        &mut self,
-        span: crate::diag::Span,
-        cause: OriginId,
-        origin: OriginId,
-        operand: crate::plugins::PluginSynthesizedOperand,
-    ) -> Result<FirExprId, BodyCheckFailure> {
+        let origin = self.plugin_operand_origin(cause);
         match operand {
             crate::plugins::PluginSynthesizedOperand::SingletonCall { call, arguments } => {
                 if call.argument_parameters.len() != arguments.len()
@@ -103,10 +99,9 @@ impl BodyFirChecker<'_> {
                     );
                 }
                 let receiver_ty = self.resolved_type(span, call.selected.receiver)?;
+                let receiver_origin = self.plugin_operand_origin(cause);
                 let receiver_value = self.body.add_expr(FirExpr {
-                    origin: self
-                        .origins
-                        .synthetic(cause, SyntheticOriginKind::ImplicitReceiver),
+                    origin: receiver_origin,
                     ty: receiver_ty,
                     kind: FirExprKind::SingletonValue {
                         classifier: call.receiver,

@@ -58,6 +58,21 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.serializer
 
+@Serializable
+class SiblingPlain(val x: Int)
+
+@Serializable
+class SiblingGeneric<T>(val value: T)
+
+@Serializable(with = SiblingCustomSerializer::class)
+class SiblingCustom(val label: String)
+
+object SiblingCustomSerializer : KSerializer<SiblingCustom> {
+    override val descriptor = buildClassSerialDescriptor("SiblingCustom")
+    override fun serialize(encoder: Encoder, value: SiblingCustom) = encoder.encodeString(value.label)
+    override fun deserialize(decoder: Decoder) = SiblingCustom(decoder.decodeString())
+}
+
 @Serializable(with = SiblingObjectSerializer::class)
 object SiblingObject
 
@@ -70,10 +85,18 @@ object SiblingObjectSerializer : KSerializer<SiblingObject> {
         if (decoder.decodeString().isEmpty()) SiblingObject else SiblingObject
 }
 
-fun siblingIntrinsicNames(): String = serializer<SiblingObject>().descriptor.serialName
+fun siblingIntrinsicNames(): String = listOf(
+    serializer<SiblingPlain>().descriptor.serialName,
+    serializer<SiblingGeneric<String>>().descriptor.serialName,
+    serializer<SiblingCustom>().descriptor.serialName,
+    serializer<SiblingObject>().descriptor.serialName,
+).joinToString(",")
 
 // FILE: Main.kt
 import dep.DepObject
+import dep.Entry
+import dep.GenericBox
+import dep.Reading
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -86,9 +109,19 @@ interface SettingValueSerializer<T : Any> {
     val serializer: KSerializer<T>
 }
 
+object ReadingSettingSerializerDescriptor : SettingValueSerializer<Reading> {
+    override val serializer: KSerializer<Reading> = serializer()
+}
+
 object DepObjectSetting : SettingValueSerializer<DepObject> {
     override val serializer: KSerializer<DepObject> = serializer()
 }
+
+@Serializable
+class MainPlain(val y: Int)
+
+@Serializable
+class MainGeneric<T>(val inner: T)
 
 @Serializable(with = MainObjectSerializer::class)
 object MainObject
@@ -103,17 +136,35 @@ object MainObjectSerializer : KSerializer<MainObject> {
 }
 
 fun box(): String {
-    val actual = listOf(
+    val external = listOf(
+        ReadingSettingSerializerDescriptor.serializer.descriptor.serialName,
         DepObjectSetting.serializer.descriptor.serialName,
+        serializer<Reading>().descriptor.serialName,
+        serializer<Reading?>().descriptor.serialName,
+        serializer<Entry>().descriptor.serialName,
+        serializer<GenericBox<Int>>().descriptor.serialName,
         serializer<DepObject>().descriptor.serialName,
         serializer<Int>().descriptor.serialName,
+        serializer<Int?>().descriptor.serialName,
         serializer<String>().descriptor.serialName,
-        siblingIntrinsicNames(),
-        serializer<SiblingObject>().descriptor.serialName,
-        serializer<MainObject>().descriptor.serialName,
     ).joinToString("|")
-    val expected =
-        "dep.DepObject|dep.DepObject|kotlin.Int|kotlin.String|SiblingObject|SiblingObject|MainObject"
-    if (actual != expected) return "actual: $actual"
+    val expectedExternal =
+        "dep.Reading|dep.DepObject|dep.Reading|dep.Reading?|dep.Entry|dep.GenericBox|dep.DepObject|kotlin.Int|kotlin.Int?|kotlin.String"
+    if (external != expectedExternal) return "external: $external"
+
+    val sibling = siblingIntrinsicNames()
+    val local = listOf(
+        serializer<SiblingPlain>().descriptor.serialName,
+        serializer<SiblingGeneric<Int>>().descriptor.serialName,
+        serializer<SiblingCustom>().descriptor.serialName,
+        serializer<SiblingObject>().descriptor.serialName,
+        serializer<MainPlain>().descriptor.serialName,
+        serializer<MainGeneric<String>>().descriptor.serialName,
+        serializer<MainObject>().descriptor.serialName,
+    ).joinToString(",")
+    val actualLocal = "$sibling|$local"
+    val expectedLocal =
+        "SiblingPlain,SiblingGeneric,SiblingCustom,SiblingObject|SiblingPlain,SiblingGeneric,SiblingCustom,SiblingObject,MainPlain,MainGeneric,MainObject"
+    if (actualLocal != expectedLocal) return "local: $actualLocal"
     return "OK"
 }

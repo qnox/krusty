@@ -287,6 +287,7 @@ pub(super) fn specialize(
                 defaults: Box::new([]),
                 default_prefix_count: 0,
             };
+            ir.set_physical_type(index as ExprId, super::class_ty(KSERIALIZER_FQ));
             true
         }
         (NULLABLE, [inner], [], [serialized]) => {
@@ -299,6 +300,7 @@ pub(super) fn specialize(
             if let Some(serializer) = super::element_serializer_expr(ir, ctx, ty) {
                 ir.exprs[index] = ir.exprs[serializer as usize].clone();
                 move_declared_parameters(ir, serializer, index);
+                ir.set_physical_type(index as ExprId, super::class_ty(KSERIALIZER_FQ));
             }
             true
         }
