@@ -265,6 +265,15 @@ pub(crate) fn dsl_scope_violation(symbol: &str) -> NamedMessage {
     }
 }
 
+/// `RETURN_NOT_ALLOWED`: a `return` that would leave a frame it may not, such as one from a lambda
+/// that is not inlined into the function around it.
+pub(crate) fn return_not_allowed() -> NamedMessage {
+    NamedMessage {
+        name: names::RETURN_NOT_ALLOWED,
+        message: "'return' is prohibited here.".to_string(),
+    }
+}
+
 /// `CANNOT_CHECK_FOR_ERASED`: a runtime type test whose target's arguments the operand's type does
 /// not prove.
 pub(crate) fn cannot_check_for_erased(rendered: &str) -> NamedMessage {
