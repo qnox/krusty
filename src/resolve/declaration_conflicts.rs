@@ -1,0 +1,184 @@
+//! The `Checker`'s side of the declaration-conflict checks.
+//!
+//! A scope's declarations conflict with each other, so no single declaration can be checked when
+//! it is reached: the first of a group has been checked before its twin is seen, and kotlinc
+//! reports every member of the group with the whole group listed. The `Checker` therefore records
+//! each declaration of a scope as it types it, and [`Checker::report_declaration_conflicts`]
+//! groups the records by scope, space and name and hands each group of two or more to the registry.
+
+use std::collections::BTreeMap;
+
+use super::checkers::{self, ConflictGroup, ConflictSpace, GroupedDeclaration, Reporter};
+use super::declaration_rendering;
+use super::scope::ScopeFrame;
+use super::Checker;
+use crate::diag::Span;
+use crate::types::Ty;
+
+/// What a declaration is rendered from. The rendering needs symbol queries, so it waits until a
+/// group is known to conflict.
+#[derive(Clone, Copy)]
+enum DeclarationShape {
+    LocalVariable {
+        ty: Ty,
+        mutable: bool,
+    },
+    ValueParameter {
+        ty: Ty,
+        vararg: bool,
+        defaulted: bool,
+    },
+}
+
+struct RecordedDeclaration {
+    name_span: Span,
+    shape: DeclarationShape,
+}
+
+/// The declarations the `Checker` has typed, by the scope that holds them.
+#[derive(Default)]
+pub(super) struct DeclarationConflicts {
+    groups: BTreeMap<(ScopeFrame, ConflictSpace, String), Vec<RecordedDeclaration>>,
+}
+
+impl DeclarationConflicts {
+    fn record(
+        &mut self,
+        frame: ScopeFrame,
+        space: ConflictSpace,
+        name: &str,
+        declaration: RecordedDeclaration,
+    ) {
+        let group = self
+            .groups
+            .entry((frame, space, name.to_string()))
+            .or_default();
+        // A declaration the `Checker` types again, as inference retries a lambda, is one
+        // declaration, which its identifier's position identifies.
+        if group
+            .iter()
+            .all(|recorded| recorded.name_span != declaration.name_span)
+        {
+            group.push(declaration);
+        }
+    }
+}
+
+impl Checker<'_> {
+    /// Record a local variable the current scope declares, with the type it was bound to.
+    pub(super) fn record_local_variable_declaration(
+        &mut self,
+        frame: ScopeFrame,
+        name: &str,
+        name_span: Span,
+        ty: Ty,
+        mutable: bool,
+    ) {
+        // An unnamed local binds nothing, and a generated one is no source declaration.
+        if name == "_" || name.starts_with('$') {
+            return;
+        }
+        self.declaration_conflicts.record(
+            frame,
+            ConflictSpace::LocalVariables,
+            name,
+            RecordedDeclaration {
+                name_span,
+                shape: DeclarationShape::LocalVariable { ty, mutable },
+            },
+        );
+    }
+
+    /// Record the local variable a `val`, `var`, `lateinit` or delegated statement declares.
+    pub(super) fn record_local_statement_declaration(
+        &mut self,
+        scope: &super::CheckerScope<'_>,
+        statement: crate::ast::StmtId,
+        ty: Ty,
+        mutable: bool,
+    ) {
+        let (crate::ast::Stmt::Local {
+            name, name_span, ..
+        }
+        | crate::ast::Stmt::LocalLateinit {
+            name, name_span, ..
+        }
+        | crate::ast::Stmt::LocalDelegate {
+            name, name_span, ..
+        }) = self.file.stmt(statement)
+        else {
+            return;
+        };
+        self.record_local_variable_declaration(scope.frame(), name, *name_span, ty, mutable);
+    }
+
+    /// Record a value parameter of the parameter list `frame` identifies.
+    pub(super) fn record_value_parameter_declaration(
+        &mut self,
+        frame: ScopeFrame,
+        parameter: &crate::ast::Param,
+        ty: Ty,
+    ) {
+        let Some(name_span) = parameter.name_span else {
+            return;
+        };
+        self.declaration_conflicts.record(
+            frame,
+            ConflictSpace::ValueParameters,
+            &parameter.name,
+            RecordedDeclaration {
+                name_span,
+                shape: DeclarationShape::ValueParameter {
+                    ty,
+                    vararg: parameter.is_vararg,
+                    defaulted: parameter.default.is_some(),
+                },
+            },
+        );
+    }
+
+    /// Report every group of declarations that share a name, once the file is checked.
+    pub(super) fn report_declaration_conflicts(&mut self) {
+        let recorded = std::mem::take(&mut self.declaration_conflicts.groups);
+        let groups = {
+            let source = self.fed_source();
+            recorded
+                .into_iter()
+                .filter(|(_, declarations)| declarations.len() > 1)
+                .map(|((_, _, name), mut declarations)| {
+                    declarations.sort_by_key(|declaration| declaration.name_span.lo);
+                    ConflictGroup {
+                        declarations: declarations
+                            .iter()
+                            .map(|declaration| GroupedDeclaration {
+                                name: declaration.name_span,
+                                display: match declaration.shape {
+                                    DeclarationShape::LocalVariable { ty, mutable } => {
+                                        declaration_rendering::local_variable(
+                                            &source, &name, ty, mutable,
+                                        )
+                                    }
+                                    DeclarationShape::ValueParameter {
+                                        ty,
+                                        vararg,
+                                        defaulted,
+                                    } => declaration_rendering::value_parameter(
+                                        &source, &name, ty, vararg, defaulted,
+                                    ),
+                                },
+                            })
+                            .collect(),
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        for group in &groups {
+            let mut reporter = Reporter::new(
+                self.diags,
+                self.file.language.reference,
+                &self.active_lexical_policies,
+            );
+            checkers::check_conflict_group(self.compilation_target, group, &mut reporter);
+        }
+    }
+}
