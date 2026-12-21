@@ -9,7 +9,6 @@ use crate::fx_hash::HashMap;
 use crate::ir::IrFile;
 use crate::types::TypeName;
 
-#[derive(Clone)]
 struct DefaultOffset {
     parameter: usize,
     source: SourceFileId,
@@ -18,7 +17,6 @@ struct DefaultOffset {
 
 pub(in crate::compiler) struct SourceAnnotationDefaults {
     values: HashMap<DeclarationId, Box<[DefaultOffset]>>,
-    by_classifier: HashMap<TypeName, Box<[DefaultOffset]>>,
 }
 
 impl SourceAnnotationDefaults {
@@ -49,7 +47,6 @@ impl SourceAnnotationDefaults {
             body.place_copied_debug_lines(&mut line_at);
         }
         let mut values = HashMap::default();
-        let mut by_classifier = HashMap::default();
         for callable in index.annotation_constructor_callables() {
             let Some(declaration) = index.callable(callable).map(|header| header.declaration)
             else {
@@ -79,33 +76,27 @@ impl SourceAnnotationDefaults {
             }
             let offsets = offsets.into_boxed_slice();
             if !offsets.is_empty() {
-                if let Some(classifier) = index
-                    .declaration_anchor(declaration)
-                    .and_then(|anchor| anchor.owner)
-                    .and_then(|owner| index.classifier_header(owner))
-                    .map(|header| header.classifier)
-                {
-                    by_classifier.insert(classifier, offsets.clone());
-                }
                 values.insert(declaration, offsets);
             }
         }
-        Self {
-            values,
-            by_classifier,
-        }
+        Self { values }
     }
 
-    pub(super) fn place_copied_defaults(&self, ir: &mut IrFile, source: SourceFileId, text: &str) {
+    pub(super) fn place_copied_defaults(
+        &self,
+        ir: &mut IrFile,
+        source: SourceFileId,
+        text: &str,
+    ) -> Result<(), TypeName> {
         let mut positions = Vec::new();
         for (expression, annotation) in &ir.annotation_constructions {
-            let Some(offsets) = ir
-                .module_constructions
-                .selected
-                .get(expression)
-                .and_then(|declaration| self.values.get(declaration))
-                .or_else(|| self.by_classifier.get(&annotation.interface))
-            else {
+            if annotation.external {
+                continue;
+            }
+            let Some(declaration) = ir.module_constructions.selected.get(expression) else {
+                return Err(annotation.interface);
+            };
+            let Some(offsets) = self.values.get(declaration) else {
                 continue;
             };
             if ir.class_ctor_defaults_name(annotation.interface).is_some() {
@@ -130,10 +121,115 @@ impl SourceAnnotationDefaults {
                 ir.set_source_line(value, copied_line(&offsets, unit));
             }
         }
+        Ok(())
     }
 }
 
 /// Kotlin reinterprets the copied UTF-16 position in the file emitting the default.
 fn copied_line(destination: &Utf16Offsets, unit: u32) -> u32 {
     destination.line_for_unit(unit) + 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{IrAnnotationConstruction, IrConst, IrExpr};
+    use crate::libraries::AnnotationArgumentProvenance;
+    use crate::types::{type_name, Ty};
+
+    fn construction_with_default(
+        ir: &mut IrFile,
+        interface: TypeName,
+        external: bool,
+    ) -> (crate::ir::ExprId, crate::ir::ExprId) {
+        let default_expr = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
+        let construction = ir.add_expr(IrExpr::New {
+            internal: interface,
+            args: Vec::new(),
+            ctor_params: None,
+            declared_params: None,
+            ctor_desc: None,
+            external_target: None,
+            defaults: Box::new([0]),
+            default_prefix_count: 0,
+        });
+        ir.annotation_constructions.insert(
+            construction,
+            IrAnnotationConstruction {
+                interface,
+                members: vec![("value".into(), Ty::Int)],
+                arguments: AnnotationArgumentProvenance::from_selected(1, &[], &[0]).unwrap(),
+                defaults: vec![Some(default_expr)],
+                scopes: vec![None],
+                external,
+            },
+        );
+        (construction, default_expr)
+    }
+
+    #[test]
+    fn missing_module_constructor_selection_is_an_error() {
+        let interface = type_name("sample/Marker");
+        let declaration = DeclarationId::from_raw(10);
+        let mut values = HashMap::default();
+        values.insert(
+            declaration,
+            vec![DefaultOffset {
+                parameter: 0,
+                source: SourceFileId::from_raw(0),
+                unit: 0,
+            }]
+            .into_boxed_slice(),
+        );
+        let defaults = SourceAnnotationDefaults { values };
+        let mut ir = IrFile::default();
+        construction_with_default(&mut ir, interface, false);
+
+        assert_eq!(
+            defaults.place_copied_defaults(&mut ir, SourceFileId::from_raw(1), "\nmarker"),
+            Err(interface)
+        );
+    }
+
+    #[test]
+    fn external_construction_without_module_selection_is_allowed() {
+        let defaults = SourceAnnotationDefaults {
+            values: HashMap::default(),
+        };
+        let mut ir = IrFile::default();
+        construction_with_default(&mut ir, type_name("dep/Marker"), true);
+
+        assert_eq!(
+            defaults.place_copied_defaults(&mut ir, SourceFileId::from_raw(1), "\nmarker"),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn module_construction_uses_selected_declaration_for_copied_default_lines() {
+        let interface = type_name("sample/Marker");
+        let declaration = DeclarationId::from_raw(10);
+        let mut values = HashMap::default();
+        values.insert(
+            declaration,
+            vec![DefaultOffset {
+                parameter: 0,
+                source: SourceFileId::from_raw(0),
+                unit: 4,
+            }]
+            .into_boxed_slice(),
+        );
+        let defaults = SourceAnnotationDefaults { values };
+        let mut ir = IrFile::default();
+        let (construction, default_expr) = construction_with_default(&mut ir, interface, false);
+        ir.module_constructions
+            .selected
+            .insert(construction, declaration);
+
+        assert_eq!(
+            defaults.place_copied_defaults(&mut ir, SourceFileId::from_raw(1), "a\nb\ncde"),
+            Ok(())
+        );
+        assert_eq!(ir.source_line(default_expr), Some(3));
+    }
 }

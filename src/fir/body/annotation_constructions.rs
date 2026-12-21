@@ -19,6 +19,7 @@ pub enum FirAnnotationDefaultValue {
         elements: Vec<Self>,
     },
     Annotation {
+        constructor: Option<crate::fir::DeclarationId>,
         classifier: TypeName,
         members: Vec<(String, Ty)>,
         values: Vec<Self>,

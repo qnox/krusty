@@ -196,6 +196,7 @@ fn element_default(
                 })
                 .collect::<Option<Vec<_>>>()?;
             Some(DefaultValue::Annotation {
+                constructor: None,
                 classifier: *internal,
                 members,
                 values,

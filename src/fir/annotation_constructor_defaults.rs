@@ -201,6 +201,7 @@ impl Folder<'_> {
         else {
             return None;
         };
+        let constructor = self.index.callable(*declaration)?.declaration;
         if plan.members.len() != plan.defaults.len() {
             return None;
         }
@@ -259,6 +260,7 @@ impl Folder<'_> {
             .map(|(name, ty)| (name.to_string(), ty.get()))
             .collect();
         Some(DefaultValue::Annotation {
+            constructor: Some(constructor),
             classifier,
             members,
             values,
@@ -336,15 +338,31 @@ mod tests {
             .and_then(|callable| index.annotation_constructor_defaults(callable))
             .expect("Root defaults");
         let [Some(DefaultValue::Annotation {
-            values, defaults, ..
+            constructor: outer_ctor,
+            values,
+            defaults,
+            ..
         })] = root_defaults
         else {
             panic!("expected Root default to fold to DefaultValue::Annotation: {root_defaults:?}");
         };
+        assert!(outer_ctor.is_some());
         assert_eq!(values.len(), 2);
-        assert!(matches!(values[0], DefaultValue::Annotation { .. }));
+        assert!(matches!(
+            values[0],
+            DefaultValue::Annotation {
+                constructor: Some(_),
+                ..
+            }
+        ));
         assert_eq!(values[1], DefaultValue::Int(9));
-        assert!(matches!(defaults[0], Some(DefaultValue::Annotation { .. })));
+        assert!(matches!(
+            defaults[0],
+            Some(DefaultValue::Annotation {
+                constructor: Some(_),
+                ..
+            })
+        ));
         assert_eq!(defaults[1], Some(DefaultValue::Int(7)));
     }
 }

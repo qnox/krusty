@@ -405,6 +405,9 @@ pub struct IrAnnotationConstruction {
     /// evaluated at every construction that omits that element, so it has theirs, and none when no
     /// construction in this source uses that default.
     pub scopes: Vec<Option<TypeName>>,
+    /// Whether this construction came from an external dependency annotation rather than a module
+    /// declaration whose selected constructor is recorded in `module_constructions.selected`.
+    pub external: bool,
 }
 
 /// kotlinc's `WithIndexLoopHeader` over a counted loop: each iteration binds the index, steps the

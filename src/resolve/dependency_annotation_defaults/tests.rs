@@ -57,6 +57,7 @@ fn sparse_provider_membership_survives_runtime_default_filling() {
     assert_eq!(
         value,
         DefaultValue::Annotation {
+            constructor: None,
             classifier: type_name("Inner"),
             members: vec![
                 ("fallback".into(), Ty::Int),
@@ -92,9 +93,15 @@ fn provider_written_indices_map_through_sparse_members_and_reject_invalid_payloa
         Ty::obj("Inner"),
     )
     .unwrap();
-    let DefaultValue::Annotation { arguments, .. } = value else {
+    let DefaultValue::Annotation {
+        constructor,
+        arguments,
+        ..
+    } = value
+    else {
         panic!("annotation default")
     };
+    assert_eq!(constructor, None);
     assert_eq!(
         arguments,
         AnnotationArgumentProvenance::checked(4, Some(vec![2, 1]), vec![0]).unwrap()

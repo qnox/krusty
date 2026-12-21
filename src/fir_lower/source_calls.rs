@@ -1571,7 +1571,7 @@ impl BodyLowering<'_> {
             defaults: defaults.into_boxed_slice(),
             default_prefix_count,
         });
-        self.record_annotation_construction(construction, classifier, annotation)?;
+        self.record_annotation_construction(construction, classifier, annotation, true)?;
         Some(self.wrap_call_statements(statements, construction))
     }
 
@@ -1580,6 +1580,7 @@ impl BodyLowering<'_> {
         construction: ExprId,
         classifier: crate::types::TypeName,
         annotation: Option<&FirAnnotationConstruction>,
+        external: bool,
     ) -> Option<()> {
         let Some(annotation) = annotation else {
             return Some(());
@@ -1621,6 +1622,7 @@ impl BodyLowering<'_> {
                 arguments: annotation.arguments.clone(),
                 defaults,
                 scopes: vec![enclosing_class],
+                external,
             },
         );
         Some(())
@@ -1676,6 +1678,7 @@ impl BodyLowering<'_> {
                 }))
             }
             FirAnnotationDefaultValue::Annotation {
+                constructor,
                 classifier,
                 members,
                 values,
@@ -1713,6 +1716,12 @@ impl BodyLowering<'_> {
                     defaults: omitted_defaults.into_boxed_slice(),
                     default_prefix_count: 0,
                 });
+                if let Some(constructor) = *constructor {
+                    self.ir
+                        .module_constructions
+                        .selected
+                        .insert(construction, constructor);
+                }
                 self.ir.annotation_constructions.insert(
                     construction,
                     crate::ir::IrAnnotationConstruction {
@@ -1722,6 +1731,7 @@ impl BodyLowering<'_> {
                         defaults: lowered_defaults,
                         // Evaluated where the constructions omitting this element are.
                         scopes: Vec::new(),
+                        external: constructor.is_none(),
                     },
                 );
                 Some(construction)
@@ -1812,7 +1822,7 @@ impl BodyLowering<'_> {
             .module_constructions
             .selected
             .insert(construction, constructor);
-        self.record_annotation_construction(construction, classifier, annotation)?;
+        self.record_annotation_construction(construction, classifier, annotation, false)?;
         Some(self.wrap_call_statements(statements, construction))
     }
 

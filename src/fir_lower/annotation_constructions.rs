@@ -404,6 +404,7 @@ mod tests {
                 members: vec![("value".into(), Ty::Int)],
                 defaults: vec![Some(closed)],
                 scopes: vec![None],
+                external: false,
             },
         );
 
@@ -442,6 +443,7 @@ mod tests {
                 members: vec![("value".into(), Ty::Int)],
                 defaults: vec![None],
                 scopes: vec![None],
+                external: false,
             },
         );
 
@@ -517,6 +519,7 @@ mod tests {
                 arguments: empty_prov.clone(),
                 defaults: Vec::new(),
                 scopes: vec![None],
+                external: false,
             },
         );
         ir.annotation_constructions.insert(
@@ -527,6 +530,7 @@ mod tests {
                 arguments: empty_prov.clone(),
                 defaults: Vec::new(),
                 scopes: vec![None],
+                external: false,
             },
         );
         ir.annotation_constructions.insert(
@@ -537,6 +541,7 @@ mod tests {
                 arguments: empty_prov,
                 defaults: Vec::new(),
                 scopes: vec![Some(caller)],
+                external: false,
             },
         );
         ir.annotation_constructions.insert(
@@ -547,6 +552,7 @@ mod tests {
                 arguments: branch_prov,
                 defaults: vec![Some(leaf_in_branch_default)],
                 scopes: vec![Some(caller)],
+                external: false,
             },
         );
 
