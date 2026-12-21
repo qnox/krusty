@@ -7751,7 +7751,8 @@ impl<'a> Checker<'a> {
                     let Expr::Name(super_name) = self.file.expr(receiver) else {
                         unreachable!("super qualifier was recognized from a name")
                     };
-                    let Some(dispatch_receiver) = self.super_receiver_selection(scope, super_name)
+                    let Some((super_receiver_value, dispatch_receiver)) =
+                        self.super_receiver_selection(scope, super_name)
                     else {
                         self.diags.error(
                             span,
@@ -7844,6 +7845,12 @@ impl<'a> Checker<'a> {
                                     false,
                                     m,
                                 ) {
+                                    if dispatch_receiver.singleton.is_none() {
+                                        self.mark_extension_receiver_used(
+                                            call,
+                                            super_receiver_value,
+                                        );
+                                    }
                                     self.resolved_super_calls.insert(call, target);
                                 } else {
                                     self.diags.error(
@@ -7920,6 +7927,9 @@ impl<'a> Checker<'a> {
                                 true,
                                 member,
                             ) {
+                                if dispatch_receiver.singleton.is_none() {
+                                    self.mark_extension_receiver_used(call, super_receiver_value);
+                                }
                                 self.resolved_super_calls.insert(call, target);
                                 return ret;
                             }
@@ -7946,8 +7956,11 @@ impl<'a> Checker<'a> {
                                 },
                                 &name,
                             ) {
-                                self.implicit_receiver_selections
-                                    .insert(call, dispatch_receiver.clone());
+                                self.record_implicit_receiver_selection(
+                                    call,
+                                    super_receiver_value,
+                                    dispatch_receiver.clone(),
+                                );
                                 return ret;
                             }
                         }
@@ -13836,7 +13849,8 @@ impl<'a> Checker<'a> {
         // value named `super`. Select the exact direct-super accessor now and hand it to lowering.
         if let Expr::Name(super_name) = self.file.expr(receiver) {
             if is_super_qualifier(super_name) {
-                let Some(dispatch_receiver) = self.super_receiver_selection(scope, super_name)
+                let Some((super_receiver_value, dispatch_receiver)) =
+                    self.super_receiver_selection(scope, super_name)
                 else {
                     self.diags.error(
                         self.file.stmt_spans[s.0 as usize],
@@ -13847,6 +13861,7 @@ impl<'a> Checker<'a> {
                 let qualifier = super_name
                     .strip_prefix("super<")
                     .and_then(|tail| tail.split('>').next());
+                let record_use = dispatch_receiver.singleton.is_none();
                 let Some(target) =
                     self.select_super_property_accessor(dispatch_receiver, qualifier, &name, true)
                 else {
@@ -13867,6 +13882,9 @@ impl<'a> Checker<'a> {
                     self.value_diagnostic_span(value, actual),
                     "assignment",
                 );
+                if record_use {
+                    self.mark_extension_receiver_stmt_used(s, super_receiver_value);
+                }
                 self.stmt_lowers.insert(
                     s,
                     StmtLowering::SuperPropertyWrite {
@@ -37066,61 +37084,7 @@ impl<'a> Checker<'a> {
                     Some(idx) => {
                         let ty = self.this_labels[idx].1;
                         let top = self.this_labels.len() - 1;
-                        let label_depth = top - idx;
-                        let extension_declaration = self
-                            .extension_receiver_labels
-                            .iter()
-                            .rev()
-                            .find_map(|(index, span)| (*index == idx).then_some(*span));
-                        let semantic_receivers = self.implicit_receivers(scope);
-                        let receiver_role = self.this_labels[idx].3;
-                        // Named context parameters occupy receiver-tower rungs but do not enter the
-                        // `this@label` stack. Therefore label ordinal is not a receiver depth. Bind
-                        // extension/receiver-lambda labels through their exact declaration identity;
-                        // only class labels, which have no source receiver declaration, use the
-                        // structural label depth completed by `implicit_receivers`.
-                        let receiver = match receiver_role {
-                            Some(role) => semantic_receivers
-                                .iter()
-                                .find(|receiver| receiver.receiver_role == Some(role)),
-                            None => semantic_receivers
-                                .iter()
-                                .find(|receiver| {
-                                    self.this_labels[idx].2
-                                        && receiver.identity == receiver_label_identity(idx)
-                                })
-                                .or_else(|| {
-                                    semantic_receivers.iter().find(|receiver| {
-                                        self.this_labels[idx].2
-                                            && receiver.class_receiver
-                                            && receiver.ty.canonical_semantic()
-                                                == ty.canonical_semantic()
-                                    })
-                                })
-                                .or_else(|| {
-                                    semantic_receivers
-                                        .iter()
-                                        .find(|receiver| receiver.receiver_depth == label_depth)
-                                }),
-                        }
-                        .copied();
-                        let receiver = match (receiver, receiver_role) {
-                            (Some(receiver), _) => receiver,
-                            (None, Some(_)) => panic!(
-                                "a recorded labeled receiver remains in its declaration's tower"
-                            ),
-                            (None, None) => ImplicitReceiver {
-                                receiver_role: None,
-                                ty,
-                                declared_ty: ty,
-                                identity: (0, label_depth),
-                                extension_receiver: extension_declaration,
-                                class_receiver: self.this_labels[idx].2,
-                                current: idx == top,
-                                receiver_depth: label_depth,
-                                dsl_shadowed: false,
-                            },
-                        };
+                        let receiver = self.resolve_this_label_receiver(scope, idx);
                         let ty = self
                             .select_labeled_receiver(scope, e, receiver, idx == top)
                             .unwrap_or(ty);
@@ -38344,7 +38308,7 @@ impl<'a> Checker<'a> {
                             .and_then(|classifier| self.same_package_class(classifier))
                             .map(ClassSig::internal_name);
                         let owner = qualified.or_else(|| {
-                            let dispatch = self.super_receiver_selection(scope, &spelling)?.ty;
+                            let dispatch = self.super_receiver(scope, &spelling)?.ty;
                             self.enum_entry_supertype(dispatch)
                                 .and_then(Ty::obj_internal)
                                 .or_else(|| {
@@ -39776,7 +39740,8 @@ impl<'a> Checker<'a> {
             // value. The same target structure as a super method call crosses into lowering.
             if let Expr::Name(super_name) = self.file.expr(receiver) {
                 if is_super_qualifier(super_name) {
-                    let Some(dispatch_receiver) = self.super_receiver_selection(scope, super_name)
+                    let Some((super_receiver_value, dispatch_receiver)) =
+                        self.super_receiver_selection(scope, super_name)
                     else {
                         self.diags.error(
                             self.span(e),
@@ -39787,6 +39752,7 @@ impl<'a> Checker<'a> {
                     let qualifier = super_name
                         .strip_prefix("super<")
                         .and_then(|tail| tail.split('>').next());
+                    let record_use = dispatch_receiver.singleton.is_none();
                     if let Some(target) = self.select_super_property_accessor(
                         dispatch_receiver,
                         qualifier,
@@ -39795,6 +39761,9 @@ impl<'a> Checker<'a> {
                     ) {
                         self.report_shadowed_member(target.shadowing_kotlin_property, &name, e);
                         let ret = target.ret;
+                        if record_use {
+                            self.mark_extension_receiver_used(e, super_receiver_value);
+                        }
                         self.resolved_super_calls.insert(e, target);
                         return self.set(e, ret);
                     }

@@ -224,6 +224,68 @@ fn complete_class_receivers(
 }
 
 impl Checker<'_> {
+    /// Resolve `this_labels[idx]` to the live semantic receiver rung in `scope`.
+    pub(super) fn resolve_this_label_receiver(
+        &self,
+        scope: &CheckerScope<'_>,
+        idx: usize,
+    ) -> ImplicitReceiver {
+        let ty = self.this_labels[idx].1;
+        let top = self.this_labels.len() - 1;
+        let label_depth = top - idx;
+        let extension_declaration = self
+            .extension_receiver_labels
+            .iter()
+            .rev()
+            .find_map(|(index, span)| (*index == idx).then_some(*span));
+        let semantic_receivers = self.implicit_receivers(scope);
+        let receiver_role = self.this_labels[idx].3;
+        // Named context parameters occupy receiver-tower rungs but do not enter the `this@label`
+        // stack. Therefore label ordinal is not a receiver depth. Bind extension/receiver-lambda
+        // labels through their exact declaration identity; only class labels, which have no source
+        // receiver declaration, use the structural label depth completed by `implicit_receivers`.
+        let receiver = match receiver_role {
+            Some(role) => semantic_receivers
+                .iter()
+                .find(|receiver| receiver.receiver_role == Some(role)),
+            None => semantic_receivers
+                .iter()
+                .find(|receiver| {
+                    self.this_labels[idx].2 && receiver.identity == receiver_label_identity(idx)
+                })
+                .or_else(|| {
+                    semantic_receivers.iter().find(|receiver| {
+                        self.this_labels[idx].2
+                            && receiver.class_receiver
+                            && receiver.ty.canonical_semantic() == ty.canonical_semantic()
+                    })
+                })
+                .or_else(|| {
+                    semantic_receivers
+                        .iter()
+                        .find(|receiver| receiver.receiver_depth == label_depth)
+                }),
+        }
+        .copied();
+        match (receiver, receiver_role) {
+            (Some(receiver), _) => receiver,
+            (None, Some(_)) => {
+                panic!("a recorded labeled receiver remains in its declaration's tower")
+            }
+            (None, None) => ImplicitReceiver {
+                receiver_role: None,
+                ty,
+                declared_ty: ty,
+                identity: (0, label_depth),
+                extension_receiver: extension_declaration,
+                class_receiver: self.this_labels[idx].2,
+                current: idx == top,
+                receiver_depth: label_depth,
+                dsl_shadowed: false,
+            },
+        }
+    }
+
     /// The receiver tower with each receiver's declared type.
     pub(super) fn declared_implicit_receivers(
         &self,
