@@ -10,51 +10,13 @@
 
 use super::common;
 
-const SOURCE: &str = "fun one(): Int = 1\n\
-    fun two(): Long = 2L\n\
-    fun multiLine(): String {\n\
-    \x20   run {\n\
-    \x20       one()\n\
-    \x20   }\n\
-    \x20   return \"O\"\n\
-    }\n\
-    fun receiver(): String {\n\
-    \x20   with(\"x\") {\n\
-    \x20       length\n\
-    \x20   }\n\
-    \x20   return \"K\"\n\
-    }\n\
-    fun parameter(s: String): String {\n\
-    \x20   s.let {\n\
-    \x20       it.length\n\
-    \x20   }\n\
-    \x20   return s\n\
-    }\n\
-    fun oneLine(): String {\n\
-    \x20   run { one() }\n\
-    \x20   return \"\"\n\
-    }\n\
-    fun wide(): String {\n\
-    \x20   run { two() }\n\
-    \x20   return \"\"\n\
-    }\n\
-    fun unitEnd() {\n\
-    \x20   run {\n\
-    \x20       one()\n\
-    \x20   }\n\
-    }\n\
-    fun box(): String {\n\
-    \x20   unitEnd()\n\
-    \x20   return multiLine() + receiver() + parameter(\"\") + oneLine() + wide()\n\
-    }\n";
+const SOURCE: &str = include_str!("box_regressions/aDiscardedInlineLambdaResultRuns.kt");
 
 #[test]
 fn a_discarded_inline_lambda_result_pops_on_the_call_line_like_kotlinc() {
-    let classes = common::classes_against_kotlinc_module(&[("Lambdas.kt", SOURCE)]);
+    let classes = common::classes_against_kotlinc_module(&[(
+        "Lambdas.kt",
+        &common::program_file(SOURCE, "Lambdas.kt"),
+    )]);
     assert_eq!(classes.differences(), Vec::<String>::new());
-}
-
-#[test]
-fn a_discarded_inline_lambda_result_runs() {
-    common::expect_box_ok_files_with_stdlib(&[("Lambdas.kt", SOURCE)], "discarded lambda result");
 }

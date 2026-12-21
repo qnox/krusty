@@ -982,6 +982,15 @@ impl BodyLowering<'_> {
                         );
                     }
                 }
+                // A class-storage capture at depth 0 is supplied by the member body reading its
+                // own instance's field; deeper it is a callable's captured copy of that value.
+                if depth == 0 {
+                    if let crate::fir::FirCaptureSource::ClassStorage { owner, field } =
+                        capture.source
+                    {
+                        return self.class_storage_read(owner, field);
+                    }
+                }
                 let slot = if depth == 0 {
                     self.value_slot(capture.source.value().ok_or(
                         FirLoweringFailure::MissingCapture {
@@ -1286,9 +1295,11 @@ impl BodyLowering<'_> {
             (None, crate::fir::FirCaptureSource::Value(value)) => {
                 Ok(self.crossinline_parameter_slot(value))
             }
-            (None, crate::fir::FirCaptureSource::ConstructorPrefix { owner, field }) => {
-                self.class_capture_crossinline_parameter(owner, field)
-            }
+            (
+                None,
+                crate::fir::FirCaptureSource::ConstructorPrefix { owner, field }
+                | crate::fir::FirCaptureSource::ClassStorage { owner, field },
+            ) => self.class_capture_crossinline_parameter(owner, field),
             (Some(depth), source) => self
                 .capture_slots
                 .get(&(depth, source))
@@ -1714,7 +1725,8 @@ fn captured_declaration(
                 },
             }
         }
-        crate::fir::FirCaptureSource::ConstructorPrefix { owner, field } => {
+        crate::fir::FirCaptureSource::ConstructorPrefix { owner, field }
+        | crate::fir::FirCaptureSource::ClassStorage { owner, field } => {
             let class = ir
                 .checked_classifier_classes
                 .get(&owner)

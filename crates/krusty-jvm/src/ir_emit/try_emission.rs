@@ -38,6 +38,99 @@ pub(super) struct TryParts<'a> {
 /// A `try` without a `finally` has a region too, for its typed catches: it lives only while its
 /// body is emitted. An enclosing `try`'s region is unaffected by a nested finalizer copy that does
 /// not leave it: that copy is ordinary code as far as the outer region is concerned.
+#[derive(Default)]
+pub(super) struct FinallyLocalState {
+    enclosing: Vec<u32>,
+    active_gaps: u32,
+    gaps: Vec<std::ops::Range<u16>>,
+}
+
+impl FinallyLocalState {
+    pub(super) fn new(enclosing: &[u32]) -> Self {
+        Self {
+            enclosing: enclosing.to_vec(),
+            active_gaps: 0,
+            gaps: Vec::new(),
+        }
+    }
+
+    pub(super) fn enter(
+        &mut self,
+        finalizer: u32,
+        inline_frame: Option<u64>,
+        first_body_frame: u64,
+    ) {
+        if self.enclosing.contains(&finalizer)
+            && inline_frame.is_none_or(|frame| frame < first_body_frame)
+        {
+            self.active_gaps += 1;
+        }
+    }
+
+    pub(super) fn leave(
+        &mut self,
+        finalizer: u32,
+        inline_frame: Option<u64>,
+        first_body_frame: u64,
+        gap: Option<std::ops::Range<u16>>,
+    ) {
+        if self.enclosing.contains(&finalizer)
+            && inline_frame.is_none_or(|frame| frame < first_body_frame)
+        {
+            self.active_gaps -= 1;
+            if self.active_gaps == 0 {
+                if let Some(gap) = gap {
+                    self.gaps.push(gap);
+                }
+            }
+        }
+    }
+
+    pub(super) fn split(
+        &self,
+        start: u16,
+        length: Option<u16>,
+        code_len: usize,
+    ) -> Vec<(u16, Option<u16>)> {
+        split_local_range(start, length, code_len, &self.gaps)
+    }
+}
+
+/// Split a local variable's `[start, end)` range around inlined `finally` copies, keeping
+/// consecutive non-empty segments and preserving an unsplit zero-length entry when `gaps` is empty.
+pub(super) fn split_local_range(
+    start: u16,
+    length: Option<u16>,
+    code_len: usize,
+    gaps: &[std::ops::Range<u16>],
+) -> Vec<(u16, Option<u16>)> {
+    if gaps.is_empty() {
+        return vec![(start, length)];
+    }
+    let end = length.map_or_else(
+        || code_len.min(u16::MAX as usize) as u16,
+        |len| start.saturating_add(len),
+    );
+    let mut cursor = start;
+    let mut segments = Vec::new();
+    for gap in gaps {
+        if gap.start >= gap.end || gap.end <= cursor {
+            continue;
+        }
+        if gap.start >= end {
+            break;
+        }
+        if cursor < gap.start {
+            segments.push((cursor, Some(gap.start - cursor)));
+        }
+        cursor = cursor.max(gap.end);
+    }
+    if cursor < end {
+        segments.push((cursor, length.map(|_| end - cursor)));
+    }
+    segments
+}
+
 pub(super) struct ProtectedRegion {
     /// The exact finalizer this region belongs to, if the `try` has one; regions are matched by IR
     /// identity, never by nesting depth, so a `return` closes the region of the finalizer it is
@@ -49,6 +142,8 @@ pub(super) struct ProtectedRegion {
     segments: Vec<(Label, Label)>,
     /// Start of the segment currently open, if one is.
     open: Option<Label>,
+    /// Active catch parameters whose bodies are currently being emitted under this region.
+    open_catches: Vec<(Option<u64>, FinallyLocalState)>,
 }
 
 impl Emitter<'_> {
@@ -100,6 +195,52 @@ impl Emitter<'_> {
     pub(super) fn close_finally_segment(&mut self, finalizer: u32, code: &mut CodeBuilder) {
         let index = self.finally_region(finalizer);
         self.close_region_segment(index, code);
+    }
+
+    /// Enter a `finally` local-gap scope (`ExpressionCodegen.localGapScope`): locals and catch
+    /// parameters strictly inside the `try` owning `finalizer` pause gap recording while nested
+    /// outer finalizer copies run inside `finalizer`.
+    pub(super) fn enter_finally_local_gap(&mut self, finalizer: u32, first_body_frame: u64) {
+        for local in &mut self.open_locals {
+            if !local.opens_inline_frame {
+                local
+                    .finally
+                    .enter(finalizer, local.inline_frame, first_body_frame);
+            }
+        }
+        for region in &mut self.protected_regions {
+            for (inline_frame, state) in &mut region.open_catches {
+                state.enter(finalizer, *inline_frame, first_body_frame);
+            }
+        }
+    }
+
+    /// Leave a `finally` local-gap scope (`splitLocalVariableRangesByFinallyBlocks`): record
+    /// `start..end` on every eligible local or catch parameter whose `active_local_gaps` drops to
+    /// zero.
+    pub(super) fn leave_finally_local_gap(
+        &mut self,
+        finalizer: u32,
+        first_body_frame: u64,
+        start: usize,
+        end: usize,
+    ) {
+        let gap = match (u16::try_from(start), u16::try_from(end)) {
+            (Ok(s), Ok(e)) if s < e => Some(s..e),
+            _ => None,
+        };
+        for local in &mut self.open_locals {
+            if !local.opens_inline_frame {
+                local
+                    .finally
+                    .leave(finalizer, local.inline_frame, first_body_frame, gap.clone());
+            }
+        }
+        for region in &mut self.protected_regions {
+            for (inline_frame, state) in &mut region.open_catches {
+                state.leave(finalizer, *inline_frame, first_body_frame, gap.clone());
+            }
+        }
     }
 
     /// Emit one copy of a `finally` body. An `inline` function brackets it with
@@ -325,7 +466,7 @@ impl Emitter<'_> {
         // exception table's `from` is that `nop`. `visitTry` marks the line before `saveStackBeforeTry`
         // and its region's start label is bound, so that label stands right before the `nop`, with
         // the save stores ahead of the protected region and the restores inside `try` and `catch`.
-        self.mark_expression_start(expression, code);
+        self.write_start_site(expression, crate::line_numbers::visit_try, code);
         if saves_stack {
             code.save_stack_before_try();
         }
@@ -344,6 +485,7 @@ impl Emitter<'_> {
             first_body_frame: self.next_inline_frame_identity,
             segments: Vec::new(),
             open: Some(start),
+            open_catches: Vec::new(),
         });
         if let Some(finalizer) = finally {
             self.return_finalizers.push(finalizer);
@@ -536,12 +678,28 @@ impl Emitter<'_> {
             if let Some(finalizer) = finally {
                 self.return_finalizers.push(finalizer);
             }
+            let catch_gap_owner = self.return_finalizers.last().copied();
+            if let Some(owner) = catch_gap_owner {
+                let region_index = self.finally_region(owner);
+                let inline_frame = self.active_inline_frame_identity();
+                let state = FinallyLocalState::new(&self.return_finalizers);
+                self.protected_regions[region_index]
+                    .open_catches
+                    .push((inline_frame, state));
+            }
             if is_stmt || cbody_diverges {
                 self.emit_discarded_try_branch(c.body, rt, cbody_diverges, code);
             } else {
                 self.emit_try_result(c.body, rt, code);
                 store(rt, result_slot.unwrap(), code);
             }
+            let catch_state = catch_gap_owner.and_then(|owner| {
+                let region_index = self.finally_region(owner);
+                self.protected_regions[region_index]
+                    .open_catches
+                    .pop()
+                    .map(|(_, state)| state)
+            });
             if finally.is_some() {
                 self.return_finalizers.pop();
             }
@@ -565,17 +723,20 @@ impl Emitter<'_> {
                 });
                 if let (Some(name), Some(start_pc)) = (rendered.as_deref(), local_start) {
                     let end_pc = code.bytes.len().min(u16::MAX as usize) as u16;
-                    let entry = (
-                        start_pc,
-                        Some(end_pc.saturating_sub(start_pc)),
-                        cslot,
-                        name.to_string(),
-                        local_variable_desc(exc_ty),
-                    );
-                    if let Some(frame) = self.active_inline_frame_identity() {
-                        code.add_inline_frame_catch(frame, entry);
-                    } else {
-                        code.add_local_entry(entry.0, entry.1, entry.2, &entry.3, &entry.4);
+                    let desc = local_variable_desc(exc_ty);
+                    let inline_frame = self.active_inline_frame_identity();
+                    let raw_len = Some(end_pc.saturating_sub(start_pc));
+                    let ranges = match catch_state.as_ref() {
+                        Some(state) => state.split(start_pc, raw_len, code.bytes.len()),
+                        None => vec![(start_pc, raw_len)],
+                    };
+                    for (seg_start, seg_len) in ranges {
+                        let entry = (seg_start, seg_len, cslot, name.to_string(), desc.clone());
+                        if let Some(frame) = inline_frame {
+                            code.add_inline_frame_catch(frame, entry);
+                        } else {
+                            code.add_local_entry(entry.0, entry.1, entry.2, &entry.3, &entry.4);
+                        }
                     }
                 }
             }
@@ -766,9 +927,8 @@ impl Emitter<'_> {
         } else {
             open.cont
         };
-        self.mark_expression_start(transfer, code);
+        self.write_start_site(transfer, crate::line_numbers::visit_break_continue, code);
         let transfer_line = code.current_line();
-        code.nop();
         let cleanup = self.emit_transfer_finalizers(open.finalizer_depth, code);
         if cleanup.survives {
             self.finish_loop_transfer(
@@ -845,10 +1005,145 @@ impl Emitter<'_> {
 /// a jump the source never wrote.
 #[cfg(test)]
 mod tests {
+    use super::split_local_range;
     use crate::ir_emit::invariant_tests::emit_for_test;
     use crate::ir_emit::EmitRun;
-    use krusty::ir::{IrConst, IrExpr, IrFile, IrFunction};
+    use krusty::ir::{IrCatch, IrCatchBinding, IrCatchName, IrConst, IrExpr, IrFile, IrFunction};
+    use krusty::jvm::class_node::ClassNode;
     use krusty::types::Ty;
+
+    #[test]
+    fn split_local_range_preserves_empty_or_splits_around_gaps() {
+        assert_eq!(split_local_range(10, Some(0), 50, &[]), vec![(10, Some(0))]);
+        assert_eq!(split_local_range(10, None, 50, &[]), vec![(10, None)]);
+        assert_eq!(
+            split_local_range(10, Some(30), 50, std::slice::from_ref(&(15..25))),
+            vec![(10, Some(5)), (25, Some(15))]
+        );
+        assert_eq!(
+            split_local_range(10, Some(30), 50, &[15..20, 20..25, 28..35]),
+            vec![(10, Some(5)), (25, Some(3)), (35, Some(5))]
+        );
+        assert_eq!(
+            split_local_range(10, Some(30), 50, &[10..20, 30..45]),
+            vec![(20, Some(10))]
+        );
+        assert_eq!(
+            split_local_range(10, None, 50, std::slice::from_ref(&(20..30))),
+            vec![(10, Some(10)), (30, None)]
+        );
+    }
+
+    #[test]
+    fn try_local_and_catch_parameter_split_around_inlined_finally_while_outer_stays_whole() {
+        let mut ir = IrFile::default();
+        let outer_init = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
+        let outer_var = ir.add_expr(IrExpr::Variable {
+            index: 0,
+            ty: Ty::Int,
+            init: Some(outer_init),
+            named: true,
+        });
+        ir.value_names.insert(outer_var, "outer".into());
+
+        let inner_init = ir.add_expr(IrExpr::Const(IrConst::Int(2)));
+        let inner_var = ir.add_expr(IrExpr::Variable {
+            index: 1,
+            ty: Ty::Int,
+            init: Some(inner_init),
+            named: true,
+        });
+        ir.value_names.insert(inner_var, "inner".into());
+        let inner_read = ir.add_expr(IrExpr::GetValue(1));
+        let body_return = ir.add_expr(IrExpr::Return(Some(inner_read)));
+        let try_body = ir.add_expr(IrExpr::Block {
+            stmts: vec![inner_var, body_return],
+            value: None,
+        });
+
+        let catch_ret_val = ir.add_expr(IrExpr::Const(IrConst::Int(3)));
+        let catch_return = ir.add_expr(IrExpr::Return(Some(catch_ret_val)));
+        let catch_body = ir.add_expr(IrExpr::Block {
+            stmts: vec![catch_return],
+            value: None,
+        });
+        let catch = IrCatch {
+            var: 2,
+            binding: Some(IrCatchBinding {
+                name: IrCatchName::Source("e".into()),
+                provenance: None,
+            }),
+            ty: Ty::obj("java/lang/RuntimeException"),
+            body: catch_body,
+            line: None,
+        };
+
+        let side_effect = ir.add_expr(IrExpr::Const(IrConst::Int(4)));
+        let sink = ir.add_expr(IrExpr::Variable {
+            index: 3,
+            ty: Ty::Int,
+            init: Some(side_effect),
+            named: false,
+        });
+        let finally = ir.add_expr(IrExpr::Block {
+            stmts: vec![sink],
+            value: None,
+        });
+
+        let try_expr = ir.add_expr(IrExpr::Try {
+            body: try_body,
+            catches: vec![catch],
+            finally: Some(finally),
+            result: Ty::Unit,
+        });
+        let fallthrough = ir.add_expr(IrExpr::GetValue(0));
+        let fn_body = ir.add_expr(IrExpr::Block {
+            stmts: vec![outer_var, try_expr],
+            value: Some(fallthrough),
+        });
+        let fid = ir.add_fun(IrFunction {
+            name: "test".into(),
+            params: vec![],
+            ret: Ty::Int,
+            body: Some(fn_body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![],
+        });
+        ir.facts_mut(fid).debug_locals = true;
+
+        let run = EmitRun::default();
+        let classes = emit_for_test(&ir, "Facade", &run).expect("emit class");
+        let parsed = ClassNode::read(&classes[0].1).expect("read class");
+        let locals: Vec<(&str, usize)> = parsed
+            .methods
+            .iter()
+            .find(|m| m.name == "test")
+            .expect("test")
+            .code
+            .as_ref()
+            .expect("code")
+            .local_variables
+            .iter()
+            .map(|local| (local.name.as_str(), local.slot as usize))
+            .collect();
+        let count = |name: &str| locals.iter().filter(|&&(n, _)| n == name).count();
+        assert_eq!(
+            count("outer"),
+            1,
+            "outer local must not be split: {locals:?}"
+        );
+        assert_eq!(
+            count("inner"),
+            2,
+            "inner local must split around return finally copy: {locals:?}"
+        );
+        assert_eq!(
+            count("e"),
+            2,
+            "catch parameter must split around return finally copy: {locals:?}"
+        );
+    }
 
     #[test]
     fn a_break_naming_a_loop_that_is_not_open_is_refused_not_redirected() {

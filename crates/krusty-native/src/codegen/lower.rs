@@ -1516,8 +1516,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             IrExpr::Variable {
                 index, ty, init, ..
             } => {
-                let ty = match init.map(|init| self.file.ir.expr(init)) {
-                    Some(IrExpr::RefNew { .. }) => any(),
+                let ty = match init {
+                    Some(init) if self.file.ir.shared_cell_element(init).is_some() => any(),
                     _ => self
                         .file
                         .ir
@@ -2007,7 +2007,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 }
             }
             IrExpr::When { branches, .. } => {
-                let result = self.checked_type(id);
+                let result = self.file.ir.when_result_type(id);
                 let exhaustive = self.file.ir.whens.exhaustive.contains_key(&id);
                 self.when(&branches, result, exhaustive)
             }
