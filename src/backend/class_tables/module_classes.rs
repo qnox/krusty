@@ -13,8 +13,8 @@ use crate::fx_hash::{HashMap, HashSet};
 
 use crate::fir::{
     CallableId, DeclarationFlags, DeclarationId, DeclarationKind, PropertyId,
-    ResolvedDelegatedMember, ResolvedFunctionOverrideTarget, ResolvedInterfaceDelegation,
-    ResolvedModuleIndex, ResolvedPropertyOverrideTarget,
+    ResolvedDelegatedMember, ResolvedDelegatedMemberId, ResolvedFunctionOverrideTarget,
+    ResolvedInterfaceDelegation, ResolvedModuleIndex, ResolvedPropertyOverrideTarget,
 };
 use crate::types::{SemanticCallRole, Ty, TypeName};
 
@@ -53,9 +53,20 @@ pub struct ModuleClass {
     pub(crate) forwarders: Box<[ModuleForwarder]>,
 }
 
+/// Which checked interface-delegation forwarder produced a [`ModuleForwarder`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DelegatedForwarderKey {
+    Function(ResolvedDelegatedMemberId),
+    PropertyGetter(ResolvedDelegatedMemberId),
+    PropertySetter(ResolvedDelegatedMemberId),
+}
+
 /// One forwarder an interface delegation generates.
 #[derive(Debug)]
 pub(crate) struct ModuleForwarder {
+    /// The checked interface-delegation member this forwarder realizes, when it comes from
+    /// interface delegation rather than superclass inheritance.
+    pub(crate) source: Option<DelegatedForwarderKey>,
     /// What it takes after the dispatch receiver and answers.
     pub(crate) parameters: Box<[Ty]>,
     pub(crate) result: Ty,
@@ -495,6 +506,7 @@ impl ModuleClasses {
                     function_overrides: function_overrides(),
                     property_overrides: property_overrides(),
                     forwarders: forwarders(
+                        declaration,
                         &classifier.interface_delegations,
                         index.inherited_superclass_members(declaration),
                         represents,
@@ -795,16 +807,27 @@ fn interface_implementations(index: &ResolvedModuleIndex) -> HashSet<PropertyId>
 /// The forwarders `delegations` generate, in the order the declaring file creates them, then the
 /// ones forwarding a member inherited from a superclass the target lays out itself.
 fn forwarders(
+    classifier: DeclarationId,
     delegations: &[ResolvedInterfaceDelegation],
     inherited: &[crate::fir::ResolvedInheritedSuperclassMember],
     represents: &dyn Fn(TypeName) -> bool,
 ) -> Box<[ModuleForwarder]> {
     let mut forwarders = Vec::new();
-    for delegation in delegations {
-        for member in &delegation.members {
+    for (delegation_index, delegation) in delegations.iter().enumerate() {
+        let delegation_ordinal =
+            u32::try_from(delegation_index).expect("too many interface delegations");
+        for (member_index, member) in delegation.members.iter().enumerate() {
+            let member_id = ResolvedDelegatedMemberId {
+                classifier,
+                delegation: delegation_ordinal,
+                member: u32::try_from(member_index).expect("too many delegated members"),
+            };
             match member {
                 ResolvedDelegatedMember::Function(function) => {
-                    forwarders.push(function_forwarder(function));
+                    forwarders.push(function_forwarder(
+                        function,
+                        Some(DelegatedForwarderKey::Function(member_id)),
+                    ));
                 }
                 ResolvedDelegatedMember::Property(property) => {
                     // An accessor takes the context parameters, then a member extension's
@@ -826,6 +849,7 @@ fn forwarders(
                         .collect::<Vec<_>>();
                     let ty = property.ty.get();
                     forwarders.push(ModuleForwarder {
+                        source: Some(DelegatedForwarderKey::PropertyGetter(member_id)),
                         parameters: parameters.clone().into_boxed_slice(),
                         result: ty,
                         suspend: false,
@@ -838,6 +862,7 @@ fn forwarders(
                     if property.setter.is_some() {
                         parameters.push(ty);
                         forwarders.push(ModuleForwarder {
+                            source: Some(DelegatedForwarderKey::PropertySetter(member_id)),
                             parameters: parameters.into_boxed_slice(),
                             result: Ty::Unit,
                             suspend: false,
@@ -856,14 +881,18 @@ fn forwarders(
         inherited
             .iter()
             .filter(|member| represents(member.superclass))
-            .map(|member| function_forwarder(&member.forwarder)),
+            .map(|member| function_forwarder(&member.forwarder, None)),
     );
     forwarders.into_boxed_slice()
 }
 
 /// The forwarder a delegated or inherited function generates.
-fn function_forwarder(function: &crate::fir::ResolvedDelegatedFunction) -> ModuleForwarder {
+fn function_forwarder(
+    function: &crate::fir::ResolvedDelegatedFunction,
+    source: Option<DelegatedForwarderKey>,
+) -> ModuleForwarder {
     ModuleForwarder {
+        source,
         parameters: function.call.parameters.iter().map(|ty| ty.get()).collect(),
         result: function.call.result.get(),
         suspend: function.call.suspend,

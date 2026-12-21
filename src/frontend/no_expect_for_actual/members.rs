@@ -238,7 +238,7 @@ pub(super) fn report_members(
 ) {
     let Some(class) = owner.and_then(|owner| declarations.classifier(owner)) else {
         for member in members {
-            diags.error(
+            diags.internal_error(
                 member.name,
                 format!(
                     "internal error: the classifier declaring actual '{}' has no resolved signature",
@@ -287,7 +287,7 @@ pub(super) fn report_members(
                             "the names of type parameters are different",
                         ),
                     ),
-                    Err(unreachable) => diags.error(
+                    Err(unreachable) => diags.internal_error(
                         member.name,
                         format!("internal error: actual '{}' {unreachable}", member.text),
                     ),
@@ -306,13 +306,13 @@ pub(super) fn report_members(
                         member.name,
                         crate::diagnostic_wording::actual_without_expect(&rendered, &listing),
                     ),
-                    Err(unreachable) => diags.error(
+                    Err(unreachable) => diags.internal_error(
                         member.name,
                         format!("internal error: actual '{}' {unreachable}", member.text),
                     ),
                 }
             }
-            Err(unreachable) => diags.error(
+            Err(unreachable) => diags.internal_error(
                 member.name,
                 format!("internal error: actual '{}' {unreachable}", member.text),
             ),

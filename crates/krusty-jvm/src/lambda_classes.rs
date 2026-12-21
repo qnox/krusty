@@ -1929,10 +1929,7 @@ fn become_invoke(
     if let Some(parameters) = ir.facts_mut(fid).params.as_mut() {
         parameters.identities.drain(..captured);
     }
-    for owner in &mut ir.classes {
-        owner.methods.retain(|&method| method != fid);
-    }
-    ir.class_method_owners.remove(&fid);
+    ir.detach_class_method(fid);
     unlift(ir, fid);
     let function = &mut ir.functions[fid as usize];
     function.params.drain(..captured);

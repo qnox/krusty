@@ -42,6 +42,9 @@ pub enum SkipReason {
     CollectionToArray(String),
     /// An abstract builtin member lacks the source-superclass facts its materialization needs.
     AbstractBuiltinOverrides(String),
+    /// A source superclass of a class lacks the checked application its inherited collection
+    /// bridges need.
+    InheritedCollectionBridges(String),
     /// A `suspend inline` callee's compiled body does not say where it places a suspend lambda
     /// passed to it: in the caller's frame, or in an object it constructs.
     SuspendLambdaPlacement(String),
@@ -392,7 +395,8 @@ fn run_backend_passes_after_plugins(
             ir,
             classpath,
             &facts.override_results,
-        ),
+            &abstract_overrides,
+        )?,
         read_only_stubs: crate::read_only_collection_stubs::select(
             ir,
             classpath,
@@ -1449,6 +1453,13 @@ fn report_backend_pass_failure(reason: SkipReason, diags: &mut DiagSink) {
             );
             return;
         }
+        SkipReason::InheritedCollectionBridges(detail) => {
+            diags.error(
+                krusty::diag::Span::new(0, 0),
+                format!("krusty: cannot realize inherited collection bridges: {detail}"),
+            );
+            return;
+        }
         SkipReason::SuspendLambdaPlacement(detail) => {
             diags.error(
                 krusty::diag::Span::new(0, 0),
@@ -1480,6 +1491,7 @@ fn report_backend_pass_failure(reason: SkipReason, diags: &mut DiagSink) {
         | SkipReason::ReadOnlyCollectionStubs(_)
         | SkipReason::CollectionToArray(_)
         | SkipReason::AbstractBuiltinOverrides(_)
+        | SkipReason::InheritedCollectionBridges(_)
         | SkipReason::SuspendLambdaPlacement(_)
         | SkipReason::MemberDispatch(_) => {
             unreachable!()

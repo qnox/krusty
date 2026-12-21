@@ -429,6 +429,12 @@ impl Emitter<'_> {
                 .unwrap_or_else(|| self.enter_unassigned_value(index, slot_ty, holds_operand));
             self.unassigned_values.remove(&index);
             store(slot_ty, slot, code);
+            // The inliner stores a call's operand itself, and the transformer restores a suspend
+            // lambda's parameter itself: neither leaves the label `visitVariable` writes after a
+            // source declaration's store.
+            if !holds_operand && !self.suspend_lambda_parameter_reads.contains(&declaration) {
+                code.mark_unnamed_label();
+            }
             self.mark_suspend_lambda_parameter_read(declaration, code);
             slot
         } else {
@@ -887,6 +893,7 @@ impl Emitter<'_> {
             || self.transformed_result(initializer).is_some()
             || self.machine_suspensions.contains_key(&initializer)
             || self.ir.evaluated_result_end_line(initializer).is_some()
+            || self.unit_switch_wrapper_effect(initializer).is_some()
         {
             return None;
         }
