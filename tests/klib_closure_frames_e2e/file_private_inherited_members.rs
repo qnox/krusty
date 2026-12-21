@@ -15,7 +15,9 @@ fn dependency_file_private_classes_call_the_members_they_inherit() {
 #[test]
 fn dependency_fake_overrides_apply_a_class_private_to_their_file() {
     assert_file_private_inheritance(
-        include_str!("../box_regressions/multimodule/dependencyFakeOverrideAppliesFilePrivateClass.kt"),
+        include_str!(
+            "../box_regressions/multimodule/dependencyFakeOverrideAppliesFilePrivateClass.kt"
+        ),
         "DependencyFakeOverrideAppliesFilePrivateClass",
     );
 }
