@@ -142,7 +142,7 @@ impl Checker<'_> {
                 .map_or(candidate.callable.owner, |owner| owner.name());
             let owner = self.substituted_member_owner(result.class, declaring);
             let message = format!(
-                "return type of '{}' is not a subtype of the return type of the overridden \
+                "Return type of '{}' is not a subtype of the return type of the overridden \
                  member '{}' defined in '{owner}'.",
                 declaration_rendering::declared_function(
                     &source,
@@ -161,7 +161,11 @@ impl Checker<'_> {
                 .ret
                 .as_ref()
                 .map_or(function.name_span, |result| result.span);
-            self.diags.error(span, message);
+            self.diags.error_named(
+                span,
+                crate::diag::names::RETURN_TYPE_MISMATCH_ON_OVERRIDE,
+                message,
+            );
         }
     }
 

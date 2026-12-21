@@ -1055,6 +1055,11 @@ impl<'a> BodyLowering<'a> {
         root: ExprId,
         cause: crate::fir::OriginId,
     ) {
+        let generated_kind = if self.body.is_plugin_operand_origin(cause) {
+            crate::fir::SyntheticOriginKind::PluginOperand
+        } else {
+            crate::fir::SyntheticOriginKind::GeneratedControlFlow
+        };
         for raw in first..self.ir.exprs.len() {
             let expression = u32::try_from(raw).expect("too many common IR expressions");
             self.ir
@@ -1062,20 +1067,29 @@ impl<'a> BodyLowering<'a> {
                 .entry(expression)
                 .or_insert(IrNodeOrigin::Synthetic {
                     cause,
-                    kind: crate::fir::SyntheticOriginKind::GeneratedControlFlow,
+                    kind: generated_kind,
                 });
         }
-        // A statement whose root is an expression that ends an inlined call (`d.code;`) or a
-        // directly invoked lambda/reference keeps that provenance.
+        // A statement whose root is an expression that ends an inlined call (`d.code;`), a
+        // directly invoked lambda/reference, or a plugin-synthesized operand keeps that provenance.
         if !matches!(
             self.ir.fir_origins.get(&root),
             Some(IrNodeOrigin::Synthetic {
                 kind: crate::fir::SyntheticOriginKind::InlinedCall
-                    | crate::fir::SyntheticOriginKind::DirectInvokeBlock,
+                    | crate::fir::SyntheticOriginKind::DirectInvokeBlock
+                    | crate::fir::SyntheticOriginKind::PluginOperand,
                 ..
             })
         ) {
-            self.ir.fir_origins.insert(root, IrNodeOrigin::Fir(cause));
+            let root_origin = if self.body.is_plugin_operand_origin(cause) {
+                IrNodeOrigin::Synthetic {
+                    cause,
+                    kind: crate::fir::SyntheticOriginKind::PluginOperand,
+                }
+            } else {
+                IrNodeOrigin::Fir(cause)
+            };
+            self.ir.fir_origins.insert(root, root_origin);
         }
     }
 }

@@ -121,7 +121,19 @@ impl<'a> BodyLowering<'a> {
             types,
             &inputs.captures,
         )?;
-        if header.params()[inputs.captures.len()..] != *signature.params
+        // The closure is invoked with the function type's arguments, so each declared parameter
+        // takes a supertype of the type's: Compose declares `$composer` as `Composer?` for the
+        // function type's `Composer`.
+        let declared = &header.params()[inputs.captures.len()..];
+        if declared.len() != signature.params.len()
+            || !declared
+                .iter()
+                .zip(signature.params.iter())
+                .all(|(declared, invoked)| {
+                    declared == invoked
+                        || *declared == crate::types::Ty::nullable(*invoked)
+                        || self.is_supertype_of(*declared, *invoked)
+                })
             || header.result() != signature.ret
         {
             return Err(mismatch(

@@ -541,7 +541,7 @@ impl Checker<'_> {
         }
         Occurrence {
             reference: Some(reference),
-            ty: Ty::obj_args_name(crate::types::wk::array(), &[Ty::out_projection(element)]),
+            ty: Ty::spread_array(element),
             position,
             span: reference.span,
             vararg: true,

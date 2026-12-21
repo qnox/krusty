@@ -20,6 +20,7 @@ fn reversed_members() -> (IrFile, Fixture) {
         ir.add_expr(IrExpr::EnumEntry {
             classifier: choice,
             name: name.into(),
+            self_receiver: None,
         })
     });
     ir.set_source_line(values[0], 20);
