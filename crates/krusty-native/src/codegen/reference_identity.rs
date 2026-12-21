@@ -67,9 +67,22 @@ impl ReferenceDeclaration {
                     (body.class == constructor.class && body.ordinal == ordinal)
                         .then_some(*declaration)
                 });
-        let declaration = declarations
-            .next()
-            .ok_or("a source constructor export has no checked declaration identity")?;
+        let Some(declaration) = declarations.next() else {
+            let owner = ir
+                .classes
+                .get(constructor.class as usize)
+                .ok_or("a source constructor export has no owning IR class")?;
+            let is_generated = !owner.is_source_declared
+                || constructor.secondary.is_some_and(|secondary| {
+                    u32::try_from(secondary).ok().is_some_and(|secondary| {
+                        ir.is_generated_secondary_constructor(owner.fq_name_id(), secondary)
+                    })
+                });
+            if is_generated {
+                return Ok(None);
+            }
+            return Err("a source constructor export has no checked declaration identity");
+        };
         if declarations.next().is_some() {
             return Err("a source constructor export has ambiguous checked declaration identities");
         }
@@ -89,5 +102,73 @@ impl ReferenceDeclaration {
     pub(super) fn marker(&self, bound: bool) -> String {
         let role = if bound { "b" } else { "u" };
         format!("kt_refid_{role}_{}", self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ReferenceDeclaration;
+    use krusty::backend::{DependencyExportSignatures, KlibDependencyCallable};
+    use krusty::ir::{IrClass, IrFile, IrSecondaryConstructorRole};
+    use krusty::libraries::KlibDeclarationSignature;
+    use krusty::metadata::id_signature::KlibPublicIdSignature;
+    use krusty::types::type_name;
+
+    fn test_identity(name: &str) -> KlibDependencyCallable {
+        KlibDependencyCallable {
+            module: "sample".to_owned(),
+            declaration: KlibDeclarationSignature::Public(
+                KlibPublicIdSignature::from_rendered(&format!("sample/{name}.<init>|1[0]"))
+                    .expect("valid test signature"),
+            ),
+        }
+    }
+
+    #[test]
+    fn generated_class_constructor_export_returns_none() {
+        let mut ir = IrFile::default();
+        let class = ir.add_class(IrClass::synthetic(type_name("sample/Box$$serializer")));
+        let mut exports = DependencyExportSignatures::default();
+        let identity = test_identity("Box$$serializer");
+        exports.record_constructor_for_test(class, None, identity.clone());
+        assert_eq!(
+            ReferenceDeclaration::source_export(&ir, "sample", 0, &exports, &identity),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn generated_secondary_constructor_export_returns_none() {
+        let mut ir = IrFile::default();
+        let mut owner = IrClass::synthetic(type_name("sample/Box"));
+        owner.is_source_declared = true;
+        let class = ir.add_class(owner);
+        ir.record_generated_secondary_constructor_for_test(
+            class,
+            IrSecondaryConstructorRole::SerializationDeserialization,
+            0,
+        );
+        let mut exports = DependencyExportSignatures::default();
+        let identity = test_identity("Box");
+        exports.record_constructor_for_test(class, Some(0), identity.clone());
+        assert_eq!(
+            ReferenceDeclaration::source_export(&ir, "sample", 0, &exports, &identity),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn source_constructor_export_without_checked_declaration_is_rejected() {
+        let mut ir = IrFile::default();
+        let mut owner = IrClass::synthetic(type_name("sample/Box"));
+        owner.is_source_declared = true;
+        let class = ir.add_class(owner);
+        let mut exports = DependencyExportSignatures::default();
+        let identity = test_identity("Box");
+        exports.record_constructor_for_test(class, None, identity.clone());
+        assert_eq!(
+            ReferenceDeclaration::source_export(&ir, "sample", 0, &exports, &identity),
+            Err("a source constructor export has no checked declaration identity")
+        );
     }
 }

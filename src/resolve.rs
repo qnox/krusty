@@ -18816,9 +18816,9 @@ fun box(): String {
             fun extension(): Int = \"\".mixExt(a = 1, 2, 3)";
         let (_, _, diagnostics) = retained_platform_analysis(source, Box::new(FakeMemberPlatform));
         let expected = [
-            "too many arguments for 'fun knownPair(a: Int, b: Int): Int'.",
-            "too many arguments for 'fun known(a: Int, b: Int = ...): String'.",
-            "too many arguments for 'fun mixExt(a: Int, b: Int): Int'.",
+            "Too many arguments for 'fun knownPair(a: Int, b: Int): Int'.",
+            "Too many arguments for 'fun known(a: Int, b: Int = ...): String'.",
+            "Too many arguments for 'fun mixExt(a: Int, b: Int): Int'.",
         ];
         assert_eq!(
             diagnostics
@@ -33807,7 +33807,7 @@ impl<'a> Checker<'a> {
         if !vararg && got > value_count {
             if let Some(display) = source_display.as_deref() {
                 self.diags
-                    .error(span, format!("too many arguments for '{display}'."));
+                    .report_error(span, crate::diagnostic_wording::too_many_arguments(display));
                 return;
             }
         }
@@ -33840,12 +33840,12 @@ impl<'a> Checker<'a> {
                 format!("context({}) ", render_params(0, context_count))
             };
             let values = render_params(context_count, params.len());
-            self.diags.error(
+            self.diags.report_error(
                 span,
-                format!(
-                    "too many arguments for '{context}fun {name}({values}): {}'.",
+                crate::diagnostic_wording::too_many_arguments(&format!(
+                    "{context}fun {name}({values}): {}",
                     ret.source_name()
-                ),
+                )),
             );
             return;
         }
@@ -42143,8 +42143,7 @@ impl<'a> Checker<'a> {
             // forcing the dependency-linkage branch.
             resolved.stable_declaration = selected.stable_declaration;
             resolved.context_args = context_args;
-            self.resolved_calls
-                .insert(e, ResolvedCall::Extension(Box::new(resolved)));
+            self.insert_extension_call(e, resolved, rt);
             self.record_selected_sam_mapped_arguments(scope, e, args, argument_names, &shape);
             return Some(ret);
         }
