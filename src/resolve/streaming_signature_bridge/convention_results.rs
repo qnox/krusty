@@ -77,7 +77,7 @@ impl ProductionSignatureSemantics<'_> {
             );
         }
         if let Some(signature) =
-            self.demanded_source_signature(None, selected.stable_declaration, demand)?
+            self.demanded_source_signature(selected.stable_declaration, demand)?
         {
             crate::trace_compiler!(
                 "signature",
