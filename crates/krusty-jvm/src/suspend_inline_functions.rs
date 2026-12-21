@@ -60,17 +60,27 @@ pub(crate) fn constructed_by_method_copy(ir: &IrFile, class: ClassId) -> bool {
     ir.jvm_continuation_functions
         .get(&class)
         .is_some_and(|&function| {
-            let declared = ir
-                .specialized_anonymous_classes
-                .values()
-                .find_map(|copy| {
-                    copy.method_clones
-                        .iter()
-                        .find_map(|(&source, &clone)| (clone == function).then_some(source))
-                })
-                .unwrap_or(function);
-            for_inline_copy(ir, declared) == Some(ForInlineCopy::CrossinlineCapture)
+            for_inline_copy(ir, function) == Some(ForInlineCopy::CrossinlineCapture)
         })
+}
+
+/// Whether continuation class `class` is written public: it is constructed by a method's copy, or
+/// its method is the regenerated clone of one whose copy reads a `crossinline` capture. kotlinc
+/// builds the regenerated object's machine from that copy, so the class keeps the access it had.
+pub(crate) fn is_public_continuation(ir: &IrFile, class: ClassId) -> bool {
+    constructed_by_method_copy(ir, class)
+        || ir
+            .jvm_continuation_functions
+            .get(&class)
+            .is_some_and(|&function| {
+                ir.specialized_anonymous_classes.values().any(|copy| {
+                    copy.method_clones.iter().any(|(&source, &clone)| {
+                        clone == function
+                            && for_inline_copy(ir, source)
+                                == Some(ForInlineCopy::CrossinlineCapture)
+                    })
+                })
+            })
 }
 
 /// Whether the suspend lambda `lambda`, realized as `class`, reads one of its `crossinline`

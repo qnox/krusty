@@ -2052,8 +2052,8 @@ pub(super) fn owned_substituted_lambda_capture_edges(
             if lambda.capture_count == 0 {
                 continue;
             }
-            let IrExpr::Lambda { captures, .. } = ir.expr(lambda.expression) else {
-                unreachable!("an inline-lambda constructor argument remains a lambda")
+            let Some((_, _, captures)) = inline_argument(ir, lambda.expression) else {
+                unreachable!("an inline-lambda constructor argument is an inline argument")
             };
             retained.extend(
                 captures

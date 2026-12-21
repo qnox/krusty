@@ -86,7 +86,7 @@ pub(super) fn continuation_class_xi(ir: &krusty::ir::IrFile, class: &krusty::ir:
     let class = ir
         .class_id_by_name(class.fq_name_id())
         .expect("a written continuation class is in the file");
-    let visibility = if crate::suspend_inline_functions::constructed_by_method_copy(ir, class) {
+    let visibility = if crate::suspend_inline_functions::is_public_continuation(ir, class) {
         SYNTHETIC_PUBLIC
     } else {
         SYNTHETIC_PROTECTED

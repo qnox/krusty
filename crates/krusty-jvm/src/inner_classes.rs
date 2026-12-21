@@ -213,7 +213,7 @@ impl InnerClasses {
                                 suspend_lambda_has_public_constructor(ir, class),
                             ))
                             || published_inline_lambda(ir, class)
-                            || crate::suspend_inline_functions::constructed_by_method_copy(
+                            || crate::suspend_inline_functions::is_public_continuation(
                                 ir, class_id,
                             ),
                     );
