@@ -704,7 +704,7 @@ mod tests {
                 Span::new(12, 13),
                 None,
                 Severity::Error,
-                DiagnosticKind::Compiler,
+                DiagnosticKind::InternalInvariant,
                 "functional-interface conversion has no selected callable source view",
                 None,
             )]
@@ -788,7 +788,7 @@ mod tests {
                 Span::new(12, 13),
                 None,
                 Severity::Error,
-                DiagnosticKind::Compiler,
+                DiagnosticKind::InternalInvariant,
                 "functional interface has no complete single-abstract-method contract",
                 None,
             )]
