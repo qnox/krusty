@@ -994,4 +994,60 @@ mod tests {
         assert_eq!(table_order(&nest, Some(&file)), table_order(&nest, None));
         assert!(file.orders.known.borrow().is_empty());
     }
+
+    #[test]
+    fn unmapped_marker_interfaces_and_signature_suffixes_omit_inner_class_rows_unless_mapped() {
+        let resolver: InnerClassResolver = std::sync::Arc::new(|internal| match internal {
+            "java/util/Map$Entry" => Some(InnerClassDetails {
+                outer: Some("java/util/Map".to_string()),
+                name: Some("Entry".to_string()),
+                access: 0x0609,
+            }),
+            "kotlin/jvm/internal/markers/KMutableMap$Entry" => Some(InnerClassDetails {
+                outer: Some("kotlin/jvm/internal/markers/KMutableMap".to_string()),
+                name: Some("Entry".to_string()),
+                access: 0x0609,
+            }),
+            _ => None,
+        });
+        let declared =
+            "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/Map$Entry<TK;TV;>;";
+        let full = format!("{declared}Lkotlin/jvm/internal/markers/KMutableMap$Entry;");
+
+        let mut implicit =
+            ClassWriter::new_generic("app/ImplicitEntry", Some(&full), "java/lang/Object");
+        implicit.set_inner_class_resolver(Some(resolver.clone()));
+        implicit.set_signature_with_mapped_prefix(&full, declared.len());
+        implicit.add_interface("java/util/Map$Entry");
+        implicit.add_unmapped_interface("kotlin/jvm/internal/markers/KMutableMap$Entry");
+        let implicit_info =
+            crate::jvm::classreader::parse_class(&implicit.finish()).expect("parse implicit class");
+        let implicit_inners: Vec<&str> = implicit_info
+            .inner_classes
+            .iter()
+            .map(|row| row.inner.as_str())
+            .collect();
+        assert_eq!(implicit_inners, ["java/util/Map$Entry"]);
+
+        let mut explicit =
+            ClassWriter::new_generic("app/ExplicitEntry", Some(&full), "java/lang/Object");
+        explicit.set_inner_class_resolver(Some(resolver));
+        explicit.set_signature_with_mapped_prefix(&full, declared.len());
+        explicit.add_interface("java/util/Map$Entry");
+        explicit.add_unmapped_interface("kotlin/jvm/internal/markers/KMutableMap$Entry");
+        explicit.add_abstract_method(
+            ACC_PUBLIC | 0x0400,
+            "marker",
+            "()Lkotlin/jvm/internal/markers/KMutableMap$Entry;",
+        );
+        let explicit_info =
+            crate::jvm::classreader::parse_class(&explicit.finish()).expect("parse explicit class");
+        let explicit_inners: Vec<&str> = explicit_info
+            .inner_classes
+            .iter()
+            .map(|row| row.inner.as_str())
+            .collect();
+        assert!(explicit_inners.contains(&"java/util/Map$Entry"));
+        assert!(explicit_inners.contains(&"kotlin/jvm/internal/markers/KMutableMap$Entry"));
+    }
 }

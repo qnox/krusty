@@ -58,7 +58,7 @@ fn lambda_can_contribute_independently(
 /// and lets the next argument contribute.
 pub(super) fn argument_order(
     probes: &[SigCallArgumentProbe<'_>],
-    expectations: &[Option<ResolvedTy>],
+    expectations: &[SigCallArgumentExpectation],
     arguments: &[SigCallArgument],
     graph: &SignatureGraph,
 ) -> Vec<usize> {
@@ -75,7 +75,10 @@ pub(super) fn argument_order(
         })
         .collect::<Vec<_>>();
     let has_concrete_inputs = |index: usize| {
-        let Some(expected) = expectations.get(index).copied().flatten() else {
+        let Some(expected) = expectations
+            .get(index)
+            .and_then(|expectation| expectation.ty)
+        else {
             return false;
         };
         let TyKind::Fun(signature) = expected.get().non_null().kind() else {
@@ -91,7 +94,9 @@ pub(super) fn argument_order(
     for &index in &postponed {
         if lambda_can_contribute_independently(
             &arguments[index],
-            expectations.get(index).copied().flatten(),
+            expectations
+                .get(index)
+                .and_then(|expectation| expectation.ty),
             graph,
         ) {
             ordered.push(index);
@@ -236,7 +241,7 @@ impl Scheduler {
     pub(super) fn refresh_candidate(
         &self,
         materialized: &[Option<ResolvedSigCallArgument<'_>>],
-        expectations: &[Option<ResolvedTy>],
+        expectations: &[SigCallArgumentExpectation],
     ) -> Option<usize> {
         // Refresh exists for information published by a sibling postponed argument. With only one
         // postponed argument, every changed expectation is feedback from that same argument and
@@ -251,7 +256,9 @@ impl Scheduler {
                 // The final fixed-point request projects the selected callable's current
                 // parameter vector back onto every originally postponed argument. An absent
                 // expectation still cannot be a new input shape.
-                let expectation = expectations.get(index).copied().flatten()?;
+                let expectation = expectations
+                    .get(index)
+                    .and_then(|expectation| expectation.ty)?;
                 let previous = self.expectations[index].flatten();
                 // A lambda has already published its body result. Substituting that result into
                 // the callable expectation is a constraint update, not a reason to consume the

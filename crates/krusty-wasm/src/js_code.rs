@@ -13,7 +13,7 @@
 
 use super::encode::{Code, Function, FunctionImport, Module, ValType};
 use super::host::{NEW_STRING, SET_STRING_UNIT};
-use krusty::types::Ty;
+use krusty::ir::IrJsExternalCallback;
 
 /// The import module the loader's JavaScript functions are supplied under.
 const IMPORT_MODULE: &str = "js_code";
@@ -93,6 +93,10 @@ pub(super) enum CallbackValue {
     Unit,
     /// A nullable scalar, which crosses as whether it is `null` and its value.
     Nullable(Scalar),
+    /// A JavaScript reference, which the loader wraps as the module's opaque host value.
+    Reference {
+        nullable: bool,
+    },
 }
 
 /// The module's export that calls a Kotlin function value, and how the wrapper converts the
@@ -122,6 +126,9 @@ impl Closure {
                     CallbackValue::String { nullable } => {
                         format!("kotlinStringFromJs({argument}, {nullable})")
                     }
+                    CallbackValue::Reference { nullable } => {
+                        format!("kotlinJsReference({argument}, {nullable})")
+                    }
                     CallbackValue::Nullable(scalar) => format!(
                         "({argument} === null ? 1 : 0), ({argument} === null ? {} : {})",
                         scalar.zero(),
@@ -139,7 +146,9 @@ impl Closure {
                 .join(", ")
         );
         let wrapper = match self.result {
-            CallbackValue::Number => format!("(...args) => {call}"),
+            CallbackValue::Number | CallbackValue::Reference { .. } => {
+                format!("(...args) => {call}")
+            }
             CallbackValue::UnsignedInt => format!("(...args) => {call} >>> 0"),
             CallbackValue::UnsignedLong => format!("(...args) => BigInt.asUintN(64, {call})"),
             CallbackValue::Boolean => format!("(...args) => Boolean({call})"),
@@ -203,6 +212,18 @@ pub(super) struct JsFunction {
 }
 
 impl JsFunction {
+    /// Whether the loader wraps a JavaScript reference as a Kotlin value for this function.
+    fn wraps_references(&self) -> bool {
+        matches!(self.result, JsResult::Reference { .. })
+            || self.crossings.iter().any(|crossing| {
+                matches!(crossing, Crossing::Closure(closure)
+                    if closure
+                        .parameters
+                        .iter()
+                        .any(|value| matches!(value, CallbackValue::Reference { .. })))
+            })
+    }
+
     /// Whether the loader reads a Kotlin string out of the module for this function.
     fn reads_strings(&self) -> bool {
         self.crossings.iter().any(|crossing| match crossing {
@@ -232,7 +253,7 @@ pub(super) struct JsFunctions {
     /// takes a string.
     string_reader: bool,
     /// The exports that call Kotlin function values, by the parameter and result types they take.
-    closure_exports: Vec<(Vec<Ty>, Ty, String)>,
+    closure_exports: Vec<(IrJsExternalCallback, String)>,
 }
 
 /// The JavaScript source of a function whose body is `js(code)`, as kotlinc writes it.
@@ -247,17 +268,19 @@ pub(super) fn arrow_function(parameters: &[String], code: &str, returns_the_call
 impl JsFunctions {
     /// The export that calls function values taking `params` and answering `ret`; `Err` carries the
     /// name of one that the caller must now define.
-    pub(super) fn closure_export(&mut self, params: &[Ty], ret: Ty) -> Result<String, String> {
-        if let Some((_, _, name)) = self
+    pub(super) fn closure_export(
+        &mut self,
+        callback: &IrJsExternalCallback,
+    ) -> Result<String, String> {
+        if let Some((_, name)) = self
             .closure_exports
             .iter()
-            .find(|(existing, answer, _)| existing == params && *answer == ret)
+            .find(|(existing, _)| existing == callback)
         {
             return Ok(name.clone());
         }
         let name = format!("krusty_call_function_{}", self.closure_exports.len());
-        self.closure_exports
-            .push((params.to_vec(), ret, name.clone()));
+        self.closure_exports.push((callback.clone(), name.clone()));
         Err(name)
     }
 
@@ -368,11 +391,7 @@ impl JsFunctions {
                  return string;\n}};\n"
             ));
         }
-        if self
-            .functions
-            .iter()
-            .any(|f| matches!(f.result, JsResult::Reference { .. }))
-        {
+        if self.functions.iter().any(JsFunction::wraps_references) {
             use super::js_external_reference::BOX_REFERENCE;
             source.push_str(&format!(
                 "const kotlinJsReferences = new WeakMap();\n\

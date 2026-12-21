@@ -920,12 +920,6 @@ impl Checker<'_> {
                 },
             )));
         }
-        let mut slots = vec![None; member.params.len()];
-        for (&argument, &slot) in args.iter().zip(&selected.argument_slots) {
-            if let Some(target) = slots.get_mut(slot) {
-                target.get_or_insert(argument);
-            }
-        }
         let target = if (!selected.omitted.is_empty()
             || (member.descriptor.is_empty() && member.default_realization.is_some()))
             && member.default_realization.is_some()
@@ -945,6 +939,8 @@ impl Checker<'_> {
                 },
                 annotation,
                 context_args: selected.context_args.clone(),
+                argument_slots: selected.argument_slots.clone(),
+                omitted: selected.omitted.clone(),
                 args: args.to_vec(),
             }
         } else if selected.argument_slots == (0..args.len()).collect::<Vec<_>>()
@@ -972,7 +968,8 @@ impl Checker<'_> {
                 member: member.clone(),
                 annotation,
                 context_args: selected.context_args.clone(),
-                slots,
+                argument_slots: selected.argument_slots.clone(),
+                omitted: selected.omitted.clone(),
             }
         };
         self.recheck_selected_constructor_callable_references(

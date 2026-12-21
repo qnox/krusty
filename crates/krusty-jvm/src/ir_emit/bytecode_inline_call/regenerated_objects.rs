@@ -301,12 +301,17 @@ impl<'a> RegenerationSite<'a> {
     }
 
     /// The site of a constructor. kotlinc numbers its regenerated objects under `$special` and
-    /// points `EnclosingMethod` at `<init>` with `descriptor`.
+    /// points `EnclosingMethod` at `<init>` with `descriptor`. `public_inline` is whether the
+    /// class is declared in a public inline function's scope, which its constructor code shares.
     pub(in crate::ir_emit) fn constructor(
         descriptor: &str,
+        public_inline: bool,
         symbols: &'a dyn BackendClassifierSource,
     ) -> RegenerationSite<'a> {
-        Self::special("<init>", descriptor, symbols)
+        RegenerationSite {
+            public_inline,
+            ..Self::special("<init>", descriptor, symbols)
+        }
     }
 
     /// The site of a JVM special method. Copies are numbered under `$special` and retain this

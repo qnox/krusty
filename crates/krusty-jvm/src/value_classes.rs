@@ -90,7 +90,8 @@ use operand_nullness::operand_null_only;
 pub(crate) use realization_facts::RealizationFacts;
 pub(crate) use representation::{
     boxed_value_class_carrier, boxed_value_class_underlying, instance_representation,
-    is_boxed_value_class, provider_default_stub_value_class_box, type_operation_internal_name,
+    is_boxed_value_class, nullable_value_class_is_boxed, provider_default_stub_value_class_box,
+    type_operation_internal_name, unboxed_value_class_parameter,
 };
 use representation::{boxed_vc, erase, is_ref, nullable_is_boxed};
 use sole_property_concat::property_has_erased_generic_slot;
@@ -674,11 +675,7 @@ pub(crate) fn lower_value_classes(
     let mut renamed_functions = HashSet::default();
     // kotlinc names a property accessor's extension receiver after the property, not after the
     // accessor's mangled name.
-    let property_accessors: HashSet<u32> = ir
-        .local_property_layouts
-        .values()
-        .flat_map(krusty::ir::IrLocalPropertyLayout::accessor_functions)
-        .collect();
+    let property_accessors = mangled_calls::property_accessors(ir);
     for (fid, f) in ir.functions.iter_mut().enumerate() {
         let is_box_impl = f.name == "box-impl";
         // A USER value-class member function's body runs on the BOXED object; its value-class-typed
@@ -2322,6 +2319,14 @@ pub(crate) fn lower_value_classes(
                 } else {
                     receiver
                 };
+                let extension_prefix = usize::from(extension_receiver);
+                let omitted_parameters = args
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, argument)| argument.is_none())
+                    .filter_map(|(position, _)| position.checked_sub(extension_prefix))
+                    .map(|logical| logical as u32)
+                    .collect::<Vec<_>>();
                 let (mut call_args, masks) = default_calls::impl_arguments(
                     ir,
                     receiver,
@@ -2351,6 +2356,12 @@ pub(crate) fn lower_value_classes(
                     facts
                         .override_results
                         .record_static_member_call(id, primitive);
+                }
+                // A call that inlines the member's compiled body passes the masks of its
+                // `$default` stub; the omitted ordinals are the fact the backend realizes.
+                if uses_default_stub && ir.compiled_inline_call(id).is_some() {
+                    ir.record_default_stub_call(id, false);
+                    ir.record_static_default_stub_omissions(id, omitted_parameters);
                 }
                 let descriptor = if uses_default_stub {
                     name.push_str("$default");

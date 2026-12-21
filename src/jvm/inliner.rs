@@ -65,7 +65,7 @@ pub use default_lambda::load as load_default_lambda;
 pub use default_masks::{expand as expand_default_masks, DefaultMasks, ExtractedDefaultLambda};
 pub use functional_arguments::{keeps_lambda_as_value, lambda_placements};
 pub use inline_scopes::InlineScopes;
-pub use lambda_expansion::{Lambda, SourceLines};
+pub use lambda_expansion::{Lambda, SourceLines, ValueClassCoercion};
 pub use name_generator::ClassNameGenerators;
 pub use object_regeneration::{AnonymousObjects, ObjectLambda, RegeneratedObject};
 pub use parameters::{Binding, Parameter, Parameters};
