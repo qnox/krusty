@@ -24,6 +24,8 @@ fn external_call_keeps_checked_type_substitutions_until_provider_realization() {
                 declared_receiver: None,
                 declaring_receiver: None,
                 parameters: Box::new([]),
+                declared_parameters: None,
+                inline_modifiers: Box::new([]),
                 result: resolved(Ty::String),
                 declared_result: None,
                 overridden_results: Box::new([]),

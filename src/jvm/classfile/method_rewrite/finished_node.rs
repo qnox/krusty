@@ -105,6 +105,22 @@ impl ClassWriter {
         }
         let mut builder_labels = builder_labels(&mut node, source, &offsets, code_len);
         open_regions_after_their_lines(&mut node, source, &offsets, code_len, &mut builder_labels);
+        if bytes == source.builder.bytes {
+            // A label a table already names stands there and needs no twin: kotlinc's local-range
+            // start is the very label `visitVariable` marks.
+            let named: crate::fx_hash::HashSet<usize> = reader_labels.values().copied().collect();
+            for &offset in source.builder.unnamed_labels.iter() {
+                if named.contains(&offset) {
+                    continue;
+                }
+                let label = node.new_label();
+                builder_labels
+                    .entry(offset)
+                    .or_default()
+                    .insert(0, (Node::Label(label), false));
+                node.unnamed_labels.push(label);
+            }
+        }
         for (range, first_local) in source.builder.inline_local_ranges() {
             let mut add_boundary = |offset| {
                 let label = node.new_label();
