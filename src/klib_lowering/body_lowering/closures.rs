@@ -234,26 +234,14 @@ impl<'a> BodyLowering<'a> {
                     .contains_key(&self.function.function),
             )? {
                 parameter
-            } else if let Some(field) = self
-                .captures
-                .get(&symbol)
-                .copied()
-                .filter(|field| field.outer_instance)
-            {
+            } else if let Some((ty, receiver)) = self.outer_instance_capture(&symbol)? {
                 // An inner class's member reads its outer class's `this` from a field; a closure
                 // in it captures that instance as the enclosing class's receiver.
-                let ty = self.ir.classes[field.class as usize].fields[field.index as usize].ty;
-                let classifier = ty
-                    .kotlin_class_internal()
-                    .ok_or_else(|| mismatch("an outer instance has no declared classifier"))?;
                 CaptureParameter {
                     symbol: symbol.clone(),
                     ty,
                     identity: IrParameterIdentity::captured_receiver(0),
-                    receiver: Some(crate::ir::IrCapturedReceiver::Enclosing {
-                        owner: None,
-                        classifier,
-                    }),
+                    receiver: Some(receiver),
                 }
             } else if let Some((_, initializer)) = self.compiler_alias(&symbol) {
                 CaptureParameter {
@@ -365,6 +353,7 @@ impl<'a> BodyLowering<'a> {
         statements: &[KlibIrStatement],
         enclosing_returns: Vec<(KlibIrSymbol, Ty)>,
     ) -> Lowered<ExprId> {
+        let inherited = self.inherited_null_proofs();
         let mut lowering = BodyLowering::new(
             self.arena,
             function,
@@ -378,6 +367,7 @@ impl<'a> BodyLowering<'a> {
             .as_ref()
             .and_then(super::instance_storage::InstanceStorageFrame::nested);
         lowering.enclosing_returns = enclosing_returns;
+        lowering.null_proven = inherited;
         lowering.object_members = self.object_members.clone();
         lowering.local_classes = self.local_classes.clone();
         lowering.local_functions = self.local_functions.clone();
