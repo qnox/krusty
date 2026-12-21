@@ -1835,22 +1835,25 @@ impl KlibDeclarationBodies {
         inherited: &dyn Fn(&KlibIrSignature) -> Option<KlibIrSignature>,
     ) -> EmittedBody {
         let inventory = self.emitted_body_symbols(identity, forms);
-        let resolve = |symbols: Vec<&KlibIrSymbol>| -> Vec<KlibDependencyCallable> {
+        let resolve = |module: &str,
+                       symbols: Vec<&KlibIrSymbol>,
+                       inherited: &dyn Fn(&KlibIrSignature) -> Option<KlibIrSignature>|
+         -> Vec<KlibDependencyCallable> {
             symbols
                 .into_iter()
                 .filter_map(|symbol| {
                     let resolved = inherited(&symbol.signature);
                     declaration_signature(resolved.as_ref().unwrap_or(&symbol.signature))
                 })
-                .filter_map(|declaration| {
-                    match self.linked_origin(&identity.module, &declaration) {
+                .filter_map(
+                    |declaration| match self.linked_origin(module, &declaration) {
                         KlibCalleeOrigin::Exact(callee) => Some(callee),
                         KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                    }
-                })
+                    },
+                )
                 .collect()
         };
-        let mut callables = resolve(inventory.callables);
+        let mut callables = resolve(&identity.module, inventory.callables, inherited);
         // A call leaving an argument out of an override takes the default entry of the
         // declaration that declares it, so that declaration is reached with the call.
         let suppliers = callables
@@ -1879,7 +1882,13 @@ impl KlibDeclarationBodies {
             .cloned()
             .collect::<Vec<_>>();
         for callee in defaulted {
-            callables.extend(resolve(self.emitted_body_symbols(&callee, forms).callables));
+            // The defaults are the declaring module's: their symbols resolve there, and the
+            // caller's local fake overrides do not apply to them.
+            callables.extend(resolve(
+                &callee.module,
+                self.emitted_body_symbols(&callee, forms).callables,
+                &|_| None,
+            ));
         }
         callables.extend(inventory.inherited_class_bodies);
         let exact = |symbols: Vec<&KlibIrSymbol>| -> Vec<KlibDependencyCallable> {
