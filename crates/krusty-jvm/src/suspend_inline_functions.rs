@@ -60,7 +60,16 @@ pub(crate) fn constructed_by_method_copy(ir: &IrFile, class: ClassId) -> bool {
     ir.jvm_continuation_functions
         .get(&class)
         .is_some_and(|&function| {
-            for_inline_copy(ir, function) == Some(ForInlineCopy::CrossinlineCapture)
+            let declared = ir
+                .specialized_anonymous_classes
+                .values()
+                .find_map(|copy| {
+                    copy.method_clones
+                        .iter()
+                        .find_map(|(&source, &clone)| (clone == function).then_some(source))
+                })
+                .unwrap_or(function);
+            for_inline_copy(ir, declared) == Some(ForInlineCopy::CrossinlineCapture)
         })
 }
 

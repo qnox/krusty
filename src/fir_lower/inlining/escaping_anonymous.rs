@@ -1881,10 +1881,7 @@ fn consume_parameter_lambdas(
     // Removing a parameter renumbers the ones after it, so the last goes first.
     parameters.reverse();
     for (parameter, lambda, inline_body) in parameters {
-        let IrExpr::Lambda {
-            impl_fn, captures, ..
-        } = ir.expr(lambda).clone()
-        else {
+        let Some((impl_fn, _, captures)) = inline_argument(ir, lambda) else {
             return Err(malformed(source_name));
         };
         let function = ir
@@ -1922,8 +1919,10 @@ fn consume_parameter_lambdas(
             }
         }
         if uses.forwards.is_empty() {
-            ir.inline_only_fns.insert(impl_fn);
-            ir.functions[impl_fn as usize].body = None;
+            retire_inline_argument(ir, lambda, impl_fn);
+            if matches!(ir.expr(lambda), IrExpr::Lambda { .. }) {
+                ir.functions[impl_fn as usize].body = None;
+            }
         }
         remove_capture(
             ir,
@@ -2069,14 +2068,38 @@ pub(super) fn owned_substituted_lambda_capture_edges(
 }
 
 fn inline_lambda(ir: &crate::ir::IrFile, expression: ExprId) -> Option<(u32, ExprId, usize)> {
+    inline_argument(ir, expression)
+        .map(|(impl_fn, inline_body, captures)| (impl_fn, inline_body, captures.len()))
+}
+
+/// The implementation, inline body and captured values of an inline lambda argument: a literal
+/// lambda, or a callable reference whose adapter the inliner places as one.
+fn inline_argument(
+    ir: &crate::ir::IrFile,
+    expression: ExprId,
+) -> Option<(u32, ExprId, Vec<ExprId>)> {
     match ir.expr(expression) {
         IrExpr::Lambda {
             impl_fn,
             captures,
             inline_body: Some(inline_body),
             ..
-        } => Some((*impl_fn, *inline_body, captures.len())),
+        } => Some((*impl_fn, *inline_body, captures.clone())),
+        IrExpr::CallableReference(_) => {
+            let (impl_fn, captures, inline_body, _) =
+                ir.callable_reference_inline_template(expression)?;
+            Some((impl_fn, inline_body, captures))
+        }
         _ => None,
+    }
+}
+
+/// A consumed inline argument stays out of the emitted code: its implementation is inline-only,
+/// and a callable reference no longer reaches a carrier class.
+fn retire_inline_argument(ir: &mut crate::ir::IrFile, expression: ExprId, impl_fn: u32) {
+    ir.inline_only_fns.insert(impl_fn);
+    if matches!(ir.expr(expression), IrExpr::CallableReference(_)) {
+        ir.inline_callable_reference_arguments.insert(expression);
     }
 }
 
@@ -2109,6 +2132,10 @@ fn consume_trivially_spliceable_lambdas(
         let parameters = function.params.len();
         let suspends = ir.suspend_funs.contains(&lambda.impl_fn);
         if lambda.capture_count != 0 {
+            // A reference binding values is lifted nowhere: it stays a carrier.
+            if matches!(ir.expr(lambda.expression), IrExpr::CallableReference(_)) {
+                continue;
+            }
             // A lambda that takes parameters is lifted once the copy's constructor code is known.
             if suspends || parameters != lambda.capture_count {
                 continue;
@@ -2129,11 +2156,13 @@ fn consume_trivially_spliceable_lambdas(
         )? {
             continue;
         }
-        ir.inline_only_fns.insert(lambda.impl_fn);
-        ir.functions
-            .get_mut(lambda.impl_fn as usize)
-            .ok_or_else(|| malformed(class_name))?
-            .body = None;
+        retire_inline_argument(ir, lambda.expression, lambda.impl_fn);
+        if matches!(ir.expr(lambda.expression), IrExpr::Lambda { .. }) {
+            ir.functions
+                .get_mut(lambda.impl_fn as usize)
+                .ok_or_else(|| malformed(class_name))?
+                .body = None;
+        }
         removals.push((lambda.parameter, lambda.field));
     }
     lifts.sort_by_key(|lambda| lambda.parameter);
