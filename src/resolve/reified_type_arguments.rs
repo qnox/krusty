@@ -71,7 +71,12 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         expression: ExprId,
     ) {
-        if self.discover_anonymous_captures || self.is_annotation_array_literal_call(expression) {
+        // A collection literal's array is the compiler's own construction: it has no written type
+        // arguments to check.
+        if self.discover_anonymous_captures
+            || self.is_annotation_array_literal_call(expression)
+            || self.file.collection_literal_calls.contains(&expression.0)
+        {
             return;
         }
         let arguments = self.reified_type_arguments(expression);

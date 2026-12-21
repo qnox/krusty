@@ -27,6 +27,8 @@ pub struct SourceSpans {
 /// kotlinc's general positioning strategies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Position {
+    /// The whole range the subject's spans default to.
+    Whole,
     /// The written modifier keyword.
     Modifier(ModifierKeyword),
     /// The application of the annotation with this resolved identity.
@@ -49,6 +51,7 @@ impl SourceSpans {
 
     pub fn locate(&self, position: Position) -> Span {
         let found = match position {
+            Position::Whole => Some(self.default),
             Position::Modifier(keyword) => self
                 .modifiers
                 .iter()

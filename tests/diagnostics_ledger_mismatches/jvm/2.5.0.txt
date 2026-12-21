@@ -160,8 +160,6 @@ compiler/testData/diagnostics/tests/annotations/annotationParameterMustBeConstan
 compiler/testData/diagnostics/tests/annotations/annotationRenderingInTypes.kt
 compiler/testData/diagnostics/tests/annotations/annotationsOnLambdaAsCallArgument.kt
 compiler/testData/diagnostics/tests/annotations/annotationsOnNullableTypes.kt
-compiler/testData/diagnostics/tests/annotations/arrayLiteralFalseNegativeInsideLambda.kt
-compiler/testData/diagnostics/tests/annotations/arrayLiteralInAnnotationCompanion.kt
 compiler/testData/diagnostics/tests/annotations/blockLevelOnTheSameLineWarning.kt
 compiler/testData/diagnostics/tests/annotations/classAnnotationsInLocalClass.kt
 compiler/testData/diagnostics/tests/annotations/compilerRequiredArguments/argumentOfSinceKotlinIsNotLiteral.kt
@@ -698,18 +696,13 @@ compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisable
 compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/basicCollectionLiterals.kt
 compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/clBasedAnnotationResolveEnabled.kt
 compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/collectionLiteralsAsPrimitiveArrays.kt
-compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/collectionLiteralsOutsideOfAnnotations.kt
 compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/collectionLiteralsWithVarargs.kt
 compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/defaultValuesInAnnotation.kt
 compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/defaultValuesWithConstantsInAnnotation.kt
 compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/inAnnotations.kt
 compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/inArgumentPositions.kt
-compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/inAssignments.kt
-compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/inFreePositions.kt
 compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/inInterfaceDelegations.kt
 compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/inPropertyDelegations.kt
-compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/inReceiverPositions.kt
-compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/inReturns.kt
 compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/inWhenConditions.kt
 compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/kt34515.kt
 compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/noCollectionLiterals.kt
@@ -2663,7 +2656,6 @@ compiler/testData/diagnostics/tests/inference/pcla/csForks/postponingForksNecess
 compiler/testData/diagnostics/tests/inference/pcla/csForks/relatedToOuter.kt
 compiler/testData/diagnostics/tests/inference/pcla/csForks/relatedToOuterGreen.kt
 compiler/testData/diagnostics/tests/inference/pcla/csForks/simple.kt
-compiler/testData/diagnostics/tests/inference/pcla/doubleSquareBracketsInBuilderArgument.kt
 compiler/testData/diagnostics/tests/inference/pcla/elvisWithReturnInLastStatementOfLastLambda.kt
 compiler/testData/diagnostics/tests/inference/pcla/equalityChecksOnIntegerTypesProgressive.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/derivativeTypeVariables/ArgumentForSubtypeOfPCLALambdaTV.kt
@@ -4461,7 +4453,6 @@ compiler/testData/diagnostics/tests/regressions/kt9384.kt
 compiler/testData/diagnostics/tests/regressions/kt9620.kt
 compiler/testData/diagnostics/tests/regressions/kt9633.kt
 compiler/testData/diagnostics/tests/regressions/noThis.kt
-compiler/testData/diagnostics/tests/regressions/resolveCollectionLiteralInsideLambda.kt
 compiler/testData/diagnostics/tests/regressions/resolveSubclassOfList.kt
 compiler/testData/diagnostics/tests/regressions/testNestedSpecialCalls.kt
 compiler/testData/diagnostics/tests/renderingOfGenericInnerTypes.kt

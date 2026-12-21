@@ -238,6 +238,7 @@ mod declaration_rules;
 mod declaration_usage;
 mod dependency_platform;
 mod deprecation_phase;
+mod expression_rules;
 mod java_class_property_reference;
 use deprecation_phase::DeprecationNames;
 mod classifier_access_diagnostics;
@@ -6685,6 +6686,35 @@ impl<'a> Checker<'a> {
         let expected = expected
             .filter(|expected| *expected != Ty::Error)
             .map(Ty::non_null);
+        // With the feature off, `[…]` outside an annotation is an array literal whatever it is
+        // expected to be: its elements build an array, and a mismatch with the expectation is the
+        // ordinary one. The expression checks report the literal itself.
+        if self.file.language.unsupported_collection_literals.is_some() {
+            let array = expected.and_then(|expected| Some((expected, expected.array_elem()?)));
+            let (kind, element) = match array {
+                Some((expected, element)) if expected.is_reference_array() => (
+                    crate::synthetics::SyntheticKind::ReferenceVararg,
+                    Some(element),
+                ),
+                Some((_, element)) => (
+                    crate::synthetics::SyntheticKind::PrimitiveVararg(element),
+                    Some(element),
+                ),
+                // A literal with no element has nothing to infer its array's element from.
+                None => (
+                    crate::synthetics::SyntheticKind::ReferenceVararg,
+                    args.is_empty().then(|| Ty::nullable(Ty::obj("kotlin/Any"))),
+                ),
+            };
+            let Some(result) =
+                self.check_array_builtin(scope, call, ArrayBuiltin::of(kind), args, span, element)
+            else {
+                return Ty::Error;
+            };
+            self.expr_lowers
+                .insert(call, ExprLowering::CompilerSynthetic(kind));
+            return result;
+        }
         let Some(expected) = self.collection_literal_expectation(call, span, expected) else {
             return Ty::Error;
         };
