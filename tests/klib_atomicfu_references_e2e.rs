@@ -27,6 +27,19 @@ use crate::common;
 use krusty::diag::DiagSink;
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 
+const TEMPLATE_CONSTANTS: &str =
+    include_str!("box_regressions/multimodule/DependencyTemplateFoldsConstants.kt");
+const INIT_BLOCK: &str =
+    include_str!("box_regressions/multimodule/DependencyObjectLiteralWithInitBlock.kt");
+const NULLABLE_ASSERTION: &str =
+    include_str!("box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt");
+const FUNCTION_REFERENCE_NAME: &str =
+    include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt");
+const GENERIC_CONSTRUCTOR_REFERENCE: &str =
+    include_str!("box_regressions/multimodule/DependencyReferencesGenericConstructor.kt");
+const PRIVATE_SETUP: &str = include_str!(
+    "box_regressions/multimodule/DependencyBuildsAnObjectLiteralThroughAPrivateSetup.kt"
+);
 const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
 const NESTED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNestedLambdas.kt");
@@ -74,6 +87,40 @@ fn dependency_atomicfu_plain_property_references_update_their_field() {
             "-XXLanguage:-IrRichCallableReferencesInKlibs",
         ],
     );
+}
+
+/// A library body builds an object literal with an `init` block, the library built by
+/// kotlinc-native like ktor's utils.
+#[test]
+fn a_dependency_builds_an_object_literal_with_an_init_block() {
+    atomicfu_consumer_runs(INIT_BLOCK, &[]);
+}
+
+/// A library body stores a `!!` read into a nullable property, which kotlinc types as the
+/// property's nullable type, the library built by kotlinc-native like ktor's utils.
+#[test]
+fn a_dependency_stores_a_not_null_assertion_into_a_nullable_property() {
+    atomicfu_consumer_runs(NULLABLE_ASSERTION, &[]);
+}
+
+#[test]
+fn a_dependency_template_folds_constants_of_other_types() {
+    atomicfu_consumer_runs(TEMPLATE_CONSTANTS, &[]);
+}
+
+#[test]
+fn a_dependency_reads_the_name_of_a_function_reference() {
+    atomicfu_consumer_runs(FUNCTION_REFERENCE_NAME, &[]);
+}
+
+#[test]
+fn a_dependency_references_a_generic_class_constructor() {
+    atomicfu_consumer_runs(GENERIC_CONSTRUCTOR_REFERENCE, &[]);
+}
+
+#[test]
+fn a_dependency_builds_an_object_literal_through_a_private_setup() {
+    atomicfu_consumer_runs(PRIVATE_SETUP, &[]);
 }
 
 #[test]

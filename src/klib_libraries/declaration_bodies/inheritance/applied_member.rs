@@ -109,6 +109,7 @@ impl Application {
                     name: String::new(),
                     id: KotlinTypeParameterId(position as u64),
                     nullable,
+                    type_annotations: Box::default(),
                 })
             }
             (KlibIrSymbolKind::Class, KlibIrSignature::Public(class)) => {

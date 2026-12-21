@@ -121,10 +121,7 @@ pub(super) fn emit_lambda_class(
             .default_stub_owner
             .map(|function| super::method_defaults::default_stub_method(ir, function, &owner))
             .or(method);
-        match method {
-            Some((name, descriptor)) => cw.set_enclosing_method(&owner, &name, &descriptor),
-            None => cw.set_enclosing_class(&owner),
-        }
+        super::enclosure::write_enclosure(&mut cw, &owner, method.as_ref());
     }
     let origin = lambda.inline_origin.then(|| {
         super::enclosure::start_inline_class_source_map(

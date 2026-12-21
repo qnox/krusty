@@ -398,11 +398,35 @@ impl BodyLowering<'_, '_, '_> {
                     if let Some(target) = *module_target {
                         return self.module_member_call(*owner, target, receiver, args);
                     }
-                    use krusty::fir::ResolvedPropertyOverrideTarget::Module;
-                    use krusty::ir::IrVirtualTarget::{PropertyGetter, PropertySetter};
+                    use krusty::backend::class_tables::module_slots::DelegatedForwarderKey;
+                    use krusty::fir::ResolvedFunctionOverrideTarget::Module as FnModule;
+                    use krusty::fir::ResolvedPropertyOverrideTarget::Module as PropModule;
+                    use krusty::ir::IrVirtualTarget::{
+                        DelegatedFunction, DelegatedPropertyGetter, DelegatedPropertySetter,
+                        Function, PropertyGetter, PropertySetter,
+                    };
                     let key = match target {
-                        Some(PropertyGetter(Module(property))) => Some(PlanKey::Getter(*property)),
-                        Some(PropertySetter(Module(property))) => Some(PlanKey::Setter(*property)),
+                        Some(DelegatedFunction { member, .. }) => self
+                            .file
+                            .slot_plan
+                            .delegated_forwarder_key(DelegatedForwarderKey::Function(*member)),
+                        Some(DelegatedPropertyGetter { member, .. }) => {
+                            self.file.slot_plan.delegated_forwarder_key(
+                                DelegatedForwarderKey::PropertyGetter(*member),
+                            )
+                        }
+                        Some(DelegatedPropertySetter { member, .. }) => {
+                            self.file.slot_plan.delegated_forwarder_key(
+                                DelegatedForwarderKey::PropertySetter(*member),
+                            )
+                        }
+                        Some(Function(FnModule(callable))) => Some(PlanKey::Callable(*callable)),
+                        Some(PropertyGetter(PropModule(property))) => {
+                            Some(PlanKey::Getter(*property))
+                        }
+                        Some(PropertySetter(PropModule(property))) => {
+                            Some(PlanKey::Setter(*property))
+                        }
                         _ => None,
                     };
                     if let Some(key) = key {
@@ -446,9 +470,7 @@ impl BodyLowering<'_, '_, '_> {
             Callee::Intrinsic { operation, .. }
                 if operation
                     .enum_reflection_classifier()
-                    .is_some_and(|classifier| {
-                        self.is_unresolved_reified_operation(site, classifier)
-                    }) =>
+                    .is_some_and(|classifier| self.is_unresolved_reified_operation(classifier)) =>
             {
                 for argument in args {
                     let _ = self.expression(*argument)?;

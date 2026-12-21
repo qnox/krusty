@@ -132,6 +132,73 @@ fn receiver_owner(
     Ok(inherits(classifiers, receiver, declared)?.then_some((receiver, interface)))
 }
 
+/// Supertype DFS preorder for JVM fake-override selection: self first, then explicit non-`Any`/
+/// `Object` superclass chains before direct interfaces in declaration order, and `Object`/`Any` last.
+pub(super) fn supertype_preorder(
+    classifiers: &CheckedDispatchClassifiers<'_>,
+    root: TypeName,
+) -> Result<Vec<TypeName>, MissingClassifier> {
+    if root.starts_with("[") || krusty::types::Ty::obj_name(root).is_array() {
+        return Ok(Vec::new());
+    }
+    let mut visited = Vec::new();
+    let mut pending = vec![root];
+    while let Some(current) = pending.pop() {
+        if visited
+            .iter()
+            .any(|&seen| type_names_map_to_same_jvm_internal(seen, current))
+        {
+            continue;
+        }
+        let fact = match lookup_classifier(classifiers, current) {
+            Ok((fact, _)) => Some(fact),
+            Err(_) if krusty::jvm::jvm_class_map::is_jvm_erased_top(current) => None,
+            Err(missing) => return Err(missing),
+        };
+        visited.push(current);
+        let Some(fact) = fact else {
+            continue;
+        };
+        let mut superclasses = Vec::new();
+        let mut interfaces = Vec::new();
+        let mut tops = Vec::new();
+        for &supertype in &fact.supertypes {
+            if krusty::jvm::jvm_class_map::is_jvm_erased_top(supertype) {
+                tops.push(supertype);
+                continue;
+            }
+            let (super_fact, _) = lookup_classifier(classifiers, supertype)?;
+            if super_fact.interface {
+                interfaces.push(supertype);
+            } else {
+                superclasses.push(supertype);
+            }
+        }
+        pending.extend(tops.into_iter().rev());
+        pending.extend(interfaces.into_iter().rev());
+        pending.extend(superclasses.into_iter().rev());
+    }
+    Ok(visited)
+}
+
+fn lookup_classifier(
+    classifiers: &CheckedDispatchClassifiers<'_>,
+    current: TypeName,
+) -> Result<(super::checked_classifiers::ClassifierFact, Option<TypeName>), MissingClassifier> {
+    if let Some(fact) = classifiers.classifier(current) {
+        return Ok((fact, None));
+    }
+    // A mapped Kotlin builtin's JVM class (`java/util/Collection`) can be absent from a JDK-free
+    // classpath: its checked facts live under the Kotlin metadata name, and the twins' supertypes
+    // correspond modulo the same mapping, so they stand in for the walk.
+    if let Some(twin) = krusty::jvm::jvm_class_map::jvm_to_kotlin_builtin_metadata_name(current) {
+        if let Some(fact) = classifiers.classifier(twin) {
+            return Ok((fact, Some(twin)));
+        }
+    }
+    Err(MissingClassifier(current))
+}
+
 /// Whether `class` has `ancestor` among its transitive supertypes, a mapped Kotlin builtin
 /// standing for the JVM class it maps to (`kotlin/Any` for `java/lang/Object`).
 pub(super) fn inherits(
@@ -145,30 +212,12 @@ pub(super) fn inherits(
         if !seen.insert(current) {
             continue;
         }
-        // A mapped Kotlin builtin's JVM class (`java/util/Collection`) can be absent from a
-        // JDK-free classpath: its checked facts live under the Kotlin metadata name, and the
-        // twins' supertypes correspond modulo the same mapping, so they stand in for the walk.
-        let fact = match classifiers.classifier(current) {
-            Some(fact) => fact,
-            None => {
-                if let Some(twin) =
-                    krusty::jvm::jvm_class_map::jvm_to_kotlin_builtin_metadata_name(current)
-                {
-                    if seen.contains(&twin) {
-                        continue;
-                    }
-                    match classifiers.classifier(twin) {
-                        Some(fact) => {
-                            seen.insert(twin);
-                            fact
-                        }
-                        None => return Err(MissingClassifier(current)),
-                    }
-                } else {
-                    return Err(MissingClassifier(current));
-                }
+        let (fact, twin) = lookup_classifier(classifiers, current)?;
+        if let Some(twin) = twin {
+            if !seen.insert(twin) {
+                continue;
             }
-        };
+        }
         if fact
             .supertypes
             .iter()
@@ -428,6 +477,74 @@ mod tests {
         assert_eq!(
             call_owner(&classifiers, declared, true, Some(generated)),
             Ok((generated, false))
+        );
+    }
+
+    #[test]
+    fn supertype_preorder_puts_superclass_before_interfaces_and_dfs_before_siblings() {
+        fn iface(supertypes: &[TypeName]) -> Arc<BackendClassifierFact> {
+            let mut fact = (*class(supertypes)).clone();
+            fact.kind = krusty::libraries::TypeKind::Interface;
+            Arc::new(fact)
+        }
+
+        let object = krusty::types::type_name("java/lang/Object");
+        let i = krusty::types::type_name("review/I");
+        let b = krusty::types::type_name("review/B");
+        let c1 = krusty::types::type_name("review/C1");
+
+        let a = krusty::types::type_name("review/A");
+        let b2 = krusty::types::type_name("review/B2");
+        let x = krusty::types::type_name("review/X");
+        let y = krusty::types::type_name("review/Y");
+        let e = krusty::types::type_name("review/E");
+
+        let foo = krusty::types::type_name("review/Foo");
+        let foo2 = krusty::types::type_name("review/Foo2");
+        let foo3 = krusty::types::type_name("review/Foo3");
+        let base = krusty::types::type_name("review/Base");
+
+        let mut facts = Facts::default();
+        facts.0.insert(i, iface(&[]));
+        facts.0.insert(b, class(&[i, object]));
+        facts.0.insert(c1, class(&[i, b]));
+
+        facts.0.insert(a, iface(&[]));
+        facts.0.insert(x, iface(&[a]));
+        facts.0.insert(y, iface(&[x]));
+        facts.0.insert(b2, iface(&[a]));
+        facts.0.insert(e, iface(&[y, b2]));
+
+        facts.0.insert(foo, iface(&[]));
+        facts.0.insert(foo2, iface(&[foo]));
+        facts.0.insert(foo3, iface(&[foo, foo2]));
+        facts.0.insert(base, class(&[foo3, object]));
+
+        let ir = krusty::ir::IrFile::default();
+        let classifiers = CheckedDispatchClassifiers::new(&ir, &facts);
+
+        assert_eq!(
+            supertype_preorder(&classifiers, c1),
+            Ok(vec![c1, b, i, object])
+        );
+        assert_eq!(
+            supertype_preorder(&classifiers, e),
+            Ok(vec![e, y, x, a, b2])
+        );
+        assert_eq!(
+            supertype_preorder(&classifiers, base),
+            Ok(vec![base, foo3, foo, foo2, object])
+        );
+        assert_eq!(
+            supertype_preorder(&classifiers, krusty::types::type_name("[C")),
+            Ok(Vec::new())
+        );
+        assert_eq!(
+            supertype_preorder(
+                &classifiers,
+                krusty::types::type_name("[Ljava/lang/Object;")
+            ),
+            Ok(Vec::new())
         );
     }
 }

@@ -605,10 +605,13 @@ impl Checker<'_> {
         implicit_receivers
             .into_iter()
             // Lexical object/companion singletons are materialized from their published
-            // singleton identity and deliberately use `usize::MAX` instead of a scoped
-            // receiver coordinate. They are not closure captures.
-            .filter(|receiver| receiver.receiver_depth != usize::MAX)
+            // singleton identity and are not closure captures.
             .filter_map(|receiver| {
+                if receiver.receiver_depth == usize::MAX
+                    || self.is_singleton_class_receiver(&receiver)
+                {
+                    return None;
+                }
                 let class_label_identity = receiver
                     .class_receiver
                     .then(|| {
@@ -1354,6 +1357,8 @@ pub(super) struct SelectedLocalCallableCaptures<'a> {
     pub(super) calls: &'a HashMap<ExprId, ResolvedCall>,
     pub(super) expressions: &'a HashMap<ExprId, ExprLowering>,
     pub(super) statements: &'a HashMap<StmtId, StmtLowering>,
+    pub(super) local_operator_callables:
+        &'a super::capture_field_order::SelectedLocalOperatorCallables,
     pub(super) constructor_arguments: ConstructorArgumentUses<'a>,
     pub(super) forwarded: Option<&'a ReceiverUseSites>,
 }
@@ -1364,24 +1369,19 @@ fn expression_uses_selected_local_callable_capture(
     name: &str,
     selected: SelectedLocalCallableCaptures<'_>,
 ) -> bool {
-    let statement = selected
-        .calls
-        .get(&expression)
-        .and_then(|call| match call {
-            ResolvedCall::LocalFunction(call) => Some(call.stmt_id),
-            _ => None,
-        })
-        .or_else(|| match selected.expressions.get(&expression) {
-            Some(ExprLowering::LocalFunction { stmt_id, .. }) => Some(*stmt_id),
-            _ => None,
-        });
-    if statement.is_some_and(|statement| {
+    let callable_captures_name = |statement| {
         matches!(
             selected.statements.get(&statement),
             Some(StmtLowering::LocalFunction(function))
                 if function.captures.iter().any(|capture| capture.name == name)
         )
-    }) {
+    };
+    if selected
+        .local_operator_callables
+        .expr_local_callables(selected.calls, selected.expressions, expression)
+        .into_iter()
+        .any(callable_captures_name)
+    {
         return true;
     }
     let mut expressions = Vec::new();
@@ -1401,6 +1401,14 @@ fn expression_uses_selected_local_callable_capture(
         .into_iter()
         .any(|child| expression_uses_selected_local_callable_capture(file, child, name, selected))
         || statements.into_iter().any(|statement| {
+            if selected
+                .local_operator_callables
+                .stmt_local_callables(selected.statements, statement)
+                .into_iter()
+                .any(callable_captures_name)
+            {
+                return true;
+            }
             let mut children = Vec::new();
             file.any_child_stmt(statement, &mut |child| {
                 children.push(child);
@@ -1427,17 +1435,30 @@ fn anonymous_descendant_uses_selected_local_callable_capture(
     })
 }
 
+pub(super) struct AnonymousCaptureRecording<'a> {
+    pub(super) construction: ExprId,
+    pub(super) lexical_scope: &'a AnonymousLexicalClassScope,
+    pub(super) candidates: &'a [AnonymousCaptureCandidate],
+    pub(super) established: Option<&'a [AnonymousObjectCapture]>,
+    pub(super) preserve_missing: bool,
+    pub(super) selected_local_callables: SelectedLocalCallableCaptures<'a>,
+}
+
 pub(super) fn record_anonymous_construction_captures(
     file: &File,
-    construction: ExprId,
-    lexical_scope: &AnonymousLexicalClassScope,
-    candidates: &[AnonymousCaptureCandidate],
-    preserve_missing: bool,
-    selected_local_callables: SelectedLocalCallableCaptures<'_>,
+    recording: AnonymousCaptureRecording<'_>,
     captures: &mut HashMap<DeclId, Vec<AnonymousObjectCapture>>,
-) -> Vec<Option<u32>> {
+) {
+    let AnonymousCaptureRecording {
+        construction,
+        lexical_scope,
+        candidates,
+        established,
+        preserve_missing,
+        selected_local_callables,
+    } = recording;
     let Some(&declaration) = file.anonymous_object_classes.get(&construction) else {
-        return Vec::new();
+        return;
     };
     // A forwarded argument and its nested declarations execute outside this classifier.
     // Their captures belong to the construction site, not this classifier's storage prefix.
@@ -1534,17 +1555,12 @@ pub(super) fn record_anonymous_construction_captures(
         "resolve",
         "anonymous capture selection declaration={declaration:?} captures={selected:?}",
     );
-    let (selected, field_remap) = capture_field_order::reconcile(
-        captures.get(&declaration).map(Vec::as_slice),
-        selected,
-        preserve_missing,
-    );
+    let (selected, _) = capture_field_order::reconcile(established, selected, preserve_missing);
     crate::trace_compiler!(
         "resolve",
         "anonymous captures selected declaration={declaration:?} captures={selected:?}",
     );
     captures.insert(declaration, selected);
-    field_remap
 }
 
 /// A context-parameter receiver whose types can be published. An unresolved type is already
@@ -1687,6 +1703,7 @@ pub fn discover_anonymous_object_captures(
                 syms,
                 None,
                 None,
+                super::SourceFragmentMode::Complete,
             ));
         }
         discovered
@@ -1722,6 +1739,7 @@ pub(crate) fn discover_inline_anonymous_object_captures(
                 syms,
                 Some(declarations),
                 Some(bodies),
+                super::SourceFragmentMode::InlinePreparation,
             );
         }
     });

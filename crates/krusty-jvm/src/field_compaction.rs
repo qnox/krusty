@@ -51,11 +51,28 @@ pub(crate) fn remove_fields(ir: &mut IrFile, removed: &HashMap<ClassId, HashSet<
 /// default getter from that index, so the getter still addresses the field the setter writes.
 fn retarget_surviving_field_indices(ir: &mut IrFile, remaps: &HashMap<ClassId, Vec<Option<u32>>>) {
     for (&class, remap) in remaps {
-        for property in &mut ir.classes[class as usize].properties {
+        let ir_class = &mut ir.classes[class as usize];
+        for property in &mut ir_class.properties {
             property.backing_field = retarget_field_index(remap, property.backing_field);
             property.delegate_field = retarget_field_index(remap, property.delegate_field);
         }
-        let owner = ir.classes[class as usize].fq_name;
+        for argument in &mut ir_class.ctor_args {
+            if let Some(old) = argument.field_index {
+                let next = remap[old as usize];
+                argument.field_index = next;
+                if next.is_none() {
+                    argument.is_field = false;
+                }
+            }
+        }
+        ir_class.pre_super_param_fields.retain_mut(|(_, field)| {
+            let Some(next) = remap[*field as usize] else {
+                return false;
+            };
+            *field = next;
+            true
+        });
+        let owner = ir_class.fq_name;
         if let Some(properties) = ir.member_ext_props.get_mut(&owner) {
             for property in properties {
                 property.delegate_field = retarget_field_index(remap, property.delegate_field);
@@ -78,4 +95,59 @@ fn retarget_surviving_field_indices(ir: &mut IrFile, remaps: &HashMap<ClassId, V
 
 fn retarget_field_index(remap: &[Option<u32>], index: Option<u32>) -> Option<u32> {
     index.and_then(|index| remap[index as usize])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use krusty::ir::{IrClass, IrCtorArg, IrCtorParameterProvenance, IrExpr, IrField};
+    use krusty::types::{type_name, ContextParameterKind, Ty};
+
+    #[test]
+    fn removing_leading_field_retargets_constructor_and_expression_indices() {
+        let mut ir = IrFile::default();
+        let mut class = IrClass::synthetic(type_name("Outer$Inner"));
+        class.fields = vec![
+            IrField::new("s$delegate".into(), Ty::obj("Outer")),
+            IrField::new("this$0".into(), Ty::obj("Outer")),
+        ];
+        class.ctor_args = vec![IrCtorArg {
+            name: None,
+            context_kind: ContextParameterKind::None,
+            ty: Ty::obj("Outer"),
+            declared_ty: None,
+            is_field: true,
+            field_index: Some(1),
+            has_default: false,
+            is_vararg: false,
+            type_param: None,
+            check: None,
+            anonymous_super_forward: None,
+            capture: None,
+            provenance: IrCtorParameterProvenance::EnclosingInstance,
+            capture_identity: None,
+        }];
+        class.pre_super_param_fields = vec![(1, 1)];
+        let class_id = ir.add_class(class);
+        let receiver = ir.add_expr(IrExpr::GetValue(0));
+        let read = ir.add_expr(IrExpr::GetField {
+            receiver,
+            class: class_id,
+            index: 1,
+        });
+
+        let removed = HashMap::from_iter([(class_id, HashSet::from_iter([0]))]);
+        remove_fields(&mut ir, &removed);
+
+        let updated = &ir.classes[class_id as usize];
+        assert_eq!(updated.fields.len(), 1);
+        assert_eq!(updated.fields[0].name, "this$0");
+        assert_eq!(updated.ctor_args[0].field_index, Some(0));
+        assert!(updated.ctor_args[0].is_field);
+        assert_eq!(updated.pre_super_param_fields, vec![(1, 0)]);
+        assert!(matches!(
+            ir.expr(read),
+            IrExpr::GetField { class, index: 0, .. } if *class == class_id
+        ));
+    }
 }

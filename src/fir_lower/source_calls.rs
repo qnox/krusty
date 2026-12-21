@@ -21,6 +21,7 @@ use crate::types::{Ty, TypeName};
 use super::checked_arguments::{
     materialize_checked_arguments, CheckedArgumentSlot, CheckedArgumentValue,
 };
+use super::dependency_templates::DependencyInlineDecision;
 use super::inline_body::{ExternalCollectionTransformPlan, ExternalInlineCallRequest};
 use super::{BodyLowering, FirLoweringFailure};
 
@@ -119,6 +120,8 @@ pub(crate) struct ExternalPropertyRequest<'a> {
     pub(crate) target: ExternalPropertyId,
     pub(crate) dispatch: crate::fir::FirPropertyDispatch,
     pub(crate) receiver_ty: Option<ResolvedTy>,
+    /// The checked type the getter's expansion binds its class parameters from.
+    pub(crate) dispatch_type: Option<ResolvedTy>,
     pub(crate) parameters: &'a [ResolvedTy],
     pub(crate) result: ResolvedTy,
     pub(crate) extension_receiver_parameter: Option<u32>,
@@ -139,6 +142,8 @@ pub(crate) struct ExternalCallRequest<'a> {
     /// receiver names a subclass of it.
     pub(crate) declaring_receiver: Option<ResolvedTy>,
     pub(crate) parameters: &'a [ResolvedTy],
+    pub(crate) declared_parameters: Option<&'a [ResolvedTy]>,
+    pub(crate) inline_modifiers: &'a [crate::types::InlineParameterModifier],
     pub(crate) result: ResolvedTy,
     pub(crate) declared_result: Option<ResolvedTy>,
     pub(crate) overridden_results: &'a [ResolvedTy],
@@ -321,6 +326,7 @@ impl BodyLowering<'_> {
             target,
             dispatch,
             receiver_ty,
+            dispatch_type,
             parameters,
             result,
             extension_receiver_parameter,
@@ -343,6 +349,37 @@ impl BodyLowering<'_> {
             .iter()
             .map(|parameter| parameter.get())
             .collect::<Vec<_>>();
+        // A read of an `inline` dependency property is a call of its getter, expanded from the
+        // getter's template as a call of an inline function is. A getter without a template is
+        // an ordinary read unless it must be inlined.
+        if !write && self.ir.same_module_inlining() == crate::ir::SameModuleInlining::ExpandInIr {
+            if let Some((getter, must_inline)) =
+                self.dependency_templates.inline_property_getter(target)
+            {
+                match self
+                    .dependency_templates
+                    .inline_decision(self.ir, getter, must_inline)
+                {
+                    DependencyInlineDecision::Expand(template) => {
+                        return self.dependency_inline_call(
+                            dependency_inline::DependencyInlineCall {
+                                target: getter,
+                                template,
+                                parameter_types: &parameter_types,
+                                dispatch_receiver,
+                                dispatch_type: dispatch_type.map(|receiver| receiver.get()),
+                                extension_receiver,
+                                extension_receiver_parameter,
+                                arguments,
+                                substitutions,
+                            },
+                        );
+                    }
+                    DependencyInlineDecision::Unsupported => return None,
+                    DependencyInlineDecision::Ordinary => {}
+                }
+            }
+        }
         let SelectedSemanticOperands {
             statements,
             receiver,
@@ -414,6 +451,8 @@ impl BodyLowering<'_> {
             declared_receiver,
             declaring_receiver,
             parameters,
+            declared_parameters,
+            inline_modifiers,
             result,
             declared_result,
             overridden_results,
@@ -485,12 +524,14 @@ impl BodyLowering<'_> {
         }
         if inline.can_inline()
             && self.ir.same_module_inlining() == crate::ir::SameModuleInlining::ExpandInIr
-            && !self.dependency_templates.compiler_implemented(target)
         {
-            match self.dependency_templates.template(self.ir, target).cloned() {
-                Some(template) => {
-                    // A selected template is an obligation: a call it cannot expand fails the
-                    // file, never retried as a call of the dependency function.
+            match self
+                .dependency_templates
+                .inline_decision(self.ir, target, inline.must_inline())
+            {
+                // A selected template is an obligation: a call it cannot expand fails the
+                // file, never retried as a call of the dependency function.
+                DependencyInlineDecision::Expand(template) => {
                     return self.dependency_inline_call(dependency_inline::DependencyInlineCall {
                         target,
                         template,
@@ -507,14 +548,14 @@ impl BodyLowering<'_> {
                 }
                 // A declaration without a legal call has no fallback when its body cannot be
                 // expanded: the call is unsupported rather than an ordinary dependency call.
-                None if inline.must_inline() && self.dependency_templates.provides_templates() => {
+                DependencyInlineDecision::Unsupported => {
                     crate::trace_compiler!(
                         "lower",
                         "the must-inline dependency function {target:?} has no template"
                     );
                     return None;
                 }
-                None => {}
+                DependencyInlineDecision::Ordinary => {}
             }
         }
         let SelectedSemanticOperands {
@@ -549,6 +590,7 @@ impl BodyLowering<'_> {
                 }
             }
         }
+        let arg_count = args.len();
         let call = self.ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
                 target,
@@ -591,6 +633,33 @@ impl BodyLowering<'_> {
             self.ir.call_declared_ret.insert(call, result.get());
         }
         if inline.can_inline() {
+            let kept = (0..boundary_parameters.len())
+                .filter(|slot| !boundary_defaults.contains(&(*slot as u32)))
+                .collect::<Vec<_>>();
+            if kept.len() == arg_count {
+                if inline_modifiers.len() == boundary_parameters.len() {
+                    let modifiers = kept
+                        .iter()
+                        .map(|&slot| {
+                            if extension_receiver_parameter == Some(slot as u32) {
+                                crate::types::InlineParameterModifier::Noinline
+                            } else {
+                                inline_modifiers[slot]
+                            }
+                        })
+                        .collect::<Box<[crate::types::InlineParameterModifier]>>();
+                    self.ir.call_inline_modifiers.insert(call, modifiers);
+                }
+                if let Some(declared) = declared_parameters
+                    .filter(|declared| declared.len() == boundary_parameters.len())
+                {
+                    let params = kept
+                        .iter()
+                        .map(|&slot| declared[slot].get())
+                        .collect::<Box<[Ty]>>();
+                    self.ir.call_declared_params.insert(call, params);
+                }
+            }
             self.ir.inline_call_sites.insert(call);
         }
         if suspend {
@@ -1969,8 +2038,18 @@ impl BodyLowering<'_> {
         // declaration's default stub, as kotlinc's does, so it expands nothing here. Any other call
         // either stays a call the backend inlines from the callee's compiled body, or expands the
         // callee's template here.
+        // A function the file declares inlines its compiled `$default` stub when the call omits
+        // arguments, as kotlinc does; a template of another file still expands.
+        let inlines_default_stub = has_defaults
+            && function
+                .is_some_and(|function| !self.ir.foreign_inline_templates.contains(&function));
         let route = (callable.is_inline() && inherited_default_provider.is_none()).then(|| {
-            self.same_module_inline_route(target, function, &inline_lambdas, has_defaults)
+            self.same_module_inline_route(
+                target,
+                function,
+                &inline_lambdas,
+                has_defaults && !inlines_default_stub,
+            )
         });
         if let Some(inline_route::InlineCallRoute::Expansion(reason)) = route {
             crate::trace_compiler!(
@@ -2172,7 +2251,9 @@ impl BodyLowering<'_> {
         // carrier, while a generic `T` merely specialized to `X` yields a boxed value across erasure.
         // External/library calls publish the same fact in their respective constructors.
         self.ir.call_declared_ret.insert(call, declaration_result);
-        if !has_defaults {
+        // A call inlined from the compiled `$default` stub names each declared parameter, omitted
+        // ones included, as the stub's operands do.
+        if !has_defaults || route == Some(inline_route::InlineCallRoute::CompiledBody) {
             self.ir.call_declared_params.insert(
                 call,
                 selected_declaration_parameter_types.into_boxed_slice(),

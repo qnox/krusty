@@ -81,6 +81,7 @@ impl<'u, 's> Linker<'u, 's> {
             type_parameter_bounds: Some(formals.iter().map(|(_, bounds)| bounds.clone()).collect()),
             class_type_parameters: class_formals,
             parameter_defaults: parameter_defaults(declaration),
+            vararg: super::parameter_vararg(declaration),
             edge: super::super::CallEdge::default(),
         }))
     }

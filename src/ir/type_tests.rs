@@ -130,7 +130,15 @@ impl IrFile {
             }
         };
         let read = self.add_expr(IrExpr::GetValue(operand_slot));
-        let matches = self.instance_check(false, read, runtime_target);
+        let guard_target =
+            if target.nullable_boxed().is_some() && admits_null_at_runtime(operand_type) {
+                runtime_target.non_null()
+            } else {
+                runtime_target
+            };
+        // A primitive target over an operand that can be null guards with `is T` on the non-null primitive: a `null` fails the guard and
+        // yields `null` without a separate null test, so `Int?` (the retained wrapper) is not tested.
+        let matches = self.instance_check(false, read, guard_target);
         if let IrExpr::TypeOp {
             erased: test_erased,
             ..
