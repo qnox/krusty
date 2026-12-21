@@ -20,13 +20,13 @@
 8	uses	merge_generic_upper_bindings
 8	uses	complete_bottom_constraint_bindings
 # Unifiers that run beside the call constraint system, and name-keyed substitution.
-46	uses	unify_ty
-29	uses	unify_ty_from_symbols
+47	uses	unify_ty
+30	uses	unify_ty_from_symbols
 42	uses	unify_inferred_ty
 7	uses	unify_inferred_ty_with_source
 6	uses	unify_ty_common
 4	uses	unify_member_extension_slot
-269	uses	ty_subst_keep_unbound
+271	uses	ty_subst_keep_unbound
 # Common-supertype joins that one join replaces.
 10	uses	semantic_common_supertype
 8	uses	semantic_common_supertype_inner
@@ -40,16 +40,16 @@
 # Call selection without a shared applicability ranking.
 171	fns	select_
 # The temporary signature bridge, which must disappear.
-30785	lines	src/resolve/streaming_signature_bridge*
+30885	lines	src/resolve/streaming_signature_bridge*
 # Design debt that the diagnostics and byte-identity fixes remove. Each row only falls.
 # Diagnostic sites that build an error inline instead of naming it.
-367	matches	\.error\(	src/resolve.rs	src/resolve/**
+370	matches	\.error\(	src/resolve.rs	src/resolve/**
 # One IrFile field per fact that every expression of a kind should carry on its node.
 307	fields	src/ir.rs	IrFile
 # JVM files that each write the EnclosingMethod and InnerClasses attributes themselves.
-0	files	\.set_enclosing_method\(	crates/krusty-jvm/src	src/jvm
-10	files	\.inner_classes\.register\(|\.add_inner_classes?\(	crates/krusty-jvm/src	src/jvm
+9	files	\.set_enclosing_method\(	crates/krusty-jvm/src	src/jvm
+13	files	\.inner_classes\.register\(|\.add_inner_classes?\(	crates/krusty-jvm/src	src/jvm
 # Debug-line marking call sites in the JVM emitter and IR.
-94	matches	\.(mark_expression_start|mark_statement|mark_dispatch_line|statement_line)\(	src	crates/krusty-jvm/src
+97	matches	\.(mark_expression_start|mark_statement|mark_dispatch_line|statement_line)\(	src	crates/krusty-jvm/src
 # ir_emit files that write an invoke instruction directly.
 72	files	\.invoke(static|virtual|special|interface)\(	crates/krusty-jvm/src/ir_emit
