@@ -994,7 +994,6 @@ regressions/primitiveArrayStorage.kt
 regressions/propertyReferenceIdentityAcrossModules.kt
 regressions/rangeEqualityThroughProgression.kt
 regressions/rigid.kt
-regressions/serialization/intrinsicSerializerCall.kt
 regressions/sizedArrayAllocation.kt
 regressions/sourceKCallableNameAcrossFiles.kt
 regressions/sourceKPropertyName.kt
