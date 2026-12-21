@@ -816,8 +816,18 @@ impl<'a> FileLowering<'a> {
                 self.walkable_classes.insert(name, shape);
             }
         }
-        let mut record = |owner: &TypeName, overridden| {
+        let mut record = |owner: &TypeName, overridden: TypeName| {
             if self.walkable_classes.contains_key(owner) {
+                return;
+            }
+            // An abstract class is never an object of its own: the concrete class below it that
+            // answers the abstract members is the one the runtime walks, and it is judged by its
+            // own overrides.
+            if self
+                .ir
+                .class_id_by_name(*owner)
+                .is_some_and(|id| self.ir.classes[id as usize].is_abstract)
+            {
                 return;
             }
             self.unwalkable_collections

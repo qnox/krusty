@@ -11,7 +11,6 @@ annotations/instances/annotationWithTypeParameters.kt
 annotations/instances/inInlineFunction.kt
 annotations/instances/instanceEquality.kt
 annotations/instances/multimoduleTypeParams.kt
-annotations/instances/nested.kt
 annotations/instances/repeatableInstantiation.kt
 annotations/instances/varargInAnnotationParameterInstantiation.kt
 annotations/intrinsicConstEvaluationInSources.kt
@@ -66,7 +65,6 @@ bridges/fakeOverride/abstractFakeOverride.kt
 bridges/fakeOverride/longTreeOfFakeOverrideBridgeInheritance.kt
 bridges/fakeOverrideWithSeveralSuperDeclarations.kt
 bridges/internalMethodOverrideInOtherModule.kt
-bridges/kt1939.kt
 bridges/kt46389.kt
 bridges/kt74377.kt
 bridges/methodWithDefaultParameter.kt
@@ -396,9 +394,6 @@ dataClasses/unitComponent.kt
 deadCodeElimination/intersectingVariableRange.kt
 defaultArguments/captureInTailrec.kt
 defaultArguments/constructor/anonymousObjectAsDefaultParam.kt
-defaultArguments/implementedByFake.kt
-defaultArguments/implementedByFake2.kt
-defaultArguments/implementedByFake3.kt
 defaultArguments/kt36853.kt
 defaultArguments/kt36853_nestedObject.kt
 defaultArguments/kt36853a.kt
@@ -579,7 +574,6 @@ inline/getClass.kt
 inline/inline16.kt
 inline/inline21.kt
 inline/inline26.kt
-inline/inlineCallInsideStringTemplate.kt
 inline/kt67024.kt
 inline/kt67866.kt
 inline/lambdaInDefaultValue.kt
@@ -773,8 +767,6 @@ multiplatform/k2/annotations/optionalExpectationAnnotation.kt
 multiplatform/k2/basic/contextInFakeOverride.kt
 multiplatform/k2/basic/expectActualCallableReference.kt
 multiplatform/k2/basic/expectActualTypealiasCoercion.kt
-multiplatform/k2/basic/nameBasedDestructuringFullForm.kt
-multiplatform/k2/basic/nameBasedDestructuringShortForm.kt
 multiplatform/k2/basic/removeExpectDeclarationsFromMetadata.kt
 multiplatform/k2/complexMatchings/expectCtorlessFinalToActualUnit.kt
 multiplatform/k2/hmpp/expectActualChainExtra3-3.kt
@@ -997,7 +989,6 @@ sealed/sealedInSameFile.kt
 secondaryConstructors/enums.kt
 secondaryConstructors/localClasses.kt
 smartCasts/implicitMemberReceiver.kt
-smartCasts/invokeRecieverSmartcastK2.kt
 smartCasts/kt44932.kt
 smartCasts/multipleSmartCast.kt
 smartCasts/smartCastOnSuper.kt
@@ -1030,8 +1021,6 @@ traits/doubleGenericDiamond.kt
 traits/receiverOfIntersectionType.kt
 try/finally9.kt
 try/returnsDifferentTypes.kt
-typeErasure/funWithTypeParameterAndContextParameter.kt
-typeErasure/funWithTypeParameterContextParameterAndExtensionReceiver.kt
 typeErasure/funWithTypeParameterContextParameterAndExtensionReceiverInsideClass.kt
 typeErasure/outerClassWithTypeParameterAndChainOfInnerClassesWithTypeParameters.kt
 typeErasure/outerClassWithTypeParameterAndInnerClassWithTypeParameter.kt

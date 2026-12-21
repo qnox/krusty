@@ -167,6 +167,9 @@ fn plain_lambda_body_block(
     {
         candidate = *arg;
     }
+    // A lambda that returns locally is wrapped in an inline-return frame; its body is the block
+    // that frame holds.
+    let candidate = ir.inline_return_frame_body(candidate).unwrap_or(candidate);
     let IrExpr::Block {
         stmts: inner_stmts, ..
     } = ir.expr(candidate)
