@@ -1195,6 +1195,27 @@ fn wasm_library_reads_the_name_of_a_function_reference_runs() {
 }
 
 #[test]
+fn wasm_library_continuation_bound_of_a_class_formal_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyContinuationBoundOfAClassFormal.kt");
+    let stem = "DependencyContinuationBoundOfAClassFormal";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the continuation bound module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library suspend member bounded by an interface on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn wasm_library_tests_whether_a_lateinit_property_is_initialized_runs() {
     let source =
         include_str!("box_regressions/multimodule/DependencyTestsLateinitInitialization.kt");
