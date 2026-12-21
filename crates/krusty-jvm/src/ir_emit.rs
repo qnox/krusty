@@ -48,6 +48,8 @@ mod captured_storage;
 mod checked_facts;
 pub(crate) use checked_facts::emit_all_with_checked_classifiers;
 mod class_lambda_reflection;
+mod class_writers;
+use class_writers::{new_registered_writer, new_registered_writer_generic};
 mod class_literals;
 mod class_mode_lambda_members;
 mod class_pool_seed;
@@ -250,10 +252,10 @@ use type_parameter_signatures::{jvm_class_signature, jvm_type_params};
 use super::method_parameters::OwnerConstructorPrefix;
 pub(crate) use checked_facts::{CheckedEmitFacts, EmitMetadata};
 pub(super) use declaration_types::function_descriptor;
-use declaration_types::ir_method_desc;
 pub(crate) use declaration_types::jvm_tys;
 pub(super) use declaration_types::{class_ctor_jvm_tys, secondary_prefix_jvm_tys};
 use declaration_types::{field_jvm_tys, jvm_declared_ty, jvm_value_ty, signature_function_params};
+use declaration_types::{instance_jvm_ty, ir_method_desc};
 use declaration_types::{
     ir_type_desc, jvm_function_params, jvm_is_erased_top, local_variable_desc,
 };
@@ -851,7 +853,8 @@ fn new_classifier_writer(
     let internal = c.fq_name();
     // kotlinc (ASM) visits `(name, signature, superName)`, so the signature VALUE interns between
     // the two class names — it must reach the writer's constructor, not only `set_signature`.
-    let mut cw = new_writer_generic(&internal, signature.full(), super_internal, opts);
+    let mut cw =
+        new_registered_writer_generic(env, &internal, signature.full(), super_internal, opts);
     signature.apply(&mut cw);
     // kotlinc publishes no nullability in a script's classes either.
     cw.set_nullability_annotations(
@@ -1058,11 +1061,10 @@ fn emit_pass(
     static_accessors::replan(ir, env, &contexts, &class_member_fids);
     drop(contexts);
     bytecode_inline_call::compile_inline_callees(ir, facade, env, opts, class_meta);
-    let mut cw = new_writer(facade, "java/lang/Object", opts);
     // The facade constructs the file's local classes, and a class that references one as a class
     // constant must list it in `InnerClasses` — reflection cross-checks the two sides and throws
     // `IncompatibleClassChangeError` when only one carries the entry. kotlinc emits it here too.
-    env.inner_classes.register(&mut cw);
+    let mut cw = new_registered_writer(env, facade, "java/lang/Object", opts);
     let mut facade_has_method = false;
     let facade_functions = ir.functions.iter().enumerate().filter_map(|(i, f)| {
         let i = i as u32;
@@ -2568,7 +2570,6 @@ fn emit_interface_class(
         c,
         opts.class_major.unwrap_or(MAJOR_JAVA8) >= 61,
     );
-    env.inner_classes.register(&mut cw);
     let mut default_impls: Option<ClassWriter> = None;
     // Whether this compilation publishes the `<Iface>$DefaultImpls` compatibility holder at all.
     let jvm_default = crate::declared_jvm_default::of_class(c, opts.jvm_default);
@@ -2875,11 +2876,6 @@ fn emit_enum_class(
     // descriptor already names `java/lang/Enum`; the Signature carries the `<Self>` type argument.
     // (The class `Signature` came with the writer, from the recorded signature — a hand-rolled one
     // here would erase the type arguments of every implemented interface.)
-    // The file's whole nest, as every other classifier path registers it: `finish` keeps only the
-    // rows this class references. Without it an enum's table was built from resolver lookups alone,
-    // which see only the classes already in the pool — so a nested enum listed its own row and its
-    // `Companion`'s, but not the ENCLOSING row kotlinc writes for the class that contains it.
-    env.inner_classes.register(&mut cw);
     // Interfaces the enum implements (`enum class E : I`) — without these the JVM rejects an
     // interface-typed call with `IncompatibleClassChangeError`.
     supertype_markers::add_interfaces(&mut cw, ir, c);
@@ -5507,7 +5503,7 @@ impl<'a> Emitter<'a> {
             // A write is a statement: it leaves nothing on the stack, so nothing is discarded after it.
             IrExpr::PropertyWrite { .. } => Ty::Unit,
             IrExpr::GetStatic(i) => ir_ty_to_jvm(&self.ir.statics[*i as usize].ty),
-            IrExpr::New { internal, .. } => Ty::obj_name(*internal),
+            IrExpr::New { internal, .. } => instance_jvm_ty(self.ir, e, *internal),
             IrExpr::MethodCall { class, index, .. } => {
                 let fid = self.ir.classes[*class as usize].methods[*index as usize];
                 call_ret_ty(&self.ir.functions[fid as usize].ret)
@@ -5581,8 +5577,8 @@ impl<'a> Emitter<'a> {
             IrExpr::StaticInstance { ty, .. } => {
                 Ty::obj_name(self.ir.classes[*ty as usize].fq_name)
             }
-            IrExpr::SingletonValue { classifier } => Ty::obj_name(*classifier),
-            IrExpr::ExternalStaticInstance { ty, .. } => Ty::obj_name(*ty),
+            IrExpr::SingletonValue { classifier } => instance_jvm_ty(self.ir, e, *classifier),
+            IrExpr::ExternalStaticInstance { ty, .. } => instance_jvm_ty(self.ir, e, *ty),
             // The static field's JVM type, from its descriptor.
             IrExpr::ExternalStaticField { descriptor, .. } => {
                 krusty::jvm::physical_type::descriptor_operand_ty(descriptor)

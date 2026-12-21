@@ -290,10 +290,11 @@ pub(crate) fn classifier_shape(
         enum_entries: class.enum_entries.clone(),
         enum_entries_accessor: None,
         named_parameter_lists: Vec::new(),
-        // KLIB annotation values are not yet fully decoded into the common typed application
-        // contract. Publishing the identity with fabricated empty arguments is semantically false;
-        // retention/target policy below continues to consume its narrow decoded enum facts.
-        annotations: Vec::new(),
+        annotations: class
+            .annotations
+            .iter()
+            .map(crate::metadata::semantic::AnnotationApplication::to_resolved)
+            .collect(),
         retention: (kind == TypeKind::Annotation)
             .then(|| declared_retention(&class.annotations).to_string()),
         annotation_targets: (kind == TypeKind::Annotation)
