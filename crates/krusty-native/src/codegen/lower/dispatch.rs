@@ -321,11 +321,18 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         // class itself. So is every member of a value class, which is final: a call on its static
         // type reaches the member itself, and its receiver may be a runtime view, which carries no
         // table of this class to dispatch through.
+        // A class nothing can extend has no other dynamic type: its member is the one a call on
+        // its static type reaches, whatever table the runtime allocated the instance with.
+        let owner_class = &self.file.ir.classes[class as usize];
+        let is_final_class = !owner_class.is_open
+            && !owner_class.is_abstract
+            && !owner_class.is_sealed
+            && !owner_class.is_interface
+            && !owner_class.is_enum;
         if self.file.model.is_direct(function)
-            || self.file.ir.classes[class as usize].is_value
-            || !self.file.ir.classes[class as usize]
-                .methods
-                .contains(&function)
+            || owner_class.is_value
+            || is_final_class
+            || !owner_class.methods.contains(&function)
         {
             return self.direct_method_call(function, receiver, args);
         }

@@ -206,6 +206,7 @@ fn load_package(
             internal_friend,
             module.as_deref(),
             native_interop_library,
+            &compiled,
         )?;
         loaded.compiler_builtin_owner = compiler_builtin_owner;
         if declared.insert((module.clone(), loaded.signature.clone())) {
@@ -229,7 +230,11 @@ fn load_package(
             owner: *classifier,
             owner_is_interface: loaded.shape.is_interface(),
         };
-        for function in &mut loaded.functions {
+        for function in loaded
+            .functions
+            .iter_mut()
+            .chain(&mut loaded.private_externals)
+        {
             authenticate_in_place(&segments, function, member, &authority)?;
         }
         let associated = crate::libraries::CallablePlacement::Associated {
