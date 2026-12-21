@@ -423,7 +423,8 @@ impl BodyGraph {
                 let facts = with_chain(
                     crate::klib_lowering::KlibCalleeFacts::new([selected])
                         .with_enum_entries_factory(entries_factory.clone())
-                        .with_type_oracle(&hierarchy),
+                        .with_type_oracle(&hierarchy)
+                        .with_unadmitted_superclass_as_target_boundary(),
                     &chain,
                 );
                 // A plan that does not admit the class contributes nothing. Emission declines that
