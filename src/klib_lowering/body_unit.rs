@@ -1090,6 +1090,24 @@ impl<'s> CallLinker for Linker<'_, 's> {
             .and_then(|identity| self.sources.intrinsics.atomic_field(&identity)))
     }
 
+    fn lateinit_initialization(
+        &self,
+        callee: &KlibDeclarationSignature,
+    ) -> Result<bool, KlibBodyDeclineReason> {
+        Ok(
+            match self
+                .sources
+                .bodies
+                .linked_origin(&self.active_module, callee)
+            {
+                KlibCalleeOrigin::Exact(identity) => {
+                    self.sources.callees.lateinit_initialization(&identity)
+                }
+                KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => false,
+            },
+        )
+    }
+
     fn atomic_array_element(
         &self,
         callee: &KlibPublicIdSignature,
