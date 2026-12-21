@@ -1423,10 +1423,19 @@ impl BodyFirChecker<'_> {
                                 }
                             }
                         }
-                    } else if let Some(identity) = capture.capture_dependency {
-                        let binding = self.class_capture_binding(identity).ok_or_else(|| {
-                            self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget)
-                        })?;
+                    } else if let Some(binding) = capture
+                        .capture_dependency
+                        .map(|identity| {
+                            self.class_capture_binding(identity).ok_or_else(|| {
+                                self.failure(
+                                    Some(span),
+                                    BodyCheckFailureKind::MissingStableCallTarget,
+                                )
+                            })
+                        })
+                        .transpose()?
+                        .or_else(|| self.class_capture_binding(logical_identity))
+                    {
                         ty = binding.ty;
                         declared_ty = binding.declared_ty;
                         context.record_value(

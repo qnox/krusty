@@ -441,10 +441,12 @@ impl super::Checker<'_> {
     /// binding of each capture in `captured`.
     pub(super) fn record_local_function_first_use(
         &mut self,
+        scope: &CheckerScope<'_>,
         statement: StmtId,
         function: &FunDecl,
         captured: &[(String, Ty, bool)],
         locals: &[Option<Local>],
+        outer_receivers: &[super::ImplicitReceiver],
     ) {
         let bindings = locals
             .iter()
@@ -461,14 +463,54 @@ impl super::Checker<'_> {
                 Some((local.as_ref()?.flow_identity, u32::try_from(capture).ok()?))
             })
             .collect::<Vec<_>>();
-        let span = self.file.stmt_spans[statement.0 as usize];
-        let context_uses = self.context_argument_captures(
-            &callable_roots(&function.params, &function.body),
-            &delegated
+        let receiver_uses = self.local_function_receiver_uses.get(statement).to_vec();
+        let mut capture_keys = bindings
+            .iter()
+            .map(|binding| binding.map(LocalFunctionCaptureKey::Lexical))
+            .collect::<Vec<_>>();
+        capture_keys.extend(
+            receiver_uses
                 .iter()
-                .map(|&(binding, field)| (ContextUseIdentity::Binding(binding), field))
-                .collect::<Vec<_>>(),
+                .map(|entry| Some(LocalFunctionCaptureKey::Receiver(entry.role))),
         );
+        let mut context_delegated = delegated
+            .iter()
+            .map(|&(binding, field)| (ContextUseIdentity::Binding(binding), field))
+            .collect::<Vec<_>>();
+        for (offset, entry) in receiver_uses.iter().enumerate() {
+            let field = u32::try_from(captured.len() + offset).expect("too many local captures");
+            context_delegated.push((ContextUseIdentity::Receiver(entry.role), field));
+            if let super::ReceiverDeclarationRole::ContextParameter(declaration) = entry.role {
+                if let Some(identity) = self.context_parameter_flow_identity(scope, declaration) {
+                    context_delegated.push((ContextUseIdentity::Binding(identity), field));
+                }
+            }
+        }
+        let span = self.file.stmt_spans[statement.0 as usize];
+        let roots = callable_roots(&function.params, &function.body);
+        let context_uses = self.context_argument_captures(&roots, &context_delegated);
+        let mut receiver_expression_uses: HashMap<ExprId, Vec<u32>> = HashMap::default();
+        if !receiver_uses.is_empty() {
+            for (&expression, &identity) in &self.implicit_receiver_identities {
+                let Some(role) = outer_receivers
+                    .iter()
+                    .find(|receiver| receiver.identity == identity)
+                    .and_then(|receiver| receiver.receiver_role)
+                    .or_else(|| scope.implicit_receiver_role(identity))
+                else {
+                    continue;
+                };
+                let Some(offset) = receiver_uses.iter().position(|entry| entry.role == role) else {
+                    continue;
+                };
+                let field =
+                    u32::try_from(captured.len() + offset).expect("too many local captures");
+                receiver_expression_uses
+                    .entry(expression)
+                    .or_default()
+                    .push(field);
+            }
+        }
         let mut uses = FirstUses {
             checker: self,
             statement: Some(statement),
@@ -479,11 +521,12 @@ impl super::Checker<'_> {
             span,
             captures: &[],
             bindings: &bindings,
+            capture_keys,
             lexical_reads: delegated,
             fields: Vec::new(),
             included: std::iter::once(Inclusion::LocalFunction(statement)).collect(),
             context_uses,
-            receiver_expression_uses: HashMap::default(),
+            receiver_expression_uses,
             delegate_reads: HashMap::default(),
             local_operator_callables: SelectedLocalOperatorCallables::from_checker(self),
             unordered: None,
@@ -491,11 +534,9 @@ impl super::Checker<'_> {
             stored: HashSet::default(),
             construction_reads: Vec::new(),
         };
-        uses.collect(Closure::Callable(callable_roots(
-            &function.params,
-            &function.body,
-        )));
-        let (first_uses, included_unordered) = (uses.fields, uses.unordered);
+        uses.collect(Closure::Callable(roots));
+        let (first_uses, included_unordered, capture_keys) =
+            (uses.fields, uses.unordered, uses.capture_keys);
         let unordered = (0..captured.len()).find(|&capture| {
             bindings[capture].is_none() || !first_uses.contains(&(capture as u32))
         });
@@ -505,10 +546,19 @@ impl super::Checker<'_> {
                 function: function.name.clone(),
                 capture: Some(captured[capture].0.clone()),
             }),
-            (None, None) => Ok(first_uses
-                .iter()
-                .filter_map(|&capture| bindings[capture as usize])
-                .collect()),
+            (None, None) => {
+                let mut keys = first_uses
+                    .iter()
+                    .filter_map(|&capture| capture_keys.get(capture as usize).copied().flatten())
+                    .collect::<Vec<_>>();
+                for entry in &receiver_uses {
+                    let key = LocalFunctionCaptureKey::Receiver(entry.role);
+                    if !keys.contains(&key) {
+                        keys.push(key);
+                    }
+                }
+                Ok(keys.into_boxed_slice())
+            }
         };
         self.class_capture_uses
             .function_orders
@@ -638,6 +688,12 @@ impl super::Checker<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum LocalFunctionCaptureKey {
+    Lexical(u32),
+    Receiver(super::ReceiverDeclarationRole),
+}
+
 /// Resolver-only storage-use facts that order local-class captures.
 #[derive(Default)]
 pub(super) struct ClassCaptureUses {
@@ -645,9 +701,9 @@ pub(super) struct ClassCaptureUses {
     writes: HashMap<StmtId, StorageUse>,
     /// What gets published.
     pub(super) layouts: LocalClassCaptureLayouts,
-    /// Each local function's captured lexical identities in first-use order, which a class that
-    /// includes the function takes them in, or the capture no recorded use orders.
-    function_orders: HashMap<StmtId, Result<Box<[u32]>, UnorderedCapture>>,
+    /// Each local function's captured lexical and receiver identities in first-use order, which a
+    /// class that includes the function takes them in, or the capture no recorded use orders.
+    function_orders: HashMap<StmtId, Result<Box<[LocalFunctionCaptureKey]>, UnorderedCapture>>,
 }
 
 /// Where a local class or closure read occurs in checked code.
@@ -993,6 +1049,8 @@ struct FirstUses<'w, 'c> {
     captures: &'w [AnonymousObjectCapture],
     /// The lexical binding identity of each capture, parallel to `captures`.
     bindings: &'w [Option<u32>],
+    /// Semantic capture keys (lexical binding or outer receiver role) parallel to `captures`.
+    capture_keys: Vec<Option<LocalFunctionCaptureKey>>,
     /// Selected lexical reads: binding flow identity and capture field. Constructor arguments
     /// and delegated locals keep this identity instead of becoming class-storage reads.
     lexical_reads: Vec<(u32, u32)>,
@@ -1120,6 +1178,23 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         let receiver_expression_uses = receiver_expression_uses(checker, scope, captures);
         let delegate_reads = delegated_dispatch_reads(checker.file, checker, class, captures);
         let local_operator_callables = SelectedLocalOperatorCallables::from_checker(checker);
+        let capture_keys = captures
+            .iter()
+            .enumerate()
+            .map(|(field, capture)| {
+                if let Some(identity) = bindings.get(field).copied().flatten() {
+                    Some(LocalFunctionCaptureKey::Lexical(identity))
+                } else if matches!(
+                    capture.source,
+                    AnonymousObjectCaptureSource::ImplicitReceiver { .. }
+                        | AnonymousObjectCaptureSource::EnclosingInstance { .. }
+                ) {
+                    capture.receiver_role.map(LocalFunctionCaptureKey::Receiver)
+                } else {
+                    None
+                }
+            })
+            .collect();
         Self {
             checker,
             statement,
@@ -1130,6 +1205,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             span: class.span,
             captures,
             bindings,
+            capture_keys,
             lexical_reads,
             fields: Vec::new(),
             included: HashSet::default(),
@@ -1234,6 +1310,14 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         u32::try_from(field).ok()
     }
 
+    fn captured_receiver_role(&self, role: super::ReceiverDeclarationRole) -> Option<u32> {
+        let field = self
+            .capture_keys
+            .iter()
+            .position(|key| *key == Some(LocalFunctionCaptureKey::Receiver(role)))?;
+        u32::try_from(field).ok()
+    }
+
     /// The field of the capture an outside declaration's capture `capture` (with lexical binding
     /// `binding`) is carried by.
     fn carried_capture(
@@ -1243,6 +1327,18 @@ impl<'w, 'c> FirstUses<'w, 'c> {
     ) -> Option<u32> {
         if let Some(identity) = binding {
             return self.captured_binding(identity);
+        }
+        if matches!(
+            capture.source,
+            AnonymousObjectCaptureSource::ImplicitReceiver { .. }
+                | AnonymousObjectCaptureSource::EnclosingInstance { .. }
+        ) {
+            if let Some(field) = capture
+                .receiver_role
+                .and_then(|role| self.captured_receiver_role(role))
+            {
+                return Some(field);
+            }
         }
         let field = self.captures.iter().position(|carried| {
             is_value_capture(carried)
@@ -1472,9 +1568,9 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         statement: StmtId,
         function: &FunDecl,
     ) -> Result<(Vec<u32>, usize), UnorderedCapture> {
-        external_local_function_order_for_bindings(
+        external_local_function_order_for_keys(
             &self.checker.class_capture_uses.function_orders,
-            self.bindings,
+            &self.capture_keys,
             statement,
             function,
         )
@@ -1590,6 +1686,10 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                         == Some(storage.owner))
                     .then(|| self.logical_capture_field(storage.identity))
                     .flatten(),
+                    AnonymousObjectCaptureSource::ImplicitReceiver { .. }
+                    | AnonymousObjectCaptureSource::EnclosingInstance { .. } => capture
+                        .receiver_role
+                        .and_then(|role| self.captured_receiver_role(role)),
                     // A value the class captured, which the nested classifier captures again.
                     _ => bindings
                         .get(field)
@@ -2024,9 +2124,9 @@ fn delegate_dispatch_capture(
         || capture.receiver.as_ref() == Some(role)
 }
 
-fn external_local_function_order_for_bindings(
-    function_orders: &HashMap<StmtId, Result<Box<[u32]>, UnorderedCapture>>,
-    bindings: &[Option<u32>],
+fn external_local_function_order_for_keys(
+    function_orders: &HashMap<StmtId, Result<Box<[LocalFunctionCaptureKey]>, UnorderedCapture>>,
+    capture_keys: &[Option<LocalFunctionCaptureKey>],
     statement: StmtId,
     function: &FunDecl,
 ) -> Result<(Vec<u32>, usize), UnorderedCapture> {
@@ -2034,10 +2134,10 @@ fn external_local_function_order_for_bindings(
         Some(Ok(order)) => {
             let fields = order
                 .iter()
-                .filter_map(|identity| {
-                    let field = bindings
+                .filter_map(|key| {
+                    let field = capture_keys
                         .iter()
-                        .position(|binding| *binding == Some(*identity))?;
+                        .position(|capture_key| *capture_key == Some(*key))?;
                     u32::try_from(field).ok()
                 })
                 .collect();
@@ -2076,8 +2176,14 @@ mod tests {
             .expect("source has local function");
 
         let mut orders = HashMap::default();
+        let keys = [
+            Some(LocalFunctionCaptureKey::Lexical(7)),
+            Some(LocalFunctionCaptureKey::Receiver(
+                crate::resolve::ReceiverDeclarationRole::Extension(Span { lo: 1, hi: 2 }),
+            )),
+        ];
         assert_eq!(
-            external_local_function_order_for_bindings(&orders, &[Some(7)], statement, function),
+            external_local_function_order_for_keys(&orders, &keys, statement, function),
             Err(UnorderedCapture {
                 function: "helper".to_string(),
                 capture: None,
@@ -2090,14 +2196,24 @@ mod tests {
         };
         orders.insert(statement, Err(recorded_error.clone()));
         assert_eq!(
-            external_local_function_order_for_bindings(&orders, &[Some(7)], statement, function),
+            external_local_function_order_for_keys(&orders, &keys, statement, function),
             Err(recorded_error)
         );
 
-        orders.insert(statement, Ok(vec![9, 7].into_boxed_slice()));
+        orders.insert(
+            statement,
+            Ok(vec![
+                LocalFunctionCaptureKey::Lexical(9),
+                LocalFunctionCaptureKey::Receiver(
+                    crate::resolve::ReceiverDeclarationRole::Extension(Span { lo: 1, hi: 2 }),
+                ),
+                LocalFunctionCaptureKey::Lexical(7),
+            ]
+            .into_boxed_slice()),
+        );
         assert_eq!(
-            external_local_function_order_for_bindings(&orders, &[Some(7)], statement, function),
-            Ok((vec![0], 2))
+            external_local_function_order_for_keys(&orders, &keys, statement, function),
+            Ok((vec![1, 0], 3))
         );
     }
 }

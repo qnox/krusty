@@ -369,6 +369,7 @@ use operator_calls::{
 mod declaration_publication;
 mod declaring_receivers;
 mod enhanced_values;
+mod local_function_receiver_uses;
 use declaration_publication::inferred_declaration_ty;
 mod overload_diagnostics;
 mod override_plans;
@@ -9669,12 +9670,15 @@ impl<'a> Checker<'a> {
                             }
                             self.mark_context_extension_receiver_used(scope, call, &sources);
                             self.mark_local_function_call(
+                                scope,
                                 call,
-                                stmt_id,
-                                sig.clone(),
-                                args.len(),
-                                sources,
-                                None,
+                                ResolvedLocalFunctionCall {
+                                    stmt_id,
+                                    sig: sig.clone(),
+                                    provided_arg_count: args.len(),
+                                    context_args: sources,
+                                    receiver: None,
+                                },
                             );
                             return sig.ret;
                         }
@@ -9712,12 +9716,15 @@ impl<'a> Checker<'a> {
                             }
                             let ret = sig.ret;
                             self.mark_local_function_call(
+                                scope,
                                 call,
-                                stmt_id,
-                                sig,
-                                args.len(),
-                                Vec::new(),
-                                None,
+                                ResolvedLocalFunctionCall {
+                                    stmt_id,
+                                    sig,
+                                    provided_arg_count: args.len(),
+                                    context_args: Vec::new(),
+                                    receiver: None,
+                                },
                             );
                             return ret;
                         }
@@ -9789,7 +9796,17 @@ impl<'a> Checker<'a> {
                         }
                     }
                     let ret = sig.ret;
-                    self.mark_local_function_call(call, stmt_id, sig, args.len(), Vec::new(), None);
+                    self.mark_local_function_call(
+                        scope,
+                        call,
+                        ResolvedLocalFunctionCall {
+                            stmt_id,
+                            sig,
+                            provided_arg_count: args.len(),
+                            context_args: Vec::new(),
+                            receiver: None,
+                        },
+                    );
                     return ret;
                 }
                 if let Some((implicit, selected)) = selected_local_extension {
@@ -9834,12 +9851,15 @@ impl<'a> Checker<'a> {
                     self.mark_context_extension_receiver_used(scope, call, &context_args);
                     let ret = signature.ret;
                     self.mark_local_function_call(
+                        scope,
                         call,
-                        stmt_id,
-                        signature,
-                        args.len(),
-                        context_args,
-                        Some(callee),
+                        ResolvedLocalFunctionCall {
+                            stmt_id,
+                            sig: signature,
+                            provided_arg_count: args.len(),
+                            context_args,
+                            receiver: Some(callee),
+                        },
                     );
                     return ret;
                 }
@@ -14263,6 +14283,9 @@ impl<'a> Checker<'a> {
             })
             .collect::<crate::symbol_resolver::GSigBinds>();
 
+        let outer_receivers = self.implicit_receivers(scope);
+        let uses_before_local_fun = self.implicit_receiver_identity_uses.mark();
+
         // Check local defaults at their declaration, in source order. This is the same semantic
         // rule as non-local functions: preceding parameters are visible, the current and following
         // parameters are not, and the resulting expression facts are available to FIR construction.
@@ -14597,7 +14620,19 @@ impl<'a> Checker<'a> {
             locals,
             shadow_depths,
         } = self.captured_local_bindings(scope, captured_locals, selected, &outer_names);
-        self.record_local_function_first_use(stmt_id, f, &captured_locals, &locals);
+        self.record_local_function_receiver_captures(
+            stmt_id,
+            &outer_receivers,
+            uses_before_local_fun,
+        );
+        self.record_local_function_first_use(
+            scope,
+            stmt_id,
+            f,
+            &captured_locals,
+            &locals,
+            &outer_receivers,
+        );
         let captures = captured_locals
             .into_iter()
             .zip(locals.iter().zip(shadow_depths))
@@ -23050,6 +23085,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         discovered_local_class_captures: HashMap::default(),
         discovered_local_class_capture_bindings: HashMap::default(),
         class_capture_uses: Default::default(),
+        local_function_receiver_uses: Default::default(),
         finalized_local_class_captures: crate::fx_hash::HashSet::default(),
         receiver_capture_ids: receiver_capture_identity::ReceiverCaptureIds::default(),
         next_lexical_capture_identity: 0,
@@ -25076,6 +25112,7 @@ struct Checker<'a> {
     /// publishing parser ids, source ranges, or names as semantic identities.
     discovered_local_class_capture_bindings: HashMap<DeclId, Vec<Option<u32>>>,
     class_capture_uses: capture_field_order::ClassCaptureUses,
+    local_function_receiver_uses: local_function_receiver_uses::LocalFunctionReceiverUses,
     finalized_local_class_captures: crate::fx_hash::HashSet<DeclId>,
     receiver_capture_ids: receiver_capture_identity::ReceiverCaptureIds,
     next_lexical_capture_identity: u32,
@@ -27575,40 +27612,7 @@ impl<'a> Checker<'a> {
     fn mark_receiver_lambda(&mut self, e: ExprId, receiver: Ty) {
         self.update_lambda_info(e, |info| info.receiver = Some(receiver));
     }
-    fn mark_local_function_ref(&mut self, e: ExprId, stmt_id: StmtId, bound_receiver: bool) {
-        self.expr_lowers.insert(
-            e,
-            ExprLowering::LocalFunction {
-                stmt_id,
-                bound_receiver,
-            },
-        );
-    }
 
-    fn mark_local_function_call(
-        &mut self,
-        call: ExprId,
-        stmt_id: StmtId,
-        sig: Signature,
-        provided_arg_count: usize,
-        context_args: Vec<ResolvedContextArgument>,
-        receiver: Option<ExprId>,
-    ) {
-        crate::trace_compiler!(
-            "resolve",
-            "selected local call={call:?} stmt={stmt_id:?} receiver={receiver:?} context={context_args:?}",
-        );
-        self.resolved_calls.insert(
-            call,
-            ResolvedCall::LocalFunction(Box::new(ResolvedLocalFunctionCall {
-                stmt_id,
-                sig,
-                provided_arg_count,
-                context_args,
-                receiver,
-            })),
-        );
-    }
     fn mark_source_call(&mut self, call: ExprId, source_key: Option<(u32, u32)>) {
         if let Some(source_key) = source_key {
             self.resolved_source_calls.insert(call, source_key);
@@ -28719,51 +28723,6 @@ impl<'a> Checker<'a> {
     /// redeclaration (kotlinc rejects it). A declaration in an *outer* scope is legal shadowing.
     fn declared_in_current_scope(&self, scope: &CheckerScope<'_>, name: &str) -> bool {
         scope.declared_here(name, Ns::Value)
-    }
-
-    /// The innermost local function named `name` — its LAST overload, the most recent declaration.
-    fn lookup_local_fun(
-        &self,
-        scope: &CheckerScope<'_>,
-        name: &str,
-    ) -> Option<(StmtId, Signature)> {
-        self.lookup_local_fun_overloads(scope, name)?
-            .last()
-            .cloned()
-    }
-
-    /// Every overload of the innermost local function named `name`. Stops at the first scope that
-    /// declares it: an outer scope's same-named local function is shadowed, not merged.
-    fn lookup_local_fun_overloads(
-        &self,
-        scope: &CheckerScope<'_>,
-        name: &str,
-    ) -> Option<Vec<(StmtId, Signature)>> {
-        self.lookup_local_fun_overload_rungs(scope, name)
-            .into_iter()
-            .next()
-    }
-
-    fn lookup_local_fun_overload_rungs(
-        &self,
-        scope: &CheckerScope<'_>,
-        name: &str,
-    ) -> Vec<Vec<(StmtId, Signature)>> {
-        self.lookup_lexical_callable_overload_rungs(scope, name)
-            .into_iter()
-            .map(|overloads| {
-                overloads
-                    .into_iter()
-                    .filter_map(|callable| match callable.origin {
-                        LexicalCallableOrigin::Local(statement) => {
-                            Some((statement, callable.signature))
-                        }
-                        LexicalCallableOrigin::Member { .. } => None,
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .filter(|overloads| !overloads.is_empty())
-            .collect()
     }
 
     fn lookup_lexical_callable_overloads(
@@ -37503,12 +37462,15 @@ impl<'a> Checker<'a> {
                         );
                         let ret = selected.signature.ret;
                         self.mark_local_function_call(
+                            scope,
                             e,
-                            selected.statement,
-                            selected.signature,
-                            indices.len(),
-                            selected.context_args,
-                            Some(array),
+                            ResolvedLocalFunctionCall {
+                                stmt_id: selected.statement,
+                                sig: selected.signature,
+                                provided_arg_count: indices.len(),
+                                context_args: selected.context_args,
+                                receiver: Some(array),
+                            },
                         );
                         return self.set(e, ret);
                     }
@@ -40842,6 +40804,7 @@ impl<'a> Checker<'a> {
                     Some(extension_receiver_ty),
                 );
                 self.record_local_function_reference(
+                    scope,
                     expression,
                     &candidate,
                     expected_function,

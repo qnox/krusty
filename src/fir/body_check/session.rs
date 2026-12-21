@@ -4,8 +4,8 @@ use crate::fx_hash::HashMap;
 
 use crate::fir::{
     ActiveSourceDeclarations, BodyLocalCallableDeclarationId, ClassBodyContext, DeclarationId,
-    FirBody, FirCapture, FirImplicitReceiverCapture, FirStatement, FirStatementId,
-    FirStatementKind,
+    FirBody, FirCapture, FirExpr, FirExprId, FirExprKind, FirImplicitReceiverCapture, FirStatement,
+    FirStatementId, FirStatementKind,
 };
 
 /// Transient checked context shared only by body callbacks for the currently active source unit.
@@ -76,5 +76,63 @@ impl BodyCheckSession {
             }
             self.absorb_checked_body(body);
         }
+        for raw in 0..body.expression_count() {
+            let expression = FirExprId::from_raw(
+                u32::try_from(raw).expect("too many FIR expressions for a packed identity"),
+            );
+            if let Some(FirExpr {
+                kind: FirExprKind::Lambda { body, .. },
+                ..
+            }) = body.expr(expression)
+            {
+                self.absorb_checked_body(body);
+            }
+        }
+        for body in body.inline_nested_declaration_bodies() {
+            self.absorb_checked_body(body);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fir::{BodyOwnerId, LocalCallableId, OriginId, ResolvedTy};
+    use crate::types::Ty;
+
+    #[test]
+    fn absorb_checked_body_registers_local_functions_inside_lambdas() {
+        let owner = BodyOwnerId::from_raw(0);
+        let callable = LocalCallableId::from_raw(1);
+        let declaration = BodyLocalCallableDeclarationId::new(owner, 0);
+        let local_body = FirBody::new_local(owner, callable);
+
+        let mut lambda_body = FirBody::new_local(owner, LocalCallableId::from_raw(0));
+        lambda_body.add_statement(FirStatement {
+            origin: OriginId::from_raw(0),
+            kind: FirStatementKind::LocalFunction {
+                declaration,
+                callable,
+                suspend: false,
+                operator: false,
+                tailrec: false,
+                body: Box::new(local_body),
+            },
+        });
+
+        let mut outer = FirBody::new(owner);
+        outer.add_expr(FirExpr {
+            origin: OriginId::from_raw(0),
+            ty: ResolvedTy::new(Ty::Unit).expect("Unit is a publishable FIR type"),
+            kind: FirExprKind::Lambda {
+                callable: LocalCallableId::from_raw(0),
+                type_parameters: Box::new([]),
+                body: Box::new(lambda_body),
+            },
+        });
+
+        let mut session = BodyCheckSession::default();
+        session.absorb_checked_body(&outer);
+        assert!(session.local_callables.contains_key(&declaration));
     }
 }

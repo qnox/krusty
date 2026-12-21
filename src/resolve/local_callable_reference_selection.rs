@@ -165,6 +165,7 @@ impl Checker<'_> {
                     .collect::<Vec<_>>();
                 if !local_functions.is_empty() {
                     return Some(self.select_adapted_receiverless_local_reference(
+                        scope,
                         expression,
                         name,
                         expected,
@@ -188,6 +189,7 @@ impl Checker<'_> {
                 unreachable!("a function type has a function shape")
             };
             return Some(self.select_adapted_receiverless_local_reference(
+                scope,
                 expression,
                 name,
                 natural,
@@ -200,7 +202,7 @@ impl Checker<'_> {
             signature.ret,
             signature.source_receiver,
         );
-        self.mark_local_function_ref(expression, statement, false);
+        self.mark_local_function_ref(scope, expression, statement, false);
         let (params, ret) = Self::local_function_reference_shape(&signature, None);
         // No expected function type still keeps the declaration's suspend kind. Dropping it
         // types `::suspendLocal` as `() -> R`, so the carrier implements `Function0` and its
@@ -214,6 +216,7 @@ impl Checker<'_> {
 
     fn select_adapted_receiverless_local_reference(
         &mut self,
+        scope: &CheckerScope<'_>,
         expression: ExprId,
         name: &str,
         expected: &'static crate::types::FnSig,
@@ -283,7 +286,7 @@ impl Checker<'_> {
                 *ret,
                 declared_suspend,
             ) {
-                self.mark_local_function_ref(expression, *statement, false);
+                self.mark_local_function_ref(scope, expression, *statement, false);
             } else {
                 self.expr_lowers.insert(
                     expression,
@@ -295,6 +298,11 @@ impl Checker<'_> {
                         suspend_conversion: *suspend_conversion,
                         bound_context_types: params[..*bound_contexts].to_vec(),
                     },
+                );
+                self.record_local_function_receiver_uses_at(
+                    scope,
+                    super::capture_field_order::CaptureReadSite::Expr(expression),
+                    *statement,
                 );
             }
             return realized;
@@ -325,13 +333,14 @@ impl Checker<'_> {
     /// function when its adaptation is exact against `expected`, otherwise the adapted reference.
     pub(super) fn record_local_function_reference(
         &mut self,
+        scope: &CheckerScope<'_>,
         expression: ExprId,
         candidate: &super::local_extension_applicability::LocalExtensionReferenceCandidate,
         expected: Option<&'static crate::types::FnSig>,
         bound_receiver: bool,
     ) {
         let Some((plan, suspend_conversion)) = &candidate.adaptation else {
-            self.mark_local_function_ref(expression, candidate.statement, bound_receiver);
+            self.mark_local_function_ref(scope, expression, candidate.statement, bound_receiver);
             return;
         };
         if callable_reference_selection::local_reference_is_exact(
@@ -340,7 +349,7 @@ impl Checker<'_> {
             candidate.signature.ret,
             *suspend_conversion,
         ) {
-            self.mark_local_function_ref(expression, candidate.statement, bound_receiver);
+            self.mark_local_function_ref(scope, expression, candidate.statement, bound_receiver);
             return;
         }
         self.expr_lowers.insert(
@@ -353,6 +362,11 @@ impl Checker<'_> {
                 suspend_conversion: *suspend_conversion,
                 bound_context_types: Vec::new(),
             },
+        );
+        self.record_local_function_receiver_uses_at(
+            scope,
+            super::capture_field_order::CaptureReadSite::Expr(expression),
+            candidate.statement,
         );
     }
 }
