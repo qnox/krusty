@@ -31,7 +31,17 @@ pub(super) type PrivateClassIdentity<'a> =
 pub(super) struct Application {
     bindings: Vec<(KlibIrSymbol, KotlinType)>,
     own: Option<Vec<KlibIrSymbol>>,
+    /// The type parameters of the member being written, which its own scope declares.
+    member: Vec<KlibIrSymbol>,
 }
+
+/// The id of the member's own type parameter at `position`: past every class type parameter, so
+/// the mangler's scopes tell the two apart.
+fn member_parameter_id(position: usize) -> KotlinTypeParameterId {
+    KotlinTypeParameterId(MEMBER_PARAMETERS + position as u64)
+}
+
+const MEMBER_PARAMETERS: u64 = 1 << 32;
 
 impl Application {
     /// This application for the fake overrides of `class`, whose type parameters are in scope.
@@ -74,6 +84,7 @@ impl Application {
         Self {
             bindings,
             own: self.own.clone(),
+            member: Vec::new(),
         }
     }
 
@@ -110,6 +121,14 @@ impl Application {
                         _ => {}
                     }
                     return Some(bound);
+                }
+                if let Some(position) = self.member.iter().position(|own| own == classifier) {
+                    return Some(KotlinType::Param {
+                        name: String::new(),
+                        id: member_parameter_id(position),
+                        nullable,
+                        type_annotations: Box::default(),
+                    });
                 }
                 let position = self
                     .own
@@ -159,7 +178,7 @@ impl Application {
     }
 
     /// The member id `function`, a member of a supertype, has as a fake override of the inheriting
-    /// class. Only a member function without a context or type parameter and without a vararg,
+    /// class. Only a member function without a context parameter and without a vararg,
     /// whose extension receiver and every parameter this spells, has one.
     pub(super) fn member_id(
         &self,
@@ -170,7 +189,6 @@ impl Application {
         if function.constructor
             || function.dispatch_receiver.is_none()
             || !function.context_parameters.is_empty()
-            || !function.type_parameters.is_empty()
             || function
                 .regular_parameters
                 .iter()
@@ -178,14 +196,34 @@ impl Application {
         {
             return None;
         }
+        // The member's own type parameters are in scope for its parameter types and their bounds.
+        let scoped = Self {
+            member: function
+                .type_parameters
+                .iter()
+                .map(|parameter| parameter.base.symbol.clone())
+                .collect(),
+            ..self.clone()
+        };
+        let bounds = function
+            .type_parameters
+            .iter()
+            .map(|parameter| {
+                parameter
+                    .supertypes
+                    .iter()
+                    .map(|bound| scoped.written(arena, *bound, private_class))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .collect::<Option<Vec<_>>>()?;
         let receiver = match &function.extension_receiver {
-            Some(receiver) => Some(self.written(arena, receiver.ty, private_class)?),
+            Some(receiver) => Some(scoped.written(arena, receiver.ty, private_class)?),
             None => None,
         };
         let parameters = function
             .regular_parameters
             .iter()
-            .map(|parameter| self.written(arena, parameter.ty, private_class))
+            .map(|parameter| scoped.written(arena, parameter.ty, private_class))
             .collect::<Option<Vec<_>>>()?;
         let shape = CallableShape {
             name: &function.name,
@@ -193,7 +231,14 @@ impl Application {
             receiver: receiver.as_ref(),
             params: parameters.iter().collect(),
             vararg: None,
-            type_parameters: Vec::new(),
+            type_parameters: bounds
+                .iter()
+                .enumerate()
+                .map(|(position, bounds)| TypeParameterShape {
+                    id: member_parameter_id(position),
+                    bounds: bounds.iter().collect(),
+                })
+                .collect(),
             expect: false,
             placement: Placement::Ordinary,
         };
