@@ -1659,6 +1659,7 @@ impl BodyLowering<'_> {
                 Some(self.ir.add_expr(IrExpr::EnumEntry {
                     classifier: *classifier,
                     name: name.clone(),
+                    self_receiver: None,
                 }))
             }
             FirAnnotationDefaultValue::KClass(classifier) => {

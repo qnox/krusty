@@ -47,9 +47,9 @@ pub(super) fn reject_unavailable_member(
     ) {
         return false;
     }
-    checker.diags.error(
+    checker.diags.report_error(
         checker.span(expression),
-        "cannot access '<this>' before the instance has been initialized.",
+        crate::diagnostic_wording::instance_access_before_super_call(),
     );
     true
 }
@@ -94,9 +94,9 @@ pub(super) fn unqualified_this(
         {
             Some(receiver) => (receiver.ty, Some(receiver)),
             None => {
-                checker.diags.error(
+                checker.diags.report_error(
                     checker.span(expression),
-                    "cannot access '<this>' before the instance has been initialized.".to_string(),
+                    crate::diagnostic_wording::instance_access_before_super_call(),
                 );
                 (Ty::Error, None)
             }
