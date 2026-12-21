@@ -844,6 +844,7 @@ pub(super) fn delegated_call(
         }
         ResolvedDelegatedCallTarget::External(target) => (
             Callee::External {
+                delegated_forwarder: None,
                 target: *target,
                 default_provider: None,
                 params: semantic_parameters.clone(),
