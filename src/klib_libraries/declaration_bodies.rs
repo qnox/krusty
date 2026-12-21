@@ -2505,6 +2505,7 @@ fn declaration_signature(signature: &KlibIrSignature) -> Option<KlibDeclarationS
 mod tests {
     mod direct_member_slots;
     mod metadata_class_inheritance;
+    mod parameter_default_errors;
 
     use super::*;
     use crate::metadata::id_signature::{
