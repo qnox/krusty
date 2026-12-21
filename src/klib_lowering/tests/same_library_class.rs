@@ -1114,7 +1114,8 @@ fn an_erased_factory_freezes_only_the_private_classes_its_body_constructs() {
     let callable = selected.klib_body_callable().unwrap();
     assert_eq!(callable.ret(), Ty::obj("kotlin/Any"));
     let emitted =
-        crate::klib_lowering::emitted_body(libraries.declaration_bodies(), callable.identity());
+        crate::klib_lowering::emitted_body(libraries.declaration_bodies(), callable.identity())
+            .unwrap();
     let roots = &emitted.hierarchy_roots;
     assert!(roots.contains(&crate::types::type_name("fixture/Leaf")));
     assert!(!roots.contains(&crate::types::type_name("fixture/Unused")));
@@ -1423,7 +1424,9 @@ fn a_constructed_class_of_its_own_tree_contributes_its_member_callees() {
     let make = demo.callable("make").identity().clone();
     let helper = demo.callable("helper").identity().clone();
     assert_eq!(
-        crate::klib_lowering::emitted_body(&demo.bodies, &make).callables,
+        crate::klib_lowering::emitted_body(&demo.bodies, &make)
+            .unwrap()
+            .callables,
         vec![helper]
     );
 }
@@ -1455,7 +1458,9 @@ fn a_colliding_file_local_symbol_of_another_component_contributes_nothing() {
     let ordinary = demo_with(&shapes, vec![helper_calling_class(helper)], build);
     let make = ordinary.callable("make").identity().clone();
     assert_eq!(
-        crate::klib_lowering::emitted_body(&ordinary.bodies, &make).callables,
+        crate::klib_lowering::emitted_body(&ordinary.bodies, &make)
+            .unwrap()
+            .callables,
         vec![ordinary.callable("helper").identity().clone()]
     );
     // The other component serializes the same constructing body but no class at those
@@ -1464,7 +1469,9 @@ fn a_colliding_file_local_symbol_of_another_component_contributes_nothing() {
     let prepared = KlibDeclarationBodies::from_libraries(vec![("demo".to_owned(), prepared)])
         .expect("one library");
     assert_eq!(
-        crate::klib_lowering::emitted_body(&prepared, &make).callables,
+        crate::klib_lowering::emitted_body(&prepared, &make)
+            .unwrap()
+            .callables,
         Vec::new()
     );
 }
@@ -1666,7 +1673,7 @@ fn reached_constructor_class_facts_keep_field_and_init_edges_separate_from_body_
         module: "demo".into(),
         declaration: crate::libraries::KlibDeclarationSignature::Public(constructor_key),
     };
-    let before = crate::klib_lowering::emitted_body(&demo.bodies, &constructor);
+    let before = crate::klib_lowering::emitted_body(&demo.bodies, &constructor).unwrap();
     let facts = demo
         .bodies
         .constructor_initializer_callables(&constructor, crate::klib_lowering::EMITTED_CALL_FORMS);
@@ -1675,7 +1682,9 @@ fn reached_constructor_class_facts_keep_field_and_init_edges_separate_from_body_
         [field_key.clone(), init_key].into_iter().collect()
     );
     assert_eq!(
-        crate::klib_lowering::derive_emitted_body(&demo.bodies, &constructor).callables,
+        crate::klib_lowering::derive_emitted_body(&demo.bodies, &constructor)
+            .unwrap()
+            .callables,
         before.callables
     );
     assert!(demo
@@ -2299,7 +2308,8 @@ fn official_klib_local_class_calls_inherited_member_and_setter_fake_overrides() 
     let emitted = crate::klib_lowering::derive_emitted_body(
         libraries.declaration_bodies(),
         make_base.identity(),
-    );
+    )
+    .unwrap();
     assert!(
         emitted.callables.contains(callables[2].identity()),
         "emitted edges must include inherited member flip: {:?}",

@@ -1719,9 +1719,9 @@ impl KlibDeclarationBodies {
     pub(crate) fn lowered_body(
         &self,
         identity: &KlibDependencyCallable,
-        derive: impl FnOnce() -> EmittedBody,
-    ) -> std::sync::Arc<EmittedBody> {
-        self.lowered_bodies.get_or_derive(identity, derive)
+        derive: impl FnOnce() -> Result<EmittedBody, &'static str>,
+    ) -> Result<std::sync::Arc<EmittedBody>, &'static str> {
+        self.lowered_bodies.try_get_or_derive(identity, derive)
     }
 
     /// Exact producer-resolved callees named directly by this function body. Missing and
@@ -1833,7 +1833,7 @@ impl KlibDeclarationBodies {
         identity: &KlibDependencyCallable,
         forms: crate::metadata::klib_ir::tree::EmittedCallForms,
         inherited: &dyn Fn(&KlibIrSignature) -> Option<KlibIrSignature>,
-    ) -> EmittedBody {
+    ) -> Result<EmittedBody, &'static str> {
         let inventory = self.emitted_body_symbols(identity, forms);
         let resolve = |module: &str,
                        symbols: Vec<&KlibIrSymbol>,
@@ -1856,19 +1856,18 @@ impl KlibDeclarationBodies {
         let mut callables = resolve(&identity.module, inventory.callables, inherited);
         // A call leaving an argument out of an override takes the default entry of the
         // declaration that declares it, so that declaration is reached with the call.
-        let suppliers = callables
-            .iter()
-            .filter_map(|callee| self.inherited_defaults_supplier(callee).ok().flatten())
-            .filter_map(|supplier| {
+        let mut suppliers = Vec::new();
+        for callee in &callables {
+            if let Some(supplier) = self.inherited_defaults_supplier(callee)? {
                 match self.linked_origin(
                     &identity.module,
                     &KlibDeclarationSignature::Public(supplier),
                 ) {
-                    KlibCalleeOrigin::Exact(supplier) => Some(supplier),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
+                    KlibCalleeOrigin::Exact(supplier) => suppliers.push(supplier),
+                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => {}
                 }
-            })
-            .collect::<Vec<_>>();
+            }
+        }
         callables.extend(suppliers);
         // A bodyless member's defaults run in the entry a call leaving them out goes through, so
         // what they call is reached with the member.
@@ -1932,7 +1931,7 @@ impl KlibDeclarationBodies {
                 _ => None,
             })
             .collect();
-        EmittedBody {
+        Ok(EmittedBody {
             callables,
             objects,
             sam_classifiers,
@@ -1940,7 +1939,7 @@ impl KlibDeclarationBodies {
             super_callables,
             superclass_delegations,
             inherited_defaults: inventory.inherited_defaults,
-        }
+        })
     }
 
     /// The objects of [`Self::emitted_body`].
@@ -1948,8 +1947,8 @@ impl KlibDeclarationBodies {
         &self,
         identity: &KlibDependencyCallable,
         forms: crate::metadata::klib_ir::tree::EmittedCallForms,
-    ) -> Vec<KlibPublicIdSignature> {
-        self.emitted_body(identity, forms, &|_| None).objects
+    ) -> Result<Vec<KlibPublicIdSignature>, &'static str> {
+        Ok(self.emitted_body(identity, forms, &|_| None)?.objects)
     }
 
     /// The enum classes declaring `entries`, read by a body of `body_module`, without repeats. An
