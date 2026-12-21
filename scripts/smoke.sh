@@ -41,7 +41,7 @@
 # Knobs: KRUSTY_SMOKE_BOX_LIMIT (corpus cases sampled per lane, default 150; 0 runs the owned
 # regressions only), KRUSTY_SMOKE_LANES (overrides the selected lanes, e.g. "jvm native wasm-js
 # wasm-wasi"; empty runs none), KRUSTY_SMOKE_VERSIONS (default: newest, then the rest on failure;
-# "all" runs every version, or list versions), KRUSTY_SMOKE_JOBS (parallel jobs, default nproc),
+# "all" runs every version, or list versions), KRUSTY_SMOKE_JOBS (parallel jobs, default half the CPUs, fewer on a host with less memory),
 # KRUSTY_SMOKE_DIAGNOSTICS=1 (always run the diagnostics lane),
 # KRUSTY_SMOKE_BYTE_IDENTITY=0 (sample the newest version's JVM lane too, skipping the whole-corpus
 # byte-identity run; its deadline is KRUSTY_SMOKE_BYTE_IDENTITY_TIMEOUT_SECONDS, default 3600),
@@ -350,7 +350,19 @@ esac
 cores="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
 # Every job is itself multi-threaded and several share one machine, so half the cores run at once
 # and the deadlines are CI's, not the plain gate's two minutes.
-jobs_max="${KRUSTY_SMOKE_JOBS:-$(( cores / 2 > 2 ? cores / 2 : 2 ))}"
+# A conformance job is a test process of 4 to 5.7 GiB resident beside its server JVMs, so the
+# parallel jobs are also bounded by what the host (or its container limit) holds, and never below
+# one: a small host runs the jobs one after another, not into the kernel's OOM kill.
+cpu_jobs=$(( cores / 2 > 2 ? cores / 2 : 2 ))
+memory_jobs="$(bash scripts/memory-workers.sh 6144 2048)"
+jobs_max="${KRUSTY_SMOKE_JOBS:-$(( memory_jobs < cpu_jobs ? memory_jobs : cpu_jobs ))}"
+# Each test process budgets its persistent server JVMs as if it owned the host (the host's memory
+# less the larger of 3.5 GiB and two fifths of it), so parallel jobs share that budget between them.
+if [ -z "${KRUSTY_SERVER_MEMORY_MIB:-}" ]; then
+  total_mib="$(bash scripts/memory-workers.sh --total-mib)"
+  server_mib=$(( total_mib - (total_mib * 2 / 5 > 3584 ? total_mib * 2 / 5 : 3584) ))
+  export KRUSTY_SERVER_MEMORY_MIB=$(( server_mib / jobs_max > 1536 ? server_mib / jobs_max : 1536 ))
+fi
 export KRUSTY_CONFORMANCE_TIMEOUT_SECONDS="${KRUSTY_SMOKE_CONFORMANCE_TIMEOUT_SECONDS:-600}"
 export KRUSTY_NATIVE_CONFORMANCE_TIMEOUT_SECONDS="${KRUSTY_SMOKE_TARGET_TIMEOUT_SECONDS:-1800}"
 export KRUSTY_TARGET_CONFORMANCE_TIMEOUT_SECONDS="${KRUSTY_SMOKE_TARGET_TIMEOUT_SECONDS:-1800}"
