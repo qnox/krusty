@@ -1498,6 +1498,25 @@ impl<'s> CallLinker for Linker<'_, 's> {
             || super::callable_references::function_supertype(sub, sup)
     }
 
+    fn is_subtype_over(
+        &self,
+        parameters: &super::klib_types::KlibTypeParameters,
+        sub: Ty,
+        sup: Ty,
+        local: &dyn Fn(Ty) -> Option<Vec<Ty>>,
+    ) -> bool {
+        // Without the calling compilation's model no relation is proven beyond identity.
+        if self.sources.callees.class_type_oracle().is_none() {
+            return self.is_subtype(parameters, sub, sup);
+        }
+        let classes = self.declared_classes();
+        let model = super::same_library_class::BodyDeclaredClassModel {
+            local,
+            inner: &classes,
+        };
+        super::type_evidence::ordinary_subtype(Some(&model), parameters, sub, sup)
+    }
+
     fn link_reference(
         &mut self,
         ir: &mut IrFile,

@@ -1274,6 +1274,10 @@ mod tests {
     use krusty::language_version::LanguageVersion;
 
     fn assert_compiles_for_native(source: &str) {
+        assert_sources_compile_for_native(&[("Sample", source)]);
+    }
+
+    fn assert_sources_compile_for_native(sources: &[(&str, &str)]) {
         let target = crate::NativeTarget::new(crate::Arch::Aarch64, crate::Os::Linux);
         let stdlib = krusty::toolchain::kotlin_stdlib_klib_or_reason(CompilationTarget::Native)
             .unwrap_or_else(|reason| panic!("Native stdlib must be provisioned: {reason}"));
@@ -1284,7 +1288,10 @@ mod tests {
         .expect("open Native stdlib");
         let lang = LanguageVersion::default_for(KotlinVersion::V2_5_0);
         let features = LangFeatures::for_release(KotlinVersion::V2_5_0, lang, lang);
-        let inputs = [SourceInput::kotlin(source).with_file_stem("Sample")];
+        let inputs: Vec<_> = sources
+            .iter()
+            .map(|&(stem, source)| SourceInput::kotlin(source).with_file_stem(stem))
+            .collect();
         let platform = PlatformProvider::new(CompilationTarget::Native, Box::new(libraries));
         let mut diags = DiagSink::new();
         let analysis = analyze_source_set_streaming(
@@ -1294,7 +1301,10 @@ mod tests {
             &mut diags,
         );
         assert_eq!(diags.diags.len(), 0, "{:?}", diags.diags);
-        let stems = vec!["Sample".to_string()];
+        let stems: Vec<_> = sources
+            .iter()
+            .map(|(stem, _)| (*stem).to_string())
+            .collect();
         let backend = crate::CraneliftBackend::new(target)
             .with_entry(crate::Entry::Main)
             .verified();
@@ -1309,5 +1319,67 @@ mod tests {
             include_str!("../../../../../tests/box_regressions/renamedSpecialFunctionBridges.kt")
                 .replace("OPTIONAL_JVM_INLINE_ANNOTATION\n", "");
         assert_compiles_for_native(&source);
+    }
+
+    #[test]
+    fn cross_file_delegated_forwarders_compile_for_native() {
+        assert_sources_compile_for_native(&[
+            (
+                "Defs",
+                r#"
+                    interface A {
+                        var x: String
+                    }
+                    open class B : A {
+                        override lateinit var x: String
+                    }
+                    interface C : A
+                    open class D : C {
+                        override var x: String
+                            get() = "OK"
+                            set(_) {}
+                    }
+                    class E : B(), C by D()
+                "#,
+            ),
+            (
+                "Main",
+                r#"
+                    fun main() {
+                        val e = E()
+                        e.x = "Fail"
+                        val b: B = e
+                        println(e.x + b.x)
+                    }
+                "#,
+            ),
+        ]);
+        assert_sources_compile_for_native(&[
+            (
+                "Defs",
+                r#"
+                    value class Wrap(val v: Int)
+                    interface Ops {
+                        fun op(x: Wrap): Wrap
+                    }
+                    class Impl : Ops {
+                        override fun op(x: Wrap) = Wrap(x.v + 1)
+                    }
+                    open class Base(d: Ops) : Ops by d
+                    class Holder {
+                        companion object : Ops by Impl()
+                    }
+                "#,
+            ),
+            (
+                "Main",
+                r#"
+                    fun main() {
+                        val b = Base(Impl())
+                        println(b.op(Wrap(1)).v + Holder.op(Wrap(2)).v)
+                    }
+                "#,
+            ),
+        ]);
     }
 }
