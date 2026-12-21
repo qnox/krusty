@@ -47,12 +47,17 @@ pub struct IterationPlans {
     /// `kotlin.CharSequence`'s own `length` and `get`, selected once a loop indexes a
     /// `CharSequence`.
     char_sequence: Option<CharSequenceIndexing>,
+    /// Each unsigned array's own `size` and `get(Int)`, selected once a loop indexes that array.
+    unsigned_arrays: HashMap<Ty, UnsignedArrayIndexing>,
     /// The `index` and `value` properties of `kotlin.collections.IndexedValue`, selected once a
     /// loop destructures a `withIndex()` call.
     indexed_value: Option<IndexedValueProperties>,
     /// The size member each `indices` read is bounded with, keyed by the read, for a counted loop
     /// over it or membership in it.
     indices: HashMap<ExprId, IndicesSize>,
+    /// The checked type of the operand each `withIndex()` call was selected on, including an
+    /// implicit receiver: the selected declaration receives it as `Iterable<T>` or another view.
+    with_index_operands: HashMap<ExprId, Ty>,
 }
 
 /// The member kotlinc's `IndicesHandler` bounds a loop over `receiver.indices` with, selected on
@@ -78,6 +83,14 @@ pub struct IndexedValueProperties {
 #[derive(Clone, Debug)]
 pub struct CharSequenceIndexing {
     pub length: LoopMemberProperty,
+    pub get: Box<super::ResolvedCall>,
+}
+
+/// The members kotlinc's `IndexedGetIterationHandler` indexes an unsigned array with: its own
+/// `size` property (cached once before the loop) and its `operator fun get(Int)` member.
+#[derive(Clone, Debug)]
+pub struct UnsignedArrayIndexing {
+    pub size: LoopMemberProperty,
     pub get: Box<super::ResolvedCall>,
 }
 
@@ -111,6 +124,16 @@ impl IterationPlans {
         self.char_sequence.as_ref()
     }
 
+    /// The operand type `withIndex()` call `call` was selected on.
+    pub fn with_index_operand(&self, call: ExprId) -> Option<Ty> {
+        self.with_index_operands.get(&call).copied()
+    }
+
+    /// The selected `size` and `get` of unsigned array class `array_ty`.
+    pub fn unsigned_array(&self, array_ty: Ty) -> Option<&UnsignedArrayIndexing> {
+        self.unsigned_arrays.get(&array_ty)
+    }
+
     /// The selected `IndexedValue.index` and `IndexedValue.value`.
     pub fn indexed_value(&self) -> Option<IndexedValueProperties> {
         self.indexed_value
@@ -132,6 +155,16 @@ impl super::TypeInfo {
 
     pub fn char_sequence_indexing(&self) -> Option<&CharSequenceIndexing> {
         self.iteration_plans.char_sequence()
+    }
+
+    /// The operand type `withIndex()` call `call` was selected on.
+    pub fn with_index_operand(&self, call: ExprId) -> Option<Ty> {
+        self.iteration_plans.with_index_operand(call)
+    }
+
+    /// The selected `size` and `get` for unsigned array class `array_ty`.
+    pub fn unsigned_array_indexing(&self, array_ty: Ty) -> Option<&UnsignedArrayIndexing> {
+        self.iteration_plans.unsigned_array(array_ty)
     }
 
     /// Whether the iterable's selected iterator is the standard `CharSequence.iterator`
@@ -224,7 +257,38 @@ impl SelectsExternalMembers for CharSequenceIndexing {
     }
 }
 
+impl SelectsExternalMembers for UnsignedArrayIndexing {
+    fn selected_external_members(&self, record: &mut dyn FnMut(SelectedExternal)) {
+        self.size.selected_external_members(record);
+        self.get.selected_external_members(record);
+    }
+}
+
 impl Checker<'_> {
+    /// Report a diagnostic about a `for` loop's iteration protocol at `span`.
+    fn report_loop_error(&mut self, span: Span, message: String) {
+        self.diags.error(span, message);
+    }
+
+    /// Publish the extension call selected for `call` on an operand of type `operand`; a
+    /// `withIndex()` keeps that operand, which its declared receiver no longer names.
+    pub(super) fn insert_extension_call(
+        &mut self,
+        call: ExprId,
+        resolved: super::ResolvedExtensionCall,
+        operand: Ty,
+    ) {
+        if resolved.callable.compiler_intrinsic
+            == Some(crate::libraries::CompilerIntrinsic::WithIndex)
+        {
+            self.iteration_plans
+                .with_index_operands
+                .insert(call, operand);
+        }
+        self.resolved_calls
+            .insert(call, super::ResolvedCall::Extension(Box::new(resolved)));
+    }
+
     pub(super) fn stmt_for(&mut self, scope: &CheckerScope<'_>, statement: StmtId) {
         let Stmt::For {
             name,
@@ -312,7 +376,7 @@ impl Checker<'_> {
                             elem
                         }
                         Ok(None) => {
-                            self.diags.error(
+                            self.report_loop_error(
                                 span,
                                 format!(
                                     "krusty: 'for' over '{}' is not supported (missing iterator convention)",
@@ -326,7 +390,7 @@ impl Checker<'_> {
                 }
                 Some(_) => Ty::Error,
                 None => {
-                    self.diags.error(
+                    self.report_loop_error(
                         span,
                         format!(
                             "operator '{}' cannot be applied to '{}' and '{}'",
@@ -371,6 +435,9 @@ impl Checker<'_> {
         // value-consuming operation, so it selects the non-null lower bound exactly as a member call
         // would; source `Set<E>?` remains nullable and is still rejected.
         let iteration_ty = it.platform_lower_bound();
+        if let Some(array_ty) = iteration_ty.unsigned_array_ty() {
+            self.record_unsigned_array_indexing(self.span(iterable), array_ty);
+        }
         // An array element type covers primitive arrays and a boxed `Array<T>`
         // (`Obj("kotlin/Array", [T])`) — iterate either as an array. The variable is a read of
         // that element: `Array<out T>` and `Array<*>` yield `T`, not the projection wrapper.
@@ -384,7 +451,7 @@ impl Checker<'_> {
             match self.record_iterator_protocol(scope, Some(statement), iterable, iteration_ty) {
                 Ok(Some(elem)) => elem,
                 Ok(None) => {
-                    self.diags.error(self.span(iterable), format!("krusty: 'for' over '{}' is not supported (only arrays, String, and Iterables)", it.source_name()));
+                    self.report_loop_error(self.span(iterable), format!("krusty: 'for' over '{}' is not supported (only arrays, String, and Iterables)", it.source_name()));
                     Ty::Error
                 }
                 Err(()) => Ty::Error,
@@ -493,7 +560,7 @@ impl Checker<'_> {
         };
         if has_next.ret() != Ty::Boolean {
             if diagnose {
-                self.diags.error(
+                self.report_loop_error(
                     span,
                     format!(
                         "the 'iterator().hasNext()' function of the loop range must return \
@@ -677,7 +744,17 @@ impl Checker<'_> {
             return;
         }
         let receiver_ty = call.receiver;
+        let operand = self.iteration_plans.with_index_operand(iterable);
         self.record_indexed_value_properties();
+        // The operand the call was selected on: an unsigned array is a `Collection`, so the
+        // selected declaration receives it as `Iterable<T>` and only the operand keeps its class.
+        if let Some(array_ty) = operand
+            .map(Ty::platform_lower_bound)
+            .and_then(Ty::unsigned_array_ty)
+        {
+            self.record_unsigned_array_indexing(self.span(iterable), array_ty);
+            return;
+        }
         let class = receiver_ty.obj_internal();
         if class == Some(wk::char_sequence()) {
             self.record_char_sequence_indexing(receiver_ty);
@@ -686,13 +763,9 @@ impl Checker<'_> {
         if class != Some(wk::iterable()) && class != Some(wk::sequence()) {
             return;
         }
-        let crate::ast::Expr::Call { callee, .. } = self.file.expr(iterable) else {
+        let Some(receiver) = crate::ast::explicit_call_receiver(self.file, iterable) else {
             return;
         };
-        let crate::ast::Expr::Member { receiver, .. } = self.file.expr(*callee) else {
-            return;
-        };
-        let receiver = *receiver;
         crate::trace_compiler!(
             "resolve",
             "withIndex loop receiver {receiver:?} iterated as {receiver_ty:?}",
@@ -749,7 +822,7 @@ impl Checker<'_> {
         else {
             return;
         };
-        let Some(get) = self.char_sequence_get(char_sequence) else {
+        let Some(get) = self.indexed_get(char_sequence, Ty::Char) else {
             return;
         };
         crate::trace_compiler!(
@@ -764,13 +837,63 @@ impl Checker<'_> {
         self.iteration_plans.char_sequence = Some(indexing);
     }
 
-    /// The member `operator fun get(index: Int): Char` of `kotlin.CharSequence`, selected among the
-    /// class's members by ordinary overload selection over an `Int` argument.
-    fn char_sequence_get(&self, char_sequence: Ty) -> Option<super::ResolvedCall> {
+    /// Select `size` and `get(Int)` on unsigned array class `array_ty`, once per checked file,
+    /// matching kotlinc's `IndexedGetIterationHandler` for `UByteArray`/`UShortArray`/`UIntArray`/
+    /// `ULongArray`. An unsigned array class whose own members cannot be selected is a classpath
+    /// without its standard library declarations, which is reported at the loop.
+    fn record_unsigned_array_indexing(&mut self, span: Span, array_ty: Ty) {
+        if self.iteration_plans.unsigned_arrays.contains_key(&array_ty) {
+            return;
+        }
+        let selected = array_ty.array_elem().and_then(|element| {
+            let size = self
+                .resolver()
+                .select_member_property(array_ty, "size")
+                .and_then(|selected| {
+                    Some(LoopMemberProperty {
+                        property: selected.property?.getter.external_property_identity?,
+                        ty: selected.ty,
+                    })
+                })
+                .filter(|size| size.ty == Ty::Int)?;
+            let get = self.indexed_get(array_ty, element).filter(|get| {
+                !matches!(
+                    get,
+                    super::ResolvedCall::Member(resolved) if resolved.member.external_identity.is_none()
+                )
+            })?;
+            Some((size, get))
+        });
+        let Some((size, get)) = selected else {
+            self.report_loop_error(
+                span,
+                format!(
+                    "krusty: 'for' over '{}' needs its `size` property and `get(Int)` operator, \
+                     which the classpath does not declare",
+                    array_ty.source_name()
+                ),
+            );
+            return;
+        };
+        crate::trace_compiler!(
+            "resolve",
+            "Unsigned array {array_ty:?} indexed through {size:?} and {get:?}"
+        );
+        let indexing = UnsignedArrayIndexing {
+            size,
+            get: Box::new(get),
+        };
+        self.selected_external_members.record(&indexing);
+        self.iteration_plans
+            .unsigned_arrays
+            .insert(array_ty, indexing);
+    }
+
+    /// The member `operator fun get(index: Int)` of `receiver` returning `expected_element`,
+    /// selected among the class's members by ordinary overload selection over an `Int` argument.
+    fn indexed_get(&self, receiver: Ty, expected_element: Ty) -> Option<super::ResolvedCall> {
         let name = wk::INDEXED_GET;
-        let (mut functions, _) = self
-            .stable_receiver_callables(char_sequence, name)
-            .into_parts();
+        let (mut functions, _) = self.stable_receiver_callables(receiver, name).into_parts();
         functions
             .overloads
             .retain(|candidate| candidate.kind == crate::libraries::FnKind::Member);
@@ -778,7 +901,7 @@ impl Checker<'_> {
         let crate::symbol_resolver::CandidateSelection::Selected((selected, params, ret)) = self
             .resolver()
             .select_receiver_function_with_params_tracking(
-                char_sequence,
+                receiver,
                 name,
                 crate::symbol_resolver::FamilyArguments::Shared(&[
                     crate::symbol_resolver::CallArgKind::Typed(Ty::Int),
@@ -790,7 +913,7 @@ impl Checker<'_> {
         else {
             return None;
         };
-        if !selected.flags.operator || selected.context_count != 0 || ret != Ty::Char {
+        if !selected.flags.operator || selected.context_count != 0 || ret != expected_element {
             return None;
         }
         let mut member = selected.member_with_return(ret);
@@ -798,7 +921,7 @@ impl Checker<'_> {
         Some(super::ResolvedCall::Member(
             crate::symbol_resolver::ResolvedMember {
                 actualized_expect_member: false,
-                receiver: char_sequence,
+                receiver,
                 declaring_receiver: None,
                 physical_params: selected.callable.physical_params.clone(),
                 context_args: Vec::new(),

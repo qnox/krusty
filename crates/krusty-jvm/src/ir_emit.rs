@@ -250,10 +250,10 @@ use type_parameter_signatures::{jvm_class_signature, jvm_type_params};
 use super::method_parameters::OwnerConstructorPrefix;
 pub(crate) use checked_facts::{CheckedEmitFacts, EmitMetadata};
 pub(super) use declaration_types::function_descriptor;
-use declaration_types::ir_method_desc;
 pub(crate) use declaration_types::jvm_tys;
 pub(super) use declaration_types::{class_ctor_jvm_tys, secondary_prefix_jvm_tys};
 use declaration_types::{field_jvm_tys, jvm_declared_ty, jvm_value_ty, signature_function_params};
+use declaration_types::{instance_jvm_ty, ir_method_desc};
 use declaration_types::{
     ir_type_desc, jvm_function_params, jvm_is_erased_top, local_variable_desc,
 };
@@ -847,14 +847,12 @@ fn new_classifier_writer(
     } else {
         recorded.and_then(|signature| jvm_class_signature(&formatter, signature))
     };
-    let signature = supertype_markers::with_markers(signature, ir, c);
+    let signature = supertype_markers::ClassSignature::new(signature, ir, c);
     let internal = c.fq_name();
     // kotlinc (ASM) visits `(name, signature, superName)`, so the signature VALUE interns between
     // the two class names — it must reach the writer's constructor, not only `set_signature`.
-    let mut cw = new_writer_generic(&internal, signature.as_deref(), super_internal, opts);
-    if let Some(signature) = &signature {
-        cw.set_signature(signature);
-    }
+    let mut cw = new_writer_generic(&internal, signature.full(), super_internal, opts);
+    signature.apply(&mut cw);
     // kotlinc publishes no nullability in a script's classes either.
     cw.set_nullability_annotations(
         !krusty::metadata::local_classifiers::is_local(ir, c) && !ir.is_script(),
@@ -1787,12 +1785,7 @@ fn emit_class(
     // A LOCAL or ANONYMOUS class carries kotlinc's `EnclosingMethod` attribute: without it
     // reflection reads the class as top-level and `simpleName` reports the whole `owner$Local` name.
     // Lowering records the exact semantic scope; the backend realizes its owner and descriptor.
-    if let Some((owner, method)) = class_enclosure(ir, env.override_results, c, facade) {
-        match method {
-            Some((name, descriptor)) => cw.set_enclosing_method(&owner, &name, &descriptor),
-            None => cw.set_enclosing_class(&owner),
-        }
-    }
+    enclosure::enclose_class(ir, env, c, facade, &mut cw);
     if ir.specialized_anonymous_classes.contains_key(&class_id) {
         start_regenerated_anonymous_source_map(ir, class_id, &mut cw);
     } else {
@@ -1818,7 +1811,6 @@ fn emit_class(
         c,
         opts.class_major.unwrap_or(MAJOR_JAVA8) >= 61,
     );
-    env.inner_classes.register(&mut cw);
     // The class HEADER's interface refs intern BEFORE any member entry (kotlinc visits the header
     // first — `object Fast : Factory` pool: this, super, `lib/Factory`, then `<init>`), so add them
     // ahead of the pool seeding below.
@@ -2147,6 +2139,7 @@ fn emit_class(
             e.this_uninitialized = true;
             e.regeneration_site = Some(bytecode_inline_call::RegenerationSite::constructor(
                 &ctor_desc,
+                metadata_policy::in_public_inline_scope(ir, c.enclosure),
                 env.signature_symbols,
             ));
             e.record_locals = byte_parity;
@@ -5514,7 +5507,7 @@ impl<'a> Emitter<'a> {
             // A write is a statement: it leaves nothing on the stack, so nothing is discarded after it.
             IrExpr::PropertyWrite { .. } => Ty::Unit,
             IrExpr::GetStatic(i) => ir_ty_to_jvm(&self.ir.statics[*i as usize].ty),
-            IrExpr::New { internal, .. } => Ty::obj_name(*internal),
+            IrExpr::New { internal, .. } => instance_jvm_ty(self.ir, e, *internal),
             IrExpr::MethodCall { class, index, .. } => {
                 let fid = self.ir.classes[*class as usize].methods[*index as usize];
                 call_ret_ty(&self.ir.functions[fid as usize].ret)
@@ -5582,14 +5575,14 @@ impl<'a> Emitter<'a> {
                 },
             },
             IrExpr::PrimitiveNeg { ty, .. } => ir_ty_to_jvm(ty),
-            IrExpr::When { .. } => self.when_value_ty(e),
+            IrExpr::When { .. } => self.when_emitted_value_ty(e),
             IrExpr::EnumEntry { classifier, .. } => Ty::obj_name(*classifier),
             IrExpr::EnumValueOf { classifier, .. } => Ty::obj_name(*classifier),
             IrExpr::StaticInstance { ty, .. } => {
                 Ty::obj_name(self.ir.classes[*ty as usize].fq_name)
             }
-            IrExpr::SingletonValue { classifier } => Ty::obj_name(*classifier),
-            IrExpr::ExternalStaticInstance { ty, .. } => Ty::obj_name(*ty),
+            IrExpr::SingletonValue { classifier } => instance_jvm_ty(self.ir, e, *classifier),
+            IrExpr::ExternalStaticInstance { ty, .. } => instance_jvm_ty(self.ir, e, *ty),
             // The static field's JVM type, from its descriptor.
             IrExpr::ExternalStaticField { descriptor, .. } => {
                 krusty::jvm::physical_type::descriptor_operand_ty(descriptor)
