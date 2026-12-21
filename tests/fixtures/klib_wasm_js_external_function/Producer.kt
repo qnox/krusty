@@ -111,6 +111,10 @@ fun nullableScalars(): Boolean =
 fun nullableCallback(): Int =
     hostNullableCallback { number, flag -> if (number == null) (if (flag == true) 7L else null) else number.toLong() * 2 }
 
+external fun hostReferences(visit: (Counter, Counter?) -> Counter?): Int
+
+fun referenceCallback(): Int = hostReferences { first, second -> if (second == null) null else first }
+
 external fun hostNarrowCallback(visit: (Byte, Short) -> Int): Int
 
 fun narrowCallback(): Int = hostNarrowCallback { byte, short -> byte * 1000 + short }

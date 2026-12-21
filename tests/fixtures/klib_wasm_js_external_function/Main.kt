@@ -17,6 +17,7 @@ import fixture.host.privateSum
 import fixture.host.privateTick
 import fixture.host.ran
 import fixture.host.recorded
+import fixture.host.referenceCallback
 import fixture.host.sum
 import fixture.host.unsigned
 import fixture.host.wide
@@ -37,7 +38,7 @@ fun main() {
             wide() == 18_446_744_073_709_551_615uL &&
             privateSum() == 42 && privateTick() == 3 && narrowCallback() == -1001 &&
             nullableScalars() && nullableCallback() == 1 && castCounter() == 42 && bridgedCounter() == 42 &&
-            sourceCastKeepsHostValue()
+            sourceCastKeepsHostValue() && referenceCallback() == 1
         ) "OK" else "FAIL"
     )
 }
