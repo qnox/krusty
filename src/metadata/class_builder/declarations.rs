@@ -51,6 +51,20 @@ pub struct PropMeta {
     pub companion: bool,
 }
 
+impl PropMeta {
+    pub(crate) fn declared_types(&self) -> impl Iterator<Item = Ty> + '_ {
+        self.receiver
+            .into_iter()
+            .chain(Some(self.ty))
+            .chain(self.context_params.iter().map(|(_, _, ty)| *ty))
+            .chain(
+                self.type_params
+                    .iter()
+                    .flat_map(|param| param.bounds.iter().map(|(bound, _)| *bound)),
+            )
+    }
+}
+
 /// A member function's declaration in class metadata (`Class.function` = f9).
 pub struct FnMeta {
     pub name: String,
@@ -116,6 +130,14 @@ pub struct FnMeta {
 }
 
 impl FnMeta {
+    pub fn declared_types(&self) -> impl Iterator<Item = Ty> + '_ {
+        self.receiver
+            .into_iter()
+            .chain(Some(self.ret))
+            .chain(self.params.iter().map(|(_, ty)| *ty))
+            .chain(self.type_param_bounds.iter().flatten().copied())
+    }
+
     /// A plain member function (public, final, a declaration) — the common case, whose flags are
     /// kotlinc's default and therefore omitted from the proto.
     pub fn plain(name: String, params: Vec<(String, Ty)>, ret: Ty) -> FnMeta {

@@ -231,10 +231,17 @@ impl ConstraintPosition {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LowerConstraintInput {
+    actual: Ty,
+    origin: ConstraintOrigin,
+    synthesized_dnn: bool,
+}
+
 #[derive(Default)]
 struct CallInferenceConstraints {
     lower: GSigBinds,
-    lower_inputs: crate::fx_hash::HashMap<String, Vec<(Ty, ConstraintOrigin)>>,
+    lower_inputs: crate::fx_hash::HashMap<String, Vec<LowerConstraintInput>>,
     upper: crate::fx_hash::HashMap<String, Vec<Ty>>,
     /// Arguments whose parameter mentions the formal only at invariant positions. Their inputs fix
     /// the formal exactly, so a later argument's input must fit inside them.
@@ -277,7 +284,15 @@ pub(crate) fn collect_assignability_constraints_from_symbols(
                     expected,
                     position,
                     ConstraintOrigin::Receiver,
+                    false,
                 );
+            }
+            TyKind::DefinitelyNotNull(inner) => {
+                let expected = match position {
+                    ConstraintPosition::Upper => Ty::nullable(expected),
+                    ConstraintPosition::Lower => expected,
+                };
+                actual_side(source, expected, inner, position, constraints)
             }
             TyKind::Nullable(inner) | TyKind::PlatformNullable(inner) => {
                 actual_side(source, expected.non_null(), inner, position, constraints)
@@ -573,6 +588,7 @@ impl CallInferenceConstraints {
         actual: Ty,
         position: ConstraintPosition,
         origin: ConstraintOrigin,
+        synthesized_dnn: bool,
     ) -> bool {
         if actual.mentions_error() {
             return false;
@@ -599,10 +615,21 @@ impl CallInferenceConstraints {
         match position {
             ConstraintPosition::Lower => {
                 let inputs = self.lower_inputs.entry(name.to_string()).or_default();
-                if inputs.contains(&(actual, origin)) {
+                if let Some(existing) = inputs
+                    .iter_mut()
+                    .find(|input| input.actual == actual && input.origin == origin)
+                {
+                    if existing.synthesized_dnn && !synthesized_dnn {
+                        existing.synthesized_dnn = false;
+                        return true;
+                    }
                     return false;
                 }
-                inputs.push((actual, origin));
+                inputs.push(LowerConstraintInput {
+                    actual,
+                    origin,
+                    synthesized_dnn,
+                });
                 // A formal's FIRST lower constraint keeps a use-site projection intact (`B<*>`
                 // against `B<T>` binds `T := out Any?` — the stand-in for kotlinc's captured type):
                 // the parameter then substitutes back to the argument's own type, so the call stays
@@ -611,9 +638,9 @@ impl CallInferenceConstraints {
                 // widens — an invariant occurrence then rejects the write, exactly as kotlinc does.
                 // One type contributed twice (by two origins) is one lower bound, not a join.
                 let mut distinct = Vec::with_capacity(inputs.len());
-                for (actual, _) in inputs.iter() {
-                    if !distinct.contains(actual) {
-                        distinct.push(*actual);
+                for input in inputs.iter() {
+                    if !distinct.contains(&input.actual) {
+                        distinct.push(input.actual);
                     }
                 }
                 let merged = merge_inferred_lower_bounds_from_symbols(source, &distinct);
@@ -649,7 +676,7 @@ impl CallInferenceConstraints {
             .lower_inputs
             .values()
             .flatten()
-            .map(|(actual, _)| *actual)
+            .map(|input| input.actual)
             .chain(self.upper.values().flatten().copied())
             .map(type_depth)
             .max()
@@ -665,7 +692,7 @@ impl CallInferenceConstraints {
                         && crate::types::ty_mentions_param(*bound, &signature.formals)
                         && !crate::types::ty_mentions_param(*bound, std::slice::from_ref(formal))
                     {
-                        for &(actual, origin) in lower
+                        for &input in lower
                             .get(formal.as_str())
                             .map(Vec::as_slice)
                             .unwrap_or_default()
@@ -674,22 +701,23 @@ impl CallInferenceConstraints {
                             collect_call_inference_constraints(
                                 source,
                                 *bound,
-                                actual,
+                                input.actual,
                                 ConstraintPosition::Lower,
-                                origin,
+                                input.origin,
                                 &mut incorporated,
                             );
                             for (bound_formal, inputs) in incorporated.lower_inputs {
-                                for (input, origin) in inputs {
-                                    if type_depth(input) > depth_limit {
+                                for bound_input in inputs {
+                                    if type_depth(bound_input.actual) > depth_limit {
                                         continue;
                                     }
                                     changed |= self.insert(
                                         source,
                                         bound_formal.as_str(),
-                                        input,
+                                        bound_input.actual,
                                         ConstraintPosition::Lower,
-                                        origin,
+                                        bound_input.origin,
+                                        bound_input.synthesized_dnn,
                                     );
                                 }
                             }
@@ -703,7 +731,8 @@ impl CallInferenceConstraints {
                                         bound_formal.as_str(),
                                         input,
                                         ConstraintPosition::Upper,
-                                        origin,
+                                        ConstraintOrigin::Receiver,
+                                        false,
                                     );
                                 }
                             }
@@ -718,22 +747,27 @@ impl CallInferenceConstraints {
                     if !signature.formals.contains(&bound_formal) {
                         continue;
                     }
-                    for &(actual, origin) in lower
+                    for &input in lower
                         .get(formal.as_str())
                         .map(Vec::as_slice)
                         .unwrap_or_default()
                     {
-                        let actual = if bound.is_nullable() {
-                            actual.contributed_through_nullable_formal()
+                        let propagated = if bound.is_nullable() {
+                            input.actual.contributed_through_nullable_formal()
                         } else {
-                            actual
+                            input.actual
                         };
+                        let synthesized_dnn = input.synthesized_dnn
+                            || (bound.is_nullable()
+                                && matches!(propagated.kind(), TyKind::DefinitelyNotNull(_))
+                                && !matches!(input.actual.kind(), TyKind::DefinitelyNotNull(_)));
                         changed |= self.insert(
                             source,
                             bound_formal.as_str(),
-                            actual,
+                            propagated,
                             ConstraintPosition::Lower,
-                            origin,
+                            input.origin,
+                            synthesized_dnn,
                         );
                     }
                     for &actual in upper
@@ -747,6 +781,7 @@ impl CallInferenceConstraints {
                             actual,
                             ConstraintPosition::Upper,
                             ConstraintOrigin::Receiver,
+                            false,
                         );
                     }
                 }
@@ -788,15 +823,15 @@ impl CallInferenceConstraints {
         let mut rejected = Vec::new();
         // One argument may contribute several inputs (each branch of a conditional); they are
         // accepted or rejected together.
-        for group in lowers.chunk_by(|left, right| left.1 == right.1) {
-            let ConstraintOrigin::Argument(argument) = group[0].1 else {
-                for &(actual, _) in group {
+        for group in lowers.chunk_by(|left, right| left.origin == right.origin) {
+            let ConstraintOrigin::Argument(argument) = group[0].origin else {
+                for &input in group {
                     prior = Some(
                         prior
                             .map(|known| {
-                                merge_inferred_ty_from_symbols(Some(source), known, actual)
+                                merge_inferred_ty_from_symbols(Some(source), known, input.actual)
                             })
-                            .unwrap_or(actual),
+                            .unwrap_or(input.actual),
                     );
                 }
                 accepted = true;
@@ -805,7 +840,8 @@ impl CallInferenceConstraints {
             let invariant = fixing.contains(&argument);
             let mut trial = prior;
             let mut contradiction = None;
-            for &(actual, _) in group {
+            for &input in group {
+                let actual = input.actual;
                 if let Some(expected) = fixed {
                     if !resolution_subtype(source, actual, expected)
                         || (invariant && !resolution_subtype(source, expected, actual))
@@ -849,7 +885,7 @@ impl CallInferenceConstraints {
                     prior = trial;
                     accepted = true;
                     if invariant && fixed.is_none() {
-                        fixed = Some(group[0].0);
+                        fixed = Some(group[0].actual);
                     }
                 }
             }
@@ -897,10 +933,22 @@ impl CallInferenceConstraints {
             // bound can accept a caller parameter whose own bound admits null. Do not publish that
             // extra intersection when the formal's declaration already accepts the original `T`:
             // an unconstrained/default-nullable constructor variable must remain the caller's exact
-            // parameter in its invariant result. This is a bound-proven reduction of the recorded
-            // provenance, not a representation fallback; `R : Any` still requires the wrapper.
+            // parameter in its invariant result. Direct `T & Any` arguments are never stripped back
+            // to `T`: only inputs synthesized by nullable-formal absorption may relax.
             if let TyKind::DefinitelyNotNull(original) = current.kind() {
-                let original_fits = bounds.len() == declared_bounds.len()
+                let lowers = self
+                    .lower_inputs
+                    .get(formal.as_str())
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                let only_synthesized_dnn = lowers
+                    .iter()
+                    .any(|input| input.actual == current && input.synthesized_dnn)
+                    && lowers
+                        .iter()
+                        .all(|input| input.actual != current || input.synthesized_dnn);
+                let original_fits = only_synthesized_dnn
+                    && bounds.len() == declared_bounds.len()
                     && bounds.iter().all(|bound| {
                         resolution_subtype(
                             source,
@@ -935,7 +983,7 @@ impl CallInferenceConstraints {
             let fixed_invariantly = self.invariant_arguments.contains_key(formal.as_str());
             if bounds.is_empty()
                 || (contributed_fits(current)
-                    && lowers.iter().all(|(actual, _)| contributed_fits(*actual)))
+                    && lowers.iter().all(|input| contributed_fits(input.actual)))
             {
                 if fixed_invariantly {
                     bound_violations.extend(self.rejected_arguments(source, formal, index, &[]));
@@ -949,7 +997,7 @@ impl CallInferenceConstraints {
                 .filter(|candidate| {
                     lowers
                         .iter()
-                        .all(|(actual, _)| resolution_subtype(source, *actual, *candidate))
+                        .all(|input| resolution_subtype(source, input.actual, *candidate))
                 })
                 .filter(|candidate| {
                     let mut trial = self.lower.clone();
@@ -1001,7 +1049,7 @@ impl CallInferenceConstraints {
                 .map(|(formal, inputs)| {
                     (
                         formal,
-                        inputs.into_iter().map(|(actual, _)| actual).collect(),
+                        inputs.into_iter().map(|input| input.actual).collect(),
                     )
                 })
                 .collect(),
@@ -1115,6 +1163,26 @@ fn collect_call_inference_constraints(
     origin: ConstraintOrigin,
     constraints: &mut CallInferenceConstraints,
 ) {
+    collect_call_inference_constraints_with_provenance(
+        source,
+        shape,
+        actual,
+        position,
+        origin,
+        false,
+        constraints,
+    );
+}
+
+fn collect_call_inference_constraints_with_provenance(
+    source: &dyn SymbolSource,
+    shape: Ty,
+    actual: Ty,
+    position: ConstraintPosition,
+    origin: ConstraintOrigin,
+    synthesized_dnn: bool,
+    constraints: &mut CallInferenceConstraints,
+) {
     match shape.kind() {
         TyKind::TyParam(name, bound) | TyKind::Var(name, bound) => {
             let actual = flexible_lower_bound(
@@ -1123,59 +1191,100 @@ fn collect_call_inference_constraints(
                 actual,
                 position,
             );
-            constraints.insert(source, name.as_str(), actual, position, origin);
-        }
-        TyKind::Nullable(inner) => {
-            collect_call_inference_constraints(
+            constraints.insert(
                 source,
-                inner,
-                nullable_generic_actual(actual),
+                name.as_str(),
+                actual,
                 position,
                 origin,
+                synthesized_dnn,
+            );
+        }
+        TyKind::DefinitelyNotNull(inner) => {
+            if matches!(position, ConstraintPosition::Lower)
+                && (actual.is_nullable()
+                    || actual == Ty::Null
+                    || (matches!(actual.kind(), TyKind::TyParam(..))
+                        && !resolution_subtype(source, actual, Ty::obj("kotlin/Any"))))
+            {
+                return;
+            }
+            match inner.kind() {
+                TyKind::TyParam(name, _) | TyKind::Var(name, _) => {
+                    constraints.insert(source, name.as_str(), actual, position, origin, false);
+                }
+                _ => collect_call_inference_constraints_with_provenance(
+                    source,
+                    inner,
+                    actual,
+                    position,
+                    origin,
+                    false,
+                    constraints,
+                ),
+            }
+        }
+        TyKind::Nullable(inner) => {
+            let absorbed = nullable_generic_actual(actual);
+            let synthesized_dnn = matches!(absorbed.kind(), TyKind::DefinitelyNotNull(_))
+                && !matches!(actual.kind(), TyKind::DefinitelyNotNull(_));
+            collect_call_inference_constraints_with_provenance(
+                source,
+                inner,
+                absorbed,
+                position,
+                origin,
+                synthesized_dnn,
                 constraints,
             );
         }
         TyKind::PlatformNullable(inner) => {
-            let actual = nullable_generic_actual(actual);
+            let absorbed = nullable_generic_actual(actual);
+            let synthesized_dnn = matches!(absorbed.kind(), TyKind::DefinitelyNotNull(_))
+                && !matches!(actual.kind(), TyKind::DefinitelyNotNull(_));
             // A Java `List<T>!` is published as `MutableList<T>!`. `listOf("x")` reaches `List`,
             // not `MutableList`, so the element variable has to be read from the provider's
             // read-only face. A value that already reaches the mutable face keeps that face.
-            let inner = super::choose_platform_lower_face(source, inner, actual);
-            collect_call_inference_constraints(
+            let inner = super::choose_platform_lower_face(source, inner, absorbed);
+            collect_call_inference_constraints_with_provenance(
                 source,
                 inner,
-                actual,
+                absorbed,
                 position,
                 origin,
+                synthesized_dnn,
                 constraints,
             );
         }
         TyKind::MutabilityFlexible(inner) => {
             // `(Mutable)List<T>` reads its variables from whichever face the value reaches.
             let inner = super::choose_platform_lower_face(source, inner, actual);
-            collect_call_inference_constraints(
+            collect_call_inference_constraints_with_provenance(
                 source,
                 inner,
                 actual,
                 position,
                 origin,
+                synthesized_dnn,
                 constraints,
             );
         }
-        TyKind::InProjection(inner) => collect_call_inference_constraints(
+        TyKind::InProjection(inner) => collect_call_inference_constraints_with_provenance(
             source,
             inner,
             actual.contributed_to_in_projection(),
             position.through(crate::types::TypeVariance::In),
             origin,
+            false,
             constraints,
         ),
-        TyKind::OutProjection(inner) => collect_call_inference_constraints(
+        TyKind::OutProjection(inner) => collect_call_inference_constraints_with_provenance(
             source,
             inner,
             actual.contributed_to_out_projection(),
             position,
             origin,
+            false,
             constraints,
         ),
         TyKind::StarProjection(_) => {}
@@ -1211,21 +1320,23 @@ fn collect_call_inference_constraints(
                 return;
             };
             for (&parameter, &actual) in function.params.iter().zip(&actual.params) {
-                collect_call_inference_constraints(
+                collect_call_inference_constraints_with_provenance(
                     source,
                     parameter,
                     actual,
                     position.through(crate::types::TypeVariance::In),
                     origin,
+                    false,
                     constraints,
                 );
             }
-            collect_call_inference_constraints(
+            collect_call_inference_constraints_with_provenance(
                 source,
                 function.ret,
                 actual.ret,
                 position,
                 origin,
+                false,
                 constraints,
             );
         }
@@ -1324,15 +1435,23 @@ fn collect_call_inference_constraints(
                     TyKind::TyParam(name, _) | TyKind::Var(name, _),
                 ) = (declared_variance, argument.kind())
                 {
-                    constraints.insert(source, name.as_str(), actual, argument_position, origin);
+                    constraints.insert(
+                        source,
+                        name.as_str(),
+                        actual,
+                        argument_position,
+                        origin,
+                        false,
+                    );
                     continue;
                 }
-                collect_call_inference_constraints(
+                collect_call_inference_constraints_with_provenance(
                     source,
                     argument,
                     actual,
                     argument_position,
                     origin,
+                    false,
                     constraints,
                 );
             }
@@ -1453,6 +1572,93 @@ mod tests {
                 crate::types::TyParamName::new("R"),
                 crate::types::TyParamName::new("T"),
             ]
+        );
+    }
+
+    #[test]
+    fn direct_definitely_non_null_argument_is_not_stripped_to_nullable_parameter() {
+        let source = crate::libraries::EmptySymbolSource;
+        let nullable_any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let caller_t = Ty::ty_param("caller:T", nullable_any);
+        let formal_r = Ty::ty_param("callee:R", nullable_any);
+        let signature = GenericSig {
+            formals: vec![crate::types::TyParamName::new("callee:R")],
+            formal_bounds: vec![vec![nullable_any]],
+            receiver: None,
+            params: vec![formal_r],
+            ret: formal_r,
+            return_policy: crate::libraries::GenericReturnPolicy::Exact,
+        };
+
+        let caller_dnn = caller_t.definitely_non_null();
+        let inferred = infer_generic_call_constraints_from_symbols(
+            &source,
+            &signature,
+            [(0, caller_dnn, false)],
+            None,
+        );
+
+        assert_eq!(inferred.bindings.get("callee:R"), Some(&caller_dnn));
+        assert!(inferred.bound_violation.is_none());
+    }
+
+    #[test]
+    fn definitely_non_null_formal_shape_constrains_underlying_variable() {
+        let source = crate::libraries::EmptySymbolSource;
+        let nullable_any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let formal_t = Ty::ty_param("callee:T", nullable_any);
+        let param_class = Ty::obj_args("Param", &[formal_t.definitely_non_null()]);
+        let signature = GenericSig {
+            formals: vec![crate::types::TyParamName::new("callee:T")],
+            formal_bounds: vec![vec![nullable_any]],
+            receiver: None,
+            params: vec![param_class],
+            ret: formal_t,
+            return_policy: crate::libraries::GenericReturnPolicy::Exact,
+        };
+
+        let inferred = infer_generic_call_constraints_from_symbols(
+            &source,
+            &signature,
+            [(0, Ty::obj_args("Param", &[Ty::Int]), false)],
+            None,
+        );
+
+        assert_eq!(inferred.bindings.get("callee:T"), Some(&Ty::Int));
+        assert!(inferred.bound_violation.is_none());
+    }
+
+    #[test]
+    fn definitely_non_null_parameter_rejects_nullable_actual_constraint() {
+        let source = crate::libraries::EmptySymbolSource;
+        let nullable_any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let formal_t = Ty::ty_param("callee:T", nullable_any);
+        let signature = GenericSig {
+            formals: vec![crate::types::TyParamName::new("callee:T")],
+            formal_bounds: vec![vec![nullable_any]],
+            receiver: None,
+            params: vec![formal_t.definitely_non_null()],
+            ret: Ty::obj_args("java/util/Optional", &[formal_t]),
+            return_policy: crate::libraries::GenericReturnPolicy::Exact,
+        };
+
+        let nullable_inferred = infer_generic_call_constraints_from_symbols(
+            &source,
+            &signature,
+            [(0, Ty::nullable(Ty::String), false)],
+            None,
+        );
+        assert_eq!(nullable_inferred.bindings.get("callee:T"), None);
+
+        let non_null_inferred = infer_generic_call_constraints_from_symbols(
+            &source,
+            &signature,
+            [(0, Ty::String, false)],
+            None,
+        );
+        assert_eq!(
+            non_null_inferred.bindings.get("callee:T"),
+            Some(&Ty::String)
         );
     }
 }

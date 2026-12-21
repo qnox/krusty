@@ -692,6 +692,9 @@ fn unify_ty_impl(source: Option<&dyn SymbolSource>, sig: Ty, actual: Ty, binds: 
                 .unwrap_or(inner);
             unify_ty_impl(source, inner, actual, binds);
         }
+        TyKind::DefinitelyNotNull(inner) => {
+            unify_ty_impl(source, inner, actual.non_null(), binds);
+        }
         _ => {}
     }
 }

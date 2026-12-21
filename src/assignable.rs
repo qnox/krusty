@@ -468,7 +468,7 @@ fn assignable_inner(cx: &TypeRelation<'_>, oracle: &dyn TypeOracle, sub: Ty, sup
         return assignable_inner(cx, oracle, sub, Ty::nullable(upper));
     }
     if let TyKind::PlatformNullable(inner) = sub.kind() {
-        return assignable_inner(cx, oracle, inner, sup)
+        return assignable_inner(cx, oracle, inner.definitely_non_null(), sup)
             || assignable_inner(cx, oracle, Ty::nullable(inner), sup);
     }
     // A non-null flexible Java type keeps its lower bound and accepts what its upper face
@@ -752,12 +752,12 @@ fn same_type_argument_with(comparison: ShapeComparison<'_>, left: Ty, right: Ty)
         }
         (TyKind::DefinitelyNotNull(wrapped), TyKind::TyParam(name, bound))
         | (TyKind::TyParam(name, bound), TyKind::DefinitelyNotNull(wrapped)) => {
-            !bound.upper_bound_admits_null()
+            same_parameter_face(Ty::obj("kotlin/Any"), bound)
                 && matches!(wrapped.kind(), TyKind::TyParam(inner, _) if inner == name)
         }
         (TyKind::DefinitelyNotNull(wrapped), TyKind::Var(name, bound))
         | (TyKind::Var(name, bound), TyKind::DefinitelyNotNull(wrapped)) => {
-            !bound.upper_bound_admits_null()
+            same_parameter_face(Ty::obj("kotlin/Any"), bound)
                 && matches!(wrapped.kind(), TyKind::Var(inner, _) if inner == name)
         }
         // A capture is one type however far its bound was unrolled where it names itself.
@@ -852,11 +852,16 @@ pub(crate) fn parameter_faces_agree(left: Ty, right: Ty) -> bool {
         | (TyKind::Var(a, a_bound), TyKind::Var(b, b_bound)) => {
             a != b || same_parameter_face(a_bound, b_bound)
         }
-        (TyKind::DefinitelyNotNull(wrapped), _) => {
-            parameter_faces_agree(wrapped.definitely_non_null(), right)
+        (TyKind::DefinitelyNotNull(a), TyKind::DefinitelyNotNull(b)) => parameter_faces_agree(a, b),
+        (TyKind::DefinitelyNotNull(wrapped), TyKind::TyParam(b, b_bound))
+        | (TyKind::TyParam(b, b_bound), TyKind::DefinitelyNotNull(wrapped)) => {
+            !matches!(wrapped.kind(), TyKind::TyParam(a, _) if a == b)
+                || same_parameter_face(Ty::obj("kotlin/Any"), b_bound)
         }
-        (_, TyKind::DefinitelyNotNull(wrapped)) => {
-            parameter_faces_agree(left, wrapped.definitely_non_null())
+        (TyKind::DefinitelyNotNull(wrapped), TyKind::Var(b, b_bound))
+        | (TyKind::Var(b, b_bound), TyKind::DefinitelyNotNull(wrapped)) => {
+            !matches!(wrapped.kind(), TyKind::Var(a, _) if a == b)
+                || same_parameter_face(Ty::obj("kotlin/Any"), b_bound)
         }
         (TyKind::Nullable(left), TyKind::Nullable(right))
         | (TyKind::InProjection(left), TyKind::InProjection(right))
@@ -1627,7 +1632,7 @@ mod tests {
     fn substituted_definitely_non_null_matches_only_its_non_null_bounded_parameter() {
         let nullable_any = Ty::nullable(s("kotlin/Any"));
         let wrapped = Ty::ty_param("T", nullable_any).contributed_through_nullable_formal();
-        let compact = Ty::ty_param("T", nullable_any).definitely_non_null();
+        let compact = Ty::ty_param("T", s("kotlin/Any"));
         assert!(matches!(wrapped.kind(), TyKind::DefinitelyNotNull(_)));
         assert!(matches!(compact.kind(), TyKind::TyParam(..)));
         assert!(same_flexible_type(wrapped, compact));
@@ -1652,33 +1657,42 @@ mod tests {
             Ty::ty_param("T", nullable_any),
             wrapped
         ));
-        // A declaration-owned `T & Any` is the compact parameter. As a type argument it remains
-        // one argument with `T`, including inside an invariant type argument.
+        // A declaration-owned `T & Any` keeps `DefinitelyNotNull` and stays distinct from `T`
+        // (matching `kotlinc`), while agreeing with a non-null or flexible bound on `T`.
         let source = crate::types::declaration_type_parameter(1, 2, 3, 0, "T");
         let plain = Ty::ty_param(source, nullable_any);
-        let compact = plain.definitely_non_null();
-        assert!(same_flexible_type(compact, plain));
-        assert!(same_flexible_type(plain, compact));
-        assert!(same_flexible_type(
-            Ty::obj_args("app/Box", &[compact]),
+        let dnn = plain.definitely_non_null();
+        let non_null_face = Ty::ty_param(source, s("kotlin/Any"));
+        let flexible_face = Ty::ty_param(source, Ty::platform_nullable(s("kotlin/Any")));
+        assert!(matches!(dnn.kind(), TyKind::DefinitelyNotNull(_)));
+        assert!(!same_flexible_type(dnn, plain));
+        assert!(!same_flexible_type(plain, dnn));
+        assert!(!same_flexible_type(
+            Ty::obj_args("app/Box", &[dnn]),
             Ty::obj_args("app/Box", &[plain]),
         ));
+        assert!(same_flexible_type(dnn, non_null_face));
+        assert!(same_flexible_type(non_null_face, dnn));
+        assert!(!parameter_faces_agree(dnn, plain));
+        assert!(parameter_faces_agree(dnn, dnn));
+        assert!(parameter_faces_agree(dnn, non_null_face));
+        assert!(parameter_faces_agree(dnn, flexible_face));
         // A declaration-shape comparison keeps the two faces apart, whatever the parameter's
         // identity: a canonicalized slot and a source parameter alike.
         let slot =
             crate::types::ty_canonicalize_params(plain, &[crate::types::TyParamName::new(source)]);
-        let compact_slot = slot.definitely_non_null();
-        for (plain, compact) in [(plain, compact), (slot, compact_slot)] {
-            assert!(!same_declaration_shape(compact, plain));
-            assert!(!same_declaration_shape(plain, compact));
+        let dnn_slot = slot.definitely_non_null();
+        for (plain, dnn) in [(plain, dnn), (slot, dnn_slot)] {
+            assert!(!same_declaration_shape(dnn, plain));
+            assert!(!same_declaration_shape(plain, dnn));
             assert!(!same_declaration_shape(
-                Ty::obj_args("app/Box", &[compact]),
+                Ty::obj_args("app/Box", &[dnn]),
                 Ty::obj_args("app/Box", &[plain]),
             ));
             assert!(same_declaration_shape(plain, plain));
-            assert!(same_declaration_shape(compact, compact));
+            assert!(same_declaration_shape(dnn, dnn));
         }
-        assert!(same_flexible_type(compact_slot, slot));
+        assert!(same_flexible_type(dnn_slot, dnn_slot));
 
         // Two declarations of `T : Comparable<T>` carry different bound types. They remain one
         // parameter because both bounds exclude null.
@@ -1690,6 +1704,23 @@ mod tests {
         assert!(same_flexible_type(
             Ty::ty_param("T", comparable_of_nullable),
             Ty::ty_param("T", comparable_of_non_null),
+        ));
+    }
+
+    #[test]
+    fn flexible_type_parameter_is_assignable_to_definitely_non_null() {
+        let plain_t = Ty::ty_param("T", Ty::nullable(s("kotlin/Any")));
+        assert!(is_subtype(
+            &TyCtx::new(),
+            &NullOracle,
+            Ty::platform_nullable(plain_t),
+            plain_t.definitely_non_null(),
+        ));
+        assert!(!is_subtype(
+            &TyCtx::new(),
+            &NullOracle,
+            plain_t,
+            plain_t.definitely_non_null(),
         ));
     }
 }

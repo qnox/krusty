@@ -1176,7 +1176,7 @@ fn nullable_and_exact_dnn_paths_merge_without_losing_the_caller_bound() {
     let formal = Ty::ty_param("R", Ty::obj("kotlin/Any"));
     let nullable_formal = Ty::nullable(formal);
     let signature = nullable_any_bound_signature(vec![nullable_formal, formal], nullable_formal);
-    let compact = caller.definitely_non_null();
+    let compact = Ty::ty_param("T", Ty::obj("kotlin/Any"));
     let provenance = caller.contributed_through_nullable_formal();
 
     assert_ne!(provenance, compact);

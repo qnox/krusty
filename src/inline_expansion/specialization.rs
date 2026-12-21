@@ -22,6 +22,9 @@ pub(crate) fn type_operation_reifies(type_operand: Ty, bindings: &HashMap<String
     while let Some(element) = checked.array_elem() {
         checked = element.non_null();
     }
+    if let TyKind::DefinitelyNotNull(inner) = checked.kind() {
+        checked = inner;
+    }
     checked.is_ty_param() && ty_subst_keep_unbound(checked, bindings) != checked
 }
 

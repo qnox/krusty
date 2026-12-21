@@ -27,6 +27,7 @@ use krusty::jvm::names::{
     type_descriptor,
 };
 use krusty::kt_string::KtStringBuf;
+use krusty::metadata::version_requirements::declaration_needs_definitely_non_null_type as needs_dnn;
 use krusty::types::{stored_value_ty, Ty, TyKind, TypeName, TypeVariance};
 
 mod access_bridges;
@@ -549,11 +550,10 @@ fn data_class_member_realization(
         &physical,
         local_classifiers,
     );
-    let has_definitely_non_null_type =
-        krusty::metadata::version_requirements::needs_definitely_non_null_type(&record.spellings);
+    let dnn = needs_dnn(&record.spellings, record.declared_types());
     Some(krusty::metadata::class_builder::JvmFunctionSignature {
         name: (function.name != record.name).then(|| function.name.clone()),
-        desc: (requires_signature || has_definitely_non_null_type).then_some(physical),
+        desc: (requires_signature || dnn).then_some(physical),
     })
 }
 

@@ -37811,8 +37811,7 @@ impl<'a> Checker<'a> {
             // unresolved reference.
             if !tt.contains_error() || function_shape.is_some() {
                 let operand_ty = self.type_test_operand_ty(scope, operand, ot);
-                let reified_target =
-                    tt.non_null().is_ty_param() && scope.reified_tparam(&ty.name).is_some();
+                let reified_target = scope.reified_tparam(&ty.name).is_some();
                 let erased = self.is_cast_erased(operand_ty, tt, reified_target);
                 crate::trace_compiler!(
                     "resolve",
@@ -37830,7 +37829,7 @@ impl<'a> Checker<'a> {
                         self.file.written_type_span(ty.span),
                         crate::diagnostic_wording::cannot_check_for_erased(&rendered),
                     );
-                    return Ty::Error;
+                    return self.set(e, Ty::Error);
                 }
             }
             let runtime_type = if function_shape.is_some() && function_type_ref_shape(&ty).is_none()
@@ -37846,7 +37845,7 @@ impl<'a> Checker<'a> {
             // An unresolved non-function target reads exactly as kotlinc reports it — `unresolved
             // reference 'T'.` at the failing type's span — never as a compiler-specific rejection.
             if tt.contains_error() && self.report_unresolved_type_ref(&ty) {
-                return Ty::Error;
+                return self.set(e, Ty::Error);
             }
             let source = self.fed_source();
             let same_erased_upper_bound =

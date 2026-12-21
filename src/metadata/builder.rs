@@ -4,9 +4,9 @@
 
 use super::class_builder::AnnotationSite;
 use super::version_requirements::{
-    needs_definitely_non_null_type, needs_inline_parameter_null_check,
-    spelling_contains_definitely_non_null_type, VersionRequirementTable,
-    INLINE_PARAMETER_NULL_CHECK, NESTED_TYPE_ALIAS,
+    declaration_needs_definitely_non_null_type, needs_inline_parameter_null_check,
+    spelling_contains_definitely_non_null_type, type_contains_definitely_non_null_type,
+    VersionRequirementTable, INLINE_PARAMETER_NULL_CHECK, NESTED_TYPE_ALIAS,
 };
 use crate::kotlin_version::{Quirk, ReferenceProfile};
 use crate::metadata::local_properties::{
@@ -109,6 +109,16 @@ pub struct FnMeta {
     pub param_annotations: Vec<crate::metadata::MetadataAnnotations>,
     /// Kotlin type-use inference policy, parallel to `params`.
     pub no_infer_params: Vec<bool>,
+}
+
+impl FnMeta {
+    pub(crate) fn declared_types(&self) -> impl Iterator<Item = Ty> + '_ {
+        self.receiver
+            .into_iter()
+            .chain(Some(self.ret))
+            .chain(self.params.iter().map(|(_, ty)| *ty))
+            .chain(self.type_param_bounds.iter().flatten().copied())
+    }
 }
 
 #[cfg(test)]
@@ -773,7 +783,10 @@ fn function_pb(
     if needs_inline_parameter_null_check(flags, f.has_function_typed_parameter, param_assertions) {
         p.field_varint(31, requirements.index(INLINE_PARAMETER_NULL_CHECK));
     }
-    requirements.write_definitely_non_null(&mut p, needs_definitely_non_null_type(&f.spellings));
+    requirements.write_definitely_non_null(
+        &mut p,
+        declaration_needs_definitely_non_null_type(&f.spellings, f.declared_types()),
+    );
     // The declared contract (Function.contract = 32) — `returns(…) implies …` / `callsInPlace`
     // effects a separate compilation applies at call sites.
     if let Some(contract) = &f.contract {
@@ -885,6 +898,16 @@ pub struct PropMeta {
     pub delegate_method: Option<(String, String)>,
 }
 
+impl PropMeta {
+    pub(crate) fn declared_types(&self) -> impl Iterator<Item = Ty> + '_ {
+        self.receiver
+            .into_iter()
+            .chain(Some(self.ty))
+            .chain(self.context_params.iter().map(|(_, _, ty)| *ty))
+            .chain(self.type_param_bounds.iter().flatten().copied())
+    }
+}
+
 /// A source typealias declaration in package or classifier metadata.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TypeAliasFormalMeta {
@@ -978,7 +1001,8 @@ pub(crate) fn type_alias_pb(
     st.put_type(&mut p, 6, 7, &expanded); // TypeAlias.expanded_type(_id) = 6 / 7
     requirements.write_definitely_non_null(
         &mut p,
-        spelling_contains_definitely_non_null_type(&alias.expansion_spelling),
+        spelling_contains_definitely_non_null_type(&alias.expansion_spelling)
+            || type_contains_definitely_non_null_type(alias.expansion),
     );
     if alias.nested {
         p.field_varint(31, requirements.index(NESTED_TYPE_ALIAS));
@@ -1222,7 +1246,10 @@ fn property_pb(
     if let Some(setter_flags) = words.setter {
         p.field_varint(8, setter_flags); // Property.setter_flags = 8
     }
-    requirements.write_definitely_non_null(&mut p, needs_definitely_non_null_type(&m.spellings));
+    requirements.write_definitely_non_null(
+        &mut p,
+        declaration_needs_definitely_non_null_type(&m.spellings, m.declared_types()),
+    );
     if !st.is_klib() {
         jvm_property_signature(st, &mut p, m);
     }

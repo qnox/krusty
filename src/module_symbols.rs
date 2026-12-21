@@ -822,14 +822,12 @@ impl<'a> ModuleSymbols<'a> {
                             // nullable is what lets an ordinary `T` substitute to `String?`; only
                             // an explicit `T & Any` property removes that nullability below.
                             .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
-                        Some(Ty::ty_param(
-                            parameter,
-                            if definitely_non_null {
-                                bound.non_null()
-                            } else {
-                                bound
-                            },
-                        ))
+                        let ty = Ty::ty_param(parameter, bound);
+                        Some(if definitely_non_null {
+                            ty.definitely_non_null()
+                        } else {
+                            ty
+                        })
                     })
                     .or_else(|| {
                         class.nullable_tparam_props.get(name).and_then(|&index| {

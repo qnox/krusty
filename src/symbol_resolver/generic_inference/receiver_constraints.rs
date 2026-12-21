@@ -92,6 +92,9 @@ fn receiver_occurrence_constraints(
     out: &mut Vec<(String, TypeVariance, Ty)>,
 ) {
     match declared.non_null().kind() {
+        TyKind::DefinitelyNotNull(inner) => {
+            receiver_occurrence_constraints(source, inner, actual.non_null(), variance, out);
+        }
         TyKind::TyParam(name, _) => {
             let mut solution = GSigBinds::default();
             unify_ty_from_symbols(source, declared, actual, &mut solution);

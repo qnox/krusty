@@ -303,6 +303,7 @@ pub(super) fn type_name_of(ty: Ty) -> String {
         TyKind::Nullable(inner) => format!("{}?", type_name_of(inner)),
         // A type parameter by its interned name, which a test maps to its declared spelling.
         TyKind::TyParam(name, _) => format!("<{name:?}>"),
+        TyKind::DefinitelyNotNull(inner) => format!("{} & Any", type_name_of(inner)),
         TyKind::Fun(signature) => format!(
             "({}) -> {}",
             signature

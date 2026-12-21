@@ -121,7 +121,6 @@ callableReference/property/privateSetterInsideClass.kt
 casts/asForConstants.kt
 casts/asSafeForConstants.kt
 casts/asUnit.kt
-casts/castToDefinitelyNotNullType.kt
 casts/dontCreateInconsistentTypeDuringStarProjectionSubstitution.kt
 casts/functions/reifiedAsFunKSmall.kt
 casts/isNullablePrimitive.kt

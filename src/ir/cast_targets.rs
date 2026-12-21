@@ -289,7 +289,7 @@ impl IrFile {
                 self.rendered_cast_target(inner, names, top_level_owner, qualify_root_classifier)
             }
             TyKind::DefinitelyNotNull(inner) => format!(
-                "{} & Any",
+                "{{{} & Any}}",
                 self.rendered_cast_target(inner, names, top_level_owner, qualify_root_classifier)
             ),
             TyKind::Intersection(parts) => parts
@@ -382,5 +382,71 @@ fn rendered_owner(owner: TypeName, qualify_root: bool) -> String {
         format!("<root>.{rendered}")
     } else {
         rendered
+    }
+}
+
+#[cfg(test)]
+mod definitely_non_null_tests {
+    use crate::ir::{IrFile, IrFunction, IrGenericSig, IrTypeParameter};
+    use crate::types::{type_name, Ty, TyKind, TypeVariance};
+
+    #[test]
+    fn definitely_non_null_cast_target_renders_kotlinc_braces() {
+        let mut ir = IrFile::default();
+        let fid = ir.add_fun(IrFunction {
+            name: "test".into(),
+            params: vec![],
+            ret: Ty::Unit,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![],
+        });
+        let nullable_any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let non_null_any = Ty::obj("kotlin/Any");
+        let t_semantic = crate::types::declaration_type_parameter(0, 0, fid, 0, "T");
+        let u_semantic = crate::types::declaration_type_parameter(0, 0, fid, 1, "U");
+        ir.signatures.insert(
+            fid,
+            IrGenericSig {
+                type_params: vec![
+                    IrTypeParameter {
+                        name: "T".into(),
+                        semantic_name: t_semantic.into(),
+                        reified: false,
+                        variance: TypeVariance::Invariant,
+                        bounds: vec![(nullable_any, false)],
+                        captured_from_enclosing: false,
+                        erased_upper_bound: None,
+                    },
+                    IrTypeParameter {
+                        name: "U".into(),
+                        semantic_name: u_semantic.into(),
+                        reified: false,
+                        variance: TypeVariance::Invariant,
+                        bounds: vec![(non_null_any, false)],
+                        captured_from_enclosing: false,
+                        erased_upper_bound: None,
+                    },
+                ],
+                params: vec![],
+                ret: None,
+                supers: vec![],
+            },
+        );
+        let owner = |_: u32| Some(type_name("TestKt"));
+        let dnn = Ty::from(TyKind::DefinitelyNotNull(Ty::ty_param(
+            t_semantic,
+            nullable_any,
+        )));
+        let non_null = Ty::ty_param(u_semantic, non_null_any);
+        assert_eq!(
+            ir.rendered_cast_target(dnn, None, &owner, true),
+            "{T of <root>.TestKt.test & Any}"
+        );
+        assert_eq!(
+            ir.rendered_cast_target(non_null, None, &owner, true),
+            "U of <root>.TestKt.test"
+        );
     }
 }

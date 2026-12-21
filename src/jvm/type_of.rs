@@ -229,6 +229,15 @@ fn is_mutable_collection(ir: &IrFile, name: TypeName) -> bool {
         .is_some_and(|collection| collection.mutable)
 }
 
+fn unwrap_non_null_type(mut ty: Ty) -> Ty {
+    loop {
+        ty = match ty.non_null().kind() {
+            TyKind::DefinitelyNotNull(inner) => inner,
+            _ => return ty.non_null(),
+        };
+    }
+}
+
 /// The class instance kotlinc's `generateClassInstance(wrapPrimitives = false)` pushes for a
 /// classifier type: a primitive's `TYPE` for a non-null signed scalar, otherwise the mapped class,
 /// with arrays spelled by their descriptor and value classes kept as themselves.
@@ -318,7 +327,7 @@ impl Generator<'_, '_> {
             return Ok(());
         }
         let nullable = ty.is_nullable();
-        let inner = ty.non_null();
+        let inner = unwrap_non_null_type(ty);
         let arguments = if let TyKind::TyParam(identity, _) = inner.kind() {
             let (parameter, container) = self.parameters.declaration(identity.as_str())?;
             if !type_parameter_bound && parameter.reified {
@@ -730,7 +739,7 @@ fn type_reaches_parameter(
     seen: &mut Vec<String>,
 ) -> bool {
     {
-        let other = ty.non_null();
+        let other = unwrap_non_null_type(ty);
         match other.kind() {
             TyKind::TyParam(identity, _) => {
                 reaches_itself(parameters, start, identity.as_str(), seen, false)
@@ -777,7 +786,7 @@ fn type_references_recursive_bound(
     used: &mut Vec<String>,
 ) -> Result<bool, TypeOfError> {
     {
-        let other = ty.non_null();
+        let other = unwrap_non_null_type(ty);
         match other.kind() {
             TyKind::TyParam(identity, _) => {
                 references_recursive_bound(parameters, identity.as_str(), used)
@@ -1003,5 +1012,59 @@ mod tests {
             3,
             "the bound receiver, the bound argument, and the list argument each load T"
         );
+    }
+
+    #[test]
+    fn describes_definitely_non_null_type_parameter_like_the_parameter() {
+        let mut ir = IrFile::default();
+        ir.functions.push(crate::ir::IrFunction {
+            name: "foo".to_owned(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        let nullable_any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let parameter = Ty::ty_param("T", nullable_any);
+        ir.signatures.insert(
+            0,
+            crate::ir::IrGenericSig {
+                type_params: vec![IrTypeParameter {
+                    name: "T".to_owned(),
+                    semantic_name: "T".to_owned(),
+                    bounds: vec![],
+                    variance: TypeVariance::Invariant,
+                    reified: false,
+                    captured_from_enclosing: false,
+                    erased_upper_bound: crate::ir::erased_upper_bound(&[]),
+                }],
+                params: Vec::new(),
+                ret: Some(Ty::Unit),
+                supers: Vec::new(),
+            },
+        );
+        let parameters = TypeParameters::new(&ir, "AKt");
+        let mut plain_out = Vec::new();
+        generate(
+            Ty::obj_args("kotlin/collections/List", &[parameter]),
+            &parameters,
+            false,
+            &mut plain_out,
+        )
+        .expect("List<T> is describable");
+        let mut dnn_out = Vec::new();
+        generate(
+            Ty::obj_args(
+                "kotlin/collections/List",
+                &[parameter.definitely_non_null()],
+            ),
+            &parameters,
+            false,
+            &mut dnn_out,
+        )
+        .expect("List<T & Any> is describable");
+        assert_eq!(dnn_out, plain_out);
     }
 }

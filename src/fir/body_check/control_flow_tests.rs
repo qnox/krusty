@@ -115,10 +115,13 @@ fn definitely_non_null_reified_throwable_is_a_checked_catch_type() {
     let [catch] = catches.as_ref() else {
         panic!("try expression must retain its catch")
     };
-    let TyKind::TyParam(_, bound) = catch.parameter_ty.get().kind() else {
+    let TyKind::DefinitelyNotNull(inner) = catch.parameter_ty.get().kind() else {
+        panic!("catch E & Any must remain DefinitelyNotNull")
+    };
+    let TyKind::TyParam(_, bound) = inner.kind() else {
         panic!("catch parameter must retain its declaration-owned reified identity")
     };
-    assert_eq!(bound, Ty::obj("kotlin/Throwable"));
+    assert_eq!(bound, Ty::nullable(Ty::obj("kotlin/Throwable")));
 }
 
 #[test]

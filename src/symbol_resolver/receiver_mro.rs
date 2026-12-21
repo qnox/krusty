@@ -76,8 +76,12 @@ fn receiver_type_args_match(
     // bound by this very call. A type parameter in the ACTUAL receiver belongs to the caller and is
     // a fixed type there; `Iterable<T>` for a caller's `T : Comparable<T>` is not an
     // `Iterable<Double>`, so it is checked through its bounds like any other argument.
-    let declared_wildcard =
-        |t: Ty| t.projection_inner().unwrap_or(t).is_ty_param() || erased_top(t);
+    let declared_wildcard = |t: Ty| {
+        let inner = t.projection_inner().unwrap_or(t);
+        inner.is_ty_param()
+            || matches!(inner.kind(), TyKind::DefinitelyNotNull(inner) if inner.is_ty_param())
+            || erased_top(t)
+    };
     // A nullable formal (`E?`) is the same wildcard as `E` here. Whether the receiver admits the
     // call (`Column<out E?>` takes `Column<EntityID<U>>`, an invariant `Column<E?>` does not) is
     // decided by applicability once `E` is bound, which reports the receiver type mismatch.

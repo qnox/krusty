@@ -47,8 +47,17 @@ fn reified_parameters(
         .collect()
 }
 
+fn strip_nullability_and_dnn(mut ty: Ty) -> Ty {
+    loop {
+        ty = match ty.non_null().kind() {
+            TyKind::DefinitelyNotNull(inner) => inner,
+            _ => return ty.non_null(),
+        };
+    }
+}
+
 fn parameter(ty: Ty, parameters: &HashMap<String, ReifiedParameter>) -> Option<&ReifiedParameter> {
-    let TyKind::TyParam(identity, _) = ty.non_null().kind() else {
+    let TyKind::TyParam(identity, _) = strip_nullability_and_dnn(ty).kind() else {
         return None;
     };
     parameters.get(identity.as_str())
@@ -78,7 +87,7 @@ fn new_array_reification(
         depth += 1;
         current = projected(current.non_null().array_elem()?)?;
     }
-    let TyKind::TyParam(identity, _) = current.non_null().kind() else {
+    let TyKind::TyParam(identity, _) = strip_nullability_and_dnn(current).kind() else {
         return None;
     };
     let parameter = parameters.get(identity.as_str())?;
@@ -107,7 +116,7 @@ pub(super) fn splice_type_map(
         return HashMap::default();
     };
     let forwarded = |ty: Ty| {
-        let TyKind::TyParam(identity, _) = ty.non_null().kind() else {
+        let TyKind::TyParam(identity, _) = strip_nullability_and_dnn(ty).kind() else {
             return None;
         };
         ir.signatures
@@ -281,7 +290,7 @@ fn collect_reified_parameters(ir: &IrFile) -> HashMap<String, ReifiedParameter> 
 /// Whether `ty` is, or has among its type arguments, a reified type parameter of a declaration in
 /// this file (kotlinc's `anyTypeArgument { it.isReified }`).
 pub(super) fn names_reified_type_parameter(ir: &IrFile, ty: Ty) -> bool {
-    match ty.non_null().kind() {
+    match strip_nullability_and_dnn(ty).kind() {
         TyKind::TyParam(name, _) => ir.signatures.values().any(|signature| {
             signature
                 .type_params
@@ -1555,5 +1564,30 @@ mod tests {
             Some(&vec![Some("E".to_owned())])
         );
         assert!(!ir.reified_markers.catches.contains_key(&other_default));
+    }
+
+    #[test]
+    fn realizes_a_definitely_non_null_reified_class_literal() {
+        let identity = "E@useE";
+        let mut ir = IrFile::default();
+        let dnn = Ty::ty_param(identity, Ty::nullable(Ty::obj("kotlin/Any"))).definitely_non_null();
+        let body = ir.add_expr(IrExpr::KClassLiteral {
+            classifier: Some(dnn),
+            value: None,
+            type_argument: true,
+        });
+        function(&mut ir, body, identity);
+
+        assert!(super::names_reified_type_parameter(&ir, dnn));
+        realize(&mut ir, &Default::default());
+
+        assert!(matches!(
+            ir.expr(body),
+            IrExpr::ReifiedClassMarker {
+                name,
+                erased,
+                kclass: true,
+            } if name == "T" && erased.matches("java/lang/Object")
+        ));
     }
 }

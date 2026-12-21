@@ -54,7 +54,13 @@ impl CallLinker for NoCalls {
         (sub.kotlin_class_internal() == Some(owner)).then_some(sub)
     }
     fn is_subtype(&self, _: &KlibTypeParameters, sub: Ty, sup: Ty) -> bool {
-        sub == sup || sub.ty_param_bound() == Some(sup)
+        sub == sup
+            || sub.ty_param_bound() == Some(sup)
+            || matches!(
+                sub.kind(),
+                crate::types::TyKind::DefinitelyNotNull(inner)
+                    if inner.ty_param_bound().map(Ty::non_null) == Some(sup)
+            )
     }
     fn same_type(&self, left: Ty, right: Ty) -> bool {
         left == right
