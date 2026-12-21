@@ -935,12 +935,17 @@ impl CallLinker for TemplateCalls<'_, '_> {
     }
 
     fn is_interface(&self, name: crate::types::TypeName) -> Result<bool, KlibBodyDeclineReason> {
-        match self.callees.source.classifier(name) {
-            Some(record) => Ok(record.is_interface()),
-            None => Err(KlibBodyDeclineReason::SignatureMismatch(format!(
+        let declared = super::same_library_class::classifier_is_interface(
+            self.callees.source,
+            self.bodies,
+            self.module,
+            name,
+        );
+        declared.ok_or_else(|| {
+            KlibBodyDeclineReason::SignatureMismatch(format!(
                 "an object literal's supertype {name:?} is not a selected classifier"
-            ))),
-        }
+            ))
+        })
     }
 
     fn same_erased_upper_bound(&self, operand: Ty, target: Ty) -> bool {

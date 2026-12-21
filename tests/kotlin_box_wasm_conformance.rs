@@ -1278,6 +1278,28 @@ fn wasm_library_post_increments_a_captured_variable_runs() {
 }
 
 #[test]
+fn wasm_library_inline_bound_of_a_private_nested_classifier_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyInlineBoundOfAPrivateNestedClassifier.kt"
+    );
+    let stem = "DependencyInlineBoundOfAPrivateNestedClassifier";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library inline member bounded by a private nested interface on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn wasm_library_references_a_generic_class_constructor_runs() {
     let source =
         include_str!("box_regressions/multimodule/DependencyReferencesGenericConstructor.kt");
