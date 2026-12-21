@@ -33,6 +33,10 @@ fn a_library_body_reads_a_null_tested_member_property_without_a_serialized_cast(
         return;
     };
     let Some(target) = native_target() else {
+        assert!(
+            std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
+            "a Native KLIB platform for this host is required"
+        );
         return;
     };
     let artifact = |name: &str| {

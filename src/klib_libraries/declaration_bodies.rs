@@ -23,6 +23,9 @@ use crate::metadata::klib_ir::{
 };
 use crate::types::{type_name_child, TypeName};
 
+/// The origin a producer records for a property accessor it generates.
+pub(crate) const DEFAULT_PROPERTY_ACCESSOR: &str = "DEFAULT_PROPERTY_ACCESSOR";
+
 mod body_facts;
 mod direct_member_slots;
 mod inheritance;
@@ -1454,7 +1457,7 @@ impl KlibDeclarationBodies {
                 return false;
             };
             getter.base.symbol.signature == *signature
-                && getter.base.origin == "DEFAULT_PROPERTY_ACCESSOR"
+                && getter.base.origin == DEFAULT_PROPERTY_ACCESSOR
                 && getter.dispatch_receiver.is_some()
                 && crate::metadata::semantic::declaration_modality(getter.base.flags)
                     == crate::metadata::semantic::KotlinModality::Final
