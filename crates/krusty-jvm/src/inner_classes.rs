@@ -255,6 +255,39 @@ impl InnerClasses {
                 .entry(class.fq_name())
                 .or_insert_with(|| format!("{}.{member}", facade.replace('/', ".")));
         }
+        // A class declared in an interface member's default argument names the interface's
+        // `$DefaultImpls` holder as its enclosing class when the member's `$default` stub is
+        // the holder's static, so the holder is one of the nested classes the class mentions.
+        for class in &ir.classes {
+            let Some(krusty::ir::IrEnclosure::DefaultFunction(function)) = class.enclosure else {
+                continue;
+            };
+            let Some(interface) = ir
+                .classes
+                .iter()
+                .find(|owner| owner.methods.contains(&function))
+                .filter(|owner| {
+                    override_results
+                        .default_stub_holders
+                        .holds_stubs_of(owner.fq_name_id())
+                })
+            else {
+                continue;
+            };
+            let holder = format!("{}$DefaultImpls", interface.fq_name_id().render());
+            if specs
+                .iter()
+                .any(|spec: &InnerClassSpec| spec.inner == holder)
+            {
+                continue;
+            }
+            specs.push(InnerClassSpec {
+                inner: holder,
+                outer: Some(interface.fq_name_id().render()),
+                name: Some("DefaultImpls".to_string()),
+                access: 0x0019,
+            });
+        }
         // kotlinc's `ClassCodegen` generates a class declared in executable code from the class
         // whose code declares it, and lists it there: the class its `EnclosingMethod` names.
         let declaring = ir
@@ -928,7 +961,6 @@ mod tests {
             inline_origin: false,
             requires_reification: false,
             extension_receiver_label: None,
-            default_stub_owner: None,
             invoke: implementation,
             function_type: Ty::fun(Vec::new(), Ty::Unit),
             raw_supertype: false,
