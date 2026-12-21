@@ -242,11 +242,10 @@ impl SerializeBody<'_> {
                     index: field,
                 }),
             };
-            // An unsigned value is held as its signed carrier; the read is boxed as the
-            // unsigned type it is.
-            if ty.is_unsigned() {
-                ir.set_logical_type(read, *ty);
-            }
+            // The read has the property's declared type. An unsigned value is held as its signed
+            // carrier and is boxed as the unsigned type it is; a comparison of the read names its
+            // scalar type from this.
+            ir.set_logical_type(read, *ty);
             read
         };
         // The superclass's `write$Self` writes the inherited elements first, from the same object

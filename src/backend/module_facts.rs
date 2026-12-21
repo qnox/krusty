@@ -626,8 +626,10 @@ impl BackendModuleFacts {
                 type_param_variances,
                 value_underlying,
                 value_declaration,
-                // A source declaration is neither a mapped collection builtin nor a `FunctionN`.
-                role: None,
+                // A source declaration is neither a mapped collection builtin nor a `FunctionN`;
+                // only an `external` interface plays a role in a cast.
+                role: (is_interface && flags.has(crate::fir::DeclarationFlags::EXTERNAL))
+                    .then_some(crate::types::ClassifierRole::ExternalInterface),
                 companion: companion.clone(),
                 enum_entries_accessor: (kind == crate::libraries::TypeKind::Enum).then(|| {
                     EnumEntriesAccessor::from_member(

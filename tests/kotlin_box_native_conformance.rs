@@ -1361,6 +1361,18 @@ fn native_official_dependency_references_a_generic_class_constructor_runs() {
     );
 }
 
+/// A library's file-private factory builds an object literal extending a generic builder and
+/// passes a builder-receiver lambda to a file-private generic setup extension.
+#[test]
+fn native_official_dependency_builds_an_object_literal_through_a_private_setup_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBuildsAnObjectLiteralThroughAPrivateSetup.kt"
+        ),
+        "DependencyBuildsAnObjectLiteralThroughAPrivateSetup",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //

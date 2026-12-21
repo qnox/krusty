@@ -132,10 +132,13 @@ pub fn copy_sam_wrapper(
             .map_err(RegenerationError::Copy)?;
     }
     cw.set_source_file(original.source_file.clone());
-    match enclosing {
-        Some((owner, Some((name, desc)))) => cw.set_enclosing_method(&owner, &name, &desc),
-        Some((owner, None)) => cw.set_enclosing_class(&owner),
-        None => {}
+    if let Some((owner, method)) = &enclosing {
+        cw.set_enclosure(
+            owner,
+            method
+                .as_ref()
+                .map(|(name, desc)| (name.as_str(), desc.as_str())),
+        );
     }
     Ok(cw.finish())
 }

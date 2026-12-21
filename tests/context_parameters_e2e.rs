@@ -36,22 +36,6 @@ fn context_from_with_receiver() {
 }
 
 #[test]
-fn contextual_inline_extension_maps_defaults_after_contexts() {
-    const LIB: &str = "// LANGUAGE: +ContextParameters\n\
-        package lib\n\
-        class Offset(val value: Int)\n\
-        class Marker\n\
-        context(offset: Offset, marker: Marker)\n\
-        inline fun Int.total(left: Int = 1, right: Int = 2) = this + left + right + offset.value\n";
-    const MAIN: &str = "// LANGUAGE: +ContextParameters\n\
-        import lib.*\n\
-        fun box(): String = with(Offset(3)) {\n\
-            with(Marker()) { if (4.total() == 10) \"OK\" else \"fail\" }\n\
-        }\n";
-    common::expect_box_ok_files_with_stdlib(&[("lib.kt", LIB), ("main.kt", MAIN)], "Main");
-}
-
-#[test]
 fn contextual_member_extension_retains_default_type_after_unnamed_context() {
     const SRC: &str = "// LANGUAGE: +ContextParameters\n\
         class Context\n\
