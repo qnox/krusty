@@ -36,6 +36,7 @@ mod intercepted_continuation;
 pub(crate) mod ir_builtins;
 pub(crate) mod js_externals;
 mod klib_types;
+mod lateinit_initialization;
 pub(crate) mod local_values;
 mod lowering_checkpoint;
 mod object_instances;
