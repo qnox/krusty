@@ -1050,6 +1050,7 @@ fn emit_pass(
         .classes
         .iter()
         .flat_map(|c| c.methods.iter().copied())
+        .chain(env.generated_members.functions())
         .collect();
     let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
     when_mappings::seed(ir, facade, &contexts, env.run);

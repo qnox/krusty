@@ -30,6 +30,12 @@ impl GeneratedMembers {
         }
     }
 
+    /// Every function this lowering added. Each belongs to the class that declares its target,
+    /// not to the file facade.
+    pub(crate) fn functions(&self) -> impl Iterator<Item = FunId> + '_ {
+        self.function_reference_bridges.values().copied()
+    }
+
     /// The `access$…` bridge a callable reference to the static `target` calls, when it has one.
     pub(crate) fn function_reference_bridge(&self, target: FunId) -> Option<FunId> {
         self.function_reference_bridges.get(&target).copied()

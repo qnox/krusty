@@ -501,6 +501,29 @@ fn the_access_bridge_of_a_private_value_class_member_matches_kotlinc() {
     common::assert_class_code_matches_kotlinc("ValueClassAccessBridge", source, "Z");
 }
 
+/// Two value classes over one carrier each reference a private accessor of the same name, so each
+/// gets an `access$getXx-impl(I)I` bridge. They belong to their classes, not to the file facade.
+#[test]
+fn access_bridges_of_two_value_classes_stay_on_their_classes() {
+    let source = "@JvmInline\n\
+                  value class A(val x: Int) {\n\
+                  \x20   private val xx get() = x + 1\n\
+                  \x20   fun bound(): Int = (this::xx).get()\n\
+                  }\n\
+                  @JvmInline\n\
+                  value class B(val x: Int) {\n\
+                  \x20   private val xx get() = x + 2\n\
+                  \x20   fun bound(): Int = (this::xx).get()\n\
+                  }\n\
+                  fun box(): String = if (A(1).bound() == 2 && B(1).bound() == 3) \"OK\" else \"FAIL\"\n";
+    assert_eq!(run(source, "TwoValueClassBridges"), "OK");
+    common::assert_class_code_matches_kotlinc(
+        "TwoValueClassBridges",
+        source,
+        "TwoValueClassBridgesKt",
+    );
+}
+
 /// A PRIVATE member of a value class, bound and unbound. The reference's accessor is selected as a
 /// private-access one, and `ext_facade` is `Some` for that as well as for an extension — so reading
 /// it as "this is an extension" rebuilt the hash-mangled `getXx-IQRRRT4(I)I` for a member whose
