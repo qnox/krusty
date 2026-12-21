@@ -362,3 +362,18 @@ fn atomicfu_consumer_runs(program: &str, producer_arguments: &[&str]) {
     assert_eq!(output.stderr, Vec::<u8>::new());
     std::fs::remove_dir_all(work).unwrap();
 }
+
+const LOCAL_SUSPEND_FUNCTION: &str =
+    include_str!("box_regressions/multimodule/DependencyBodyDeclaresALocalSuspendFunction.kt");
+
+/// A library body declares a local suspend function that captures a variable and suspends.
+#[test]
+fn a_dependency_body_declares_a_local_suspend_function() {
+    atomicfu_consumer_runs(LOCAL_SUSPEND_FUNCTION, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_body_declares_a_local_suspend_function() {
+    atomicfu_consumer_runs(LOCAL_SUSPEND_FUNCTION, &["-Xklib-ir-inliner=disabled"]);
+}
