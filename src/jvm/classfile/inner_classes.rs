@@ -174,6 +174,20 @@ impl ClassWriter {
         self.inner_class_candidates.push(Rc::new(spec));
     }
 
+    /// Register a row of a copied class's `InnerClasses` attribute the way ASM's class visitor does:
+    /// `visitInnerClass` interns the inner class, its outer class and its simple name as the row is
+    /// visited, then keeps the row.
+    pub fn add_visited_inner_class(&mut self, spec: InnerClassSpec) {
+        self.seed_class(&spec.inner);
+        if let Some(outer) = &spec.outer {
+            self.seed_class(outer);
+        }
+        if let Some(name) = &spec.name {
+            self.seed_utf8(name);
+        }
+        self.add_inner_class(spec);
+    }
+
     /// Register several candidates, in order, exactly as [`Self::add_inner_class`] would one at a
     /// time. A file's whole nest is registered on each of its class writers, so the duplicate check
     /// goes through one set instead of a scan of the candidates per entry.

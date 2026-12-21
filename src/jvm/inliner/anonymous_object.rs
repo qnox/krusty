@@ -733,15 +733,7 @@ pub fn regenerate(
             }),
             access: inner.access,
         };
-        // `ClassWriter.visitInnerClass` interns the row as it is visited.
-        cw.seed_class(&spec.inner);
-        if let Some(outer) = &spec.outer {
-            cw.seed_class(outer);
-        }
-        if let Some(name) = &spec.name {
-            cw.seed_utf8(name);
-        }
-        cw.add_inner_class(spec);
+        cw.add_visited_inner_class(spec);
     }
     if let Some(metadata) = metadata {
         write_metadata(&mut cw, metadata, old, regeneration)?;
