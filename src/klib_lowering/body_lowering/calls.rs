@@ -1088,6 +1088,15 @@ impl BodyLowering<'_> {
             Callee::External { target, .. } if self.linker.is_suspend_callable(*target) => {
                 Some(operands.ret)
             }
+            // A suspend function this unit declares keeps its call's source result too: the
+            // declaration's own result is not the call's where it names a type parameter. An
+            // inline one is expanded in place, so the call is no suspension point of its own.
+            Callee::Local(function) | Callee::LocalWithDefaults { function, .. }
+                if self.ir.suspend_funs.contains(function)
+                    && !self.ir.inline_only_fns.contains(function) =>
+            {
+                Some(operands.ret)
+            }
             _ => None,
         };
         let declared_ret = match callee {
@@ -1517,6 +1526,9 @@ impl BodyLowering<'_> {
         let signature = crate::libraries::KlibDeclarationSignature::Accessor(accessor.clone());
         if let Some((classifier, member)) = self.linker.implicit_enum_member(self.ir, &signature)? {
             return self.implicit_enum_member(classifier, member, access, ty);
+        }
+        if self.linker.lateinit_initialization(&signature)? {
+            return self.lateinit_initialization(access, ty);
         }
         if access.type_arguments.is_empty() {
             if let Some(primitive) = self.linker.common_primitive(&signature)? {

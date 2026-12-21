@@ -1129,6 +1129,8 @@ impl BodyLowering<'_> {
             declared_receiver: None,
             declaring_receiver: None,
             parameters: &call.parameters,
+            declared_parameters: None,
+            inline_modifiers: &[],
             result,
             declared_result: None,
             overridden_results: &[],

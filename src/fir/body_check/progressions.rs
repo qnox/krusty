@@ -391,6 +391,7 @@ impl BodyFirChecker<'_> {
             span,
             None,
             Some(super::properties::ExternalPropertyTarget {
+                declaring_receiver: None,
                 property: plan.size.property,
                 receiver: Some(plan.view),
                 parameters: Vec::new(),
@@ -483,6 +484,7 @@ impl BodyFirChecker<'_> {
                 span,
                 None,
                 Some(super::properties::ExternalPropertyTarget {
+                    declaring_receiver: None,
                     property: member.property,
                     receiver: Some(class),
                     parameters: Vec::new(),

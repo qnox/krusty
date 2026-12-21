@@ -37,6 +37,7 @@ use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol};
 use crate::types::{Ty, TypeName};
 
 mod class_construction;
+pub(super) use class_construction::OUTER_INSTANCE_FIELD;
 mod constructor_linking;
 mod enum_materialization;
 mod fake_overrides;
@@ -1089,6 +1090,24 @@ impl<'s> CallLinker for Linker<'_, 's> {
             .and_then(|identity| self.sources.intrinsics.atomic_field(&identity)))
     }
 
+    fn lateinit_initialization(
+        &self,
+        callee: &KlibDeclarationSignature,
+    ) -> Result<bool, KlibBodyDeclineReason> {
+        Ok(
+            match self
+                .sources
+                .bodies
+                .linked_origin(&self.active_module, callee)
+            {
+                KlibCalleeOrigin::Exact(identity) => {
+                    self.sources.callees.lateinit_initialization(&identity)
+                }
+                KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => false,
+            },
+        )
+    }
+
     fn atomic_array_element(
         &self,
         callee: &KlibPublicIdSignature,
@@ -1495,6 +1514,25 @@ impl<'s> CallLinker for Linker<'_, 's> {
     ) -> bool {
         self.declared_classes().is_subtype(parameters, sub, sup)
             || super::callable_references::function_supertype(sub, sup)
+    }
+
+    fn is_subtype_over(
+        &self,
+        parameters: &super::klib_types::KlibTypeParameters,
+        sub: Ty,
+        sup: Ty,
+        local: &dyn Fn(Ty) -> Option<Vec<Ty>>,
+    ) -> bool {
+        // Without the calling compilation's model no relation is proven beyond identity.
+        if self.sources.callees.class_type_oracle().is_none() {
+            return self.is_subtype(parameters, sub, sup);
+        }
+        let classes = self.declared_classes();
+        let model = super::same_library_class::BodyDeclaredClassModel {
+            local,
+            inner: &classes,
+        };
+        super::type_evidence::ordinary_subtype(Some(&model), parameters, sub, sup)
     }
 
     fn link_reference(

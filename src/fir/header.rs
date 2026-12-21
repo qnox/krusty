@@ -1073,6 +1073,7 @@ fn extract_file_stub_inventory(
                 )
                 .with(DeclarationFlags::ENUM, class.is_enum())
                 .with(DeclarationFlags::FUN_INTERFACE, class.is_fun_interface)
+                .with(DeclarationFlags::EXTERNAL, class.is_external)
                 .with(DeclarationFlags::OPEN, class.is_open())
                 .with(DeclarationFlags::ABSTRACT, class.is_abstract())
                 .with(DeclarationFlags::SEALED, class.is_sealed())

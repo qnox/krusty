@@ -154,6 +154,11 @@ impl CodeBuilder {
         self.record_bind(index);
     }
 
+    /// Record a jump target from an unreachable `goto` omitted during dead emission.
+    pub fn record_dead_jump_target(&mut self, l: Label) {
+        self.dead_jump_targets.push(l);
+    }
+
     pub(super) fn branch(&mut self, opcode: u8, l: Label, delta: i32) {
         if self.dead {
             if self.keeps_dead_lines() {

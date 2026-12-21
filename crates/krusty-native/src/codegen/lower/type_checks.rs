@@ -869,11 +869,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// example) `Integer` would reject the `Long` that Kotlin's following `Number.intValue`
     /// accepts.
     pub(super) fn asserted_declaration_number(&self, expression: u32) -> Option<(u32, Ty)> {
-        if !self
-            .file
-            .ir
-            .declaration_result_coercions
-            .contains(&expression)
+        if self.checks_exact_number_wrapper()
+            || !self
+                .file
+                .ir
+                .declaration_result_coercions
+                .contains(&expression)
         {
             return None;
         }
@@ -895,6 +896,16 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return None;
         }
         Some((*arg, primitive))
+    }
+
+    /// Whether this module reproduces kotlinc-native's exact-wrapper check of an erased generic
+    /// number result (`Quirk::GenericNumberAssertionChecksExactWrapper`), instead of the JVM's
+    /// read through `Number`.
+    fn checks_exact_number_wrapper(&self) -> bool {
+        self.file
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::GenericNumberAssertionChecksExactWrapper)
     }
 
     /// Read an erased reference as a non-null Kotlin number. The cast to `Number` is observable:

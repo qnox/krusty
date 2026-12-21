@@ -199,7 +199,7 @@ impl BodyLowering<'_, '_, '_> {
         class: ClassId,
         index: u32,
         ty: Ty,
-    ) -> Result<Option<Value>, Unsupported> {
+    ) -> Result<Option<Option<Value>>, Unsupported> {
         let IrExpr::GetValue(local) = self.file.ir.expr(receiver) else {
             return Ok(None);
         };

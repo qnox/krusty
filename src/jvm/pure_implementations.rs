@@ -59,6 +59,23 @@ fn purely_implemented_interface(
     }
 }
 
+/// The mapped collection interface `class` purely implements over its own `formal_count` type
+/// variables. An interface whose arity the class's variables do not match is not implemented
+/// purely.
+pub(super) fn purely_implemented_collection(
+    class: TypeName,
+    annotations: &[ResolvedAnnotation],
+    formal_count: usize,
+) -> Option<TypeName> {
+    let interface = purely_implemented_interface(class, annotations)?;
+    let collection = super::jvm_class_map::mapped_collection(interface)?;
+    let arity = match collection.kind {
+        crate::types::CollectionKind::Map | crate::types::CollectionKind::MapEntry => 2,
+        _ => 1,
+    };
+    (formal_count == arity).then_some(interface)
+}
+
 /// `interface` applied to the class's own type variables, each bounded by the nullable upper end of
 /// its Java bound, as a rigid supertype.
 fn rigid_application(interface: TypeName, formals: &[String], bounds: &[Vec<Ty>]) -> Ty {
@@ -89,16 +106,8 @@ pub(super) fn purely_implemented_supertypes(
     concurrent_maps: bool,
 ) -> Vec<Ty> {
     let mut supertypes = Vec::new();
-    if let Some(interface) = purely_implemented_interface(class, annotations) {
-        if let Some(collection) = super::jvm_class_map::mapped_collection(interface) {
-            let arity = match collection.kind {
-                crate::types::CollectionKind::Map | crate::types::CollectionKind::MapEntry => 2,
-                _ => 1,
-            };
-            if formals.len() == arity {
-                supertypes.push(rigid_application(interface, formals, bounds));
-            }
-        }
+    if let Some(interface) = purely_implemented_collection(class, annotations, formals.len()) {
+        supertypes.push(rigid_application(interface, formals, bounds));
     }
     if concurrent_maps
         && formals.len() == 2

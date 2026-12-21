@@ -173,6 +173,7 @@ pub(super) fn prepare_fir_source(
             declarations: &selected_roots,
             bodies: &selected_body_spans,
             stable_bodies: &selected_stable_bodies,
+            metadata_classifiers: &[],
         },
         &active,
         &pass_two_symbols,

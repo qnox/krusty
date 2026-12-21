@@ -90,7 +90,8 @@ use operand_nullness::operand_null_only;
 pub(crate) use realization_facts::RealizationFacts;
 pub(crate) use representation::{
     boxed_value_class_carrier, boxed_value_class_underlying, instance_representation,
-    is_boxed_value_class, provider_default_stub_value_class_box, type_operation_internal_name,
+    is_boxed_value_class, nullable_value_class_is_boxed, provider_default_stub_value_class_box,
+    type_operation_internal_name, unboxed_value_class_parameter,
 };
 use representation::{boxed_vc, erase, is_ref, nullable_is_boxed};
 use sole_property_concat::property_has_erased_generic_slot;
@@ -674,11 +675,7 @@ pub(crate) fn lower_value_classes(
     let mut renamed_functions = HashSet::default();
     // kotlinc names a property accessor's extension receiver after the property, not after the
     // accessor's mangled name.
-    let property_accessors: HashSet<u32> = ir
-        .local_property_layouts
-        .values()
-        .flat_map(krusty::ir::IrLocalPropertyLayout::accessor_functions)
-        .collect();
+    let property_accessors = mangled_calls::property_accessors(ir);
     for (fid, f) in ir.functions.iter_mut().enumerate() {
         let is_box_impl = f.name == "box-impl";
         // A USER value-class member function's body runs on the BOXED object; its value-class-typed
@@ -2322,6 +2319,14 @@ pub(crate) fn lower_value_classes(
                 } else {
                     receiver
                 };
+                let extension_prefix = usize::from(extension_receiver);
+                let omitted_parameters = args
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, argument)| argument.is_none())
+                    .filter_map(|(position, _)| position.checked_sub(extension_prefix))
+                    .map(|logical| logical as u32)
+                    .collect::<Vec<_>>();
                 let (mut call_args, masks) = default_calls::impl_arguments(
                     ir,
                     receiver,
@@ -2351,6 +2356,12 @@ pub(crate) fn lower_value_classes(
                     facts
                         .override_results
                         .record_static_member_call(id, primitive);
+                }
+                // A call that inlines the member's compiled body passes the masks of its
+                // `$default` stub; the omitted ordinals are the fact the backend realizes.
+                if uses_default_stub && ir.compiled_inline_call(id).is_some() {
+                    ir.record_default_stub_call(id, false);
+                    ir.record_static_default_stub_omissions(id, omitted_parameters);
                 }
                 let descriptor = if uses_default_stub {
                     name.push_str("$default");
@@ -3290,7 +3301,7 @@ pub(crate) fn lower_value_classes(
                 BoxOp::Unbox(_) => "Unbox",
                 BoxOp::UnboxNull(_) => "UnboxNull",
                 BoxOp::Narrow(_) => "Narrow",
-                BoxOp::StringOf(_) => "StringOf",
+                BoxOp::StringOf(..) => "StringOf",
                 BoxOp::StringOfNull(_) => "StringOfNull",
             }
         );
@@ -3320,7 +3331,7 @@ pub(crate) fn lower_value_classes(
                 fresh += 1;
             }
             BoxOp::Narrow(x) => narrow_wrap(ir, id, x),
-            BoxOp::StringOf(x) => to_string_wrap(ir, id, x, &under),
+            BoxOp::StringOf(x, concat) => to_string_wrap(ir, id, concat, x, &under),
             BoxOp::StringOfNull(x) => {
                 to_string_wrap_nullable(ir, id, x, &under, fresh);
                 fresh += 1;
@@ -3337,31 +3348,26 @@ pub(crate) fn lower_value_classes(
     constructor_bodies::erase_delegation_targets(ir, &under);
 
     // Execute the storage realization decided above. A facade property marked erased takes the
-    // carrier, and its setter takes the mangled name a value-class PARAMETER always earns (the
-    // getter keeps its plain one: a value-class RESULT alone contributes no hash inside a file
-    // class). Its initializer is already the unboxed `constructor-impl(…)` step 4 left, so nothing
-    // boxes it back. Every other value-class-typed static keeps the boxed field, so its initializer
-    // is boxed to match — `box_tail` only boxes an unboxed `constructor-impl`/`unbox-impl` tail, so
-    // an already-boxed init is left untouched.
+    // carrier; every other value-class-typed static keeps the boxed field (`box_tail` only boxes
+    // an unboxed `constructor-impl`/`unbox-impl` tail). Facade setter mangling covers every value
+    // class in `callable_under` (built-in unsigned types included): a value-class parameter always
+    // contributes to the JVM setter name even when storage stays boxed or natively carried.
     for si in 0..ir.statics.len() {
-        let Some(x) = ir.statics[si]
-            .ty
+        let declared = ir.statics[si].ty;
+        if let Some(x) = declared
             .non_null()
             .obj_internal()
             .filter(|fq| under.contains_key(fq))
-        else {
-            continue;
-        };
-        let erased = ir.statics[si].erased_declared_ty.is_some();
-        let declared = ir.statics[si].ty;
-        if let Some(root) = ir.statics[si].init.filter(|_| !erased) {
-            box_tail(ir, root, x);
+        {
+            let erased = ir.statics[si].erased_declared_ty.is_some();
+            if let Some(root) = ir.statics[si].init.filter(|_| !erased) {
+                box_tail(ir, root, x);
+            }
+            if erased {
+                ir.statics[si].ty = erase(&declared, &under);
+            }
         }
-        let property = &mut ir.statics[si];
-        if erased {
-            property.ty = erase(&declared, &under);
-        }
-        accessor_names::stamp_facade_setter(ir, si as u32, declared, &under);
+        accessor_names::stamp_facade_setter(ir, si as u32, declared, &callable_under);
     }
 
     let lambda_implementation_ids: HashSet<u32> = ir
