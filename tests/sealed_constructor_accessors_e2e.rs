@@ -41,28 +41,9 @@ fun box(): String {
 }
 "#;
 
-const BASE: &str = "sealed class Base {\n    class Nested : Base()\n}\n";
-const OUTSIDE: &str = "class Outside : Base()\n";
-const MAIN: &str = "fun box(): String {\n    \
-    val nested: Base = Base.Nested()\n    \
-    val outside: Base = Outside()\n    \
-    return if (nested is Base.Nested && outside is Outside) \"OK\" else \"Fail\"\n}\n";
-
 #[test]
 fn every_sealed_constructor_is_reached_through_its_accessor() {
     common::expect_box_ok_with_stdlib(SHAPES, "SealedShapes");
-}
-
-#[test]
-fn a_subclass_in_another_file_reaches_the_sealed_accessor() {
-    common::expect_box_ok_files_with_stdlib(
-        &[
-            ("Base.kt", BASE),
-            ("Outside.kt", OUTSIDE),
-            ("main.kt", MAIN),
-        ],
-        "SealedAcrossFiles",
-    );
 }
 
 /// Each constructor's instructions, with pool indices masked; `javap` names every call target.

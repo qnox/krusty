@@ -435,6 +435,15 @@ fn native_library_constructor_reads_a_companion_property_runs() {
     );
 }
 
+/// A library member tests a `lateinit` property of its class through `::property.isInitialized`.
+#[test]
+fn native_official_dependency_tests_whether_a_lateinit_property_is_initialized_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyTestsLateinitInitialization.kt"),
+        "DependencyTestsLateinitInitialization",
+    );
+}
+
 #[test]
 fn native_library_class_with_vararg_constructor_runs() {
     let source =
@@ -495,6 +504,18 @@ fn native_math_floor_and_ceil_round_toward_the_right_infinity() {
 }
 
 #[test]
+fn native_dependency_annotation_property_read_runs() {
+    let source = include_str!("box_regressions/multimodule/dependencyAnnotationPropertyRead.kt");
+    super::box_reference_classes::checked_box(source, "dependencyAnnotationPropertyRead")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "dependencyAnnotationPropertyRead"),
+        Outcome::Pass,
+        "a property of a dependency's annotation instance must read through its exported accessor"
+    );
+}
+
+#[test]
 fn native_dependency_annotation_class_instance_check_runs() {
     let source = include_str!("box_regressions/multimodule/dependencyAnnotationInstanceCheck.kt");
     super::box_reference_classes::checked_box(source, "dependencyAnnotationInstanceCheck")
@@ -527,6 +548,19 @@ fn native_list_plus_assign_reaches_whoever_made_the_list() {
         run_native_abi_case(source, "mutableListAlgorithmsByMaker"),
         Outcome::Pass,
         "a list of a library class and a runtime list must each take `+=` through their own members"
+    );
+}
+
+#[test]
+fn native_library_body_calls_its_own_suspend_function() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodyCallsItsOwnSuspendFunction.kt");
+    super::box_reference_classes::checked_box(source, "DependencyBodyCallsItsOwnSuspendFunction")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyBodyCallsItsOwnSuspendFunction"),
+        Outcome::Pass,
+        "a library body must call a suspend function its library declares"
     );
 }
 
@@ -942,6 +976,29 @@ fn native_a_worker_termination_without_processing_scheduled_jobs_drops_the_queue
     );
 }
 
+/// A class inherits a stdlib interface's defaults through abstract classes, one of which also
+/// implements another interface: the interface table of the concrete class carries the record of
+/// the stdlib interface, so a call through it reaches the default and not another interface's slot.
+#[test]
+fn native_a_class_inherits_a_stdlib_interface_default_through_an_abstract_chain() {
+    expect_native_klib_box(
+        include_str!("box_regressions/InheritedStdlibInterfaceDefaultThroughAbstractChain.kt"),
+        "nativeInheritedStdlibInterfaceDefaultThroughAbstractChain",
+    );
+}
+
+/// A class below an abstract chain extends a stdlib class that implements a stdlib interface's
+/// members and itself implements a subinterface overriding them with defaults, beside an
+/// interface of its own: a call through each stdlib interface reaches the member, not the slot
+/// another interface's member holds.
+#[test]
+fn native_a_class_inherits_stdlib_class_members_of_stdlib_interfaces_through_an_abstract_chain() {
+    expect_native_klib_box(
+        include_str!("box_regressions/InheritedStdlibInterfaceDefaultOverriddenByStdlibClass.kt"),
+        "nativeInheritedStdlibInterfaceDefaultOverriddenByStdlibClass",
+    );
+}
+
 /// `StringBuilder.deleteAt` removes one UTF-16 unit and answers the builder; the program is the
 /// portable regression every backend runs, which the JVM oracle checks first.
 #[test]
@@ -1294,12 +1351,69 @@ fn an_eager_initialization_property_initializes_its_file_at_start() {
     assert_eq!(outcome, Outcome::Pass, "{stem}");
 }
 
+/// A library body's string template holds constants of other types than `String`.
+#[test]
+fn native_official_dependency_template_folds_constants_of_other_types_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyTemplateFoldsConstants.kt"),
+        "DependencyTemplateFoldsConstants",
+    );
+}
+
+/// A library suspend member of a generic class bounded by an interface and its nested class.
+#[test]
+fn native_official_dependency_continuation_bound_of_a_class_formal_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyContinuationBoundOfAClassFormal.kt"),
+        "DependencyContinuationBoundOfAClassFormal",
+    );
+}
+
+/// A library `when` over a nullable parameter proves it non-null in its `else` branch.
+#[test]
+fn native_official_dependency_when_subject_proves_non_null_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyWhenSubjectProvesNonNull.kt"),
+        "DependencyWhenSubjectProvesNonNull",
+    );
+}
+
 /// A library body holds function references that kotlinc adapts to their expected function type.
 #[test]
 fn native_official_dependency_adapted_function_references_run() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyAdaptedFunctionReferences.kt"),
         "DependencyAdaptedFunctionReferences",
+    );
+}
+
+/// A library member reads `name` of a bound function reference.
+#[test]
+fn native_official_dependency_reads_the_name_of_a_function_reference_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt"),
+        "DependencyReadsNameOfFunctionReference",
+    );
+}
+
+/// A library member passes a reference to a generic class's constructor as an initializer.
+#[test]
+fn native_official_dependency_references_a_generic_class_constructor_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyReferencesGenericConstructor.kt"),
+        "DependencyReferencesGenericConstructor",
+    );
+}
+
+/// A library's file-private factory builds an object literal extending a generic builder and
+/// passes a builder-receiver lambda to a file-private generic setup extension.
+#[test]
+fn native_official_dependency_builds_an_object_literal_through_a_private_setup_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBuildsAnObjectLiteralThroughAPrivateSetup.kt"
+        ),
+        "DependencyBuildsAnObjectLiteralThroughAPrivateSetup",
     );
 }
 
@@ -1433,6 +1547,15 @@ fn native_official_dependency_override_call_takes_the_inherited_default() {
     );
 }
 
+/// A library body builds an object literal whose `init` block runs a member of the literal.
+#[test]
+fn native_official_dependency_object_literal_with_an_init_block_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyObjectLiteralWithInitBlock.kt"),
+        "DependencyObjectLiteralWithInitBlock",
+    );
+}
+
 /// A library body calls a function and leaves out its `vararg`: the call passes an empty pack.
 #[test]
 fn native_official_dependency_body_call_leaving_out_a_vararg_passes_an_empty_pack() {
@@ -1531,6 +1654,18 @@ fn native_official_dependency_smart_casts_to_an_unrelated_interface() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyBodySmartCastsToUnrelatedInterface.kt"),
         "DependencyBodySmartCastsToUnrelatedInterface",
+    );
+}
+
+/// A class below an abstract chain of a library, over a stdlib class and `ContinuationInterceptor`,
+/// is called through the stdlib interfaces from another module.
+#[test]
+fn native_official_dependency_class_inherits_stdlib_interface_default_through_an_abstract_chain() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyClassInheritsStdlibInterfaceDefaultThroughAbstractChain.kt"
+        ),
+        "DependencyClassInheritsStdlibInterfaceDefaultThroughAbstractChain",
     );
 }
 
@@ -2750,5 +2885,24 @@ fn native_links_a_library_s_value_classes_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryValueClasses.kt"),
         "nativeLibraryValueClasses",
+    );
+}
+
+#[test]
+fn native_calls_a_member_a_library_class_inherits_by_interface_delegation() {
+    let portable = include_str!("box_regressions/multimodule/libraryInterfaceDelegation.kt");
+    let stem = "libraryInterfaceDelegation";
+    super::box_reference_classes::checked_box(
+        &krusty::conformance::prepare_test_source(portable, TestTarget::Jvm),
+        stem,
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(
+            &krusty::conformance::prepare_test_source(portable, TestTarget::Native),
+            stem
+        ),
+        Outcome::Pass,
+        "a library class's delegated member must be callable from the consumer"
     );
 }

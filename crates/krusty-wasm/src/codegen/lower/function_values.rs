@@ -1087,6 +1087,14 @@ impl Body<'_> {
     ) -> Result<bool, Unsupported> {
         let tested = ty.non_null();
         let nullable = ty.is_nullable();
+        // The host owns an external interface's values, and kotlinc's bridge casts to it unchecked.
+        if tested.obj_internal().is_some_and(|classifier| {
+            self.classifiers.classifier(classifier).is_some_and(|fact| {
+                fact.role == Some(krusty::types::ClassifierRole::ExternalInterface)
+            })
+        }) {
+            return Ok(false);
+        }
         // A library value class with no nominal box layout supplies its carrier directly.
         // Its logical classifier cannot be tested at this boundary.
         if let Some(classifier) = tested.obj_internal() {

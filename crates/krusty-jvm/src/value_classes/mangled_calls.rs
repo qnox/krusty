@@ -3,7 +3,7 @@
 use krusty::fx_hash::{HashMap, HashSet};
 
 use super::{erase_descriptor, ir_method_desc, Under};
-use krusty::ir::{Callee, ExprId, IrExpr, IrFile};
+use krusty::ir::{Callee, ExprId, IrExpr, IrFile, IrLocalPropertyLayout};
 use krusty::types::Ty;
 
 /// The recorded JVM facts of one renamed declaration: its source name, and its exact descriptor
@@ -91,6 +91,23 @@ pub(super) fn rename(
         ir.call_declared_params
             .insert(call, parameters.into_boxed_slice());
     }
+}
+
+/// Property accessor functions realized in source layouts or generated as interface-delegation
+/// property forwarders; `kotlinc` names their extension receiver `$this$<property>` rather than
+/// after the accessor's value-class-mangled name.
+pub(super) fn property_accessors(ir: &IrFile) -> HashSet<u32> {
+    ir.local_property_layouts
+        .values()
+        .flat_map(IrLocalPropertyLayout::accessor_functions)
+        .chain(
+            ir.property_overrides
+                .values()
+                .flatten()
+                .flat_map(|edge| [edge.implementation_getter, edge.implementation_setter])
+                .flatten(),
+        )
+        .collect()
 }
 
 #[cfg(test)]
@@ -182,5 +199,62 @@ mod tests {
             Some([].as_slice())
         );
         assert!(!ir.call_declared_params.contains_key(&external_call));
+    }
+
+    #[test]
+    fn property_accessors_include_delegated_property_forwarders() {
+        use krusty::fir::{PropertyId, ResolvedPropertyOverrideTarget};
+        use krusty::ir::IrPropertyOverride;
+        use krusty::types::type_name;
+
+        let mut ir = IrFile::default();
+        let iface = type_name("test/PropOps");
+        let deleg = type_name("test/DelegPropOps");
+        let layout_prop = PropertyId::from_raw(1);
+        let deleg_prop = PropertyId::from_raw(2);
+
+        ir.local_property_layouts.insert(
+            layout_prop,
+            IrLocalPropertyLayout::MemberExtension {
+                owner: iface,
+                interface: true,
+                name: "extVal".to_string(),
+                getter: 10,
+                setter: Some(11),
+                receiver: Ty::String,
+                ty: Ty::String,
+                context_parameters: Vec::new(),
+                dispatched: true,
+            },
+        );
+        let prop_target = ResolvedPropertyOverrideTarget::Module(deleg_prop);
+        ir.property_overrides.insert(
+            deleg,
+            vec![IrPropertyOverride {
+                implementation: prop_target,
+                implementation_getter: Some(20),
+                implementation_setter: Some(21),
+                implementation_owner: deleg,
+                overridden: prop_target,
+                overridden_owner: iface,
+                overridden_is_interface: true,
+                name: "extVal".to_string(),
+                declared_type: Ty::String,
+                applied_type: Ty::String,
+                implementation_type: Ty::String,
+                declared_receiver: Some(Ty::String),
+                implementation_receiver: Some(Ty::String),
+                declared_contexts: Vec::new(),
+                implementation_contexts: Vec::new(),
+                declared_context_identities: Vec::new(),
+                overridden_setter_value: None,
+                implementation_mutable: true,
+                has_kotlin_superclass_override: false,
+                depth: 0,
+            }],
+        );
+
+        let accessors = property_accessors(&ir);
+        assert_eq!(accessors, [10, 11, 20, 21].into_iter().collect());
     }
 }
