@@ -1679,14 +1679,28 @@ impl BodyLowering<'_> {
                 classifier,
                 members,
                 values,
+                defaults,
                 arguments,
             } => {
-                if members.len() != values.len() {
+                if members.len() != values.len() || members.len() != defaults.len() {
                     return None;
                 }
-                let args = values
+                let mut args = Vec::new();
+                let mut omitted_defaults = Vec::new();
+                for (ordinal, value) in values.iter().enumerate() {
+                    let ordinal_u32 = u32::try_from(ordinal).ok()?;
+                    if arguments.omits(ordinal_u32) && defaults[ordinal].is_some() {
+                        omitted_defaults.push(ordinal_u32);
+                    } else {
+                        args.push(self.lower_annotation_default(value)?);
+                    }
+                }
+                let lowered_defaults = defaults
                     .iter()
-                    .map(|value| self.lower_annotation_default(value))
+                    .map(|default| match default {
+                        Some(default) => self.lower_annotation_default(default).map(Some),
+                        None => Some(None),
+                    })
                     .collect::<Option<Vec<_>>>()?;
                 let ctor_params = members.iter().map(|(_, ty)| *ty).collect();
                 let construction = self.ir.add_expr(IrExpr::New {
@@ -1696,7 +1710,7 @@ impl BodyLowering<'_> {
                     declared_params: None,
                     ctor_desc: None,
                     external_target: None,
-                    defaults: Box::new([]),
+                    defaults: omitted_defaults.into_boxed_slice(),
                     default_prefix_count: 0,
                 });
                 self.ir.annotation_constructions.insert(
@@ -1705,7 +1719,7 @@ impl BodyLowering<'_> {
                         interface: *classifier,
                         members: members.clone(),
                         arguments: arguments.clone(),
-                        defaults: vec![None; members.len()],
+                        defaults: lowered_defaults,
                         // Evaluated where the constructions omitting this element are.
                         scopes: Vec::new(),
                     },

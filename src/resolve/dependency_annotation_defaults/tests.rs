@@ -73,6 +73,7 @@ fn sparse_provider_membership_survives_runtime_default_filling() {
                     elements: Vec::new()
                 },
             ],
+            defaults: vec![Some(DefaultValue::Int(9)), None, None, None],
             arguments: AnnotationArgumentProvenance::checked(4, None, vec![0]).unwrap(),
         }
     );

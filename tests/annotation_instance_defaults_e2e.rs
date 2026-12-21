@@ -220,3 +220,56 @@ fn a_unit_class_literal_argument_and_default_name_kotlin_unit_like_kotlinc() {
         "Kind: AnnotationDefault values diverge from kotlinc"
     );
 }
+
+#[test]
+fn nested_defaults_declared_in_another_file_match_kotlinc_impl_bytes() {
+    let declarations = r#"
+annotation class Leaf(val tag: String = "leaf")
+
+annotation class Branch(val leaf: Leaf = Leaf(), val count: Int = 7)
+
+annotation class Outer(val branch: Branch = Branch(count = 9))
+
+annotation class Unused(val leaf: Leaf = Leaf("unused"))
+"#;
+    let main = r#"
+fun buildExplicit(): Branch = Branch(Leaf("explicit"), 3)
+
+fun buildDefaulted(): Outer = Outer()
+
+fun box(): String {
+    val explicit = buildExplicit()
+    if (explicit.leaf.tag != "explicit" || explicit.count != 3) return "fail1"
+    val outer = buildDefaulted()
+    if (outer.branch.leaf.tag != "leaf" || outer.branch.count != 9) return "fail2"
+    if (outer.branch != Branch(Leaf("leaf"), 9)) return "fail3"
+    return "OK"
+}
+"#;
+    let sources = [("Declarations.kt", declarations), ("Main.kt", main)];
+    assert_eq!(
+        common::kotlinc_box_files_result(&sources, "MainKt"),
+        "OK"
+    );
+    assert_eq!(
+        common::compile_and_run_files_with_stdlib(&sources).as_deref(),
+        Some("OK")
+    );
+    let classes = common::classes_against_kotlinc_module(&sources);
+    assert_eq!(
+        class_names(&classes.krusty),
+        class_names(&classes.reference),
+        "compiled class set diverges from kotlinc"
+    );
+    for impl_name in [
+        "MainKt$annotationImpl$Leaf$0",
+        "MainKt$annotationImpl$Branch$0",
+        "MainKt$annotationImpl$Outer$0",
+    ] {
+        assert_eq!(
+            classes.krusty.get(impl_name),
+            classes.reference.get(impl_name),
+            "{impl_name}: generated annotation impl class diverges from kotlinc"
+        );
+    }
+}

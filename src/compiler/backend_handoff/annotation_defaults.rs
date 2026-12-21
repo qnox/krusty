@@ -7,7 +7,9 @@ use crate::fir::{
 };
 use crate::fx_hash::HashMap;
 use crate::ir::IrFile;
+use crate::types::TypeName;
 
+#[derive(Clone)]
 struct DefaultOffset {
     parameter: usize,
     source: SourceFileId,
@@ -16,6 +18,7 @@ struct DefaultOffset {
 
 pub(in crate::compiler) struct SourceAnnotationDefaults {
     values: HashMap<DeclarationId, Box<[DefaultOffset]>>,
+    by_classifier: HashMap<TypeName, Box<[DefaultOffset]>>,
 }
 
 impl SourceAnnotationDefaults {
@@ -45,38 +48,52 @@ impl SourceAnnotationDefaults {
         {
             body.place_copied_debug_lines(&mut line_at);
         }
-        let values = index
-            .annotation_constructor_callables()
-            .into_iter()
-            .filter_map(|callable| {
-                let declaration = index.callable(callable)?.declaration;
-                let mut offsets = Vec::new();
-                for body in defaults.bodies(callable) {
-                    for default in body.default_values() {
-                        let Some((source, span)) = body
-                            .expr(default.value)
-                            .and_then(|node| origins.source_span(node.origin))
-                        else {
-                            continue;
-                        };
-                        let Some(text) = source_text(source) else {
-                            continue;
-                        };
-                        let source_offsets = source_offsets
-                            .entry(source)
-                            .or_insert_with(|| Utf16Offsets::new(text));
-                        offsets.push(DefaultOffset {
-                            parameter: default.parameter as usize,
-                            source,
-                            unit: source_offsets.unit(span.lo),
-                        });
-                    }
+        let mut values = HashMap::default();
+        let mut by_classifier = HashMap::default();
+        for callable in index.annotation_constructor_callables() {
+            let Some(declaration) = index.callable(callable).map(|header| header.declaration)
+            else {
+                continue;
+            };
+            let mut offsets = Vec::new();
+            for body in defaults.bodies(callable) {
+                for default in body.default_values() {
+                    let Some((source, span)) = body
+                        .expr(default.value)
+                        .and_then(|node| origins.source_span(node.origin))
+                    else {
+                        continue;
+                    };
+                    let Some(text) = source_text(source) else {
+                        continue;
+                    };
+                    let source_offsets = source_offsets
+                        .entry(source)
+                        .or_insert_with(|| Utf16Offsets::new(text));
+                    offsets.push(DefaultOffset {
+                        parameter: default.parameter as usize,
+                        source,
+                        unit: source_offsets.unit(span.lo),
+                    });
                 }
-                let offsets = offsets.into_boxed_slice();
-                (!offsets.is_empty()).then_some((declaration, offsets))
-            })
-            .collect();
-        Self { values }
+            }
+            let offsets = offsets.into_boxed_slice();
+            if !offsets.is_empty() {
+                if let Some(classifier) = index
+                    .declaration_anchor(declaration)
+                    .and_then(|anchor| anchor.owner)
+                    .and_then(|owner| index.classifier_header(owner))
+                    .map(|header| header.classifier)
+                {
+                    by_classifier.insert(classifier, offsets.clone());
+                }
+                values.insert(declaration, offsets);
+            }
+        }
+        Self {
+            values,
+            by_classifier,
+        }
     }
 
     pub(super) fn place_copied_defaults(&self, ir: &mut IrFile, source: SourceFileId, text: &str) {
@@ -87,6 +104,7 @@ impl SourceAnnotationDefaults {
                 .selected
                 .get(expression)
                 .and_then(|declaration| self.values.get(declaration))
+                .or_else(|| self.by_classifier.get(&annotation.interface))
             else {
                 continue;
             };
