@@ -6,6 +6,7 @@
 //! `kotlin/jvm/JvmStatic`.
 
 use super::{FunctionHost, FunctionSubject, Position, Reporter};
+use crate::diag::names;
 use crate::types::type_name;
 
 pub(super) fn check(function: &FunctionSubject, reporter: &mut Reporter<'_>) {
@@ -18,19 +19,27 @@ pub(super) fn check(function: &FunctionSubject, reporter: &mut Reporter<'_>) {
     {
         return;
     }
-    let message = match function.host {
-        FunctionHost::Elsewhere => {
-            "only members in named objects and companion objects can be annotated with \
-             '@JvmStatic'."
-        }
-        FunctionHost::Companion { of_interface: true } if !function.is_public => {
-            "only public members in interface companion objects can be annotated with \
-             '@JvmStatic'."
-        }
-        FunctionHost::NamedObject if function.is_override => {
-            "override member cannot be '@JvmStatic' in an object."
-        }
+    let (name, message) = match function.host {
+        FunctionHost::Elsewhere => (
+            names::JVM_STATIC_NOT_IN_OBJECT_OR_COMPANION,
+            "Only members in named objects and companion objects can be annotated with \
+             '@JvmStatic'.",
+        ),
+        FunctionHost::Companion { of_interface: true } if !function.is_public => (
+            names::JVM_STATIC_ON_NON_PUBLIC_MEMBER,
+            "Only public members in interface companion objects can be annotated with \
+             '@JvmStatic'.",
+        ),
+        FunctionHost::NamedObject if function.is_override => (
+            names::OVERRIDE_CANNOT_BE_STATIC,
+            "Override member cannot be '@JvmStatic' in an object.",
+        ),
         FunctionHost::NamedObject | FunctionHost::Companion { .. } => return,
     };
-    reporter.report_pending_name(&function.spans, Position::Annotation(jvm_static), message);
+    reporter.report(
+        &function.spans,
+        name,
+        Position::Annotation(jvm_static),
+        message,
+    );
 }
