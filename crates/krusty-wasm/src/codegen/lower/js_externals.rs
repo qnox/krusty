@@ -52,6 +52,7 @@ pub(super) fn define(
         runtime,
         source,
         (function.ret, external.result),
+        &external.callbacks,
         function.params.len() as u32,
         &mut locals,
     )?;
@@ -142,6 +143,7 @@ impl ImportCall {
         runtime: &mut Runtime,
         source: JsSource,
         (ret, result_crossing): (Ty, IrJsExternalType),
+        callbacks: &[IrJsExternalCallback],
         first_local: u32,
         locals: &mut Vec<ValType>,
     ) -> Result<Code, Unsupported> {
@@ -164,6 +166,16 @@ impl ImportCall {
                 runtime.js_external_reference.define_export(module);
                 JsResult::Reference { nullable }
             }
+            IrJsExternalType::Function { nullable, callback } => JsResult::JsFunction {
+                adapter: function_value_export(
+                    module,
+                    runtime,
+                    ret,
+                    callbacks.get(callback as usize),
+                    callbacks,
+                )?,
+                nullable,
+            },
             _ => JsResult::Direct,
         };
         let import = module.declare();
@@ -548,6 +560,7 @@ fn define_function_value_entry(
         runtime,
         JsSource::Inline("(callee, ...args) => callee(...args)".to_owned()),
         (ret, callback.result),
+        callbacks,
         first_local,
         &mut locals,
     )?;

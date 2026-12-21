@@ -54,6 +54,8 @@ globalThis.hostCompose = (transform) => {
     return composed(5);
 };
 
+globalThis.hostFunctionResult = () => () => 7;
+
 globalThis.hostNarrowCallback = (visit) => visit(255, 65535);
 
 globalThis.hostMaybeInt = (value) => (value === null ? null : value + 1);

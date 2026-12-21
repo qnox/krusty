@@ -298,11 +298,6 @@ fn external_declaration(
         function.return_type,
         ret,
     )?;
-    if matches!(result, IrJsExternalType::Function { .. }) {
-        return Err(unsupported(
-            "a JavaScript external declaration that returns a function",
-        ));
-    }
     Ok(JsExternalDeclaration {
         name: name.to_owned(),
         operation: IrJsExternal {
