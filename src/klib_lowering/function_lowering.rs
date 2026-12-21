@@ -1266,7 +1266,9 @@ fn cross_check(
         }
         let selected_index = index - usize::from(receiver_index.is_some_and(|slot| index > slot));
         let chosen = &selected.params()[selected_index];
-        if selected.compiled_parameters().is_none()
+        if !selected
+            .compiled_parameters()
+            .is_some_and(|compiled| compiled.rewrites_parameter(index))
             && !same_type_ignoring_type_use_annotations(*ty, *chosen)
         {
             return Err(mismatch(format!(
