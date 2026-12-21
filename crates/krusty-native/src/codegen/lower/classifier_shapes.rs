@@ -137,11 +137,17 @@ pub(super) fn is_string_builder(internal: TypeName) -> bool {
 /// The classes the runtime makes whose members runtime functions realize, each with the descriptor
 /// its instances carry. An instance stands behind every interface its class implements, where no
 /// class of the program recorded an implementation for a call through that interface to reach.
-pub(super) fn runtime_member_classes() -> [(TypeName, &'static str); 1] {
-    [(
-        krusty::types::type_name("kotlin/text/StringBuilder"),
-        "kt_type_string_builder",
-    )]
+pub(super) fn runtime_member_classes() -> [(TypeName, &'static str); 2] {
+    [
+        (
+            krusty::types::type_name("kotlin/text/StringBuilder"),
+            "kt_type_string_builder",
+        ),
+        (
+            krusty::types::type_name("kotlin/collections/HashMap$EntryRef"),
+            "kt_type_map_entry_ref",
+        ),
+    ]
 }
 
 /// The descriptor and element representation of each integral range the runtime builds.
@@ -858,20 +864,6 @@ impl<'a> FileLowering<'a> {
     pub(super) fn implements_unwalkable_collection_of(&self, ty: Ty) -> bool {
         self.collection_shape_of(ty)
             .is_some_and(|shape| self.unwalkable_collections.contains(&shape))
-    }
-
-    pub(super) fn implements_collection_of(&self, ty: Ty) -> bool {
-        // `ArrayList`, `HashMap` and `HashSet` are the runtime's own objects. A file that also
-        // implements `Collection` cannot put one of its classes behind those final types, so a
-        // receiver statically typed as one of them still has the runtime representation. The
-        // interface (`List`, `MutableCollection`) keeps the shape check: an object of the file
-        // can stand behind it.
-        let internal = ty.non_null().obj_internal();
-        if internal.is_some_and(|name| standard_collection_implementation(name).is_some()) {
-            return false;
-        }
-        self.collection_shape_of(ty)
-            .is_some_and(|shape| self.implemented_collections.contains(&shape))
     }
 }
 

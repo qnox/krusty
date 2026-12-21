@@ -253,6 +253,18 @@ pub(crate) fn checked_constant_expression(
         .flatten()
 }
 
+/// Whether a checked expression lowers to a Kotlin IR constant (`IrConst`), including `null`
+/// (`IrConstKind.Null`), which is not a Kotlin `const val` (`LibraryConst`) but is still a
+/// side-effect-free IR constant for passes such as anonymous super-argument forwarding.
+pub(super) fn is_checked_ir_constant(
+    context: CheckedConstantExpression<'_>,
+    expression: ExprId,
+    ty: Ty,
+) -> bool {
+    (ty == Ty::Null && matches!(context.file.expr(expression), Expr::NullLit))
+        || checked_constant_expression(context, expression, ty).is_some()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConstantFailureKind {
     StringIndexOutOfBounds,

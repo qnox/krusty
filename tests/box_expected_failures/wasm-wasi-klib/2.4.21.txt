@@ -21,13 +21,11 @@ basics/unchecked_cast5.kt
 basics/unchecked_cast6x.kt
 binaryOp/eqNullableDoublesWithTP.kt
 binaryOp/kt44402.kt
-bridges/delegationComplexWithList.kt
 bridges/genericProperty.kt
 bridges/internalMethodOverrideInFriendModule.kt
 bridges/internalMethodOverrideMultipleInheritance.kt
 bridges/internalMethodOverridePublishedApi.kt
 bridges/overridesTwoDeclarations/abstractDeclarationOverridesAbstractAndConcreteDeclarations.kt
-bridges/propertyDiamondFakeOverride.kt
 bridges/test15.kt
 bridges/test19.kt
 bridges/test22.kt
@@ -42,14 +40,7 @@ callableReference/generticReferences.kt
 casts/asForConstants.kt
 casts/asToNothing.kt
 casts/kt65197.kt
-casts/mutableCollections/asWithMutable.kt
-casts/mutableCollections/isWithMutable.kt
-casts/mutableCollections/reifiedAsWithMutable.kt
-casts/mutableCollections/reifiedIsWithMutable.kt
-casts/mutableCollections/reifiedSafeAsWithMutable.kt
-casts/mutableCollections/safeAsWithMutable.kt
 casts/wasmCastMessages.kt
-classDelegation/multipleModules.kt
 classes/kt2566_2.kt
 classes/nestedInitBlocksWithLambda.kt
 closures/captureInSuperConstructorCall/kt4174a.kt
@@ -91,7 +82,6 @@ delegatedProperty/genericDelegateUncheckedCast1.kt
 delegatedProperty/genericDelegateUncheckedCast2.kt
 delegatedProperty/local/localDelegatedPropertyCall.kt
 delegatedProperty/valByMapDelegatedProperty.kt
-delegation/delegationDifferentModule.kt
 delegation/kt30102_comparable.kt
 enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntriesNameClashes.kt

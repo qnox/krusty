@@ -4,6 +4,8 @@
 //! independent declarations. An equal physical JVM signature is a platform fact diagnosed after
 //! representation, not a resolver conflict.
 
+use std::hash::{Hash, Hasher};
+
 use super::*;
 
 impl SymbolTable {
@@ -46,6 +48,47 @@ impl SymbolTable {
     }
 }
 
+/// Order- and duplicate-independent set of normalized context parameter types.
+///
+/// Kotlin treats `context(a: A, b: B)` as conflicting with `context(b: B, a: A)` and
+/// `context(a: A, a2: A)` as conflicting with `context(a: A)`, while keeping context
+/// parameters distinct from ordinary value parameters (`context(a: A) fun f()` vs `fun f(a: A)`).
+#[derive(Clone, Debug)]
+struct ContextParamSet(Vec<Ty>);
+
+impl ContextParamSet {
+    fn from_iter_dedup(iter: impl IntoIterator<Item = Ty>) -> Self {
+        let mut items = Vec::new();
+        for ty in iter {
+            if !items.contains(&ty) {
+                items.push(ty);
+            }
+        }
+        Self(items)
+    }
+}
+
+impl PartialEq for ContextParamSet {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len() && self.0.iter().all(|ty| other.0.contains(ty))
+    }
+}
+
+impl Eq for ContextParamSet {}
+
+impl Hash for ContextParamSet {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.len().hash(state);
+        let mut combined = 0u64;
+        for ty in &self.0 {
+            let mut hasher = crate::fx_hash::FxHasher::default();
+            ty.hash(&mut hasher);
+            combined ^= hasher.finish();
+        }
+        combined.hash(state);
+    }
+}
+
 /// Declaration identity used to decide Kotlin `conflicting overloads`.
 ///
 /// This is not a backend descriptor key. Generic arguments, nullability, function shapes, and
@@ -56,6 +99,7 @@ pub(in crate::resolve) struct TopLevelFunctionConflictKey {
     package: TypeName,
     receiver: Option<Ty>,
     name: String,
+    context_params: ContextParamSet,
     params: Vec<Ty>,
     /// A `vararg` parameter is not its array: `f(vararg x: Int)` and `f(x: IntArray)` coexist.
     vararg_index: Option<usize>,
@@ -77,24 +121,28 @@ impl TopLevelFunctionConflictKey {
             .as_ref()
             .and_then(|generic| generic.receiver)
             .or(signature.source_receiver);
-        let shape = signature.generic_sig.as_ref().map_or(
-            ConflictShape {
-                formals: &[],
-                formal_bounds: &[],
-                params: &signature.params,
-                vararg_index: signature.vararg_index,
-                receiver: declared_receiver,
-                annotations: &signature.annotations,
-            },
-            |generic| ConflictShape {
-                formals: &generic.formals,
-                formal_bounds: &generic.formal_bounds,
-                params: &generic.params,
-                vararg_index: signature.vararg_index,
-                receiver: declared_receiver,
-                annotations: &signature.annotations,
-            },
-        );
+        let (formals, formal_bounds, all_params): (_, _, &[Ty]) =
+            match signature.generic_sig.as_ref() {
+                Some(generic) => (
+                    generic.formals.as_slice(),
+                    generic.formal_bounds.as_slice(),
+                    generic.params.as_slice(),
+                ),
+                None => (&[], &[], signature.params.as_slice()),
+            };
+        let context_count = signature.context_count.min(all_params.len());
+        let (context_params, value_params) = all_params.split_at(context_count);
+        let shape = ConflictShape {
+            formals,
+            formal_bounds,
+            context_params,
+            params: value_params,
+            vararg_index: signature
+                .vararg_index
+                .and_then(|index| index.checked_sub(context_count)),
+            receiver: declared_receiver,
+            annotations: &signature.annotations,
+        };
         Self::from_shape(
             signature.package,
             name,
@@ -117,6 +165,7 @@ impl TopLevelFunctionConflictKey {
             ConflictShape {
                 formals: &signature.formals,
                 formal_bounds: &signature.formal_bounds,
+                context_params: &[],
                 params: &signature.params,
                 vararg_index: member.call_sig.vararg_index,
                 receiver: None,
@@ -135,12 +184,17 @@ impl TopLevelFunctionConflictKey {
         let ConflictShape {
             formals,
             formal_bounds,
+            context_params,
             params,
             vararg_index,
             receiver: declared_receiver,
             annotations,
         } = shape;
-        if params.iter().any(|parameter| parameter.contains_error()) {
+        if context_params
+            .iter()
+            .chain(params.iter())
+            .any(|parameter| parameter.contains_error())
+        {
             return None;
         }
         // Canonicalize only declaration-owned type-parameter names so alpha-equivalent
@@ -160,9 +214,10 @@ impl TopLevelFunctionConflictKey {
                 let Some(formal) = formals.get(*index) else {
                     return false;
                 };
-                params
+                context_params
                     .iter()
                     .copied()
+                    .chain(params.iter().copied())
                     .chain(declared_receiver)
                     .any(|ty| crate::types::ty_mentions_param(ty, std::slice::from_ref(formal)))
             })
@@ -182,6 +237,9 @@ impl TopLevelFunctionConflictKey {
             package,
             receiver,
             name,
+            context_params: ContextParamSet::from_iter_dedup(
+                context_params.iter().copied().map(normalize),
+            ),
             params: params.iter().copied().map(normalize).collect(),
             vararg_index,
             formal_bounds,
@@ -198,6 +256,7 @@ impl TopLevelFunctionConflictKey {
 struct ConflictShape<'a> {
     formals: &'a [crate::types::TyParamName],
     formal_bounds: &'a [Vec<Ty>],
+    context_params: &'a [Ty],
     params: &'a [Ty],
     vararg_index: Option<usize>,
     receiver: Option<Ty>,

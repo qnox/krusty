@@ -32,11 +32,9 @@ bridges/test24.kt
 callableReference/funInterfaceConstructor/funInterfaceConstructorEquality.kt
 callableReference/function/local/enumExtendsTrait.kt
 casts/kt80795.kt
-classDelegation/multipleModules.kt
 classes/kt2566_2.kt
 collections/clashWithInternalMapMethod.kt
 collections/inheritFromAbstractMutableListInt.kt
-compileKotlinAgainstKotlin/delegatedDefault.kt
 compileKotlinAgainstKotlin/inlineClasses/suspendFunWithDefaultMangling.kt
 compileKotlinAgainstKotlin/interfaceDelegationAndBridgesProcessing.kt
 compileKotlinAgainstKotlin/jvm8/defaults/enable/superPropAccess.kt
@@ -83,7 +81,6 @@ delegatedProperty/genericDelegateUncheckedCast1.kt
 delegatedProperty/local/localDelegatedPropertyCall.kt
 delegatedProperty/provideDelegate/genericProvideDelegateOnNumberLiteral.kt
 delegatedProperty/valByMapDelegatedProperty.kt
-delegation/delegationDifferentModule.kt
 enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntryMembers.kt
 evaluate/intrinsicConst/equals_after.kt

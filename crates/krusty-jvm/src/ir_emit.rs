@@ -91,7 +91,7 @@ mod discarding;
 use discarding::discard;
 mod diverging_value_type;
 mod emit_options;
-use krusty::jvm::emission_readiness;
+use crate::inherited_default_realization as inherited;
 pub use krusty::jvm::emission_readiness::jvm_can_emit;
 pub(super) mod enclosure;
 mod enum_entry_construction;
@@ -138,6 +138,7 @@ mod lambda_body_scope;
 mod lambda_class;
 pub(super) mod lambda_class_names;
 mod lambda_implementation_placement;
+mod lambda_rescue;
 pub(crate) use lambda_implementation_placement::reparent_lambda_impls;
 mod lambda_class_lookup;
 mod local_updates;
@@ -943,30 +944,22 @@ fn emit_all_with_class_meta_impl(
         optimizer_quirks: Some(ir.reference),
         ..opts.clone()
     };
-    // Pass 1 (discovery): emit everything, recording live closure implementations. A lambda spliced by the inliner emits neither realization.
-    env.run.used_lambdas.borrow_mut().clear();
-    env.run.dead_lambdas.borrow_mut().clear();
-    env.run.rescued_lambdas.borrow_mut().clear();
-    let first = emit_pass(
-        ir,
-        facade,
-        env,
-        metadata,
-        opts,
-        class_meta,
-        EmissionPass::Discovery,
-    )?;
-    let used = env.run.used_lambdas.borrow().clone();
-    // A MUST-INLINE message lambda whose call-site splice FELL BACK to a real `invokedynamic`
-    // (pass 1 recorded the use): its impl was pre-marked `inline_only` on the assumption the splice
-    // always succeeds — emitting the reference without the method would be a broken class
-    // (`NoSuchMethodError`). RESCUE it: re-emit with the impl method present. (A bare-return impl is
-    // never rescued — it is not a valid standalone method — and is not in `must_inline_lambdas`.)
-    let rescued: krusty::fx_hash::HashSet<u32> = used
-        .iter()
-        .copied()
-        .filter(|fid| ir.must_inline_lambdas.contains(fid))
-        .collect();
+    let lambda_rescue::DiscoveredLambdas {
+        first,
+        used,
+        rescued,
+        machines_to_build,
+    } = lambda_rescue::discover_rescued_lambdas(ir, env.run, || {
+        emit_pass(
+            ir,
+            facade,
+            env,
+            metadata,
+            opts,
+            class_meta,
+            EmissionPass::Discovery,
+        )
+    })?;
     // Dead = a lambda impl that no emitted closure references. Discovery emits facade and class code,
     // so this applies equally to helpers owned by a class: a lambda spliced into a constructor or
     // accessor must not leave a dead `$lambda` method behind. NB single iteration: an indy inside a
@@ -999,15 +992,14 @@ fn emit_all_with_class_meta_impl(
     // A coroutine machine the emission owns is built on the second pass, from what the first one
     // learned about the post-splice frame: those functions need the re-emit whether or not any
     // lambda turned out dead.
-    let machines_to_build = !env.run.machine_plans.borrow().is_empty();
-    if dead.is_empty() && rescued.is_empty() && !machines_to_build {
+    if dead.is_empty() && !machines_to_build {
         return Some(first);
     }
     drop(first);
     env.run.dead_lambdas.borrow_mut().clone_from(&dead);
     env.run.rescued_lambdas.borrow_mut().clone_from(&rescued);
-    // Pass 2: re-emit without the dead impls, plus any rescued must-inline impls (deterministic —
-    // identical decisions, minus the dead methods, plus the rescued ones; the facade itself drops
+    // Final pass: re-emit without the dead impls, with rescued must-inline impls kept (deterministic
+    // — identical decisions, minus the dead methods, plus the rescued ones; the facade itself drops
     // when the dead impls were its only members).
     emit_pass(
         ir,
@@ -1044,7 +1036,7 @@ fn emit_pass(
     env.run.machine_classes.borrow_mut().clear();
     env.run.regenerated_object_names.clear();
     env.run.entries_mappings.borrow_mut().clear();
-    if let Some(reason) = emission_readiness::decline_reason(ir) {
+    if let Some(reason) = inherited::decline_reason(ir, env.dependency_callables) {
         env.run.set_emit_error(reason);
         return None;
     }
@@ -4178,7 +4170,7 @@ struct Emitter<'a> {
     /// The declarations that read a suspend lambda's parameters from their fields, in the
     /// `invokeSuspend` being emitted. Each is marked for the transformer.
     suspend_lambda_parameter_reads: HashSet<krusty::ir::ExprId>,
-    /// Invocations and block-value coercions whose consumer takes the erased `Object` as it is.
+    /// Invocations, coercions and copied bodies whose consumer takes the erased `Object` as is.
     erased_results: HashSet<krusty::ir::ExprId>,
     polymorphic_results: discarding::PolymorphicResults,
     /// Values held boxed in an erased slot whose semantic type is this built-in primitive: an
@@ -4187,6 +4179,9 @@ struct Emitter<'a> {
     /// Reads of such a value a reference consumer takes as the box the slot holds.
     boxed_scalar_reads: HashSet<krusty::ir::ExprId>,
     inline_coercions: block_scope::InlineCoercionState,
+    /// Conditionals whose consumer's reference conversion each branch applies where it produces its
+    /// value, keyed by the conditional; the target is the conversion's JVM type.
+    branch_casts: HashMap<krusty::ir::ExprId, Ty>,
     /// The next state's ordinal. A state belongs to an emission SITE, not to an expression: an
     /// inline function that invokes its lambda twice splices the same body twice, and each copy
     /// suspends on its own locals. Both passes emit the same sequence, so both number it alike.
@@ -4374,6 +4369,7 @@ impl<'a> Emitter<'a> {
             ),
             boxed_scalar_reads: HashSet::default(),
             inline_coercions: block_scope::InlineCoercionState::default(),
+            branch_casts: HashMap::default(),
             machine_next_ordinal: 0,
             machine_entered: false,
             machine_resumes: Vec::new(),
@@ -4948,6 +4944,7 @@ impl<'a> Emitter<'a> {
         let Some(access) = self.checked_dispatched_accessor(operation.expression, access) else {
             return;
         };
+        let access = self.planned_overridden_write_realization(&operation, access);
         let access_owner = match &access {
             PropertyAccess::Field { owner, .. }
             | PropertyAccess::Accessor { owner, .. }
