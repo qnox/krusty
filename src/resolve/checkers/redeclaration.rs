@@ -4,6 +4,7 @@
 //! names it. A message lists the whole group, the declaration itself included, in source order.
 
 use super::{ConflictGroup, Reporter};
+use crate::checker_registry::{Position, SourceSpans};
 use crate::diag::names;
 
 pub(super) fn check(group: &ConflictGroup, reporter: &mut Reporter<'_>) {
@@ -14,6 +15,15 @@ pub(super) fn check(group: &ConflictGroup, reporter: &mut Reporter<'_>) {
             .map(|declaration| &declaration.display),
     );
     for declaration in &group.declarations {
-        reporter.report_at(declaration.name, names::REDECLARATION, message.clone());
+        let spans = SourceSpans {
+            name: Some(declaration.name),
+            ..SourceSpans::at(declaration.name)
+        };
+        reporter.report(
+            &spans,
+            names::REDECLARATION,
+            Position::DeclarationName,
+            message.clone(),
+        );
     }
 }

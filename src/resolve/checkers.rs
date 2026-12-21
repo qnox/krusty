@@ -206,6 +206,7 @@ mod tests {
                 default: Span::new(10, 30),
                 modifiers: Vec::new(),
                 annotations: vec![(type_name("kotlin/jvm/JvmStatic"), Span::new(2, 12))],
+                name: None,
             },
             host,
             is_override: false,
@@ -231,11 +232,7 @@ mod tests {
 
     fn collection_literal(feature_unsupported: Option<&str>) -> ExpressionSubject {
         ExpressionSubject {
-            spans: SourceSpans {
-                default: Span::new(4, 9),
-                modifiers: Vec::new(),
-                annotations: Vec::new(),
-            },
+            spans: SourceSpans::at(Span::new(4, 9)),
             kind: ExpressionKind::CollectionLiteral {
                 feature_unsupported: feature_unsupported.map(str::to_string),
             },
@@ -306,6 +303,7 @@ mod tests {
             default: Span::new(1, 9),
             modifiers: vec![(ModifierKeyword::Tailrec, Span::new(2, 3))],
             annotations: Vec::new(),
+            name: None,
         };
         assert_eq!(
             spans.locate(Position::Modifier(ModifierKeyword::Tailrec)),
