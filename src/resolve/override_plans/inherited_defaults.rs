@@ -274,7 +274,7 @@ fn annotation_origin(
             .overloads
             .into_iter()
             .filter(member_property)
-            .filter(|property| can_realize_interface_property(property))
+            .filter(can_realize_interface_property)
             .filter(|property| !setter || can_realize_interface_property_setter(property))
             .map(|property| Slot::Property(Box::new(property)))
             .collect(),
