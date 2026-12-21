@@ -596,48 +596,56 @@ fn superclass_delegation(
             constructor.instantiate(&type_arguments, applied(owner), |argument, bound| {
                 callees.constructor_bound(&header.types, argument, bound)
             })?;
-        if callees.target_represents(owner) {
-            // The target lays the superclass out itself and builds it from the delegation's
-            // arguments, as it does for a source class extending it. Its defaults are the
-            // target's, so a delegation leaving one out keeps the boundary.
-            if arguments.iter().any(Option::is_none) {
-                return Ok(None);
-            }
-            (
-                Some(SuperclassCall {
-                    constructor: constructor_identity,
-                    arguments,
-                    owner,
-                    params: applied_params,
-                    materialized: false,
-                }),
-                applied(owner),
-            )
+        let admitted = if callees.target_represents(owner) {
+            None
         } else {
-            let Some(superclass) = callees.admitted_superclass(&constructor_identity, || {
+            let admitted = callees.admitted_superclass(&constructor_identity, || {
                 Ok(
                     plan(selected[0], bodies, callees)?.map(|plan| AdmittedSuperclass {
                         classifier: plan.header.contract.classifier,
                         is_final: plan.header.contract.modality == KotlinModality::Final,
                     }),
                 )
-            })?
-            else {
+            })?;
+            if admitted.is_none() && !callees.unadmitted_superclass_is_target_boundary() {
                 return Ok(None);
-            };
-            if superclass.is_final {
-                return Err(mismatch("a class extends a final class"));
             }
-            (
-                Some(SuperclassCall {
-                    constructor: constructor_identity,
-                    arguments,
-                    owner: superclass.classifier,
-                    params: applied_params,
-                    materialized: true,
-                }),
-                applied(superclass.classifier),
-            )
+            admitted
+        };
+        match admitted {
+            // The target lays the superclass out itself and builds it from the delegation's
+            // arguments, as it does for a source class extending it. Its defaults are the
+            // target's, so a delegation leaving one out keeps the boundary.
+            None => {
+                if arguments.iter().any(Option::is_none) {
+                    return Ok(None);
+                }
+                (
+                    Some(SuperclassCall {
+                        constructor: constructor_identity,
+                        arguments,
+                        owner,
+                        params: applied_params,
+                        materialized: false,
+                    }),
+                    applied(owner),
+                )
+            }
+            Some(superclass) => {
+                if superclass.is_final {
+                    return Err(mismatch("a class extends a final class"));
+                }
+                (
+                    Some(SuperclassCall {
+                        constructor: constructor_identity,
+                        arguments,
+                        owner: superclass.classifier,
+                        params: applied_params,
+                        materialized: true,
+                    }),
+                    applied(superclass.classifier),
+                )
+            }
         }
     };
     Ok(Some(SuperclassDelegation {
