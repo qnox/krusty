@@ -219,7 +219,7 @@ pub(in crate::resolve) struct InheritedNestedClassifiers<'a> {
     pub(in crate::resolve) direct_supertypes: &'a HashMap<TypeName, Vec<TypeName>>,
     pub(in crate::resolve) interfaces: &'a crate::fx_hash::HashSet<TypeName>,
     pub(in crate::resolve) visibility: &'a HashMap<TypeName, Visibility>,
-    pub(in crate::resolve) libraries: &'a dyn SymbolSource,
+    pub(in crate::resolve) source: &'a dyn SymbolSource,
 }
 
 impl InheritedNestedClassifiers<'_> {
@@ -245,7 +245,7 @@ impl InheritedNestedClassifiers<'_> {
                 source_nested_classifier_supertypes(
                     self.direct_supertypes,
                     self.interfaces,
-                    self.libraries,
+                    self.source,
                     owner,
                 )
             };
@@ -260,26 +260,13 @@ impl InheritedNestedClassifiers<'_> {
                             .copied()
                             .is_some_and(|visibility| visibility != Visibility::Private)
                             || crate::symbol_resolver::inherited_classifier_shape(
-                                self.libraries,
+                                self.source,
                                 candidate,
                                 lexical_inheritor,
                             )
                             .is_some()
                     },
-                    |owner, segment| {
-                        let candidate = owner.existing_nested_child(segment).unwrap_or_else(|| {
-                            crate::types::type_name_nested_child(owner, segment)
-                        });
-                        if self.visibility.contains_key(&candidate) {
-                            Some(candidate)
-                        } else {
-                            crate::symbol_resolver::direct_nested_classifier_child(
-                                self.libraries,
-                                owner,
-                                segment,
-                            )
-                        }
-                    },
+                    self.source,
                 ) {
                     crate::symbol_resolver::InheritedNestedClassifierPath::Found(resolved) => {
                         inherited =

@@ -2178,7 +2178,7 @@ pub(crate) fn inherited_nested_classifier_path(
     roots: Vec<TypeName>,
     direct_supertypes: impl FnMut(TypeName) -> Vec<TypeName>,
     root_exists: impl FnMut(TypeName) -> bool,
-    direct_child: impl FnMut(TypeName, &str) -> Option<TypeName>,
+    source: &dyn SymbolSource,
 ) -> InheritedNestedClassifierPath {
     let mut segments = spelling
         .split(['.', '/'])
@@ -2189,9 +2189,7 @@ pub(crate) fn inherited_nested_classifier_path(
     match inherited_nested_classifier_name(first, roots, direct_supertypes, root_exists) {
         InheritedNestedClassifier::Found(root) => {
             match super::qualified_classifiers::direct_nested_classifier_suffix(
-                root,
-                segments,
-                direct_child,
+                source, root, segments,
             ) {
                 Ok(classifier) => InheritedNestedClassifierPath::Found(classifier),
                 Err(segment) => InheritedNestedClassifierPath::MissingSegment(segment),
@@ -2717,6 +2715,51 @@ mod tests {
         let left = type_name("test/Left");
         let right = type_name("test/Right");
 
+        struct SuffixSource {
+            base_dir: TypeName,
+            base_dir_sub: TypeName,
+            base_dir_sub_deep: TypeName,
+            dir_base: TypeName,
+        }
+
+        impl SymbolSource for SuffixSource {
+            fn classifier_symbols(
+                &self,
+                namespace: crate::symbol_source::SymbolNamespace,
+                name: &str,
+            ) -> std::sync::Arc<crate::libraries::ClassifierFacet> {
+                let classifier_name = match (namespace, name) {
+                    (crate::symbol_source::SymbolNamespace::Classifier(owner), "Sub")
+                        if owner == self.base_dir =>
+                    {
+                        Some(self.base_dir_sub)
+                    }
+                    (crate::symbol_source::SymbolNamespace::Classifier(owner), "Deep")
+                        if owner == self.base_dir_sub =>
+                    {
+                        Some(self.base_dir_sub_deep)
+                    }
+                    (crate::symbol_source::SymbolNamespace::Classifier(owner), "OnlyInDirBase")
+                        if owner == self.dir_base =>
+                    {
+                        Some(type_name("test/DirBase$OnlyInDirBase"))
+                    }
+                    _ => None,
+                };
+                std::sync::Arc::new(crate::libraries::ClassifierFacet {
+                    classifier_name,
+                    ..Default::default()
+                })
+            }
+        }
+
+        let suffix_source = SuffixSource {
+            base_dir,
+            base_dir_sub,
+            base_dir_sub_deep,
+            dir_base,
+        };
+
         let resolve = |spelling: &str, root: TypeName| {
             inherited_nested_classifier_path(
                 spelling,
@@ -2738,14 +2781,7 @@ mod tests {
                             || c == type_name("test/Right$Clash")
                     )
                 },
-                |owner, segment| match (owner, segment) {
-                    (o, "Sub") if o == base_dir => Some(base_dir_sub),
-                    (o, "Deep") if o == base_dir_sub => Some(base_dir_sub_deep),
-                    (o, "OnlyInDirBase") if o == dir_base => {
-                        Some(type_name("test/DirBase$OnlyInDirBase"))
-                    }
-                    _ => None,
-                },
+                &suffix_source,
             )
         };
 
@@ -2778,7 +2814,7 @@ mod tests {
                     candidate == type_name("test/Left$Clash")
                         || candidate == type_name("test/Right$Clash")
                 },
-                |_, _| None,
+                &suffix_source,
             ),
             InheritedNestedClassifierPath::Ambiguous
         );

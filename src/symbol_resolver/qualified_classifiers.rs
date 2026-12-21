@@ -51,25 +51,18 @@ fn alias_on_selected_classifier(
     (binding.target == classifier).then(|| binding.clone())
 }
 
-/// Look up a direct nested classifier `segment` declared on `owner`.
-pub(crate) fn direct_nested_classifier_child(
-    src: &dyn SymbolSource,
-    owner: TypeName,
-    segment: &str,
-) -> Option<TypeName> {
-    src.classifier_symbols(SymbolNamespace::Classifier(owner), segment)
-        .classifier_name
-}
-
 /// Advance `classifier` through direct nested-classifier `segments`, returning the first missing
 /// segment without consulting inherited classifiers or retrying alternate roots.
 pub(crate) fn direct_nested_classifier_suffix<'a>(
+    src: &dyn SymbolSource,
     mut classifier: TypeName,
     segments: impl IntoIterator<Item = &'a str>,
-    mut direct_child: impl FnMut(TypeName, &str) -> Option<TypeName>,
 ) -> Result<TypeName, String> {
     for segment in segments {
-        let Some(nested) = direct_child(classifier, segment) else {
+        let Some(nested) = src
+            .classifier_symbols(SymbolNamespace::Classifier(classifier), segment)
+            .classifier_name
+        else {
             return Err(segment.to_string());
         };
         classifier = nested;
@@ -203,11 +196,7 @@ impl SymbolResolver<'_> {
         classifier: TypeName,
         segments: &[&str],
     ) -> (Option<TypeName>, Option<String>) {
-        match direct_nested_classifier_suffix(
-            classifier,
-            segments.iter().copied(),
-            |owner, segment| direct_nested_classifier_child(&self.src, owner, segment),
-        ) {
+        match direct_nested_classifier_suffix(&self.src, classifier, segments.iter().copied()) {
             Ok(nested) => (Some(nested), None),
             Err(segment) => (None, Some(segment)),
         }

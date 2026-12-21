@@ -1804,9 +1804,7 @@ impl ProductionSignatureSemantics<'_> {
                 crate::symbol_resolver::inherited_classifier_shape(&source, candidate, owner)
                     .is_some()
             },
-            |owner, segment| {
-                crate::symbol_resolver::direct_nested_classifier_child(&source, owner, segment)
-            },
+            &source,
         ) {
             crate::symbol_resolver::InheritedNestedClassifierPath::Found(classifier) => {
                 Some(classifier)
