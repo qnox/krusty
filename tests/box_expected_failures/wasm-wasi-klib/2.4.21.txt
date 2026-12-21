@@ -26,7 +26,6 @@ bridges/internalMethodOverrideInFriendModule.kt
 bridges/internalMethodOverrideMultipleInheritance.kt
 bridges/internalMethodOverridePublishedApi.kt
 bridges/overridesTwoDeclarations/abstractDeclarationOverridesAbstractAndConcreteDeclarations.kt
-bridges/propertyDiamondFakeOverride.kt
 bridges/test15.kt
 bridges/test19.kt
 bridges/test22.kt

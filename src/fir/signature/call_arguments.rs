@@ -118,11 +118,44 @@ impl<'a> SigCallArgumentProbe<'a> {
     pub fn unshaped<E>(
         arguments: &[Self],
         failure: impl FnOnce() -> E,
-    ) -> Result<Box<[Option<ResolvedTy>]>, E> {
+    ) -> Result<Box<[SigCallArgumentExpectation]>, E> {
         let lambda = |argument: &Self| matches!(argument, Self::PostponedLambda { .. });
         match arguments.iter().any(lambda) {
             true => Err(failure()),
-            false => Ok(vec![None; arguments.len()].into_boxed_slice()),
+            false => Ok(SigCallArgumentExpectation::empty(arguments.len())),
         }
+    }
+}
+
+/// Contextual shape and execution framing supplied to a postponed or nested call argument.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SigCallArgumentExpectation {
+    pub ty: Option<ResolvedTy>,
+    /// Whether the selected parameter executes the argument eagerly in the caller's frame
+    /// (an `inline` callable parameter that is neither `crossinline` nor `noinline`).
+    pub inline_eager: bool,
+}
+
+impl SigCallArgumentExpectation {
+    pub const fn new(ty: Option<ResolvedTy>, inline_eager: bool) -> Self {
+        Self { ty, inline_eager }
+    }
+
+    pub const fn deferred(ty: Option<ResolvedTy>) -> Self {
+        Self {
+            ty,
+            inline_eager: false,
+        }
+    }
+
+    pub const fn inlined(ty: Option<ResolvedTy>) -> Self {
+        Self {
+            ty,
+            inline_eager: true,
+        }
+    }
+
+    pub fn empty(len: usize) -> Box<[Self]> {
+        vec![Self::default(); len].into_boxed_slice()
     }
 }

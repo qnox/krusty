@@ -34,6 +34,19 @@ pub(crate) fn member_is_inheritable(visibility: crate::types::Visibility) -> boo
     visibility != crate::types::Visibility::Private
 }
 
+/// Whether `inheritor` inherits a member of `declaring` with `visibility`: it is inheritable
+/// ([`member_is_inheritable`]), and a Java package-private member stays in its declaring package,
+/// so a class of another package inherits it nowhere (kotlinc's `isVisibleForOverriding`).
+pub(crate) fn member_is_inherited_by(
+    visibility: crate::types::Visibility,
+    declaring: crate::types::TypeName,
+    inheritor: crate::types::TypeName,
+) -> bool {
+    member_is_inheritable(visibility)
+        && (visibility != crate::types::Visibility::PackagePrivate
+            || declaring.namespace() == inheritor.namespace())
+}
+
 /// Whether an overriding declaration's value-parameter types match one inherited declaration.
 /// Both sides are compared after replacing their declaration-owned formal identities with the
 /// same canonical coordinates. The subtype-equivalence check preserves flexible/provider types
@@ -922,12 +935,21 @@ fn members_in_hierarchy_for(
             // Private declarations belong only to their declaring classifier. They are not an
             // inaccessible inherited candidate: omitting them lets the scope tower continue to a
             // lexical outer receiver that may legally own the same name.
+            // Override validation reads every declaration, and an abstract member the class
+            // cannot see is still one it must implement (kotlinc reports it as inherited but
+            // invisible); only the members a call can reach follow package-private inheritance.
+            let inherited = |visibility| match root_internal {
+                Some(root) if view == HierarchyMemberView::CallCandidates => {
+                    member_is_inherited_by(visibility, internal, root)
+                }
+                _ => member_is_inheritable(visibility),
+            };
             current_functions
                 .overloads
-                .retain(|function| member_is_inheritable(function.visibility));
+                .retain(|function| inherited(function.visibility));
             current_properties
                 .overloads
-                .retain(|property| member_is_inheritable(property.visibility));
+                .retain(|property| inherited(property.visibility));
         }
         crate::trace_compiler!(
             "resolve",

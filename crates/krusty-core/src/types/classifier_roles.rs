@@ -66,6 +66,9 @@ pub enum ClassifierRole {
     FunctionOfArity(u8),
     /// A non-reflective `SuspendFunctionN` classifier of this source arity.
     SuspendFunctionOfArity(u8),
+    /// An `external` interface, whose values the platform's host owns: a cast to it checks
+    /// nothing.
+    ExternalInterface,
 }
 
 #[cfg(test)]

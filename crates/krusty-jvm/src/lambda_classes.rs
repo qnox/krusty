@@ -710,22 +710,13 @@ fn inline_call_argument(ir: &IrFile, node: ExprId) -> bool {
         let takes_body = |parameter| {
             crate::inline_parameters::is_inline_parameter(ir, call, parameter) == Some(true)
         };
-        match ir.exprs.get(call as usize) {
-            Some(IrExpr::Call { args, .. }) => args
-                .iter()
-                .enumerate()
-                .any(|(parameter, &argument)| argument == node && takes_body(parameter)),
-            Some(IrExpr::MethodCall { args, .. }) => {
-                let mut found = false;
-                for (parameter, &argument) in args.iter().enumerate() {
-                    let argument = argument
-                        .expect("a call inlined from a compiled body supplies every argument");
-                    found |= argument == node && takes_body(parameter);
-                }
-                found
-            }
-            _ => false,
-        }
+        ir.compiled_inline_operands(call).is_some_and(|operands| {
+            operands
+                .parameters
+                .into_iter()
+                .zip(operands.arguments)
+                .any(|(parameter, argument)| argument == node && takes_body(parameter))
+        })
     }) || ir
         .inline_call_sites
         .iter()
@@ -1939,10 +1930,7 @@ fn become_invoke(
     if let Some(parameters) = ir.facts_mut(fid).params.as_mut() {
         parameters.identities.drain(..captured);
     }
-    for owner in &mut ir.classes {
-        owner.methods.retain(|&method| method != fid);
-    }
-    ir.class_method_owners.remove(&fid);
+    ir.detach_class_method(fid);
     unlift(ir, fid);
     let function = &mut ir.functions[fid as usize];
     function.params.drain(..captured);
