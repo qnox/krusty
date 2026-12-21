@@ -166,8 +166,6 @@ closures/kt11634.kt
 closures/kt11634_2.kt
 closures/kt11634_3.kt
 closures/kt11634_4.kt
-closures/kt19389.kt
-closures/kt19389_set.kt
 closures/kt4137.kt
 closures/kt47894_inlineFunWithObjectWithNothing.kt
 closures/localFunctionInInitBlock.kt
@@ -415,7 +413,6 @@ defaultArguments/kt48391.kt
 defaultArguments/suspendLambdaInTailrecDefault.kt
 delegatedProperty/DelegationByFunctionWithEnumUpperBound.kt
 delegatedProperty/beforeDeclarationContainerOptimization.kt
-delegatedProperty/delegateToSmartCastReceiver.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericSetValueViaSyntheticAccessor.kt
 delegatedProperty/kt35707.kt
