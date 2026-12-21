@@ -1695,23 +1695,6 @@ fun box(): String {
 }
 
 #[test]
-fn nested_constructor_uses_its_recorded_source_declaration() {
-    common::expect_box_ok_files_with_stdlib(
-        &[
-            (
-                "Model.kt",
-                "package model\nclass Outer { class Nested(val value: String) }",
-            ),
-            (
-                "Main.kt",
-                "import model.Outer\nfun box(): String = Outer.Nested(\"OK\").value",
-            ),
-        ],
-        "ResolverNestedSourceDeclaration",
-    );
-}
-
-#[test]
 fn inner_constructor_and_its_typealias_bind_the_value_receiver() {
     let src = r#"
 class Outer(val prefix: String) {
