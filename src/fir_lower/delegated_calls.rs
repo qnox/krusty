@@ -134,6 +134,7 @@ impl BodyLowering<'_> {
             call_expr,
             &forwarder_params,
             &[],
+            &[],
         );
         self.record_dispatch_class(call_expr, dispatch_class);
         self.ir
@@ -240,7 +241,13 @@ impl BodyLowering<'_> {
             dispatch_receiver: Some(dispatch_receiver),
             args,
         });
-        super::source_calls::argument_boundaries::record(self.ir, call_expr, &accessor_params, &[]);
+        super::source_calls::argument_boundaries::record(
+            self.ir,
+            call_expr,
+            &accessor_params,
+            &[],
+            &[],
+        );
         self.record_dispatch_class(call_expr, dispatch_class);
         self.ir
             .call_declared_params
@@ -297,6 +304,7 @@ pub(super) fn rewrite_same_file_delegated_calls(
             index,
             receiver,
             args,
+            type_arguments: Box::default(),
         };
     }
 }
