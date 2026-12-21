@@ -108,10 +108,7 @@ pub(super) fn emit_func_ref_class(
     // kotlinc's enclosure record: the scope the reference is written in, and an inner-only
     // `InnerClasses` entry for the class itself and each class it names.
     if let Some((owner, method)) = class_enclosure(ir, env.override_results, c, facade) {
-        match method {
-            Some((name, descriptor)) => cw.set_enclosing_method(&owner, &name, &descriptor),
-            None => cw.set_enclosing_class(&owner),
-        }
+        super::enclosure::write_enclosure(&mut cw, &owner, method.as_ref());
     }
     // A reference the inline function itself declares is mapped like the lambdas it declares: the
     // class carries the function's file as its own source map. One nested in a class or lambda
