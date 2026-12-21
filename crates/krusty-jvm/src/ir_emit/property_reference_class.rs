@@ -1073,7 +1073,7 @@ fn property_reference_writer(
     env: &EmitEnv,
     opts: &EmitOptions,
 ) -> ClassWriter {
-    let mut cw = new_writer(&c.fq_name(), &c.superclass(), opts);
+    let mut cw = new_registered_writer(env, &c.fq_name(), &c.superclass(), opts);
     let public = u16::from(super::inline_class_is_public(
         ir,
         c.enclosure,

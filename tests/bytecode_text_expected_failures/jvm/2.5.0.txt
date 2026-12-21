@@ -42,7 +42,6 @@ forLoop/forInRangeWithUpperBoundMinus1/set.kt
 forLoop/forInRangeWithUpperBoundMinus1/shortArray.kt
 forLoop/forInRangeWithUpperBoundMinus1/string.kt
 forLoop/unsigned/forInConstBoundUnsignedRange.kt
-forLoop/unsigned/forInUnsignedArrayWithIndex.kt
 inaccessibleTypeInArray.kt
 inline/noFakeVariableForInlineOnlyFun.kt
 inlineClasses/assertionsForExposedBoxedParameters.kt
@@ -71,7 +70,6 @@ properties/lateinit/companionObjectFromLambda.kt
 properties/openDataClass.kt
 statements/ifSingleBranch.kt
 storeStackBeforeInline/arrayConstructor.kt
-storeStackBeforeInline/withLambda.kt
 stringOperations/concatDynamic.kt
 stringOperations/concatDynamicSpecialSymbols.kt
 stringOperations/concatDynamicUnit.kt

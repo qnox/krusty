@@ -735,11 +735,11 @@ pub enum IrExpr {
         receiver: ExprId,
         args: Vec<Option<ExprId>>,
     },
-    /// Read a checked enum entry constant. Classifier plus declaration-owned entry name is the
-    /// backend-neutral semantic identity; a target chooses its physical representation.
+    /// Read a checked enum entry constant; `self_receiver` preserves a direct enclosing receiver.
     EnumEntry {
         classifier: TypeName,
         name: Box<str>,
+        self_receiver: Option<ExprId>,
     },
     /// Read a static field holding a singleton instance (Kotlin IR's `IrGetObjectValue`):
     /// `getstatic <owner>.<field>:L<ty>;`. An `object`'s `INSTANCE` (`owner == ty`), or a

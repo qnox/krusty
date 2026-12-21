@@ -105,7 +105,9 @@ fn a_dependency_enum_constant_read_materializes_its_enum_class() {
         .exprs
         .iter()
         .filter_map(|expression| match expression {
-            IrExpr::EnumEntry { classifier, name } => Some((*classifier, &**name)),
+            IrExpr::EnumEntry {
+                classifier, name, ..
+            } => Some((*classifier, &**name)),
             _ => None,
         })
         .collect::<Vec<_>>();

@@ -12167,7 +12167,7 @@ impl<'a> Checker<'a> {
                         .all(|candidate| !self.source_callable_visible(candidate))
                 {
                     let span = self.call_callee_name_span(call);
-                    self.diags.error(
+                    self.report_invisible_reference(
                         span,
                         format!("cannot access '{fname}': it is private in its file"),
                     );
@@ -26078,7 +26078,7 @@ impl<'a> Checker<'a> {
                 Some(Ty::Error)
             }
             ExtensionRefSelection::Inaccessible => {
-                self.diags.error(
+                self.report_invisible_reference(
                     self.member_name_span(expression, name),
                     format!("cannot access '{name}': it is private in its file"),
                 );
@@ -42143,8 +42143,7 @@ impl<'a> Checker<'a> {
             // forcing the dependency-linkage branch.
             resolved.stable_declaration = selected.stable_declaration;
             resolved.context_args = context_args;
-            self.resolved_calls
-                .insert(e, ResolvedCall::Extension(Box::new(resolved)));
+            self.insert_extension_call(e, resolved, rt);
             self.record_selected_sam_mapped_arguments(scope, e, args, argument_names, &shape);
             return Some(ret);
         }
@@ -44370,7 +44369,7 @@ impl<'a> Checker<'a> {
             let display = self
                 .classifier_access_display(classifier)
                 .unwrap_or_else(|| classifier.render().replace(['/', '$'], "."));
-            self.diags.error(
+            self.report_invisible_reference(
                 self.span(receiver),
                 format!("cannot access '{display}': it is package-private in file."),
             );
@@ -44383,7 +44382,7 @@ impl<'a> Checker<'a> {
             selected.callable.owner,
             "package-private",
         );
-        self.diags.error(self.call_callee_name_span(call), message);
+        self.report_invisible_reference(self.call_callee_name_span(call), message);
     }
 
     /// kotlinc's descriptor rendering of a classifier for an access diagnostic: `class Helper : Any`.

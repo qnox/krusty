@@ -196,6 +196,13 @@ impl BodyLowering<'_> {
             defaults: Box::new([]),
             default_prefix_count: 0,
         });
+        // An anonymous object declares only its primary constructor. Naming it here keeps a copy
+        // of the construction, whose parameter types an inline expansion substitutes, from being
+        // matched to the constructor by those types.
+        self.ir.construction_targets.insert(
+            construction,
+            crate::ir::IrConstructorTarget::UNRESTRICTED_PRIMARY,
+        );
         Ok(if prelude.is_empty() {
             construction
         } else {
