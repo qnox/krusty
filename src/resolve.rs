@@ -13067,49 +13067,7 @@ impl<'a> Checker<'a> {
                 // count increased is a runtime input the local classifier must carry. This covers
                 // multiple simultaneous receivers (`this@extension` and `this@Outer`) without
                 // type/name matching and without asking lowering to repeat scope lookup.
-                let receiver_candidates = self.local_class_receiver_candidates(scope);
-                let mut captures = self.local_class_captures(scope, d, &cl);
-                let mut established = self.local_class_capture_inventory(d);
-                if captures.forwarded_super_arguments.is_empty() {
-                    self.discovered_anonymous_super_forwards.remove(&d);
-                } else {
-                    self.discovered_anonymous_super_forwards
-                        .insert(d, std::mem::take(&mut captures.forwarded_super_arguments));
-                }
-                self.keep_unsupported_local_class_capture(scope, &mut captures);
-                let mut capture_bindings = Self::local_capture_binding_identities(&captures.values);
-                self.restore_proven_local_receiver_captures(
-                    &mut established,
-                    &receiver_candidates,
-                    &mut captures.values,
-                    &mut capture_bindings,
-                );
-                if !captures.values.is_empty() {
-                    self.discovered_local_class_captures
-                        .insert(d, captures.values.clone());
-                    self.discovered_local_class_capture_bindings
-                        .insert(d, capture_bindings.clone());
-                }
-                let uses_before_body = self.implicit_receiver_identity_uses.mark();
-                let saved = self.take_body_state();
-                self.check_class(scope, &cl, d);
-                self.restore_body_state(saved);
-                self.extend_selected_local_dependency_captures(
-                    scope,
-                    d,
-                    &cl,
-                    &mut captures.values,
-                    &mut capture_bindings,
-                );
-                self.finalize_local_class_receiver_captures(
-                    d,
-                    &mut captures.values,
-                    &mut capture_bindings,
-                    receiver_candidates,
-                    uses_before_body,
-                    established,
-                );
-                self.publish_local_class_capture_layout(scope, s, d, &cl);
+                self.check_local_class_body_with_captures(scope, s, d, &cl);
             }
         }
     }
@@ -32165,8 +32123,7 @@ impl<'a> Checker<'a> {
                     method: method_index as u32,
                 };
                 let stable_declaration = self.member_declaration(d, current_owner, method_index);
-                let selected =
-                    self.class_method_is_selected(source_member, m.span, default_owned_class);
+                let selected = self.class_method_is_selected(source_member, m, default_owned_class);
                 if !selected {
                     self.check_unselected_method_annotation_applications(scope, m);
                     self.check_bodyless_method_bounds(scope, m, stable_declaration);
@@ -33481,11 +33438,9 @@ impl<'a> Checker<'a> {
                                     .filter(|ty| !ty.mentions_error() && !ty.mentions_pending())
                                     .unwrap_or(prop_ty),
                             );
-                        if let Some(getter) = bp
-                            .getter
-                            .as_ref()
-                            .filter(|body| self.should_check_selected_fun_body(body))
-                        {
+                        if let Some(getter) = bp.getter.as_ref().filter(|body| {
+                            self.class_property_accessor_is_selected(body, bp.getter_inline)
+                        }) {
                             let result = accessor_bodies::GetterResult {
                                 ty: prop_ty,
                                 field: field_ty
@@ -33496,11 +33451,9 @@ impl<'a> Checker<'a> {
                             self.check_getter_body(scope, bp, getter, result);
                         }
                         if let Some(setter) = &bp.setter {
-                            if let Some(body) = setter
-                                .body
-                                .as_ref()
-                                .filter(|body| self.should_check_selected_fun_body(body))
-                            {
+                            if let Some(body) = setter.body.as_ref().filter(|body| {
+                                self.class_property_accessor_is_selected(body, setter.is_inline)
+                            }) {
                                 self.check_setter_body(scope, bp, setter, body, prop_ty, field_ty);
                             }
                         }

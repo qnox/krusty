@@ -323,3 +323,149 @@ fn settle_generated_class_names_stays_fail_closed_without_released_syntax() {
         },
     ));
 }
+
+#[test]
+fn local_classifier_inline_host_body_reports_errors_once() {
+    let inputs = [SourceInput::kotlin(
+        "class Host {\n\
+             fun brokenHost(): Int {\n\
+                 val obj = object {\n\
+                     var local = 1\n\
+                     inline fun run(block: () -> Int): Int {\n\
+                         local += 1\n\
+                         return block()\n\
+                     }\n\
+                 }\n\
+                 val unused: Int = missingValue\n\
+                 return obj.run { 40 }\n\
+             }\n\
+         }\n",
+    )
+    .with_file_stem("LocalInlineHostDiag")];
+    let mut diagnostics = DiagSink::new();
+    let analysis = analyze_source_set_in_and_prepare(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        &crate::features::Session::default(),
+        |_, _| {},
+        &mut diagnostics,
+    );
+    assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
+    let _census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    assert_eq!(
+        diagnostics.diags.len(),
+        1,
+        "host body diagnostic must be emitted once, got {:?}",
+        diagnostics.diags
+    );
+    assert_eq!(
+        diagnostics.diags[0].msg,
+        "Unresolved reference 'missingValue'."
+    );
+}
+
+#[test]
+fn local_classifier_inline_member_reports_errors_once() {
+    // Ordinary-member errors alongside a valid inline method exercise the full Pass-1 -> Pass-2
+    // scratch capture probe and verify diagnostics inside local/anonymous classes are not doubled.
+    for (stem, source) in [
+        (
+            "AnonymousOrdinaryWithInlineDiag",
+            "class Host(private val tag: Int) {\n\
+                 fun broken(): Int {\n\
+                     val obj = object {\n\
+                         var local = 1\n\
+                         inline fun run(): Int = tag + local\n\
+                         fun fail(): Int = missingValue\n\
+                     }\n\
+                     return obj.run() + obj.fail()\n\
+                 }\n\
+             }\n",
+        ),
+        (
+            "LocalClassOrdinaryWithInlineDiag",
+            "class Host(private val tag: Int) {\n\
+                 fun broken(): Int {\n\
+                     class Local {\n\
+                         var local = 1\n\
+                         inline fun run(): Int = tag + local\n\
+                         fun fail(): Int = missingValue\n\
+                     }\n\
+                     val l = Local()\n\
+                     return l.run() + l.fail()\n\
+                 }\n\
+             }\n",
+        ),
+    ] {
+        let inputs = [SourceInput::kotlin(source).with_file_stem(stem)];
+        let mut diagnostics = DiagSink::new();
+        let analysis = analyze_source_set_in_and_prepare(
+            &inputs,
+            crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+            &crate::features::Session::default(),
+            |_, _| {},
+            &mut diagnostics,
+        );
+        assert!(analysis.streamed.is_some(), "{stem}: Pass 1 must finalize");
+        let _census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+        assert_eq!(
+            diagnostics.diags.len(),
+            1,
+            "{stem}: diagnostic must be emitted once, got {:?}",
+            diagnostics.diags
+        );
+        assert_eq!(
+            diagnostics.diags[0].msg,
+            "Unresolved reference 'missingValue'."
+        );
+    }
+
+    // Errors directly inside the inline method are reported once in Pass 1 and never doubled.
+    for (stem, source) in [
+        (
+            "AnonymousInlineDiag",
+            "class Host {\n\
+                 fun broken(): Int {\n\
+                     val obj = object {\n\
+                         var local = 1\n\
+                         inline fun run(): Int = missingInline + local\n\
+                     }\n\
+                     return obj.run()\n\
+                 }\n\
+             }\n",
+        ),
+        (
+            "LocalClassInlineDiag",
+            "class Host {\n\
+                 fun broken(): Int {\n\
+                     class Local {\n\
+                         var local = 1\n\
+                         inline fun run(): Int = missingInline + local\n\
+                     }\n\
+                     return Local().run()\n\
+                 }\n\
+             }\n",
+        ),
+    ] {
+        let inputs = [SourceInput::kotlin(source).with_file_stem(stem)];
+        let mut diagnostics = DiagSink::new();
+        let analysis = analyze_source_set_in_and_prepare(
+            &inputs,
+            crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+            &crate::features::Session::default(),
+            |_, _| {},
+            &mut diagnostics,
+        );
+        let _census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+        assert_eq!(
+            diagnostics.diags.len(),
+            1,
+            "{stem}: inline member diagnostic must be emitted once, got {:?}",
+            diagnostics.diags
+        );
+        assert_eq!(
+            diagnostics.diags[0].msg,
+            "Unresolved reference 'missingInline'."
+        );
+    }
+}
