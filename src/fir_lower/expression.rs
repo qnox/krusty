@@ -184,10 +184,17 @@ impl BodyLowering<'_> {
                 classifier,
                 ordinal: _,
                 name,
-            } => self.ir.add_expr(IrExpr::EnumEntry {
-                classifier: *classifier,
-                name: name.clone(),
-            }),
+                self_receiver,
+            } => {
+                let receiver = self_receiver
+                    .map(|receiver| self.expression(receiver))
+                    .transpose()?;
+                self.ir.add_expr(IrExpr::EnumEntry {
+                    classifier: *classifier,
+                    name: name.clone(),
+                    self_receiver: receiver,
+                })
+            }
             FirExprKind::ClassifierPropertyRead { owner, property } => match property {
                 crate::fir::FirClassifierProperty::EnumEntries => {
                     self.ir.add_expr(IrExpr::EnumEntries { classifier: *owner })

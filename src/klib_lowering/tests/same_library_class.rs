@@ -2047,6 +2047,37 @@ fn official_klib_private_interface_is_installed_for_a_type_test_and_a_member_cal
     );
 }
 
+const PRIVATE_INTERFACE_CHAIN: &str = r#"package fixture
+
+private interface WithMembers {
+    fun accept(value: String): String
+}
+
+private interface Empty : WithMembers
+
+private interface Derived : Empty
+
+fun probe(target: Any?): Boolean = target is Derived
+"#;
+
+/// A non-public interface that declares nothing itself but inherits members from another has
+/// members: one extending it would share their numbers, so the chain is declined as the direct
+/// extension is.
+#[test]
+fn official_klib_private_interface_extending_one_that_inherits_members_is_declined() {
+    let Some((_, lowered)) =
+        lower_fixture_function("private-interface-chain", PRIVATE_INTERFACE_CHAIN, "probe")
+    else {
+        return;
+    };
+    assert_eq!(
+        lowered,
+        Err(super::super::KlibBodyDeclineReason::UnsupportedOperation(
+            "a non-public interface extending a non-public interface that declares members"
+        ))
+    );
+}
+
 mod hierarchy_publication;
 
 const PRIVATE_COMPANION: &str = "\
