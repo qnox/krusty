@@ -10,7 +10,7 @@ use crate::fir::{
     CallableId, DeclarationFlags, FirBody, FirCapture, FirCaptureSource, LocalValueId,
 };
 use crate::fx_hash::HashSet;
-use crate::ir::{ExprId, FunId, IrExpr, SameModuleInlining};
+use crate::ir::{ExprId, FunId, SameModuleInlining};
 use crate::types::{InlineParameterModifier, Ty, TyKind};
 
 #[cfg(test)]
@@ -30,13 +30,6 @@ pub(in super::super) enum InlineCallRoute {
 pub(in super::super) enum ExpansionReason {
     /// The backend expands every same-module inline call in IR.
     BackendExpandsInIr,
-    /// The call is in an inline function and a literal lambda argument reads one of that
-    /// function's inline parameters and holds a lambda or callable reference of its own. The
-    /// backend regenerates a literal that only reads the parameter into the callee's object, but
-    /// it does not yet regenerate the class of a lambda nested in that literal. A caller that
-    /// expands the function's template splices its own literal for that parameter, which reaches
-    /// the literal only through an expanded body.
-    InlineParameterInNestedLiteral,
     /// The callee is a suspend function, or the call is written in a suspend inline function.
     /// Such a function's template is expanded in IR at its call sites, and the calls it holds are
     /// expanded with it.
@@ -65,10 +58,9 @@ impl BodyLowering<'_> {
         &mut self,
         target: CallableId,
         function: Option<FunId>,
-        inline_lambdas: &[Option<ExprId>],
         has_defaults: bool,
     ) -> InlineCallRoute {
-        match self.compiled_body_exclusion(target, function, inline_lambdas, has_defaults) {
+        match self.compiled_body_exclusion(target, function, has_defaults) {
             Some(reason) => {
                 crate::trace_compiler!("lower", "inline route: expand {target:?} ({reason:?})");
                 InlineCallRoute::Expansion(reason)
@@ -77,29 +69,10 @@ impl BodyLowering<'_> {
         }
     }
 
-    /// Whether the body of `function` holds a lambda or callable reference of its own.
-    fn holds_nested_callable(&self, function: FunId) -> bool {
-        let Some(body) = self.ir.functions[function as usize].body else {
-            return false;
-        };
-        let mut pending = vec![body];
-        while let Some(expression) = pending.pop() {
-            if matches!(
-                self.ir.expr(expression),
-                IrExpr::Lambda { .. } | IrExpr::CallableReference(_)
-            ) {
-                return true;
-            }
-            crate::ir::for_each_child(&self.ir.exprs, expression, &mut |child| pending.push(child));
-        }
-        false
-    }
-
     fn compiled_body_exclusion(
         &mut self,
         target: CallableId,
         function: Option<FunId>,
-        inline_lambdas: &[Option<ExprId>],
         has_defaults: bool,
     ) -> Option<ExpansionReason> {
         if self.ir.same_module_inlining() != SameModuleInlining::CompiledBodies {
@@ -122,26 +95,6 @@ impl BodyLowering<'_> {
         let Some(function) = function else {
             return Some(ExpansionReason::NoTemplate);
         };
-        let parameter_modifiers = self
-            .ir
-            .facts(function)
-            .params
-            .as_ref()
-            .map(|parameters| parameters.inline_modifiers.as_slice())
-            .filter(|modifiers| !modifiers.is_empty());
-        if inline_lambdas.iter().enumerate().any(|(index, lambda)| {
-            lambda.is_some_and(|lambda| {
-                matches!(
-                    self.ir.expr(lambda),
-                    IrExpr::Lambda { impl_fn, .. }
-                        if self.callables_reading_inline_parameters.contains(impl_fn)
-                            && self.holds_nested_callable(*impl_fn)
-                ) && parameter_modifiers.and_then(|modifiers| modifiers.get(index).copied())
-                    != Some(InlineParameterModifier::Crossinline)
-            })
-        }) {
-            return Some(ExpansionReason::InlineParameterInNestedLiteral);
-        }
         let Some(callable) = self.index.callable(target) else {
             return Some(ExpansionReason::NoTemplate);
         };
@@ -295,9 +248,5 @@ impl InlineParameterValues {
             own: HashSet::default(),
             captured,
         }
-    }
-
-    pub(in super::super) fn is_empty(&self) -> bool {
-        self.own.is_empty() && self.captured.is_empty()
     }
 }

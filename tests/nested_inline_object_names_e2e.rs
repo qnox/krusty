@@ -88,3 +88,28 @@ fn a_literal_reading_an_inline_parameter_regenerates_like_the_reference_compiler
 fn a_literal_reading_an_inline_parameter_runs() {
     common::expect_box_ok_with_stdlib(SOURCE_CHAIN, "SourceChainKt");
 }
+
+/// A SAM lambda written in a `crossinline` literal of an inline function (`convert`'s
+/// `produce { }`) is a class of that function. Each call site regenerates it with the object the
+/// literal is spliced into, as a class of the copy (`box$$inlined$convert$1$1`).
+const LAMBDA_IN_LITERAL: &str =
+    include_str!("box_regressions/nestedInlineLambdaInCrossinlineLiteral.kt");
+
+#[test]
+fn a_lambda_in_a_crossinline_literal_regenerates_like_the_reference_compiler() {
+    let classes =
+        common::classes_against_kotlinc_module(&[("LambdaInLiteral.kt", LAMBDA_IN_LITERAL)]);
+    let differences = classes.differences();
+    assert!(
+        differences.is_empty(),
+        "{:?}\n{:?}\n{}",
+        classes.reference.keys().collect::<Vec<_>>(),
+        classes.krusty.keys().collect::<Vec<_>>(),
+        differences.join("\n\n")
+    );
+}
+
+#[test]
+fn a_lambda_in_a_crossinline_literal_runs() {
+    common::expect_box_ok_with_stdlib(LAMBDA_IN_LITERAL, "LambdaInLiteralKt");
+}

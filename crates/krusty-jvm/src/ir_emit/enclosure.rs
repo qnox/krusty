@@ -209,7 +209,25 @@ pub(crate) fn in_inline_function_scope(ir: &IrFile, class: &krusty::ir::IrClass)
 /// at a top-level function, or at an accessor the file does not realize.
 pub(crate) fn enclosing_functions(
     ir: &IrFile,
+    enclosure: Option<krusty::ir::IrEnclosure>,
+) -> impl Iterator<Item = (krusty::ir::FunId, Option<TypeName>)> + '_ {
+    enclosing_functions_in(ir, enclosure, false)
+}
+
+/// [`enclosing_functions`] that also continues from a lambda's implementation function, which no
+/// class owns, to the scope its literal is written in. What a declaration inside a lambda inherits
+/// from the inline function the lambda is written in asks for this walk.
+pub(crate) fn enclosing_functions_through_lambdas(
+    ir: &IrFile,
+    enclosure: Option<krusty::ir::IrEnclosure>,
+) -> impl Iterator<Item = (krusty::ir::FunId, Option<TypeName>)> + '_ {
+    enclosing_functions_in(ir, enclosure, true)
+}
+
+fn enclosing_functions_in(
+    ir: &IrFile,
     mut enclosure: Option<krusty::ir::IrEnclosure>,
+    through_lambdas: bool,
 ) -> impl Iterator<Item = (krusty::ir::FunId, Option<TypeName>)> + '_ {
     use krusty::ir::IrEnclosure;
     std::iter::from_fn(move || loop {
@@ -240,6 +258,14 @@ pub(crate) fn enclosing_functions(
                     .find(|class| class.methods.contains(&function))
                     .map(|class| class.fq_name)
             });
+        // A lambda's implementation function that no class owns is code of the scope the lambda
+        // is written in.
+        if owner.is_none() && through_lambdas {
+            if let Some(&written_in) = ir.lambda_enclosures.get(&function) {
+                enclosure = Some(written_in);
+                continue;
+            }
+        }
         enclosure = owner.and_then(|owner| {
             ir.classes
                 .iter()
