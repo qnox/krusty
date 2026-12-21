@@ -1343,6 +1343,15 @@ fn native_official_dependency_template_folds_constants_of_other_types_runs() {
     );
 }
 
+/// A library suspend member of a generic class bounded by an interface and its nested class.
+#[test]
+fn native_official_dependency_continuation_bound_of_a_class_formal_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyContinuationBoundOfAClassFormal.kt"),
+        "DependencyContinuationBoundOfAClassFormal",
+    );
+}
+
 /// A library body holds function references that kotlinc adapts to their expected function type.
 #[test]
 fn native_official_dependency_adapted_function_references_run() {

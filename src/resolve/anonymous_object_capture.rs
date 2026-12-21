@@ -435,14 +435,14 @@ impl Checker<'_> {
                 .lexical_declaration
                 .and_then(|declaration| self.lexical_binding_by_declaration(scope, declaration));
             let Some((name, local, depth)) = selected else {
-                self.diags.error(
+                self.diags.internal_error(
                     span,
                     "published anonymous object capture has no matching value declaration",
                 );
                 return false;
             };
             let Some(identity) = local.lexical_capture_identity else {
-                self.diags.error(
+                self.diags.internal_error(
                     span,
                     "published anonymous object value declaration has no current binding",
                 );
@@ -482,7 +482,7 @@ impl Checker<'_> {
                 ReceiverFnValueOrigin::Local => AnonymousObjectCaptureSource::LexicalValue,
                 ReceiverFnValueOrigin::DispatchProperty { .. }
                 | ReceiverFnValueOrigin::TopLevelProperty => {
-                    self.diags.error(
+                    self.diags.internal_error(
                         span,
                         "published lexical capture selected nonlexical declaration storage",
                     );
@@ -1643,7 +1643,7 @@ impl Checker<'_> {
                             }),
                     };
                     let Some(local) = selected else {
-                        self.diags.error(
+                        self.diags.internal_error(
                             span,
                             "anonymous object capture has no selected value binding",
                         );
