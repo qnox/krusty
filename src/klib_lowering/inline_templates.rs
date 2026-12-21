@@ -804,22 +804,6 @@ impl CallLinker for TemplateCalls<'_, '_> {
         self.callees.classifier_parameter_bounds(owner, index)
     }
 
-    fn is_subtype_through_local_classes(
-        &self,
-        parameters: &super::klib_types::KlibTypeParameters,
-        local_supertypes: &dyn Fn(Ty) -> Option<Vec<Ty>>,
-        sub: Ty,
-        sup: Ty,
-    ) -> bool {
-        super::type_evidence::subtype_through_local_classes(
-            Some(self.callees.hierarchy()),
-            local_supertypes,
-            parameters,
-            sub,
-            sup,
-        )
-    }
-
     fn link_constructor(
         &mut self,
         _ir: &mut IrFile,

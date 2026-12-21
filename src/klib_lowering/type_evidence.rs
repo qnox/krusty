@@ -42,58 +42,6 @@ impl TypeOracle for CallerBounds<'_> {
     }
 }
 
-/// The class model `classes` extended with the direct supertypes of classes only the body being
-/// lowered declares (its anonymous and local classes), so every subtype rule, declaration-site
-/// variance included, reads them as any other class.
-struct WithLocalClasses<'a> {
-    classes: &'a dyn TypeOracle,
-    local_supertypes: &'a dyn Fn(Ty) -> Option<Vec<Ty>>,
-}
-
-impl TypeOracle for WithLocalClasses<'_> {
-    fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
-        (self.local_supertypes)(ty).unwrap_or_else(|| self.classes.direct_supertypes(ty))
-    }
-    fn legacy_captured_approximation(&self) -> bool {
-        self.classes.legacy_captured_approximation()
-    }
-    fn same_class_name(&self, left: TypeName, right: TypeName) -> bool {
-        self.classes.same_class_name(left, right)
-    }
-    fn type_param_variance(&self, owner: TypeName, index: usize) -> TypeVariance {
-        self.classes.type_param_variance(owner, index)
-    }
-    fn type_param_upper_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty> {
-        self.classes.type_param_upper_bounds(owner, index)
-    }
-    fn platform_flexible_upper_bound(&self, lower: Ty) -> Ty {
-        self.classes.platform_flexible_upper_bound(lower)
-    }
-    fn type_variable_bounds(&self, name: &str) -> Vec<Ty> {
-        self.classes.type_variable_bounds(name)
-    }
-}
-
-/// [`ordinary_subtype`] where the body's own local classes have the direct supertypes
-/// `local_supertypes` names.
-pub(super) fn subtype_through_local_classes(
-    classes: Option<&dyn TypeOracle>,
-    local_supertypes: &dyn Fn(Ty) -> Option<Vec<Ty>>,
-    parameters: &KlibTypeParameters,
-    sub: Ty,
-    sup: Ty,
-) -> bool {
-    // Without the calling compilation's class model only identity is proven, local classes or not.
-    let Some(classes) = classes else {
-        return sub == sup;
-    };
-    let model = WithLocalClasses {
-        classes,
-        local_supertypes,
-    };
-    ordinary_subtype(Some(&model), parameters, sub, sup)
-}
-
 pub(super) fn satisfies(
     classes: Option<&dyn TypeOracle>,
     parameters: &KlibTypeParameters,

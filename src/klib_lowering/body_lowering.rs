@@ -319,6 +319,15 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// Whether `callee` is `kotlin.isInitialized`, the extension property of `KProperty0<*>`
+    /// that tests a `lateinit` property. Template linkers keep an ordinary call.
+    fn lateinit_initialization(
+        &self,
+        _callee: &crate::libraries::KlibDeclarationSignature,
+    ) -> Lowered<bool> {
+        Ok(false)
+    }
+
     /// The atomic array element access `callee` is, when its exact declaration is the target
     /// stdlib's authenticated intrinsic over an array. Template linkers keep an ordinary call.
     fn atomic_array_element(
@@ -545,6 +554,18 @@ pub(super) trait CallLinker {
     /// producer-checked body uses a value of the one where the other is expected for.
     fn is_subtype(&self, parameters: &KlibTypeParameters, sub: Ty, sup: Ty) -> bool;
 
+    /// [`Self::is_subtype`] with the hierarchy of the classes the body declares itself: `local`
+    /// gives the direct supertypes of one, and the model has no other evidence of it.
+    fn is_subtype_over(
+        &self,
+        parameters: &KlibTypeParameters,
+        sub: Ty,
+        sup: Ty,
+        _local: &dyn Fn(Ty) -> Option<Vec<Ty>>,
+    ) -> bool {
+        self.is_subtype(parameters, sub, sup)
+    }
+
     /// Whether `left` and `right` are one type in the calling compilation's class model, apart
     /// from projections that restate their parameter's declaration-site variance.
     fn same_type(&self, left: Ty, right: Ty) -> bool;
@@ -553,16 +574,6 @@ pub(super) trait CallLinker {
     /// calling compilation's class model: what a star or `out` projection of that slot captures
     /// besides its own read type.
     fn classifier_parameter_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty>;
-
-    /// [`Self::is_subtype`] where the anonymous and local classes `local_supertypes` names have the
-    /// direct supertypes it returns, as the body being lowered declares them.
-    fn is_subtype_through_local_classes(
-        &self,
-        parameters: &KlibTypeParameters,
-        local_supertypes: &dyn Fn(Ty) -> Option<Vec<Ty>>,
-        sub: Ty,
-        sup: Ty,
-    ) -> bool;
 
     /// Constructor generic bounds consume explicit hierarchy/full-formal evidence without
     /// changing the independent operand-coercion capability.
@@ -1283,6 +1294,14 @@ impl<'a> BodyLowering<'a> {
         if actual.is_nullable() && !expected.is_nullable() {
             return false;
         }
+        // A serialized type of such a class applies the type parameters of the declaration it is
+        // local to, which the class itself does not declare: it names the same class.
+        if self.local_class(actual).is_some()
+            && actual.non_null().kotlin_class_internal()
+                == expected.non_null().kotlin_class_internal()
+        {
+            return true;
+        }
         let parameters = self.header.type_parameters();
         self.local_class_supertypes(actual)
             .is_some_and(|mut supertypes| {
@@ -1339,11 +1358,11 @@ impl<'a> BodyLowering<'a> {
             || self
                 .linker
                 .is_subtype(self.header.type_parameters(), subtype, supertype)
-            || self.linker.is_subtype_through_local_classes(
+            || self.linker.is_subtype_over(
                 self.header.type_parameters(),
-                &|ty| self.local_class_supertypes(ty).map(Iterator::collect),
                 subtype,
                 supertype,
+                &|ty| self.local_class_supertypes(ty).map(Iterator::collect),
             )
     }
 

@@ -1090,6 +1090,24 @@ impl<'s> CallLinker for Linker<'_, 's> {
             .and_then(|identity| self.sources.intrinsics.atomic_field(&identity)))
     }
 
+    fn lateinit_initialization(
+        &self,
+        callee: &KlibDeclarationSignature,
+    ) -> Result<bool, KlibBodyDeclineReason> {
+        Ok(
+            match self
+                .sources
+                .bodies
+                .linked_origin(&self.active_module, callee)
+            {
+                KlibCalleeOrigin::Exact(identity) => {
+                    self.sources.callees.lateinit_initialization(&identity)
+                }
+                KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => false,
+            },
+        )
+    }
+
     fn atomic_array_element(
         &self,
         callee: &KlibPublicIdSignature,
@@ -1498,6 +1516,25 @@ impl<'s> CallLinker for Linker<'_, 's> {
             || super::callable_references::function_supertype(sub, sup)
     }
 
+    fn is_subtype_over(
+        &self,
+        parameters: &super::klib_types::KlibTypeParameters,
+        sub: Ty,
+        sup: Ty,
+        local: &dyn Fn(Ty) -> Option<Vec<Ty>>,
+    ) -> bool {
+        // Without the calling compilation's model no relation is proven beyond identity.
+        if self.sources.callees.class_type_oracle().is_none() {
+            return self.is_subtype(parameters, sub, sup);
+        }
+        let classes = self.declared_classes();
+        let model = super::same_library_class::BodyDeclaredClassModel {
+            local,
+            inner: &classes,
+        };
+        super::type_evidence::ordinary_subtype(Some(&model), parameters, sub, sup)
+    }
+
     fn link_reference(
         &mut self,
         ir: &mut IrFile,
@@ -1516,26 +1553,6 @@ impl<'s> CallLinker for Linker<'_, 's> {
 
     fn same_type(&self, left: Ty, right: Ty) -> bool {
         self.sources.callees.same_type(left, right)
-    }
-
-    fn is_subtype_through_local_classes(
-        &self,
-        parameters: &super::klib_types::KlibTypeParameters,
-        local_supertypes: &dyn Fn(Ty) -> Option<Vec<Ty>>,
-        sub: Ty,
-        sup: Ty,
-    ) -> bool {
-        let declared = self.declared_classes();
-        super::type_evidence::subtype_through_local_classes(
-            self.sources
-                .callees
-                .class_type_oracle()
-                .map(|_| &declared as &dyn crate::assignable::TypeOracle),
-            local_supertypes,
-            parameters,
-            sub,
-            sup,
-        )
     }
 
     fn classifier_parameter_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty> {

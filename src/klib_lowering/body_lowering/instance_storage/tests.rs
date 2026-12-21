@@ -62,15 +62,6 @@ impl CallLinker for NoCalls {
     fn classifier_parameter_bounds(&self, _: TypeName, _: usize) -> Vec<Ty> {
         Vec::new()
     }
-    fn is_subtype_through_local_classes(
-        &self,
-        _: &KlibTypeParameters,
-        _: &dyn Fn(Ty) -> Option<Vec<Ty>>,
-        sub: Ty,
-        sup: Ty,
-    ) -> bool {
-        sub == sup
-    }
     fn constructor_bound(&self, _: &KlibTypeParameters, argument: Ty, bound: Ty) -> bool {
         argument == bound
     }

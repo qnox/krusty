@@ -88,6 +88,7 @@ impl BodyFirChecker<'_> {
             | FirExprKind::When { .. }
             | FirExprKind::Try { .. } => true,
             FirExprKind::ClassStorageSharedWrite { .. }
+            | FirExprKind::ClassStorageCaptureSharedWrite { .. }
             | FirExprKind::ConstructorCaptureSharedWrite { .. }
             | FirExprKind::CapturedClassStorageSharedWrite { .. }
             | FirExprKind::CapturedValueWrite { .. }
@@ -1220,6 +1221,7 @@ impl BodyFirChecker<'_> {
                     | FirExprKind::ClassStorageRead { .. }
                     | FirExprKind::ClassStorageSharedRead { .. }
                     | FirExprKind::ConstructorCaptureRead { .. }
+                    | FirExprKind::ClassStorageCaptureRead { .. }
                     | FirExprKind::EnclosingClassStorageRead { .. }
                     | FirExprKind::CapturedClassStorageRead { .. }
             )
