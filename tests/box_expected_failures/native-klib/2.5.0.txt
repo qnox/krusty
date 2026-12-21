@@ -129,7 +129,6 @@ privateConstructors/inline.kt
 properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/eagerInitializationGlobal2.kt
 properties/eagerInitializationGlobal4.kt
-ranges/forInCharSequenceWithCustomIterator.kt
 reflection/classes/qualifiedNameOfStandardClassesOther.kt
 reflection/functions/genericOverriddenFunction.kt
 reflection/properties/genericOverriddenProperty.kt
