@@ -45,28 +45,14 @@ fn bridge_results_are_cast_like_kotlinc() {
     }
 }
 
-const PARAM_SOURCE: &str = "package bridgeparam\n\
-                            \n\
-                            interface I<T> {\n\
-                            \x20   fun g(x: String = \"g\"): String\n\
-                            \x20   fun h(x: T): T\n\
-                            }\n\
-                            \n\
-                            open class A<T> {\n\
-                            \x20   open fun g(x: T): T = x\n\
-                            \x20   open fun h(x: String): String = x\n\
-                            }\n\
-                            \n\
-                            class B : A<String>(), I<String>\n";
-
 #[test]
 fn bridge_parameters_skip_object_checkcast_like_kotlinc() {
     common::byte_diff_against_kotlinc_cp(
-        "BridgeParamCast",
-        PARAM_SOURCE,
-        "bridgeparam/B",
+        "BridgeParameterToErasedSuperclass",
+        include_str!("box_regressions/bridgeParameterToErasedSuperclass.kt"),
+        "ErasedDiamond",
         &[common::stdlib_jar()],
     )
     .expect("reference kotlinc is provisioned")
-    .unwrap_or_else(|diff| panic!("bridgeparam/B differs from kotlinc: {diff}"));
+    .unwrap_or_else(|diff| panic!("ErasedDiamond differs from kotlinc: {diff}"));
 }
