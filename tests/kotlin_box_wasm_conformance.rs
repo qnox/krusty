@@ -1154,6 +1154,26 @@ fun box(): String {{
 }
 
 #[test]
+fn wasm_library_template_folds_constants_of_other_types_runs() {
+    let source = include_str!("box_regressions/multimodule/DependencyTemplateFoldsConstants.kt");
+    let stem = "DependencyTemplateFoldsConstants";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the template constant module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library template folding constants on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn wasm_library_reads_the_name_of_a_function_reference_runs() {
     let source =
         include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt");
@@ -1169,6 +1189,132 @@ fn wasm_library_reads_the_name_of_a_function_reference_runs() {
             lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
             Outcome::Pass,
             "a library read of a function reference name on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_library_continuation_bound_of_a_class_formal_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyContinuationBoundOfAClassFormal.kt");
+    let stem = "DependencyContinuationBoundOfAClassFormal";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the continuation bound module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library suspend member bounded by an interface on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_library_tests_whether_a_lateinit_property_is_initialized_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyTestsLateinitInitialization.kt");
+    let stem = "DependencyTestsLateinitInitialization";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the lateinit initialization module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library test of a lateinit property on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_library_when_subject_proves_non_null_runs() {
+    let source = include_str!("box_regressions/multimodule/DependencyWhenSubjectProvesNonNull.kt");
+    let stem = "DependencyWhenSubjectProvesNonNull";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library when subject proof on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_library_post_increments_a_captured_variable_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyPostfixIncrementOfACapturedVar.kt");
+    let stem = "DependencyPostfixIncrementOfACapturedVar";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library lambda post-incrementing a captured variable on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_library_references_a_generic_class_constructor_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyReferencesGenericConstructor.kt");
+    let stem = "DependencyReferencesGenericConstructor";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the generic constructor reference module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library reference to a generic class constructor on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_library_builds_an_object_literal_through_a_private_setup_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBuildsAnObjectLiteralThroughAPrivateSetup.kt"
+    );
+    let stem = "DependencyBuildsAnObjectLiteralThroughAPrivateSetup";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the private setup module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library object literal built through a private setup on {}",
             target.name()
         );
     }

@@ -138,6 +138,7 @@ mod lambda_body_scope;
 mod lambda_class;
 pub(super) mod lambda_class_names;
 mod lambda_implementation_placement;
+mod lambda_rescue;
 pub(crate) use lambda_implementation_placement::reparent_lambda_impls;
 mod lambda_class_lookup;
 mod local_updates;
@@ -846,14 +847,12 @@ fn new_classifier_writer(
     } else {
         recorded.and_then(|signature| jvm_class_signature(&formatter, signature))
     };
-    let signature = supertype_markers::with_markers(signature, ir, c);
+    let signature = supertype_markers::ClassSignature::new(signature, ir, c);
     let internal = c.fq_name();
     // kotlinc (ASM) visits `(name, signature, superName)`, so the signature VALUE interns between
     // the two class names — it must reach the writer's constructor, not only `set_signature`.
-    let mut cw = new_writer_generic(&internal, signature.as_deref(), super_internal, opts);
-    if let Some(signature) = &signature {
-        cw.set_signature(signature);
-    }
+    let mut cw = new_writer_generic(&internal, signature.full(), super_internal, opts);
+    signature.apply(&mut cw);
     // kotlinc publishes no nullability in a script's classes either.
     cw.set_nullability_annotations(
         !krusty::metadata::local_classifiers::is_local(ir, c) && !ir.is_script(),
@@ -943,30 +942,22 @@ fn emit_all_with_class_meta_impl(
         optimizer_quirks: Some(ir.reference),
         ..opts.clone()
     };
-    // Pass 1 (discovery): emit everything, recording live closure implementations. A lambda spliced by the inliner emits neither realization.
-    env.run.used_lambdas.borrow_mut().clear();
-    env.run.dead_lambdas.borrow_mut().clear();
-    env.run.rescued_lambdas.borrow_mut().clear();
-    let first = emit_pass(
-        ir,
-        facade,
-        env,
-        metadata,
-        opts,
-        class_meta,
-        EmissionPass::Discovery,
-    )?;
-    let used = env.run.used_lambdas.borrow().clone();
-    // A MUST-INLINE message lambda whose call-site splice FELL BACK to a real `invokedynamic`
-    // (pass 1 recorded the use): its impl was pre-marked `inline_only` on the assumption the splice
-    // always succeeds — emitting the reference without the method would be a broken class
-    // (`NoSuchMethodError`). RESCUE it: re-emit with the impl method present. (A bare-return impl is
-    // never rescued — it is not a valid standalone method — and is not in `must_inline_lambdas`.)
-    let rescued: krusty::fx_hash::HashSet<u32> = used
-        .iter()
-        .copied()
-        .filter(|fid| ir.must_inline_lambdas.contains(fid))
-        .collect();
+    let lambda_rescue::DiscoveredLambdas {
+        first,
+        used,
+        rescued,
+        machines_to_build,
+    } = lambda_rescue::discover_rescued_lambdas(ir, env.run, || {
+        emit_pass(
+            ir,
+            facade,
+            env,
+            metadata,
+            opts,
+            class_meta,
+            EmissionPass::Discovery,
+        )
+    })?;
     // Dead = a lambda impl that no emitted closure references. Discovery emits facade and class code,
     // so this applies equally to helpers owned by a class: a lambda spliced into a constructor or
     // accessor must not leave a dead `$lambda` method behind. NB single iteration: an indy inside a
@@ -999,15 +990,14 @@ fn emit_all_with_class_meta_impl(
     // A coroutine machine the emission owns is built on the second pass, from what the first one
     // learned about the post-splice frame: those functions need the re-emit whether or not any
     // lambda turned out dead.
-    let machines_to_build = !env.run.machine_plans.borrow().is_empty();
-    if dead.is_empty() && rescued.is_empty() && !machines_to_build {
+    if dead.is_empty() && !machines_to_build {
         return Some(first);
     }
     drop(first);
     env.run.dead_lambdas.borrow_mut().clone_from(&dead);
     env.run.rescued_lambdas.borrow_mut().clone_from(&rescued);
-    // Pass 2: re-emit without the dead impls, plus any rescued must-inline impls (deterministic —
-    // identical decisions, minus the dead methods, plus the rescued ones; the facade itself drops
+    // Final pass: re-emit without the dead impls, with rescued must-inline impls kept (deterministic
+    // — identical decisions, minus the dead methods, plus the rescued ones; the facade itself drops
     // when the dead impls were its only members).
     emit_pass(
         ir,
@@ -1795,12 +1785,7 @@ fn emit_class(
     // A LOCAL or ANONYMOUS class carries kotlinc's `EnclosingMethod` attribute: without it
     // reflection reads the class as top-level and `simpleName` reports the whole `owner$Local` name.
     // Lowering records the exact semantic scope; the backend realizes its owner and descriptor.
-    if let Some((owner, method)) = class_enclosure(ir, env.override_results, c, facade) {
-        match method {
-            Some((name, descriptor)) => cw.set_enclosing_method(&owner, &name, &descriptor),
-            None => cw.set_enclosing_class(&owner),
-        }
-    }
+    enclosure::enclose_class(ir, env, c, facade, &mut cw);
     if ir.specialized_anonymous_classes.contains_key(&class_id) {
         start_regenerated_anonymous_source_map(ir, class_id, &mut cw);
     } else {
@@ -1826,7 +1811,6 @@ fn emit_class(
         c,
         opts.class_major.unwrap_or(MAJOR_JAVA8) >= 61,
     );
-    env.inner_classes.register(&mut cw);
     // The class HEADER's interface refs intern BEFORE any member entry (kotlinc visits the header
     // first — `object Fast : Factory` pool: this, super, `lib/Factory`, then `<init>`), so add them
     // ahead of the pool seeding below.
@@ -2155,6 +2139,7 @@ fn emit_class(
             e.this_uninitialized = true;
             e.regeneration_site = Some(bytecode_inline_call::RegenerationSite::constructor(
                 &ctor_desc,
+                metadata_policy::in_public_inline_scope(ir, c.enclosure),
                 env.signature_symbols,
             ));
             e.record_locals = byte_parity;
@@ -5590,7 +5575,7 @@ impl<'a> Emitter<'a> {
                 },
             },
             IrExpr::PrimitiveNeg { ty, .. } => ir_ty_to_jvm(ty),
-            IrExpr::When { .. } => self.when_value_ty(e),
+            IrExpr::When { .. } => self.when_emitted_value_ty(e),
             IrExpr::EnumEntry { classifier, .. } => Ty::obj_name(*classifier),
             IrExpr::EnumValueOf { classifier, .. } => Ty::obj_name(*classifier),
             IrExpr::StaticInstance { ty, .. } => {

@@ -34,6 +34,19 @@ pub(crate) fn member_is_inheritable(visibility: crate::types::Visibility) -> boo
     visibility != crate::types::Visibility::Private
 }
 
+/// Whether `inheritor` inherits a member of `declaring` with `visibility`: it is inheritable
+/// ([`member_is_inheritable`]), and a Java package-private member stays in its declaring package,
+/// so a class of another package inherits it nowhere (kotlinc's `isVisibleForOverriding`).
+pub(crate) fn member_is_inherited_by(
+    visibility: crate::types::Visibility,
+    declaring: crate::types::TypeName,
+    inheritor: crate::types::TypeName,
+) -> bool {
+    member_is_inheritable(visibility)
+        && (visibility != crate::types::Visibility::PackagePrivate
+            || declaring.namespace() == inheritor.namespace())
+}
+
 /// Whether an overriding declaration's value-parameter types match one inherited declaration.
 /// Both sides are compared after replacing their declaration-owned formal identities with the
 /// same canonical coordinates. The subtype-equivalence check preserves flexible/provider types
@@ -922,12 +935,21 @@ fn members_in_hierarchy_for(
             // Private declarations belong only to their declaring classifier. They are not an
             // inaccessible inherited candidate: omitting them lets the scope tower continue to a
             // lexical outer receiver that may legally own the same name.
+            // Override validation reads every declaration, and an abstract member the class
+            // cannot see is still one it must implement (kotlinc reports it as inherited but
+            // invisible); only the members a call can reach follow package-private inheritance.
+            let inherited = |visibility| match root_internal {
+                Some(root) if view == HierarchyMemberView::CallCandidates => {
+                    member_is_inherited_by(visibility, internal, root)
+                }
+                _ => member_is_inheritable(visibility),
+            };
             current_functions
                 .overloads
-                .retain(|function| member_is_inheritable(function.visibility));
+                .retain(|function| inherited(function.visibility));
             current_properties
                 .overloads
-                .retain(|property| member_is_inheritable(property.visibility));
+                .retain(|property| inherited(property.visibility));
         }
         crate::trace_compiler!(
             "resolve",
@@ -1343,6 +1365,20 @@ fn property_overrides_in_family(
             property_override_input_shape(implementation),
         )
         && resolution_subtype(source, implementation.ty, inherited.ty)
+}
+
+/// Whether two property declarations occupy the same semantic override input slot.
+pub(crate) fn property_override_input_slots_match(
+    source: &dyn SymbolSource,
+    inherited: &crate::libraries::PropertyInfo,
+    implementation: &crate::libraries::PropertyInfo,
+) -> bool {
+    inherited.kind == implementation.kind
+        && override_input_shapes_match(
+            source,
+            property_override_input_shape(inherited),
+            property_override_input_shape(implementation),
+        )
 }
 
 /// Freeze exact property override edges while the complete applied hierarchy is available.
@@ -2138,6 +2174,46 @@ pub(crate) fn inherited_nested_classifier_name(
     InheritedNestedClassifier::NotFound
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum InheritedNestedClassifierPath {
+    Found(TypeName),
+    Ambiguous,
+    /// Root matched an inherited nested classifier, but this suffix segment is not a direct
+    /// nested classifier of the preceding owner.
+    MissingSegment(String),
+    NotFound,
+}
+
+/// Resolve a bare or qualified classifier path (`Dir` or `Dir.Sub`) whose root is inherited along
+/// the superclass chain of `roots`. Trailing segments match direct nested classifiers only (Kotlin
+/// does not inherit nested classifiers through a qualified type segment).
+pub(crate) fn inherited_nested_classifier_path(
+    spelling: &str,
+    roots: Vec<TypeName>,
+    direct_supertypes: impl FnMut(TypeName) -> Vec<TypeName>,
+    root_exists: impl FnMut(TypeName) -> bool,
+    source: &dyn SymbolSource,
+) -> InheritedNestedClassifierPath {
+    let mut segments = spelling
+        .split(['.', '/'])
+        .filter(|segment| !segment.is_empty());
+    let Some(first) = segments.next() else {
+        return InheritedNestedClassifierPath::NotFound;
+    };
+    match inherited_nested_classifier_name(first, roots, direct_supertypes, root_exists) {
+        InheritedNestedClassifier::Found(root) => {
+            match super::qualified_classifiers::direct_nested_classifier_suffix(
+                source, root, segments,
+            ) {
+                Ok(classifier) => InheritedNestedClassifierPath::Found(classifier),
+                Err(segment) => InheritedNestedClassifierPath::MissingSegment(segment),
+            }
+        }
+        InheritedNestedClassifier::Ambiguous => InheritedNestedClassifierPath::Ambiguous,
+        InheritedNestedClassifier::NotFound => InheritedNestedClassifierPath::NotFound,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2638,5 +2714,123 @@ mod tests {
             assert_eq!(set.overloads[0].call_sig.param_defaults.as_slice(), [true]);
             assert_eq!(set.overloads[0].call_sig.required, 0);
         }
+    }
+
+    #[test]
+    fn inherited_nested_classifier_path_resolves_direct_suffixes_and_stops_at_missing_segments() {
+        use crate::types::type_name;
+
+        let child = type_name("test/Child");
+        let base = type_name("test/Base");
+        let dir_base = type_name("test/DirBase");
+        let base_dir = type_name("test/Base$Dir");
+        let base_dir_sub = type_name("test/Base$Dir$Sub");
+        let base_dir_sub_deep = type_name("test/Base$Dir$Sub$Deep");
+        let left = type_name("test/Left");
+        let right = type_name("test/Right");
+
+        struct SuffixSource {
+            base_dir: TypeName,
+            base_dir_sub: TypeName,
+            base_dir_sub_deep: TypeName,
+            dir_base: TypeName,
+        }
+
+        impl SymbolSource for SuffixSource {
+            fn classifier_symbols(
+                &self,
+                namespace: crate::symbol_source::SymbolNamespace,
+                name: &str,
+            ) -> std::sync::Arc<crate::libraries::ClassifierFacet> {
+                let classifier_name = match (namespace, name) {
+                    (crate::symbol_source::SymbolNamespace::Classifier(owner), "Sub")
+                        if owner == self.base_dir =>
+                    {
+                        Some(self.base_dir_sub)
+                    }
+                    (crate::symbol_source::SymbolNamespace::Classifier(owner), "Deep")
+                        if owner == self.base_dir_sub =>
+                    {
+                        Some(self.base_dir_sub_deep)
+                    }
+                    (crate::symbol_source::SymbolNamespace::Classifier(owner), "OnlyInDirBase")
+                        if owner == self.dir_base =>
+                    {
+                        Some(type_name("test/DirBase$OnlyInDirBase"))
+                    }
+                    _ => None,
+                };
+                std::sync::Arc::new(crate::libraries::ClassifierFacet {
+                    classifier_name,
+                    ..Default::default()
+                })
+            }
+        }
+
+        let suffix_source = SuffixSource {
+            base_dir,
+            base_dir_sub,
+            base_dir_sub_deep,
+            dir_base,
+        };
+
+        let resolve = |spelling: &str, root: TypeName| {
+            inherited_nested_classifier_path(
+                spelling,
+                vec![root],
+                |owner| {
+                    if owner == child {
+                        vec![base]
+                    } else if owner == base_dir {
+                        vec![dir_base]
+                    } else {
+                        Vec::new()
+                    }
+                },
+                |candidate| {
+                    matches!(
+                        candidate,
+                        c if c == base_dir
+                            || c == type_name("test/Left$Clash")
+                            || c == type_name("test/Right$Clash")
+                    )
+                },
+                &suffix_source,
+            )
+        };
+
+        assert_eq!(
+            resolve("Dir", child),
+            InheritedNestedClassifierPath::Found(base_dir)
+        );
+        assert_eq!(
+            resolve("Dir.Sub", child),
+            InheritedNestedClassifierPath::Found(base_dir_sub)
+        );
+        assert_eq!(
+            resolve("Dir.Sub.Deep", child),
+            InheritedNestedClassifierPath::Found(base_dir_sub_deep)
+        );
+        assert_eq!(
+            resolve("Dir.OnlyInDirBase", child),
+            InheritedNestedClassifierPath::MissingSegment("OnlyInDirBase".to_string())
+        );
+        assert_eq!(
+            resolve("Missing.Sub", child),
+            InheritedNestedClassifierPath::NotFound
+        );
+        assert_eq!(
+            inherited_nested_classifier_path(
+                "Clash.Sub",
+                vec![left, right],
+                |_| Vec::new(),
+                |candidate| {
+                    candidate == type_name("test/Left$Clash")
+                        || candidate == type_name("test/Right$Clash")
+                },
+                &suffix_source,
+            ),
+            InheritedNestedClassifierPath::Ambiguous
+        );
     }
 }

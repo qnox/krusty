@@ -992,6 +992,7 @@ impl<'a> Parser<'a> {
         declaration_index: usize,
     ) {
         declaration.visibility = visibility_of(modifiers);
+        declaration.is_external = modifiers.iter().any(|modifier| modifier == "external");
         let id = self.file.add_decl(Decl::Class(declaration));
         self.file.decls.insert(declaration_index, id);
         self.file
@@ -1811,6 +1812,7 @@ impl<'a> Parser<'a> {
             primary_constructor_signature_span: None,
             enum_entries: Vec::new(),
             is_fun_interface: false,
+            is_external: false,
             modality: crate::ast::Modality::Final,
             final_modifier: false,
             inner_of: None,
@@ -1986,6 +1988,7 @@ impl<'a> Parser<'a> {
             singleton: false,
             enum_entries: entries,
             is_fun_interface: false,
+            is_external: false,
             modality: crate::ast::Modality::Final,
             final_modifier: false,
             inner_of: None,
@@ -2382,6 +2385,7 @@ impl<'a> Parser<'a> {
             self.lexical_type_parameters = enclosing_type_parameters;
         }
 
+        nested.is_external = modifiers.iter().any(|modifier| modifier == "external");
         if matches!(nested.kind, ClassKind::Class | ClassKind::Interface) {
             nested.modality = modality_from_modifiers(modifiers);
             nested.final_modifier = modifiers.iter().any(|modifier| modifier == "final");
@@ -2621,6 +2625,7 @@ impl<'a> Parser<'a> {
             singleton: false,
             enum_entries: Vec::new(),
             is_fun_interface: false,
+            is_external: false,
             modality: crate::ast::Modality::Final,
             final_modifier: false,
             inner_of: None,
@@ -2786,6 +2791,7 @@ impl<'a> Parser<'a> {
             singleton: false,
             enum_entries: Vec::new(),
             is_fun_interface: false,
+            is_external: false,
             modality: crate::ast::Modality::Final,
             final_modifier: false,
             inner_of: None,
@@ -2904,6 +2910,7 @@ impl<'a> Parser<'a> {
             singleton: false,
             enum_entries: Vec::new(),
             is_fun_interface: false,
+            is_external: false,
             modality: crate::ast::Modality::Final,
             final_modifier: false,
             inner_of: None,
@@ -3042,6 +3049,7 @@ impl<'a> Parser<'a> {
             singleton: true,
             enum_entries: Vec::new(),
             is_fun_interface: false,
+            is_external: false,
             modality: crate::ast::Modality::Final,
             final_modifier: false,
             inner_of: None,

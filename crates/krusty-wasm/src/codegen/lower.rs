@@ -1290,7 +1290,7 @@ impl<'a> Body<'a> {
                         {
                             let is_cell = matches!(
                                 init,
-                                Some(init) if matches!(body.ir.expr(*init), IrExpr::RefNew { .. })
+                                Some(init) if body.ir.shared_cell_element(*init).is_some()
                             );
                             if !is_cell && carrier(*ty)?.is_some() {
                                 let declared =
@@ -1522,7 +1522,7 @@ impl<'a> Body<'a> {
                 index,
                 init: Some(init),
                 ..
-            } if matches!(self.ir.expr(init), IrExpr::RefNew { .. }) => {
+            } if self.ir.shared_cell_element(init).is_some() => {
                 self.shared_cell_variable(index, init)?
             }
             IrExpr::Variable {
@@ -2156,6 +2156,13 @@ impl<'a> Body<'a> {
                 klib,
                 ..
             } => self.type_operation(id, op, arg, type_operand, klib.wasm)?,
+            IrExpr::NotNullAssert { operand, .. }
+                if let Some((erased, primitive)) = self.asserted_declaration_number(operand) =>
+            {
+                self.value(erased, objects::any())?;
+                self.require_nonnull_reference(REFERENCE)?;
+                self.number_read(primitive)?;
+            }
             IrExpr::NotNullAssert { operand, .. } => {
                 let operand_carrier = self.carrier_of(operand)?;
                 // `!!` on a nullable scalar reads the box back to its carrier. The box is keyed
@@ -2246,10 +2253,18 @@ impl<'a> Body<'a> {
                 index,
             } => {
                 self.guarded_field_read(receiver, class, index)?;
-                // A field's storage instruction leaves its declared field type on the stack,
-                // whereas an inlined generic read (`WrapperDelegate<T>.value`) or `Unit` consumer
-                // may check at a substituted or carrier-free type.
-                let stored = self.ir.classes[class as usize].fields[index as usize].ty;
+                // A field's storage instruction leaves its declared field type on the stack (with
+                // `Unit` fields stored as a singleton reference), whereas an inlined generic read
+                // (`WrapperDelegate<T>.value`) or `Unit` consumer may check at a substituted or
+                // carrier-free type.
+                let declared = self.ir.classes[class as usize].fields[index as usize].ty;
+                let stored = if declared == Ty::Unit
+                    && !self.ir.shared_class_capture_fields.contains_key(&(class, index))
+                {
+                    Ty::nullable(Ty::Unit)
+                } else {
+                    declared
+                };
                 match self.type_of(id)? {
                     Some(target) => self.coerce_emitted_value(stored, target)?,
                     None if carrier(stored)?.is_some() => {
@@ -2283,7 +2298,15 @@ impl<'a> Body<'a> {
             IrExpr::SingletonValue { classifier } => self.singleton(classifier)?,
             // The shared enum lowering realized every enum this file declares; a constant of
             // another file's enum is read through the entry that file exports.
-            IrExpr::EnumEntry { classifier, name } => {
+            IrExpr::EnumEntry {
+                self_receiver: Some(receiver),
+                ..
+            } => self.expression(receiver)?,
+            IrExpr::EnumEntry {
+                classifier,
+                name,
+                self_receiver: None,
+            } => {
                 let entry = self
                     .calls
                     .instance(

@@ -341,7 +341,7 @@ impl Checker<'_> {
                 MemberSlotCall::Resolved(ret)
             }
             None => {
-                self.diags.error(
+                self.diags.internal_error(
                     self.call_callee_name_span(call),
                     "selected member call has an invalid context-argument shape".to_string(),
                 );

@@ -121,7 +121,19 @@ impl<'a> BodyLowering<'a> {
             types,
             &inputs.captures,
         )?;
-        if header.params()[inputs.captures.len()..] != *signature.params
+        // The closure is invoked with the function type's arguments, so each declared parameter
+        // takes a supertype of the type's: Compose declares `$composer` as `Composer?` for the
+        // function type's `Composer`.
+        let declared = &header.params()[inputs.captures.len()..];
+        if declared.len() != signature.params.len()
+            || !declared
+                .iter()
+                .zip(signature.params.iter())
+                .all(|(declared, invoked)| {
+                    declared == invoked
+                        || *declared == crate::types::Ty::nullable(*invoked)
+                        || self.is_supertype_of(*declared, *invoked)
+                })
             || header.result() != signature.ret
         {
             return Err(mismatch(
@@ -353,6 +365,7 @@ impl<'a> BodyLowering<'a> {
         statements: &[KlibIrStatement],
         enclosing_returns: Vec<(KlibIrSymbol, Ty)>,
     ) -> Lowered<ExprId> {
+        let inherited = self.inherited_null_proofs();
         let mut lowering = BodyLowering::new(
             self.arena,
             function,
@@ -366,6 +379,7 @@ impl<'a> BodyLowering<'a> {
             .as_ref()
             .and_then(super::instance_storage::InstanceStorageFrame::nested);
         lowering.enclosing_returns = enclosing_returns;
+        lowering.null_proven = inherited;
         lowering.object_members = self.object_members.clone();
         lowering.local_classes = self.local_classes.clone();
         lowering.local_functions = self.local_functions.clone();

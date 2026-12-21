@@ -125,7 +125,18 @@ fn values_of(expression: &IrExpr) -> Option<TypeName> {
 
 fn rewrite_one(ir: &mut IrFile, realized: &HashMap<TypeName, Realized>, expression: ExprId) {
     let replacement = match ir.expr(expression) {
-        IrExpr::EnumEntry { classifier, name } => {
+        IrExpr::EnumEntry {
+            self_receiver: Some(receiver),
+            ..
+        } => IrExpr::Block {
+            stmts: Vec::new(),
+            value: Some(*receiver),
+        },
+        IrExpr::EnumEntry {
+            classifier,
+            name,
+            self_receiver: None,
+        } => {
             let classifier = *classifier;
             let Some(enum_class) = realized.get(&classifier) else {
                 return;

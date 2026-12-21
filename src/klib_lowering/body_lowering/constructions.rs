@@ -75,6 +75,7 @@ impl BodyLowering<'_> {
         let value = self.ir.add_expr(IrExpr::EnumEntry {
             classifier,
             name: name.into(),
+            self_receiver: None,
         });
         self.ir.set_logical_type(value, ty);
         Ok(value)
