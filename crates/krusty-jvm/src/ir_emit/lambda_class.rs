@@ -117,10 +117,7 @@ pub(super) fn emit_lambda_class(
         (enclosure, _) => enclosure,
     };
     if let Some((owner, method)) = enclosure {
-        match method {
-            Some((name, descriptor)) => cw.set_enclosing_method(&owner, &name, &descriptor),
-            None => cw.set_enclosing_class(&owner),
-        }
+        super::enclosure::write_enclosure(&mut cw, &owner, method.as_ref());
     }
     let origin = lambda.inline_origin.then(|| {
         super::enclosure::start_inline_class_source_map(
