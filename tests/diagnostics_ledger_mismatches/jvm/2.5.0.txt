@@ -5582,9 +5582,7 @@ compiler/testData/diagnostics/testsWithStdLib/annotations/jvmRecordWithoutJdk15.
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/constOrJvmFieldProperty.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/constructorProperty.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/finalAndAbstract.kt
-compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/functions.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/interfaceCompanion.kt
-compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/localFun.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/property.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/kClass/kClassOutArrayInAnnotationsOutVariance.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/multipleAnnotationsWithAllUseSiteTarget.kt
