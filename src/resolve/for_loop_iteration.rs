@@ -790,7 +790,7 @@ impl Checker<'_> {
             return;
         }
         let Some(plan) =
-            self.select_indexed_members(char_sequence, wk::CHAR_SEQUENCE_LENGTH, Ty::Char)
+            self.indexed_member_plan(char_sequence, wk::CHAR_SEQUENCE_LENGTH, Ty::Char)
         else {
             return;
         };
@@ -810,7 +810,7 @@ impl Checker<'_> {
             return;
         }
         let selected = array_ty.array_elem().and_then(|element| {
-            self.select_indexed_members(array_ty, "size", element)
+            self.indexed_member_plan(array_ty, "size", element)
                 .filter(|plan| {
                     !matches!(
                         plan.get.as_ref(),
@@ -838,7 +838,7 @@ impl Checker<'_> {
     }
 
     /// The `Int` property `size_name` and the `get(Int): element` member `receiver` declares.
-    fn select_indexed_members(
+    fn indexed_member_plan(
         &self,
         receiver: Ty,
         size_name: &str,
