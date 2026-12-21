@@ -512,12 +512,6 @@ functions/localFunctions/localFunctionVsLocalVariable.kt
 ieee754/asComparableToDouble.kt
 ieee754/asComparableToDouble_properIeeeComparisons.kt
 ieee754/comparableTypeCast.kt
-ieee754/equalsDouble_properIeeeComparisons.kt
-ieee754/equalsFloat_properIeeeComparisons.kt
-ieee754/equalsNullableDouble_properIeeeComparisons.kt
-ieee754/equalsNullableFloat_properIeeeComparisons.kt
-ieee754/smartCastOnWhenSubjectAfterCheckInBranch_properIeeeComparisons.kt
-ieee754/smartCastToDifferentTypesWithNumericPromotion_properIeeeComparisons.kt
 increment/arrayElement.kt
 increment/classNaryGetSet.kt
 increment/classVarargGetSet.kt
@@ -1047,4 +1041,3 @@ when/kt5448.kt
 when/noElseCoerceToUnit.kt
 when/nullableWhen.kt
 when/stringOptimization/temporaryVarInWhenByStringIsDisposedProperly.kt
-when/whenSubjectVariable/ieee754EqualityWithSmartCast.kt
