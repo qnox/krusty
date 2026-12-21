@@ -1,5 +1,6 @@
 use super::*;
 use crate::metadata::klib_ir::tree::KlibIrParameter;
+use crate::metadata::klib_ir::KlibIrConstant;
 
 #[test]
 fn a_non_member_parameter_default_owner_preserves_the_override_walk_error() {
