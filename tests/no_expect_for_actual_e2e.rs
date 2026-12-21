@@ -71,12 +71,11 @@ fn both_reports(
             args.multiplatform
                 .then_some("-XXLanguage:+MultiPlatformProjects")
                 .into_iter()
-                .chain(args.render_names.then_some("-Xrender-internal-diagnostic-names"))
                 .chain(
-                    args.krusty
-                        .iter()
-                        .copied(),
+                    args.render_names
+                        .then_some("-Xrender-internal-diagnostic-names"),
                 )
+                .chain(args.krusty.iter().copied())
                 .chain(["-no-stdlib", "-cp"]),
         )
         .arg(common::stdlib_jar())
@@ -2641,10 +2640,7 @@ fn named_split_reports(
 
 /// Assert both compilers report the same complete ledger, that it names `names` in order, and that
 /// every entry carries a factory name.
-fn assert_named_identical(
-    (reference, krusty): (Vec<Reported>, Vec<Reported>),
-    names: &[&str],
-) {
+fn assert_named_identical((reference, krusty): (Vec<Reported>, Vec<Reported>), names: &[&str]) {
     assert_eq!(krusty, reference, "the complete ledgers must agree");
     let rendered = reference
         .iter()
