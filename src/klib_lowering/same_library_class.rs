@@ -560,6 +560,20 @@ pub(super) fn classifier(
     }
 }
 
+/// Whether the classifier `name` is an interface `module` itself declares without publishing it,
+/// or `None` when `module` declares no such class.
+pub(super) fn local_classifier_is_interface(
+    bodies: &KlibDeclarationBodies,
+    module: &str,
+    name: TypeName,
+) -> Option<bool> {
+    bodies
+        .module_local_class_where(module, |signature| {
+            classifier_name(module, signature) == Some(name)
+        })
+        .map(|(_, class)| class_kind(class.base.flags) == TypeKind::Interface)
+}
+
 /// The calling compilation's class model `public`, extended with the same-library classes
 /// materialized in `classes`: the direct supertypes of a materialized class are the ones written on
 /// it, so every subtype rule, function-type variance included, reads it as any other class. A class
@@ -951,6 +965,9 @@ pub(super) struct PreparedLocalInterface<'a> {
     pub(super) self_type: Ty,
     pub(super) supertypes: Vec<Ty>,
     pub(super) interfaces: Vec<TypeName>,
+    /// The non-public interfaces of the same library among [`Self::interfaces`], by signature,
+    /// which the linker installs before this one.
+    pub(super) local_interfaces: Vec<KlibIrSignature>,
     pub(super) formals: Vec<Ty>,
     pub(super) types: KlibTypeParameters,
     pub(super) class_type_parameters: Vec<String>,
@@ -1018,11 +1035,29 @@ fn prepare_interface<'a>(
     }
     // An installed interface's members take numbers of their own, which one extending it would
     // have to share.
-    if !local_interfaces.is_empty() {
-        return Err(unsupported(
-            "a non-public interface extending a non-public interface",
-        ));
+    // An interface that declares none takes no number, so extending it shares nothing.
+    for (parent, _) in &local_interfaces {
+        let declares_members = source
+            .bodies
+            .module_local_class(source.module, parent)
+            .is_none_or(|(_, parent)| {
+                parent.members.iter().any(|member| {
+                    matches!(
+                        member,
+                        KlibIrMember::Function(_)
+                            | KlibIrMember::Property(_)
+                            | KlibIrMember::Field(_)
+                    )
+                })
+            });
+        if declares_members {
+            return Err(unsupported(
+                "a non-public interface extending a non-public interface that declares members",
+            ));
+        }
     }
+    let (local_interfaces, local_interface_names): (Vec<_>, Vec<_>) =
+        local_interfaces.into_iter().unzip();
     let self_type = Ty::obj_args_name(classifier_name, &formals);
     let Some(receiver) = &class.this_receiver else {
         return Err(mismatch("an interface has no instance receiver"));
@@ -1061,7 +1096,12 @@ fn prepare_interface<'a>(
         classifier: classifier_name,
         self_type,
         supertypes,
-        interfaces: interfaces.iter().map(|interface| interface.name).collect(),
+        interfaces: interfaces
+            .iter()
+            .map(|interface| interface.name)
+            .chain(local_interface_names)
+            .collect(),
+        local_interfaces,
         formals,
         types,
         class_type_parameters,
