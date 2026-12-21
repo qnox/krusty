@@ -1343,6 +1343,15 @@ fn native_official_dependency_template_folds_constants_of_other_types_runs() {
     );
 }
 
+/// A library suspend member of a generic class bounded by an interface and its nested class.
+#[test]
+fn native_official_dependency_continuation_bound_of_a_class_formal_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyContinuationBoundOfAClassFormal.kt"),
+        "DependencyContinuationBoundOfAClassFormal",
+    );
+}
+
 /// A library `when` over a nullable parameter proves it non-null in its `else` branch.
 #[test]
 fn native_official_dependency_when_subject_proves_non_null_runs() {
