@@ -53,6 +53,7 @@ mod inline_parameters;
 mod inner_classes;
 mod internal_names;
 pub mod ir_emit;
+mod jvm_checks;
 pub mod jvm_target;
 mod lambda_classes;
 mod lambda_offsets;

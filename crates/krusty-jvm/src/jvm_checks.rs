@@ -1,0 +1,36 @@
+//! The checks only a JVM compilation runs over the JVM's physical declarations.
+//!
+//! kotlinc reports these from its JVM backend's signature-clash detector, after the common
+//! frontend checks have passed, so a clash is only reachable once the module has no frontend
+//! error. Each check is one module reporting one kotlinc diagnostic through the shared
+//! [`Reporter`], over a [`ClashSubject`] that carries the facts the representation passes chose.
+
+mod accidental_override;
+mod conflicting_inherited_jvm_declarations;
+
+use crate::declaration_collisions::inherited_signature_diagnostics::SlotSignatureFacts;
+use krusty::checker_registry::Reporter;
+use krusty::diag::DiagSink;
+use krusty::ir::IrFile;
+
+/// A class file's declarations with the JVM signatures the backend realized for them.
+pub(crate) struct ClashSubject<'a> {
+    pub(crate) ir: &'a IrFile,
+    pub(crate) slots: SlotSignatureFacts<'a>,
+}
+
+type JvmCheck = fn(&ClashSubject<'_>, &mut Reporter<'_>);
+
+/// The JVM's checks, in kotlinc's order.
+const JVM_CHECKS: &[JvmCheck] = &[
+    accidental_override::check,
+    conflicting_inherited_jvm_declarations::check,
+];
+
+/// Run every JVM check over `subject`, reporting into `diags`.
+pub(crate) fn run(subject: &ClashSubject<'_>, diags: &mut DiagSink) {
+    let mut reporter = Reporter::new(diags, subject.ir.reference, &[]);
+    for check in JVM_CHECKS {
+        check(subject, &mut reporter);
+    }
+}
