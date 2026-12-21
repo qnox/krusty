@@ -3711,18 +3711,12 @@ pub(crate) fn finalized_streamed_signature_index(
             .filter(|d| source_supertypes.get(d.supertype as usize) != Some(&Ty::Error))
             .map(|delegation| {
                 let interface = *source_supertypes.get(delegation.supertype as usize)?;
-                let source = match delegation.source {
-                    crate::fir::HeaderInterfaceDelegateSource::ConstructorParameter(parameter) => {
-                        crate::fir::ResolvedInterfaceDelegateSource::ConstructorParameter(parameter)
-                    }
-                    crate::fir::HeaderInterfaceDelegateSource::ConstructorProperty(parameter) => {
-                        crate::fir::ResolvedInterfaceDelegateSource::ConstructorProperty(parameter)
-                    }
-                    crate::fir::HeaderInterfaceDelegateSource::ConstructorBodyInitializer => {
-                        crate::fir::ResolvedInterfaceDelegateSource::ConstructorBodyInitializer
-                    }
-                };
-                Some((interface, source, delegation.line))
+                Some(
+                    super::interface_delegation::InterfaceDelegationInput::from_header(
+                        interface,
+                        *delegation,
+                    ),
+                )
             })
             .collect::<Option<Vec<_>>>();
         let Some(interface_delegations) = interface_delegations else {
