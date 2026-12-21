@@ -32,6 +32,8 @@ fun narrow(): Int = hostNarrow().toInt()
 
 fun counted(): Int = hostCounter(40).total()
 
+fun counterAsAny(): Any = hostCounter(40)
+
 external fun hostRun(task: () -> Unit)
 
 external fun hostMap(value: Int, transform: (Int) -> Int): Int
@@ -116,3 +118,13 @@ fun narrowCallback(): Int = hostNarrowCallback { byte, short -> byte * 1000 + sh
 external fun hostFunctionResult(): () -> Int
 
 fun functionResult(): Int = hostFunctionResult()()
+
+fun castCounter(): Int {
+    val any: Any = hostCounter(40)
+    return (any as Counter).total()
+}
+
+fun bridgedCounter(): Int {
+    val total: (Counter) -> Int = { counter -> counter.total() }
+    return total(hostCounter(40))
+}

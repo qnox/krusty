@@ -2196,6 +2196,7 @@ impl JvmLibraries {
                     .then(|| classpath_annotation_targets(&ci)),
                 mapped_collection: None,
                 mapped_builtin: is_mapped_builtin,
+                is_external: false,
                 annotation_element_defaults: annotation_element_defaults(&ci),
                 deprecation,
             })
