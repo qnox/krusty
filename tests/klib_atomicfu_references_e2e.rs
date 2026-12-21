@@ -33,6 +33,8 @@ const INIT_BLOCK: &str =
     include_str!("box_regressions/multimodule/DependencyObjectLiteralWithInitBlock.kt");
 const NULLABLE_ASSERTION: &str =
     include_str!("box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt");
+const CONTINUATION_BOUND: &str =
+    include_str!("box_regressions/multimodule/DependencyContinuationBoundOfAClassFormal.kt");
 const FUNCTION_REFERENCE_NAME: &str =
     include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt");
 const GENERIC_CONSTRUCTOR_REFERENCE: &str =
@@ -103,6 +105,12 @@ fn a_dependency_stores_a_not_null_assertion_into_a_nullable_property() {
 #[test]
 fn a_dependency_template_folds_constants_of_other_types() {
     atomicfu_consumer_runs(TEMPLATE_CONSTANTS, &[]);
+}
+
+/// A library suspend member of a generic class bounded by an interface and its nested class.
+#[test]
+fn a_dependency_suspend_member_of_a_class_bounded_by_an_interface_runs() {
+    atomicfu_consumer_runs(CONTINUATION_BOUND, &[]);
 }
 
 #[test]
