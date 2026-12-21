@@ -39,6 +39,8 @@ const LATEINIT_INITIALIZATION: &str =
     include_str!("box_regressions/multimodule/DependencyTestsLateinitInitialization.kt");
 const WHEN_SUBJECT_PROOF: &str =
     include_str!("box_regressions/multimodule/DependencyWhenSubjectProvesNonNull.kt");
+const CAPTURED_POSTFIX: &str =
+    include_str!("box_regressions/multimodule/DependencyPostfixIncrementOfACapturedVar.kt");
 const PRIVATE_BOUND: &str =
     include_str!("box_regressions/multimodule/DependencyInlineBoundOfAPrivateNestedClassifier.kt");
 const FUNCTION_REFERENCE_NAME: &str =
@@ -141,6 +143,12 @@ fn a_dependency_tests_whether_a_lateinit_property_is_initialized_in_an_uninlined
 #[test]
 fn a_dependency_when_subject_proves_a_parameter_non_null() {
     atomicfu_consumer_runs(WHEN_SUBJECT_PROOF, &[]);
+}
+
+/// A library lambda post-increments a variable it captures.
+#[test]
+fn a_dependency_post_increments_a_captured_variable() {
+    atomicfu_consumer_runs(CAPTURED_POSTFIX, &["-Xklib-ir-inliner=disabled"]);
 }
 
 /// A library inline member bounded by a nested interface of a private sealed interface.
