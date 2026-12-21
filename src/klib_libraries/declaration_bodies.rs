@@ -1419,6 +1419,39 @@ impl KlibDeclarationBodies {
         library.file_private_function_signature(&identity)
     }
 
+    /// The public member the file-local fake override `signature` of `module` stands for: a
+    /// member a class private to its file inherits from a public superclass, which is a call of
+    /// that provider member. `None` when `signature` is no fake override, inherits no single
+    /// declaration, or inherits one the library keeps private to its file.
+    pub(crate) fn module_inherited_public_member(
+        &self,
+        module: &str,
+        signature: &KlibIrSignature,
+    ) -> Option<KlibIrSignature> {
+        let library = &self.libraries[*self.modules.get(module)?];
+        // The fake override's id is the one it would have in a public class.
+        let identity = library.file_private_identity(signature);
+        let identity = identity?;
+        let [inherited] = self
+            .overridden_declarations(module, &identity)
+            .ok()?
+            .try_into()
+            .ok()?;
+        let inherited: KlibDependencyCallable = inherited;
+        let KlibCalleeOrigin::Exact(_) =
+            self.callee_origin(&inherited.module, &inherited.declaration)
+        else {
+            return None;
+        };
+        match inherited.declaration {
+            KlibDeclarationSignature::Public(public) => Some(KlibIrSignature::Public(public)),
+            KlibDeclarationSignature::Accessor(accessor) => {
+                Some(KlibIrSignature::Accessor(accessor))
+            }
+            KlibDeclarationSignature::FileLocal { .. } => None,
+        }
+    }
+
     /// The class in `module` that declares the file-local function `signature` directly.
     pub(crate) fn module_class_declaring<'a>(
         &'a self,
