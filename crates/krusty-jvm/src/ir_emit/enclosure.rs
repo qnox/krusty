@@ -42,6 +42,10 @@ pub(super) fn write_enclosure(
     );
 }
 
+/// A class's realized enclosure: its owner class and, when a method immediately encloses it, that
+/// method's `(name, descriptor)`.
+pub(super) type RealizedEnclosure = (String, Option<(String, String)>);
+
 /// Give a generated class its `EnclosingMethod` and its `InnerClasses` rows together: both derive
 /// from the one scope the class is declared in.
 pub(super) fn enclose_class(
@@ -51,7 +55,17 @@ pub(super) fn enclose_class(
     facade: &str,
     writer: &mut krusty::jvm::classfile::ClassWriter,
 ) {
-    if let Some((owner, method)) = class_enclosure(ir, env.override_results, class, facade) {
+    let enclosure = class_enclosure(ir, env.override_results, class, facade);
+    enclose_class_in(env, enclosure, writer);
+}
+
+/// [`enclose_class`] for a producer that has already settled the class's enclosure.
+pub(super) fn enclose_class_in(
+    env: &super::EmitEnv,
+    enclosure: Option<RealizedEnclosure>,
+    writer: &mut krusty::jvm::classfile::ClassWriter,
+) {
+    if let Some((owner, method)) = enclosure {
         write_enclosure(writer, &owner, method.as_ref());
     }
     env.inner_classes.register(writer);
