@@ -8,15 +8,19 @@ use super::{FirCallTarget, FirPropertyTarget};
 pub enum FirBuiltinIterableKind {
     Array,
     String,
+    /// An unsigned array value class (`UByteArray`, `UShortArray`, `UIntArray`, `ULongArray`),
+    /// whose `size` is cached once before the loop and whose elements are read through `get`.
+    UnsignedArray(Box<FirIndexedMembers>),
     /// Any other `CharSequence` (`CharSequenceIterationHandler`). Its length may change while the
     /// loop runs, so the loop reads it again before every iteration instead of caching it.
-    CharSequence(Box<FirCharSequenceIndexing>),
+    CharSequence(Box<FirIndexedMembers>),
 }
 
-/// The `length` and `get(Int)` of `kotlin.CharSequence` an indexed loop over a `CharSequence`
-/// reads, selected by resolution on `CharSequence` itself.
+/// The `size`/`length` property and `get(Int)` of a receiver an indexed loop indexes directly
+/// (`ArrayIterationHandler` for unsigned arrays, `CharSequenceIterationHandler` for `CharSequence`),
+/// selected by resolution on the declaring class itself.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FirCharSequenceIndexing {
-    pub length: FirPropertyTarget,
+pub struct FirIndexedMembers {
+    pub size: FirPropertyTarget,
     pub get: FirCallTarget,
 }

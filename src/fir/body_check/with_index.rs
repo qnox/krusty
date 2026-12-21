@@ -4,9 +4,8 @@
 
 use super::*;
 use crate::fir::{
-    FirBuiltinIterableKind, FirCharSequenceIndexing, FirConversionKind, FirDestructureEntry,
-    FirExprKind, FirIndexedValueComponent, FirStatementId, FirStatementKind, FirWithIndexLoop,
-    LocalValueId,
+    FirBuiltinIterableKind, FirConversionKind, FirDestructureEntry, FirExprKind, FirIndexedMembers,
+    FirIndexedValueComponent, FirStatementId, FirStatementKind, FirWithIndexLoop, LocalValueId,
 };
 use crate::libraries::CompilerIntrinsic;
 use crate::resolve::ResolvedCall;
@@ -254,6 +253,22 @@ impl BodyFirChecker<'_> {
             .info
             .semantic_ty(receiver_source)
             .platform_lower_bound();
+        if receiver_ty.is_unsigned_array() {
+            if let Some(element_ty) = receiver_ty.array_read_elem() {
+                let element_ty = self.resolved_type(span, element_ty)?;
+                let kind = match self.indexed_members(span, receiver_ty.non_null())? {
+                    Some(indexing) => FirBuiltinIterableKind::UnsignedArray(Box::new(indexing)),
+                    None => FirBuiltinIterableKind::Array,
+                };
+                return Ok(Some(FirLoopHeader::Iterable {
+                    variable: element,
+                    element_ty,
+                    variable_ty: element_ty,
+                    kind,
+                    iterable: receiver,
+                }));
+            }
+        }
         let indexed = receiver_ty
             .array_read_elem()
             .map(|element| (element, FirBuiltinIterableKind::Array))
@@ -271,7 +286,7 @@ impl BodyFirChecker<'_> {
         if declared_receiver.obj_internal() == Some(crate::types::wk::char_sequence()) {
             let element_ty = self.resolved_type(span, Ty::Char)?;
             return self
-                .char_sequence_indexing(span, declared_receiver)?
+                .indexed_members(span, declared_receiver)?
                 .map(|indexing| {
                     Ok(FirLoopHeader::Iterable {
                         variable: element,
@@ -303,25 +318,25 @@ impl BodyFirChecker<'_> {
             .map(Some)
     }
 
-    /// The `length` and `get` of `kotlin.CharSequence` (`char_sequence`) resolution selected for
-    /// indexing a `CharSequence`. `None` keeps the loop iterating `IndexedValue`s.
-    pub(super) fn char_sequence_indexing(
+    /// The `size`/`length` and `get(Int)` resolution selected for indexing `receiver`. `None`
+    /// keeps the enclosing loop form when the library declarations were not selected.
+    pub(super) fn indexed_members(
         &self,
         span: crate::diag::Span,
-        char_sequence: Ty,
-    ) -> Result<Option<FirCharSequenceIndexing>, BodyCheckFailure> {
-        let Some(indexing) = self.info.char_sequence_indexing() else {
+        receiver: Ty,
+    ) -> Result<Option<FirIndexedMembers>, BodyCheckFailure> {
+        let Some(indexing) = self.info.indexed_members(receiver) else {
             return Ok(None);
         };
-        let length = self.property_target_at(
+        let size = self.property_target_at(
             Some(span),
             None,
             Some(super::properties::ExternalPropertyTarget {
                 declaring_receiver: None,
-                property: indexing.length.property,
-                receiver: Some(char_sequence),
+                property: indexing.size.property,
+                receiver: Some(receiver),
                 parameters: Vec::new(),
-                result: indexing.length.ty,
+                result: indexing.size.ty,
                 extension_receiver_parameter: None,
 
                 metadata_constant_read: false,
@@ -331,8 +346,8 @@ impl BodyFirChecker<'_> {
             &[],
         )?;
         let get = self.selected_call_target(Some(span), Some(&indexing.get))?;
-        Ok(Some(FirCharSequenceIndexing {
-            length,
+        Ok(Some(FirIndexedMembers {
+            size,
             get: get.target,
         }))
     }
@@ -391,5 +406,88 @@ mod tests {
             ),
             "loop body should start directly with inner `val z`"
         );
+    }
+
+    #[test]
+    fn unsigned_array_loops_select_external_size_and_get_members() {
+        use crate::fir::{FirBuiltinIterableKind, FirCallTarget, FirPropertyTarget};
+
+        let (plain_body, _) = checked_function_body_with_platform(
+            "@file:OptIn(ExperimentalUnsignedTypes::class)\n\
+             fun sumPlain(xs: UIntArray): UInt {\n\
+                 var sum = 0u\n\
+                 for (u in xs) {\n\
+                     sum += u\n\
+                 }\n\
+                 return sum\n\
+             }\n",
+            "sumPlain",
+            jvm_stdlib_semantics(),
+        );
+        let plain_loop = (0..plain_body.statement_count())
+            .find_map(|raw| {
+                match plain_body
+                    .statement(FirStatementId::from_raw(raw as u32))
+                    .map(|statement| &statement.kind)
+                {
+                    Some(FirStatementKind::Loop {
+                        header:
+                            FirLoopHeader::Iterable {
+                                kind: FirBuiltinIterableKind::UnsignedArray(members),
+                                ..
+                            },
+                        ..
+                    }) => Some(members),
+                    _ => None,
+                }
+            })
+            .expect("plain UIntArray for loop should use UnsignedArray indexing");
+        assert!(matches!(
+            plain_loop.as_ref(),
+            crate::fir::FirIndexedMembers {
+                size: FirPropertyTarget::External { .. },
+                get: FirCallTarget::External { .. },
+            }
+        ));
+
+        let (with_index_body, _) = checked_function_body_with_platform(
+            "@file:OptIn(ExperimentalUnsignedTypes::class)\n\
+             fun sumWithIndex(xs: UIntArray): UInt {\n\
+                 var sum = 0u\n\
+                 for ((i, u) in xs.withIndex()) {\n\
+                     if (i >= 0) sum += u\n\
+                 }\n\
+                 return sum\n\
+             }\n",
+            "sumWithIndex",
+            jvm_stdlib_semantics(),
+        );
+        let with_index_loop = (0..with_index_body.statement_count())
+            .find_map(|raw| {
+                match with_index_body
+                    .statement(FirStatementId::from_raw(raw as u32))
+                    .map(|statement| &statement.kind)
+                {
+                    Some(FirStatementKind::Loop {
+                        header: FirLoopHeader::WithIndex(with_index),
+                        ..
+                    }) => match &with_index.nested {
+                        FirLoopHeader::Iterable {
+                            kind: FirBuiltinIterableKind::UnsignedArray(members),
+                            ..
+                        } => Some(members),
+                        other => panic!("expected UnsignedArray nested header, got {other:?}"),
+                    },
+                    _ => None,
+                }
+            })
+            .expect("withIndex UIntArray loop should use UnsignedArray indexing");
+        assert!(matches!(
+            with_index_loop.as_ref(),
+            crate::fir::FirIndexedMembers {
+                size: FirPropertyTarget::External { .. },
+                get: FirCallTarget::External { .. },
+            }
+        ));
     }
 }

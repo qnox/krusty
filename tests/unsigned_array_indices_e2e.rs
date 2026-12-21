@@ -58,3 +58,26 @@ fn an_unsigned_array_indices_loop_is_byte_identical_to_kotlinc() {
 fn an_unsigned_array_indices_loop_runs_like_kotlinc() {
     common::expect_box_same_as_kotlinc(&format!("{FUNCTIONS}{BOX}"), "unsigned_array_indices");
 }
+
+const FOR_LOOPS: &str = r#"@file:OptIn(ExperimentalUnsignedTypes::class)
+
+fun sumB(xs: UByteArray): UInt { var s = 0u; for (x in xs) s += x; return s }
+fun sumS(xs: UShortArray): UInt { var s = 0u; for (x in xs) s += x; return s }
+fun sumU(xs: UIntArray): UInt { var s = 0u; for (x in xs) s += x; return s }
+fun sumL(xs: ULongArray): ULong { var s = 0uL; for (x in xs) s += x; return s }
+fun idxB(xs: UByteArray): String { var s = ""; for ((i, x) in xs.withIndex()) s += "$i:$x;"; return s }
+fun idxS(xs: UShortArray): String { var s = ""; for ((i, x) in xs.withIndex()) s += "$i:$x;"; return s }
+fun idxU(xs: UIntArray): String { var s = ""; for ((i, x) in xs.withIndex()) s += "$i:$x;"; return s }
+fun idxL(xs: ULongArray): String { var s = ""; for ((i, x) in xs.withIndex()) s += "$i:$x;"; return s }
+fun idxNoElem(xs: UIntArray): String { var s = ""; for ((i, _) in xs.withIndex()) s += "$i:${xs[i]};"; return s }
+fun idxNoIndex(xs: UIntArray): String { var s = ""; for ((_, x) in xs.withIndex()) s += "$x;"; return s }
+"#;
+
+#[test]
+fn unsigned_array_for_and_with_index_loops_are_byte_identical_to_kotlinc() {
+    common::assert_classes_identical_to_kotlinc(
+        "UnsignedForLoops",
+        FOR_LOOPS,
+        &["UnsignedForLoopsKt"],
+    );
+}

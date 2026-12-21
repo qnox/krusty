@@ -350,7 +350,7 @@ impl BodyLowering<'_> {
 
     /// A read of a selected member property on the receiver expression `receiver_value`, which it
     /// takes as its operand.
-    fn member_property_read_on(
+    pub(super) fn member_property_read_on(
         &mut self,
         target: &crate::fir::FirPropertyTarget,
         receiver_value: ExprId,
@@ -497,6 +497,16 @@ impl BodyLowering<'_> {
                     args: vec![index_read],
                 });
                 self.ir.set_logical_type(element, element_ty.get());
+                (Some(size_declaration), condition, element)
+            }
+            FirBuiltinIterableKind::UnsignedArray(indexing) => {
+                let (size_declaration, condition, element) = self.unsigned_array_indexing(
+                    indexing,
+                    receiver_leaf,
+                    iterable_ty,
+                    element_ty.get(),
+                    index_slot,
+                )?;
                 (Some(size_declaration), condition, element)
             }
             FirBuiltinIterableKind::CharSequence(indexing) => {

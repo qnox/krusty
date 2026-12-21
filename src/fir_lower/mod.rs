@@ -24,7 +24,6 @@ mod call_result_tests;
 #[cfg(test)]
 mod call_target_tests;
 mod callable_reference_adapters;
-mod char_sequence_loops;
 mod checked;
 mod checked_arguments;
 mod class_activation;
@@ -53,6 +52,7 @@ mod floating_equality;
 mod function_references;
 mod function_value_conversions;
 mod generics;
+mod indexed_member_loops;
 mod inherited_superclass_members;
 mod initialization;
 mod inline_body;

@@ -44,9 +44,9 @@ pub struct IterationPlans {
     /// The `IllegalArgumentException(String)` constructor a stepped counted loop throws with when
     /// its step is not positive (`HeaderInfoBuilder`'s `checkStepIsPositive`), selected once.
     step_failure: Option<RuntimeConstruction>,
-    /// `kotlin.CharSequence`'s own `length` and `get`, selected once a loop indexes a
-    /// `CharSequence`.
-    char_sequence: Option<CharSequenceIndexing>,
+    /// Indexed-member iteration plans (`length`/`get` for `kotlin.CharSequence`, `size`/`get` for
+    /// unsigned array value classes), keyed by the declaring receiver type.
+    indexed_members: HashMap<Ty, IndexedMemberPlan>,
     /// The `index` and `value` properties of `kotlin.collections.IndexedValue`, selected once a
     /// loop destructures a `withIndex()` call.
     indexed_value: Option<IndexedValueProperties>,
@@ -72,12 +72,11 @@ pub struct IndexedValueProperties {
     pub value: ExternalPropertyId,
 }
 
-/// The members kotlinc's `CharSequenceIterationHandler` indexes a `CharSequence` with: the
-/// `length` it compares the index with on every iteration and the `get(Int)` it reads each
-/// element with, both declared by `kotlin.CharSequence` itself whatever the receiver's class.
+/// The size/length property and `get(Int)` member an indexed loop reads on a receiver whose
+/// declaring class exposes both (`kotlin.CharSequence`, `kotlin.U*Array`).
 #[derive(Clone, Debug)]
-pub struct CharSequenceIndexing {
-    pub length: LoopMemberProperty,
+pub struct IndexedMemberPlan {
+    pub size: LoopMemberProperty,
     pub get: Box<super::ResolvedCall>,
 }
 
@@ -106,9 +105,9 @@ impl IterationPlans {
         self.step_failure.as_ref()
     }
 
-    /// The selected `CharSequence.length` and `CharSequence.get`.
-    pub fn char_sequence(&self) -> Option<&CharSequenceIndexing> {
-        self.char_sequence.as_ref()
+    /// The selected size/length and `get(Int)` plan for `receiver`.
+    pub fn indexed_members(&self, receiver: Ty) -> Option<&IndexedMemberPlan> {
+        self.indexed_members.get(&receiver.non_null())
     }
 
     /// The selected `IndexedValue.index` and `IndexedValue.value`.
@@ -130,8 +129,8 @@ impl super::TypeInfo {
         self.iteration_plans.step_failure()
     }
 
-    pub fn char_sequence_indexing(&self) -> Option<&CharSequenceIndexing> {
-        self.iteration_plans.char_sequence()
+    pub fn indexed_members(&self, receiver: Ty) -> Option<&IndexedMemberPlan> {
+        self.iteration_plans.indexed_members(receiver)
     }
 
     /// Whether the iterable's selected iterator is the standard `CharSequence.iterator`
@@ -217,9 +216,9 @@ impl SelectsExternalMembers for IndexedValueProperties {
     }
 }
 
-impl SelectsExternalMembers for CharSequenceIndexing {
+impl SelectsExternalMembers for IndexedMemberPlan {
     fn selected_external_members(&self, record: &mut dyn FnMut(SelectedExternal)) {
-        self.length.selected_external_members(record);
+        self.size.selected_external_members(record);
         self.get.selected_external_members(record);
     }
 }
@@ -375,6 +374,9 @@ impl Checker<'_> {
         // (`Obj("kotlin/Array", [T])`) — iterate either as an array. The variable is a read of
         // that element: `Array<out T>` and `Array<*>` yield `T`, not the projection wrapper.
         let elem = if let Some(element) = iteration_ty.array_read_elem() {
+            if iteration_ty.is_unsigned_array() {
+                self.record_member_indexing(iteration_ty.non_null(), wk::SIZE, element);
+            }
             element
         } else if iteration_ty == Ty::String {
             Ty::Char // iterating a String yields its chars
@@ -588,7 +590,11 @@ impl Checker<'_> {
             None,
         );
         if iterator_protocol_indexes_char_sequence(&target) {
-            self.record_char_sequence_indexing(Ty::obj_name(wk::char_sequence()));
+            self.record_member_indexing(
+                Ty::obj_name(wk::char_sequence()),
+                wk::CHAR_SEQUENCE_LENGTH,
+                Ty::Char,
+            );
         }
         target.enhancement = ProtocolEnhancement { iterator, element };
         if let Some(element) = self.intersection_iteration_element(scope, iterable) {
@@ -679,8 +685,14 @@ impl Checker<'_> {
         let receiver_ty = call.receiver;
         self.record_indexed_value_properties();
         let class = receiver_ty.obj_internal();
+        if receiver_ty.is_unsigned_array() {
+            if let Some(element) = receiver_ty.array_elem() {
+                self.record_member_indexing(receiver_ty.non_null(), wk::SIZE, element);
+            }
+            return;
+        }
         if class == Some(wk::char_sequence()) {
-            self.record_char_sequence_indexing(receiver_ty);
+            self.record_member_indexing(receiver_ty.non_null(), wk::CHAR_SEQUENCE_LENGTH, Ty::Char);
             return;
         }
         if class != Some(wk::iterable()) && class != Some(wk::sequence()) {
@@ -693,6 +705,18 @@ impl Checker<'_> {
             return;
         };
         let receiver = *receiver;
+        let actual_receiver = self
+            .expr_types
+            .get(receiver.0 as usize)
+            .copied()
+            .unwrap_or(Ty::Error)
+            .platform_lower_bound();
+        if actual_receiver.is_unsigned_array() {
+            if let Some(element) = actual_receiver.array_elem() {
+                self.record_member_indexing(actual_receiver.non_null(), wk::SIZE, element);
+            }
+            return;
+        }
         crate::trace_compiler!(
             "resolve",
             "withIndex loop receiver {receiver:?} iterated as {receiver_ty:?}",
@@ -729,48 +753,46 @@ impl Checker<'_> {
         }
     }
 
-    /// Select `length` and `get(Int)` on `kotlin.CharSequence` (`char_sequence`), once per checked
-    /// file: the declarations kotlinc's `CharSequenceIterationHandler` takes from the class itself.
-    /// A family that selects no single member leaves the loop iterating `IndexedValue`s.
-    fn record_char_sequence_indexing(&mut self, char_sequence: Ty) {
-        if self.iteration_plans.char_sequence.is_some() {
+    /// Select `size_name: Int` and `get(Int): element_ty` on `receiver`, once per checked file
+    /// and normalized receiver type.
+    fn record_member_indexing(&mut self, receiver: Ty, size_name: &str, element_ty: Ty) {
+        let receiver = receiver.non_null();
+        if self.iteration_plans.indexed_members.contains_key(&receiver) {
             return;
         }
-        let Some(length) = self
+        let Some(size) = self
             .resolver()
-            .select_member_property(char_sequence, wk::CHAR_SEQUENCE_LENGTH)
+            .select_member_property(receiver, size_name)
             .and_then(|selected| {
                 Some(LoopMemberProperty {
                     property: selected.property?.getter.external_property_identity?,
                     ty: selected.ty,
                 })
             })
-            .filter(|length| length.ty == Ty::Int)
+            .filter(|size| size.ty == Ty::Int)
         else {
             return;
         };
-        let Some(get) = self.char_sequence_get(char_sequence) else {
+        let Some(get) = self.indexed_member_get(receiver, element_ty) else {
             return;
         };
         crate::trace_compiler!(
             "resolve",
-            "CharSequence indexed through {length:?} and {get:?}"
+            "{receiver:?} indexed through {size:?} and {get:?}"
         );
-        let indexing = CharSequenceIndexing {
-            length,
+        let plan = IndexedMemberPlan {
+            size,
             get: Box::new(get),
         };
-        self.selected_external_members.record(&indexing);
-        self.iteration_plans.char_sequence = Some(indexing);
+        self.selected_external_members.record(&plan);
+        self.iteration_plans.indexed_members.insert(receiver, plan);
     }
 
-    /// The member `operator fun get(index: Int): Char` of `kotlin.CharSequence`, selected among the
+    /// The member `operator fun get(index: Int): element_ty` of `receiver`, selected among the
     /// class's members by ordinary overload selection over an `Int` argument.
-    fn char_sequence_get(&self, char_sequence: Ty) -> Option<super::ResolvedCall> {
+    fn indexed_member_get(&self, receiver: Ty, element_ty: Ty) -> Option<super::ResolvedCall> {
         let name = wk::INDEXED_GET;
-        let (mut functions, _) = self
-            .stable_receiver_callables(char_sequence, name)
-            .into_parts();
+        let (mut functions, _) = self.stable_receiver_callables(receiver, name).into_parts();
         functions
             .overloads
             .retain(|candidate| candidate.kind == crate::libraries::FnKind::Member);
@@ -778,7 +800,7 @@ impl Checker<'_> {
         let crate::symbol_resolver::CandidateSelection::Selected((selected, params, ret)) = self
             .resolver()
             .select_receiver_function_with_params_tracking(
-                char_sequence,
+                receiver,
                 name,
                 crate::symbol_resolver::FamilyArguments::Shared(&[
                     crate::symbol_resolver::CallArgKind::Typed(Ty::Int),
@@ -790,7 +812,7 @@ impl Checker<'_> {
         else {
             return None;
         };
-        if !selected.flags.operator || selected.context_count != 0 || ret != Ty::Char {
+        if !selected.flags.operator || selected.context_count != 0 || ret != element_ty {
             return None;
         }
         let mut member = selected.member_with_return(ret);
@@ -798,7 +820,7 @@ impl Checker<'_> {
         Some(super::ResolvedCall::Member(
             crate::symbol_resolver::ResolvedMember {
                 actualized_expect_member: false,
-                receiver: char_sequence,
+                receiver,
                 declaring_receiver: None,
                 physical_params: selected.callable.physical_params.clone(),
                 context_args: Vec::new(),
