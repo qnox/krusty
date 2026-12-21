@@ -107,9 +107,7 @@ pub(super) fn emit_func_ref_class(
     });
     // kotlinc's enclosure record: the scope the reference is written in, and an inner-only
     // `InnerClasses` entry for the class itself and each class it names.
-    if let Some((owner, method)) = class_enclosure(ir, env.override_results, c, facade) {
-        super::enclosure::write_enclosure(&mut cw, &owner, method.as_ref());
-    }
+    super::enclosure::enclose_class(ir, env, c, facade, &mut cw);
     // A reference the inline function itself declares is mapped like the lambdas it declares: the
     // class carries the function's file as its own source map. One nested in a class or lambda
     // of that function is the outer class's code, already mapped.
@@ -124,7 +122,6 @@ pub(super) fn emit_func_ref_class(
             &mut cw,
         );
     }
-    env.inner_classes.register(&mut cw);
     cw.add_interface(&jvm_function_interface(physical_arity));
     if suspend {
         // A suspend reference also carries kotlinc's suspend-function marker interface.
