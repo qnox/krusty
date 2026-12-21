@@ -46,42 +46,24 @@ fn a_lambda_in_a_same_file_inline_body_runs() {
 
 /// The declaring file writes the lambda's class. The caller's file compiles it under that file's
 /// name and source only to read it, and regenerates the reified one for each call.
-const OTHER_FILE_DECLARATION: &str = r#"fun <T> Array<T>.keep(predicate: (T) -> Boolean): List<T> = filter(predicate)
+const OTHER_FILE_DECLARATION: &str =
+    include_str!("box_regressions/aLambdaInAnotherFilesInlineBodyRuns.kt");
 
-fun call(f: () -> String) = f()
-
-inline fun <reified T> instancesOf(values: Array<Any>): List<T> =
-    values.keep { it is T }.map { it as T }
-
-inline fun exclaim(s: String): String = call { s + "!" }
-"#;
-
-const OTHER_FILE_CALLER: &str = r#"fun box(): String {
-    val values: Array<Any> = arrayOf("O", 1, 2L)
-    if (instancesOf<Int>(values) != listOf(1)) return "ints"
-    val strings = instancesOf<String>(values)
-    if (exclaim("K") != "K!") return "exclaim"
-    return strings[0] + "K"
-}
-"#;
+const OTHER_FILE_CALLER: &str =
+    include_str!("box_regressions/aLambdaInAnotherFilesInlineBodyRuns.kt");
 
 #[test]
 fn a_lambda_in_another_files_inline_body_is_reused_or_regenerated_like_kotlinc() {
     assert_like_kotlinc(&[
-        ("Declaration.kt", OTHER_FILE_DECLARATION),
-        ("Caller.kt", OTHER_FILE_CALLER),
+        (
+            "Declaration.kt",
+            &common::program_file(OTHER_FILE_DECLARATION, "Declaration.kt"),
+        ),
+        (
+            "Caller.kt",
+            &common::program_file(OTHER_FILE_CALLER, "Caller.kt"),
+        ),
     ]);
-}
-
-#[test]
-fn a_lambda_in_another_files_inline_body_runs() {
-    common::expect_box_ok_files_with_stdlib(
-        &[
-            ("Declaration.kt", OTHER_FILE_DECLARATION),
-            ("Caller.kt", OTHER_FILE_CALLER),
-        ],
-        "Caller",
-    );
 }
 
 /// A lambda class whose methods use a reified parameter is marked where its instance is loaded,

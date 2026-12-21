@@ -352,7 +352,7 @@ impl super::Checker<'_> {
             .map_or(&[][..], Vec::as_slice);
         let Some(owner) = self.body_class_storage_owner(declaration) else {
             self.diags
-                .error(class.span, "class storage has no checked classifier owner");
+                .internal_error(class.span, "class storage has no checked classifier owner");
             return;
         };
         let mut uses = FirstUses::for_class(
@@ -401,13 +401,13 @@ impl super::Checker<'_> {
             .collect::<Vec<_>>();
         let Some(owner) = self.body_class_storage_owner(declaration) else {
             self.diags
-                .error(class.span, "class storage has no checked classifier owner");
+                .internal_error(class.span, "class storage has no checked classifier owner");
             return;
         };
         let mut uses = FirstUses::for_class(self, scope, None, (owner, class), captures, &bindings);
         uses.collect(Closure::Class(class, Some(declaration)));
         if let Some(unordered) = uses.unordered.take() {
-            self.diags.error(
+            self.diags.internal_error(
                 class.span,
                 format!("internal error: anonymous class: {unordered}"),
             );
@@ -938,6 +938,9 @@ enum Closure<'w> {
     ConstructorLambda(ExprId, CaptureReadNamespace),
     /// A local function or classifier, included where it is used.
     Included(Inclusion),
+    /// A local superclass whose constructor receives this class's constructor-prefix parameters
+    /// directly, without reading backing fields of this class.
+    Superclass(DeclId),
     /// A local function referenced or called in constructor code: its captures follow the
     /// enclosing closure's own reads, and unshared value captures come from the constructor
     /// parameters rather than storage fields.
@@ -1185,6 +1188,9 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             Closure::ConstructorLocalFunction(statement, site) => {
                 self.constructor_local_function(statement, site, &mut closure_uses);
             }
+            Closure::Superclass(superclass) => {
+                self.superclass_captures(superclass, &mut closure_uses);
+            }
             Closure::DelegateDispatch(field) => self.stored_use(field, &mut closure_uses),
         }
         closure_uses.nested.sort_by_key(|(position, _)| *position);
@@ -1338,8 +1344,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             self.checker
                 .local_superclass_declaration(declaration, class)
         }) {
-            uses.nested
-                .push((0, Closure::Included(Inclusion::Classifier(superclass))));
+            uses.nested.push((0, Closure::Superclass(superclass)));
         }
         for method in &class.methods {
             let roots = callable_roots(&method.params, &method.body);
@@ -1482,6 +1487,15 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         }
     }
 
+    /// Captures forwarded to a local superclass constructor. Both primary and secondary `super(...)`
+    /// delegations forward this class's constructor-prefix parameters directly, without reading a
+    /// backing field on this class. Leave `self.included` untouched so a separate construction of
+    /// `superclass` inside a member body still marks its captures as stored.
+    fn superclass_captures(&mut self, declaration: DeclId, uses: &mut ClosureUses<'w>) {
+        let carried = self.carried_fields(declaration, uses);
+        uses.direct.extend(carried);
+    }
+
     /// An anonymous object constructed in this class's constructor code. Each value it carries
     /// from this class is passed from the constructor parameter at `construction`, so it is a
     /// construction read rather than a use of storage. A shared cell keeps its field, as a direct
@@ -1546,6 +1560,13 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                 let inner = self.inner_classes.contains(&declaration);
                 if inner {
                     self.class(class, None, uses);
+                    if let Some(superclass) = self
+                        .checker
+                        .local_superclass_declaration(declaration, class)
+                    {
+                        uses.nested
+                            .push((0, Closure::Included(Inclusion::Classifier(superclass))));
+                    }
                 }
                 return Vec::new();
             }
