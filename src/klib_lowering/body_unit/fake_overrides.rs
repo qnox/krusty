@@ -57,9 +57,14 @@ pub(super) fn inherited_member(
             declaration: KlibDeclarationSignature::Accessor(member),
             ..
         }) => Some(KlibIrSignature::Accessor(member)),
-        KlibCalleeOrigin::Exact(_) | KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => {
-            None
-        }
+        // A member a class private to its file inherits from a public superclass: the fake
+        // override has no serialized declaration, and the walk from its public-form id finds the
+        // provider member.
+        KlibCalleeOrigin::Missing => linker
+            .sources
+            .bodies
+            .module_inherited_public_member(&linker.active_module, callee),
+        KlibCalleeOrigin::Exact(_) | KlibCalleeOrigin::Ambiguous => None,
     }
 }
 
