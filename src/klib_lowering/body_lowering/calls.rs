@@ -859,7 +859,7 @@ impl BodyLowering<'_> {
             .filter(|(_, &method)| method == function)
             .map(|(&declaration, _)| declaration);
         let declaration = match (implemented.next(), implemented.next()) {
-            (None, _) => return Err(mismatch("master")),
+            (None, _) => return Ok(None),
             (Some(declaration), None) => declaration,
             (Some(_), Some(_)) => {
                 return Err(mismatch(
