@@ -1195,12 +1195,33 @@ fn wasm_library_reads_the_name_of_a_function_reference_runs() {
 }
 
 #[test]
+fn wasm_library_tests_whether_a_lateinit_property_is_initialized_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyTestsLateinitInitialization.kt");
+    let stem = "DependencyTestsLateinitInitialization";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the lateinit initialization module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library test of a lateinit property on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn wasm_library_post_increments_a_captured_variable_runs() {
     let source =
         include_str!("box_regressions/multimodule/DependencyPostfixIncrementOfACapturedVar.kt");
     let stem = "DependencyPostfixIncrementOfACapturedVar";
     super::box_reference_classes::checked_box(source, stem)
-        .expect("pinned kotlinc must run the captured postfix module graph");
+        .expect("pinned kotlinc must run the module graph");
     let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
     let units = krusty::conformance::module_units(&modules);
     for target in WasmTarget::ALL {
