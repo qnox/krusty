@@ -49,7 +49,6 @@ basics/k42000_1.kt
 basics/k42000_crossmodule.kt
 basics/spread_operator_0.kt
 basics/unchecked_cast6.kt
-basics/unit4.kt
 bce/bceCases.kt
 bce/delegatedProperty.kt
 bce/forEachIndexedTest.kt
@@ -170,7 +169,6 @@ closures/captureOuterProperty/inPropertyFromSuperClass.kt
 closures/captureOuterProperty/inPropertyFromSuperSuperClass.kt
 closures/capturedVarsOptimization/callableReferenceWithSwap.kt
 closures/capturedVarsOptimization/kt45446.kt
-closures/capturedVarsOptimization/withCoroutinesNoStdLib.kt
 closures/enclosingThis.kt
 closures/kt11634.kt
 closures/kt11634_2.kt
@@ -298,7 +296,6 @@ coroutines/featureIntersection/tailrec/controlFlowIf.kt
 coroutines/featureIntersection/tailrec/controlFlowWhen.kt
 coroutines/featureIntersection/tailrec/kt38920_localTailrec.kt
 coroutines/featureIntersection/tailrec/realStringEscape.kt
-coroutines/featureIntersection/tailrec/whenWithIs.kt
 coroutines/handleException.kt
 coroutines/illegalStateOnInvalidLabel.kt
 coroutines/indirectInlineUsedAsNonInline.kt
@@ -468,12 +465,10 @@ diagnostics/functions/tailRecursion/labeledThisReferences.kt
 diagnostics/functions/tailRecursion/recursiveCallInInlineLambda.kt
 diagnostics/functions/tailRecursion/recursiveCallInInlineLambdaWithCapture.kt
 diagnostics/functions/tailRecursion/recursiveInnerFunction.kt
-diagnostics/functions/tailRecursion/simpleReturnWithElse.kt
 diagnostics/functions/tailRecursion/tailCallInRun.kt
 diagnostics/functions/tailRecursion/tailrecWithExplicitCompanionObjectDispatcher.kt
 diagnostics/functions/tailRecursion/tailrecWithExplicitObjectDispatcher.kt
 diagnostics/functions/tailRecursion/thisReferences.kt
-diagnostics/functions/tailRecursion/whenWithIs.kt
 directInvokeOptimization/capturingLambda.kt
 directInvokeOptimization/kt53202_returns.kt
 directInvokeOptimization/simpleAnonymousFun.kt
@@ -548,7 +543,6 @@ funInterface/suspendFunInterfaceConversionCodegen.kt
 funInterface/suspendFunctionAndFunInterfaceSharedClassSplit.kt
 funInterface/typealiasedFunInterface.kt
 function/localFunction2.kt
-functions/delegatedPropertyWithMultipleOverriddens_generics.kt
 functions/functionExpression/functionExpression.kt
 functions/functionExpression/functionLiteralExpression.kt
 functions/functionNtoString.kt
@@ -704,8 +698,6 @@ inlineClasses/interfaceDelegation/kt38337Generic.kt
 inlineClasses/interfaceDelegation/memberExtValDelegationWithInlineClassParameterTypes.kt
 inlineClasses/interfaceDelegation/memberExtValDelegationWithInlineClassParameterTypesGeneric.kt
 inlineClasses/interfaceDelegation/memberExtVarDelegationWithInlineClassParameterTypes.kt
-inlineClasses/interfaceDelegation/memberFunDelegationToInlineClassWithInlineClassParameterTypes.kt
-inlineClasses/interfaceDelegation/memberFunDelegationToInlineClassWithInlineClassParameterTypesGeneric.kt
 inlineClasses/interfaceDelegation/memberFunDelegationWithInlineClassParameterTypes.kt
 inlineClasses/interfaceDelegation/memberFunDelegationWithInlineClassParameterTypesGeneric.kt
 inlineClasses/interfaceMethodCalls/genericDefaultInterfaceExtensionFunCallGeneric.kt
@@ -762,12 +754,9 @@ innerClass/inCallableReferenceLHSclassReference.kt
 innerClass/qualifiedThis.kt
 innerNested/kt63732.kt
 innerNested/superConstructorCall/localClassOuterDiffersFromInnerOuter.kt
-innerNested/superConstructorCall/localExtendsLocalWithClosure.kt
-innerNested/superConstructorCall/localWithClosureExtendsLocalWithClosure.kt
 innerNested/superConstructorCall/objectExtendsClassVararg.kt
 innerNested/superConstructorCall/objectExtendsInnerOfLocalVarargAndDefault.kt
 innerNested/superConstructorCall/objectExtendsInnerOfLocalWithCapture.kt
-innerNested/superConstructorCall/objectExtendsLocalWithClosure.kt
 innerNested/superConstructorCall/objectOuterDiffersFromInnerOuter.kt
 intrinsics/kt12125_inc_2.kt
 intrinsics/kt8666.kt
@@ -794,7 +783,6 @@ lateinit/isInitialized.kt
 lateinit/localNotInitialized.kt
 lazyCodegen/safeAssignComplex.kt
 localClass/localFunctionInLocalClass.kt
-localClass/localHierarchy.kt
 localClasses/anonymousObjectInParameterInitializer.kt
 localClasses/capturingInDefaultConstructorParameter.kt
 localClasses/closureWithSelfInstantiation.kt
@@ -821,8 +809,6 @@ multiplatform/k2/annotations/optionalExpectationAnnotation.kt
 multiplatform/k2/basic/contextInFakeOverride.kt
 multiplatform/k2/basic/expectActualCallableReference.kt
 multiplatform/k2/basic/expectActualTypealiasCoercion.kt
-multiplatform/k2/basic/nameBasedDestructuringFullForm.kt
-multiplatform/k2/basic/nameBasedDestructuringShortForm.kt
 multiplatform/k2/basic/removeExpectDeclarationsFromMetadata.kt
 multiplatform/k2/complexMatchings/expectCtorlessFinalToActualUnit.kt
 multiplatform/k2/hmpp/expectActualChainExtra3-3.kt
@@ -876,7 +862,6 @@ properties/classObjectProperties.kt
 properties/classPrivateArtificialFieldInsideNested.kt
 properties/const/intermoduleInlineConst.kt
 properties/kt1159.kt
-properties/kt4373.kt
 properties/lateinit/accessorExceptionPublic.kt
 properties/primitiveOverrideDelegateAccessor.kt
 properties/privateAccessorOfOverriddenProperty.kt
@@ -1056,11 +1041,9 @@ sam/kt64116.kt
 sam/samWithNullableUpperBound.kt
 sealed/multipleFiles_enabled.kt
 sealed/sealedInSameFile.kt
-secondaryConstructors/callFromLocalSubClass.kt
 secondaryConstructors/enums.kt
 secondaryConstructors/localClasses.kt
 smartCasts/implicitMemberReceiver.kt
-smartCasts/invokeRecieverSmartcastK2.kt
 smartCasts/kt44932.kt
 smartCasts/multipleSmartCast.kt
 smartCasts/smartCastOnSuper.kt
@@ -1099,8 +1082,6 @@ traits/doubleGenericDiamond.kt
 traits/receiverOfIntersectionType.kt
 try/finally9.kt
 try/returnsDifferentTypes.kt
-typeErasure/funWithTypeParameterAndContextParameter.kt
-typeErasure/funWithTypeParameterContextParameterAndExtensionReceiver.kt
 typeErasure/funWithTypeParameterContextParameterAndExtensionReceiverInsideClass.kt
 typeErasure/outerClassWithTypeParameterAndChainOfInnerClassesWithTypeParameters.kt
 typeErasure/outerClassWithTypeParameterAndInnerClassWithTypeParameter.kt
@@ -1137,13 +1118,11 @@ versionOverloads/memberTrailingLambdas.kt
 versionOverloads/multiFileDefaults.kt
 versionOverloads/valueClassSecondaryConstructor.kt
 wasmStringSwitch/typeOperatorSafeCast.kt
-when/emptyWhen.kt
 when/enumOptimization/nestedWhenInCondition.kt
 when/kt45081.kt
 when/kt47365.kt
 when/kt5448.kt
 when/noElseCoerceToUnit.kt
-when/noElseExhaustiveUnitExpected.kt
 when/nullableWhen.kt
 when/stringOptimization/temporaryVarInWhenByStringIsDisposedProperly.kt
 when/whenSubjectVariable/ieee754EqualityWithSmartCast.kt
