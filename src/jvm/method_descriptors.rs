@@ -10,7 +10,7 @@ use crate::types::{Ty, TyKind};
 pub fn jvm_declared_ty(ty: &Ty) -> Ty {
     fn is_nothing(ty: &Ty) -> bool {
         match ty.kind() {
-            TyKind::Nothing => true,
+            TyKind::Nothing | TyKind::Null => true,
             TyKind::Nullable(inner)
             | TyKind::PlatformNullable(inner)
             | TyKind::MutabilityFlexible(inner) => is_nothing(&inner),
@@ -44,4 +44,14 @@ pub fn jvm_tys(types: &[Ty]) -> Vec<Ty> {
 
 pub fn ir_method_desc(parameters: &[Ty], result: &Ty) -> String {
     method_descriptor(&jvm_tys(parameters), jvm_declared_ty(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn null_declares_the_void_slot() {
+        assert_eq!(jvm_declared_ty(&Ty::Null), Ty::obj("java/lang/Void"));
+    }
 }

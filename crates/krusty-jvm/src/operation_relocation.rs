@@ -65,9 +65,7 @@ pub(super) fn clone_below_representation_wrapper(ir: &mut IrFile, source: ExprId
     if let Some(line) = ir.take_source_line(source) {
         ir.set_source_line(target, line);
     }
-    if let Some(line) = ir.take_dispatch_line(source) {
-        ir.mark_dispatch_line(target, line);
-    }
+    ir.move_dispatch_line(source, target);
     // An empty factory's vararg (`uintArrayOf()` boxed as a `Collection<UInt>`) marks no line of
     // its own, which its factory line says; a store of the wrapper still takes the call's line.
     ir.share_factory_line(source, target);

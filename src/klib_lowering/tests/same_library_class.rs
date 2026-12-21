@@ -2153,6 +2153,60 @@ fn official_klib_materialized_suspend_members_keep_their_continuation_signature(
 }
 
 #[test]
+fn official_klib_calls_of_materialized_suspend_members_record_their_source_result() {
+    let source = r#"
+        package fixture
+        private interface Reader {
+            suspend fun read(value: String): String
+        }
+        private class Local : Reader {
+            override suspend fun read(value: String): String = value
+        }
+        private class GenericReader {
+            suspend fun <U> take(value: U): U = value
+        }
+        suspend fun runReader(value: String): Int {
+            val reader: Reader = Local()
+            reader.read(value)
+            return GenericReader().take(40)
+        }
+    "#;
+    let Some((unit, lowered)) =
+        lower_fixture_function("private-suspend-member-calls", source, "runReader")
+    else {
+        return;
+    };
+    assert_eq!(lowered, Ok(()));
+    let ir = unit.ir();
+    validated(ir);
+    let result_of = |name: &str| {
+        let recorded = ir
+            .suspend_calls
+            .iter()
+            .filter_map(|(&call, &result)| {
+                let function = match ir.expr(call) {
+                    crate::ir::IrExpr::Call { callee, .. } => match &**callee {
+                        crate::ir::Callee::Local(function) => *function,
+                        _ => return None,
+                    },
+                    crate::ir::IrExpr::MethodCall { class, index, .. } => {
+                        ir.classes[*class as usize].methods[*index as usize]
+                    }
+                    _ => return None,
+                };
+                (ir.functions[function as usize].name == name).then_some(result)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(recorded.len(), 1, "one recorded call of {name}");
+        recorded[0]
+    };
+    // A dispatched member keeps its declared result, and a generic one the call's substituted
+    // result rather than the declaration's type parameter.
+    assert_eq!(result_of("read"), Ty::String);
+    assert_eq!(result_of("take"), Ty::Int);
+}
+
+#[test]
 fn official_klib_local_class_calls_inherited_member_and_setter_fake_overrides() {
     use crate::symbol_source::{SymbolNamespace, SymbolSource};
     use crate::types::type_name;

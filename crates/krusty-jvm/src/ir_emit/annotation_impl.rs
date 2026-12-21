@@ -204,7 +204,7 @@ pub(super) fn emit_annotation_impl_class(
         method.is_none(),
         "an annotation implementation is enclosed by its owner as a whole"
     );
-    cw.set_enclosing_class(&owner);
+    cw.set_enclosure(&owner, None);
     for ((name, declared), jt) in members.iter().zip(&stored) {
         // SYNTHETIC: nothing in source declares these — the class is generated for an annotation
         // instantiation, and kotlinc marks its fields and member accessors so tooling skips them.

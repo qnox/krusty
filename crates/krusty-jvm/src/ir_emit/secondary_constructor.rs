@@ -272,6 +272,7 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
             e.this_uninitialized = true;
             e.regeneration_site = Some(super::bytecode_inline_call::RegenerationSite::constructor(
                 &sc_desc,
+                super::metadata_policy::in_public_inline_scope(ir, c.enclosure),
                 env.signature_symbols,
             ));
             // A secondary constructor can own the class-initialization body when no primary

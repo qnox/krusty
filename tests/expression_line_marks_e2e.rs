@@ -568,7 +568,13 @@ fn a_multi_line_function_value_invocation_returns_to_its_line() {
          )\n",
         "FunctionValueDispatchKt",
         "int run(kotlin.jvm.functions.Function2<? super java.lang.Integer, ? super java.lang.Integer, java.lang.Integer>, int)",
-        &["line 1: 6", "line 2: 7", "line 3: 11", "line 1: 17", "line 4: 28"],
+        &[
+            "line 1: 6",
+            "line 2: 7",
+            "line 3: 11",
+            "line 1: 17",
+            "line 4: 28",
+        ],
     );
 }
 
@@ -870,3 +876,44 @@ fn the_node_kind_line_rule_program_runs_like_kotlincs() {
 }
 
 const KIND_LINE_RULE: &str = include_str!("box_regressions/nodeKindLineRule.kt");
+
+/// A value-class template part is rendered by a `toString-impl` call that kotlinc builds at the
+/// concatenation's offsets, so the concatenation's line returns before that call even when the
+/// part sits on a later line.
+// PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.
+#[test]
+fn a_value_class_template_part_is_rendered_at_the_concatenations_line() {
+    let source = &common::portable_sources::for_jvm(VALUE_CLASS_TEMPLATE_PART_LINE);
+    common::byte_diff_against_kotlinc_cp(
+        "ValueClassTemplatePartLine",
+        source,
+        "ValueClassTemplatePartLineKt",
+        &[common::stdlib_jar()],
+    )
+    .expect("the reference kotlinc is provisioned")
+    .unwrap_or_else(|why| panic!("{why}"));
+    common::expect_box_same_as_kotlinc(source, "ValueClassTemplatePartLineBox");
+}
+
+const VALUE_CLASS_TEMPLATE_PART_LINE: &str =
+    include_str!("box_regressions/valueClassTemplatePartLine.kt");
+
+/// A single-operand template is a call of `String.valueOf` at the template's offsets: it marks the
+/// template's line before its invoke, which an inlined operand made the mapper forget.
+// PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.
+#[test]
+fn a_single_operand_template_marks_its_line_before_its_conversion() {
+    let source = TEMPLATE_CONVERSION_LINE;
+    common::byte_diff_against_kotlinc_cp(
+        "TemplateConversionLine",
+        source,
+        "TemplateConversionLineKt",
+        &[common::stdlib_jar()],
+    )
+    .expect("the reference kotlinc is provisioned")
+    .unwrap_or_else(|why| panic!("{why}"));
+    common::expect_box_same_as_kotlinc(source, "TemplateConversionLineBox");
+}
+
+const TEMPLATE_CONVERSION_LINE: &str =
+    include_str!("box_regressions/templateConversionLineAfterInline.kt");

@@ -870,49 +870,71 @@ impl<'a> Checker<'a> {
         class: &crate::ast::ClassDecl,
         declaration: crate::fir::DeclarationId,
     ) -> bool {
-        let Some(header) = self
+        let Some(parents) = self
             .resolved_index
             .and_then(|index| index.classifier_header(declaration))
+            .and_then(|header| header.checked_parents.as_ref())
         else {
             return false;
         };
         if class.base_class.is_some() != class.base_class_span.is_some() {
             return false;
         }
+        // Pass 1 sees the whole file and promotes a parenless superclass written without a
+        // primary constructor out of the supertype list; a bounded Pass-2 declaration unit cannot
+        // see a base declared in another unit and keeps it among the supertypes. The semantic
+        // header already decided which written entry is the superclass.
+        let promoted = if class.base_class.is_none() && parents.explicit_superclass.is_some() {
+            crate::ast::parenless_base_supertype(class, |name| {
+                self.select_classifier(scope, name)
+                    .found()
+                    .and_then(|owner| self.resolver().classifier(owner))
+                    .is_some_and(|classifier| !classifier.is_interface())
+            })
+            .and_then(|name| {
+                class
+                    .supertypes
+                    .iter()
+                    .position(|reference| reference.name == name)
+            })
+        } else {
+            None
+        };
+        if parents.supertypes.len() + usize::from(promoted.is_some()) != class.supertypes.len() {
+            return false;
+        }
         let spellings = self.finalized_declaration_spellings(Some(declaration));
-        if let (Some(name), Some(span)) = (class.base_class.as_ref(), class.base_class_span) {
-            if header.interfaces.len() != class.supertypes.len() {
-                return false;
+        for (index, reference) in class.supertypes.iter().enumerate() {
+            if promoted == Some(index) {
+                if let Some(superclass) = parents.explicit_superclass {
+                    let policy_depth = self.push_type_use_policies(scope, reference.span.lo);
+                    self.record_finalized_declaration_type(
+                        reference,
+                        superclass.get(),
+                        &spellings.superclass,
+                    );
+                    self.active_lexical_policies.truncate(policy_depth);
+                }
+                continue;
             }
-            for (index, (reference, resolved)) in class
-                .supertypes
-                .iter()
-                .zip(header.interfaces.iter())
-                .enumerate()
-            {
+            let slot = index - usize::from(promoted.is_some_and(|promoted| promoted < index));
+            if let Some(resolved) = parents.supertypes[slot] {
+                let spelling = match parents.listed_superclass {
+                    Some(superclass) if slot == superclass => &spellings.superclass,
+                    Some(superclass) if slot > superclass => spellings.supertype(slot - 1),
+                    _ => spellings.supertype(slot),
+                };
                 let policy_depth = self.push_type_use_policies(scope, reference.span.lo);
-                self.record_finalized_declaration_type(
-                    reference,
-                    resolved.get(),
-                    spellings.supertype(index),
-                );
+                self.record_finalized_declaration_type(reference, resolved.get(), spelling);
                 self.active_lexical_policies.truncate(policy_depth);
             }
-            let Some(superclass) = header.superclass else {
-                return false;
-            };
-            // A superclass constructor call keeps its written type apart from the call; only the
-            // arguments and the reference's span take part in the check.
-            let reference = TypeRef {
-                name: name.clone(),
-                flags: crate::ast::TrFlags::default(),
-                arg: None,
-                targs: class.base_type_args.clone(),
-                span,
-                fun_params: Box::new([]),
-                fun_context_count: 0,
-                qualifier_arguments: Default::default(),
-            };
+        }
+        if let (Some(name), Some(span), Some(superclass)) = (
+            class.base_class.as_deref(),
+            class.base_class_span,
+            parents.explicit_superclass,
+        ) {
+            let reference = super::base_class_type_ref(name, &class.base_type_args, span);
             let policy_depth = self.push_type_use_policies(scope, span.lo);
             self.record_finalized_declaration_type(
                 &reference,
@@ -920,21 +942,6 @@ impl<'a> Checker<'a> {
                 &spellings.superclass,
             );
             self.active_lexical_policies.truncate(policy_depth);
-        } else {
-            let resolved = header.declared_supertypes().collect::<Vec<_>>();
-            if resolved.len() != class.supertypes.len() {
-                return false;
-            }
-            for (index, (reference, resolved)) in class.supertypes.iter().zip(resolved).enumerate()
-            {
-                let policy_depth = self.push_type_use_policies(scope, reference.span.lo);
-                self.record_finalized_declaration_type(
-                    reference,
-                    resolved.get(),
-                    spellings.supertype(index),
-                );
-                self.active_lexical_policies.truncate(policy_depth);
-            }
         }
         true
     }
