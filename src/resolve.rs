@@ -37,6 +37,8 @@ mod class_capture_discovery;
 mod file_check;
 use file_check::{CheckerDeclarationIndex, IndexedFileCheck};
 mod class_names;
+mod diagnostic_function;
+use diagnostic_function::DiagnosticFunction;
 mod common_supertype;
 use class_capture_discovery::*;
 mod argument_mapping_site;
@@ -460,8 +462,8 @@ mod selected_result_aliases;
 mod selected_result_publication;
 pub(crate) use selected_argument_commitment::SelectedArgumentCommitment;
 use selected_argument_commitment::{
-    indexed_operator_argument_parameters, indexed_operator_argument_slots, SelectedArgumentBinding,
-    SelectedParameters,
+    indexed_operator_argument_parameters, indexed_operator_argument_slots, CalleeDeclaration,
+    CalleeSignature, SelectedArgumentBinding, SelectedParameters,
 };
 mod erased_overload_keys;
 mod signature_collection;
@@ -4948,7 +4950,12 @@ impl<'a> Checker<'a> {
                     args,
                     arg_tys: &argument_types,
                 },
-                SelectedParameters::new(&shape.params, &shape.params, site_params.as_deref()),
+                SelectedParameters::new(
+                    CalleeDeclaration::Function(&selected.info),
+                    &shape.params,
+                    &shape.params,
+                    site_params.as_deref(),
+                ),
                 &shape.call_sig,
                 None,
             ) {
@@ -6136,7 +6143,12 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys,
             },
-            SelectedParameters::new(&params, &params, None),
+            SelectedParameters::new(
+                CalleeDeclaration::member(&fi.name, &fi),
+                &params,
+                &params,
+                None,
+            ),
             &cs,
             None,
         ) {
@@ -6816,7 +6828,12 @@ impl<'a> Checker<'a> {
                         args,
                         arg_tys: &argument_types,
                     },
-                    SelectedParameters::new(&shape.params, &shape.params, site_params.as_deref()),
+                    SelectedParameters::new(
+                        CalleeDeclaration::Function(&selected),
+                        &shape.params,
+                        &shape.params,
+                        site_params.as_deref(),
+                    ),
                     &shape.call_sig,
                     None,
                 ) {
@@ -7823,7 +7840,7 @@ impl<'a> Checker<'a> {
                                         args,
                                         arg_tys: &arg_tys,
                                     },
-                                    SelectedParameters::new(&m.params, &m.params, None),
+                                    SelectedParameters::of_member(&name, &m),
                                     &m.call_sig,
                                     None,
                                 ) {
@@ -7899,7 +7916,7 @@ impl<'a> Checker<'a> {
                                     args,
                                     arg_tys: &arg_tys,
                                 },
-                                SelectedParameters::new(&member.params, &member.params, None),
+                                SelectedParameters::of_member(&name, &member),
                                 &member.call_sig,
                                 None,
                             ) {
@@ -8095,6 +8112,7 @@ impl<'a> Checker<'a> {
                                 arg_tys: &arg_tys,
                             },
                             SelectedParameters::new(
+                                CalleeDeclaration::Function(&selected),
                                 &shape.params,
                                 &shape.declared_params(&selected.semantic_signature().params),
                                 None,
@@ -12733,7 +12751,18 @@ impl<'a> Checker<'a> {
                                 },
                                 trailing_lambda,
                             ) {
-                                self.report_call_arg_mapping_error(call, args, error);
+                                let callee = DiagnosticFunction::of_signature(
+                                    &fname,
+                                    signature,
+                                    context_count,
+                                )
+                                .declaration();
+                                self.report_call_arg_mapping_error(
+                                    call,
+                                    args,
+                                    error,
+                                    callee.as_deref(),
+                                );
                                 return Ty::Error;
                             }
                         }
@@ -21119,11 +21148,11 @@ fun use() {
         // Rejected: unknown parameter name.
         err_contains(
             "fun f(a: Int): Int = a\nfun g(): Int = f(z = 1)",
-            "no parameter with name 'z' found.",
+            "No parameter with name 'z' found.",
         );
         err_contains(
             "fun f(a: Int): Int = a\nfun g(): Int = f(a = 1, a = 2)",
-            "argument already passed for this parameter.",
+            "Argument already passed for this parameter.",
         );
     }
 
@@ -24228,19 +24257,6 @@ pub(crate) fn check_signature_default_declarations_at_with_index(
             streamed_cache: None,
         })
     })
-}
-
-#[derive(Clone)]
-struct DiagnosticFunction<'a> {
-    name: &'a str,
-    params: &'a [Ty],
-    param_names: &'a [String],
-    param_defaults: &'a [bool],
-    required: usize,
-    vararg_index: Option<usize>,
-    context_count: usize,
-    ret: Ty,
-    source_display: Option<String>,
 }
 
 struct InapplicableTopLevelCall<'a> {
@@ -27514,7 +27530,8 @@ impl<'a> Checker<'a> {
         ) {
             self.report_function_arity(call, function, args);
         } else {
-            self.report_call_arg_mapping_error(call, args, failure);
+            let callee = function.source_display.as_deref();
+            self.report_call_arg_mapping_error(call, args, failure, callee);
         }
     }
 
@@ -27763,6 +27780,7 @@ impl<'a> Checker<'a> {
                         arg_tys,
                     },
                     SelectedParameters::new(
+                        CalleeDeclaration::Function(&selected),
                         &shape.params,
                         &declared_params,
                         site_params.as_deref(),
@@ -33770,8 +33788,7 @@ impl<'a> Checker<'a> {
             required,
             vararg_index,
             context_count,
-            ret,
-            source_display,
+            ..
         } = function;
         let context_count = context_count.min(params.len());
         let value_count = params.len() - context_count;
@@ -33805,49 +33822,13 @@ impl<'a> Checker<'a> {
             }
         }
         if !vararg && got > value_count {
-            if let Some(display) = source_display.as_deref() {
-                self.diags
-                    .report_error(span, crate::diagnostic_wording::too_many_arguments(display));
+            if let Some(display) = function.declaration() {
+                self.diags.report_error(
+                    span,
+                    crate::diagnostic_wording::too_many_arguments(&display),
+                );
                 return;
             }
-        }
-        if !vararg && got > value_count && names_complete {
-            let render_params = |start: usize, end: usize| {
-                param_names[start..end]
-                    .iter()
-                    .zip(&params[start..end])
-                    .enumerate()
-                    .map(|(offset, (parameter, ty))| {
-                        let index = start + offset;
-                        let default = if param_defaults.get(index).copied().unwrap_or(false) {
-                            " = ..."
-                        } else {
-                            ""
-                        };
-                        let vararg = if vararg_index == Some(index) {
-                            "vararg "
-                        } else {
-                            ""
-                        };
-                        format!("{vararg}{parameter}: {}{default}", ty.source_name())
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            let context = if context_count == 0 {
-                String::new()
-            } else {
-                format!("context({}) ", render_params(0, context_count))
-            };
-            let values = render_params(context_count, params.len());
-            self.diags.report_error(
-                span,
-                crate::diagnostic_wording::too_many_arguments(&format!(
-                    "{context}fun {name}({values}): {}",
-                    ret.source_name()
-                )),
-            );
-            return;
         }
         self.diags.error(
             span,
@@ -41964,7 +41945,12 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys,
             },
-            SelectedParameters::new(&shape.params, &declared_params, site_params.as_deref()),
+            SelectedParameters::new(
+                CalleeDeclaration::Function(&selected.info),
+                &shape.params,
+                &declared_params,
+                site_params.as_deref(),
+            ),
             &shape.call_sig,
             None,
         ) {
@@ -42773,15 +42759,20 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys: &arg_tys,
             },
-            SelectedParameters::new(&visible_params, &declared_params, None)
-                .with_callback_declarations(
-                    selected
-                        .member
-                        .declared_params
-                        .as_deref()
-                        .filter(|params| params.len() == semantic_params.len())
-                        .map(|params| (params, shape.parameter_indices.as_slice())),
-                ),
+            SelectedParameters::new(
+                CalleeDeclaration::member(&selected.member.name, &selected.member),
+                &visible_params,
+                &declared_params,
+                None,
+            )
+            .with_callback_declarations(
+                selected
+                    .member
+                    .declared_params
+                    .as_deref()
+                    .filter(|params| params.len() == semantic_params.len())
+                    .map(|params| (params, shape.parameter_indices.as_slice())),
+            ),
             &shape.call_sig,
             None,
         );
@@ -43637,6 +43628,7 @@ impl<'a> Checker<'a> {
                 arg_tys: &arg_tys,
             },
             SelectedParameters::new(
+                CalleeDeclaration::Constructor(member),
                 &contextual.params,
                 &contextual.declared_params(declared.unwrap_or(&member.params)),
                 None,
