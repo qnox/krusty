@@ -362,9 +362,7 @@ pub(super) fn emit_suspend_lambda_class(
         public_constructor,
     ));
     cw.set_access(visibility | 0x0010 | 0x0020); // [PUBLIC |] FINAL | SUPER
-    if let Some((owner, method)) = class_enclosure(ir, env.override_results, c, facade) {
-        super::enclosure::write_enclosure(&mut cw, &owner, method.as_ref());
-    }
+    super::enclosure::enclose_class(ir, env, c, facade, &mut cw);
     let origin = super::enclosure::start_inline_body_source_map(
         ir,
         env.override_results,
@@ -372,7 +370,6 @@ pub(super) fn emit_suspend_lambda_class(
         facade,
         &mut cw,
     );
-    env.inner_classes.register(&mut cw);
     cw.add_interface(&jvm_function_interface(shape.arity));
     if let Some((owner, Some((name, descriptor)))) =
         origin.and_then(|origin| origin.declaration_enclosure)

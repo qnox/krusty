@@ -13,6 +13,7 @@ use super::local_variable_representation::is_defaulted_parameter;
 use super::{CodeBuilder, Emitter, Label, Ty};
 use copied_frame_results::{CopiedFrameResult, CopiedFrameTail};
 use krusty::ir::{IrDebugLocalProvenance, IrExpr, IrInlineLocalRole};
+use krusty::jvm::classfile::InlineLocalScope;
 
 impl Emitter<'_> {
     /// Emit a block statement node, marking its start first when kotlinc's rule says a block of
@@ -2121,6 +2122,7 @@ impl Emitter<'_> {
                         && local.explicit_end.is_none()
                     {
                         local.depth = frame_depth;
+                        local.lambda_outermost = true;
                         i += 1;
                         continue;
                     }
@@ -2564,6 +2566,9 @@ pub(super) struct OpenLocal {
     /// Where the range ends when that is before its block does: a `do…while` body's local that the
     /// condition does not read ends where the condition starts.
     pub(super) explicit_end: Option<u16>,
+    /// Declared in the outermost scope of an inlined lambda's body, whatever block depth the
+    /// emitter reached it at (a local return wraps the body in blocks of its own).
+    pub(super) lambda_outermost: bool,
     pub(super) finally: super::try_emission::FinallyLocalState,
 }
 
@@ -2582,14 +2587,24 @@ impl OpenLocal {
             );
             if self.opens_inline_frame {
                 let frame = self.inline_frame.expect("marker frame");
-                code.insert_inline_frame_marker(frame, self.precedes_recorded_locals, entry);
+                code.insert_inline_frame_marker(
+                    frame,
+                    self.depth,
+                    self.precedes_recorded_locals,
+                    entry,
+                );
             } else if let Some(frame) = self.inline_frame {
                 if self.destructured_parameter_component {
                     code.add_inline_frame_parameter_component(frame, entry);
                 } else if self.inline_operand {
                     code.add_inline_frame_operand(frame, entry);
                 } else {
-                    code.add_inline_frame_local(frame, entry);
+                    let scope = if self.lambda_outermost {
+                        InlineLocalScope::LambdaOutermost
+                    } else {
+                        InlineLocalScope::Block(self.depth)
+                    };
+                    code.add_inline_frame_local(frame, scope, entry);
                 }
             } else {
                 code.add_local_entry(entry.0, entry.1, entry.2, &entry.3, &entry.4);
