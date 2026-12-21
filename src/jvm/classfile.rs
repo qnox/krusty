@@ -57,6 +57,7 @@ pub use inner_classes::{InnerClassDetails, InnerClassResolver, InnerClassSpec};
 pub use {
     copied_class::CopyError,
     inner_classes::{DeclarationPaths, TableOrders},
+    local_variables::InlineLocalScope,
     stack_widths::StackSnapshot,
 };
 

@@ -809,8 +809,6 @@ multiplatform/k2/annotations/optionalExpectationAnnotation.kt
 multiplatform/k2/basic/contextInFakeOverride.kt
 multiplatform/k2/basic/expectActualCallableReference.kt
 multiplatform/k2/basic/expectActualTypealiasCoercion.kt
-multiplatform/k2/basic/nameBasedDestructuringFullForm.kt
-multiplatform/k2/basic/nameBasedDestructuringShortForm.kt
 multiplatform/k2/basic/removeExpectDeclarationsFromMetadata.kt
 multiplatform/k2/complexMatchings/expectCtorlessFinalToActualUnit.kt
 multiplatform/k2/hmpp/expectActualChainExtra3-3.kt
@@ -1046,7 +1044,6 @@ sealed/sealedInSameFile.kt
 secondaryConstructors/enums.kt
 secondaryConstructors/localClasses.kt
 smartCasts/implicitMemberReceiver.kt
-smartCasts/invokeRecieverSmartcastK2.kt
 smartCasts/kt44932.kt
 smartCasts/multipleSmartCast.kt
 smartCasts/smartCastOnSuper.kt
@@ -1085,8 +1082,6 @@ traits/doubleGenericDiamond.kt
 traits/receiverOfIntersectionType.kt
 try/finally9.kt
 try/returnsDifferentTypes.kt
-typeErasure/funWithTypeParameterAndContextParameter.kt
-typeErasure/funWithTypeParameterContextParameterAndExtensionReceiver.kt
 typeErasure/funWithTypeParameterContextParameterAndExtensionReceiverInsideClass.kt
 typeErasure/outerClassWithTypeParameterAndChainOfInnerClassesWithTypeParameters.kt
 typeErasure/outerClassWithTypeParameterAndInnerClassWithTypeParameter.kt
