@@ -250,10 +250,10 @@ use type_parameter_signatures::{jvm_class_signature, jvm_type_params};
 use super::method_parameters::OwnerConstructorPrefix;
 pub(crate) use checked_facts::{CheckedEmitFacts, EmitMetadata};
 pub(super) use declaration_types::function_descriptor;
-use declaration_types::ir_method_desc;
 pub(crate) use declaration_types::jvm_tys;
 pub(super) use declaration_types::{class_ctor_jvm_tys, secondary_prefix_jvm_tys};
 use declaration_types::{field_jvm_tys, jvm_declared_ty, jvm_value_ty, signature_function_params};
+use declaration_types::{instance_jvm_ty, ir_method_desc};
 use declaration_types::{
     ir_type_desc, jvm_function_params, jvm_is_erased_top, local_variable_desc,
 };
@@ -5509,10 +5509,7 @@ impl<'a> Emitter<'a> {
             // A write is a statement: it leaves nothing on the stack, so nothing is discarded after it.
             IrExpr::PropertyWrite { .. } => Ty::Unit,
             IrExpr::GetStatic(i) => ir_ty_to_jvm(&self.ir.statics[*i as usize].ty),
-            IrExpr::New { internal, .. } => self
-                .ir
-                .physical_type(e)
-                .map_or(Ty::obj_name(*internal), |physical| jvm_value_ty(&physical)),
+            IrExpr::New { internal, .. } => instance_jvm_ty(self.ir, e, *internal),
             IrExpr::MethodCall { class, index, .. } => {
                 let fid = self.ir.classes[*class as usize].methods[*index as usize];
                 call_ret_ty(&self.ir.functions[fid as usize].ret)
@@ -5586,16 +5583,8 @@ impl<'a> Emitter<'a> {
             IrExpr::StaticInstance { ty, .. } => {
                 Ty::obj_name(self.ir.classes[*ty as usize].fq_name)
             }
-            IrExpr::SingletonValue { classifier } => self
-                .ir
-                .physical_type(e)
-                .map_or(Ty::obj_name(*classifier), |physical| {
-                    jvm_value_ty(&physical)
-                }),
-            IrExpr::ExternalStaticInstance { ty, .. } => self
-                .ir
-                .physical_type(e)
-                .map_or(Ty::obj_name(*ty), |physical| jvm_value_ty(&physical)),
+            IrExpr::SingletonValue { classifier } => instance_jvm_ty(self.ir, e, *classifier),
+            IrExpr::ExternalStaticInstance { ty, .. } => instance_jvm_ty(self.ir, e, *ty),
             // The static field's JVM type, from its descriptor.
             IrExpr::ExternalStaticField { descriptor, .. } => {
                 krusty::jvm::physical_type::descriptor_operand_ty(descriptor)
