@@ -33,8 +33,14 @@ const INIT_BLOCK: &str =
     include_str!("box_regressions/multimodule/DependencyObjectLiteralWithInitBlock.kt");
 const NULLABLE_ASSERTION: &str =
     include_str!("box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt");
+const CONTINUATION_BOUND: &str =
+    include_str!("box_regressions/multimodule/DependencyContinuationBoundOfAClassFormal.kt");
 const LATEINIT_INITIALIZATION: &str =
     include_str!("box_regressions/multimodule/DependencyTestsLateinitInitialization.kt");
+const WHEN_SUBJECT_PROOF: &str =
+    include_str!("box_regressions/multimodule/DependencyWhenSubjectProvesNonNull.kt");
+const CAPTURED_POSTFIX: &str =
+    include_str!("box_regressions/multimodule/DependencyPostfixIncrementOfACapturedVar.kt");
 const FUNCTION_REFERENCE_NAME: &str =
     include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt");
 const GENERIC_CONSTRUCTOR_REFERENCE: &str =
@@ -110,6 +116,12 @@ fn a_dependency_template_folds_constants_of_other_types() {
     atomicfu_consumer_runs(TEMPLATE_CONSTANTS, &[]);
 }
 
+/// A library suspend member of a generic class bounded by an interface and its nested class.
+#[test]
+fn a_dependency_suspend_member_of_a_class_bounded_by_an_interface_runs() {
+    atomicfu_consumer_runs(CONTINUATION_BOUND, &[]);
+}
+
 /// A library member tests a `lateinit` property of its class through `::property.isInitialized`,
 /// which kotlinc compiles to a null check of the field; the reference is never a value.
 #[test]
@@ -123,6 +135,18 @@ fn a_dependency_tests_whether_a_lateinit_property_is_initialized() {
 #[test]
 fn a_dependency_tests_whether_a_lateinit_property_is_initialized_in_an_uninlined_producer() {
     atomicfu_consumer_runs(LATEINIT_INITIALIZATION, &["-Xklib-ir-inliner=disabled"]);
+}
+
+/// A library `when` over a nullable parameter proves it non-null in its `else` branch.
+#[test]
+fn a_dependency_when_subject_proves_a_parameter_non_null() {
+    atomicfu_consumer_runs(WHEN_SUBJECT_PROOF, &[]);
+}
+
+/// A library lambda post-increments a variable it captures.
+#[test]
+fn a_dependency_post_increments_a_captured_variable() {
+    atomicfu_consumer_runs(CAPTURED_POSTFIX, &["-Xklib-ir-inliner=disabled"]);
 }
 
 #[test]

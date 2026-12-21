@@ -11,7 +11,6 @@ annotations/instances/annotationWithTypeParameters.kt
 annotations/instances/inInlineFunction.kt
 annotations/instances/instanceEquality.kt
 annotations/instances/multimoduleTypeParams.kt
-annotations/instances/nested.kt
 annotations/instances/repeatableInstantiation.kt
 annotations/instances/varargInAnnotationParameterInstantiation.kt
 annotations/intrinsicConstEvaluationInSources.kt
@@ -62,7 +61,6 @@ bridges/fakeOverride/abstractFakeOverride.kt
 bridges/fakeOverride/longTreeOfFakeOverrideBridgeInheritance.kt
 bridges/fakeOverrideWithSeveralSuperDeclarations.kt
 bridges/internalMethodOverrideInOtherModule.kt
-bridges/kt1939.kt
 bridges/kt46389.kt
 bridges/kt74377.kt
 bridges/methodWithDefaultParameter.kt
@@ -129,12 +127,7 @@ casts/functions/reifiedAsFunKSmall.kt
 casts/isNullablePrimitive.kt
 casts/kt48927_privateMethodOnDerivedCastToBase.kt
 casts/kt53677.kt
-casts/mutableCollections/asWithMutable.kt
-casts/mutableCollections/isWithMutable.kt
 casts/mutableCollections/reifiedAsWithMutable.kt
-casts/mutableCollections/reifiedIsWithMutable.kt
-casts/mutableCollections/reifiedSafeAsWithMutable.kt
-casts/mutableCollections/safeAsWithMutable.kt
 casts/mutableCollections/weirdMutableCasts.kt
 casts/unitAsSafeAny.kt
 classLiteral/bound/sideEffect.kt
@@ -392,9 +385,6 @@ dataClasses/unitComponent.kt
 deadCodeElimination/intersectingVariableRange.kt
 defaultArguments/captureInTailrec.kt
 defaultArguments/constructor/anonymousObjectAsDefaultParam.kt
-defaultArguments/implementedByFake.kt
-defaultArguments/implementedByFake2.kt
-defaultArguments/implementedByFake3.kt
 defaultArguments/kt36853.kt
 defaultArguments/kt36853_nestedObject.kt
 defaultArguments/kt36853a.kt
@@ -518,12 +508,6 @@ functions/localFunctions/localFunctionVsLocalVariable.kt
 ieee754/asComparableToDouble.kt
 ieee754/asComparableToDouble_properIeeeComparisons.kt
 ieee754/comparableTypeCast.kt
-ieee754/equalsDouble_properIeeeComparisons.kt
-ieee754/equalsFloat_properIeeeComparisons.kt
-ieee754/equalsNullableDouble_properIeeeComparisons.kt
-ieee754/equalsNullableFloat_properIeeeComparisons.kt
-ieee754/smartCastOnWhenSubjectAfterCheckInBranch_properIeeeComparisons.kt
-ieee754/smartCastToDifferentTypesWithNumericPromotion_properIeeeComparisons.kt
 increment/arrayElement.kt
 increment/classNaryGetSet.kt
 increment/classVarargGetSet.kt
@@ -575,7 +559,6 @@ inline/getClass.kt
 inline/inline16.kt
 inline/inline21.kt
 inline/inline26.kt
-inline/inlineCallInsideStringTemplate.kt
 inline/kt67024.kt
 inline/kt67866.kt
 inline/lambdaInDefaultValue.kt
@@ -657,11 +640,6 @@ inlineClasses/inlineClassesCheckCast.kt
 inlineClasses/inlineClassesCheckCastGeneric.kt
 inlineClasses/interfaceDelegation/kt38337.kt
 inlineClasses/interfaceDelegation/kt38337Generic.kt
-inlineClasses/interfaceDelegation/memberExtValDelegationWithInlineClassParameterTypes.kt
-inlineClasses/interfaceDelegation/memberExtValDelegationWithInlineClassParameterTypesGeneric.kt
-inlineClasses/interfaceDelegation/memberExtVarDelegationWithInlineClassParameterTypes.kt
-inlineClasses/interfaceDelegation/memberFunDelegationWithInlineClassParameterTypes.kt
-inlineClasses/interfaceDelegation/memberFunDelegationWithInlineClassParameterTypesGeneric.kt
 inlineClasses/interfaceMethodCalls/genericDefaultInterfaceExtensionFunCallGeneric.kt
 inlineClasses/iterateOverArrayOfInlineClassValues.kt
 inlineClasses/iterateOverArrayOfInlineClassValuesGeneric.kt
@@ -949,10 +927,8 @@ regressions/suspendStateMachineResumesLocalsAndFailure.kt
 regressions/unitLambdaLabeledReturn.kt
 regressions/unitValueMembers.kt
 regressions/unitValuesAndToString.kt
-regressions/unsignedArrayRendering.kt
 regressions/unsignedValueBoxes.kt
 regressions/unsignedVarargReferenceInvoke.kt
-regressions/valueClassArrayToString.kt
 regressions/valueClassBoxDispatchAcrossSupportUnits.kt
 regressions/valueClassMemberCallBoundaries.kt
 regressions/valueClassNullableNestedToString.kt
@@ -1034,7 +1010,6 @@ unit/kt4265.kt
 unit/kt56723.kt
 unitConversion/unitConversionWithKotlinSam.kt
 unitConversion/unitConversionWithSamSubtype.kt
-unsignedTypes/boxedUnsignedEqualsZero.kt
 unsignedTypes/forEachIndexedInListOfUInts.kt
 unsignedTypes/forInUnsignedDownTo.kt
 unsignedTypes/forInUnsignedRangeLiteral.kt
@@ -1055,4 +1030,3 @@ when/kt5448.kt
 when/noElseCoerceToUnit.kt
 when/nullableWhen.kt
 when/stringOptimization/temporaryVarInWhenByStringIsDisposedProperly.kt
-when/whenSubjectVariable/ieee754EqualityWithSmartCast.kt
