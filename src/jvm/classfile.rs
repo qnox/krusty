@@ -521,6 +521,9 @@ pub struct ClassWriter {
     class_attributes: Vec<(u16, Vec<u8>)>, // (name_index, raw bytes)
     /// Constant-pool index of the class's generic `Signature` VALUE, when it has one.
     class_signature: Option<u16>,
+    /// Prefix length (in bytes) of `class_signature` produced by mapped source/declared supertypes
+    /// rather than synthetic marker interfaces appended without type mapping.
+    class_signature_mapped_len: usize,
     /// Encoded `annotation` structures (type_index + element_value_pairs, WITHOUT the outer count) for the
     /// class's single `RuntimeVisibleAnnotations` attribute — `@Metadata` and user annotations both append
     /// here so `finish` writes ONE attribute (two would be invalid per JVMS §4.7.16).
@@ -609,6 +612,7 @@ impl ClassWriter {
             methods: Vec::new(),
             class_attributes: Vec::new(),
             class_signature: None,
+            class_signature_mapped_len: 0,
             runtime_annotations: Vec::new(),
             metadata_package_name: None,
             invisible_annotations: Vec::new(),
@@ -754,21 +758,6 @@ impl ClassWriter {
     /// Override the class access flags (e.g. `ACC_PUBLIC | ACC_INTERFACE | ACC_ABSTRACT`).
     pub fn set_access(&mut self, access: u16) {
         self.access = access;
-    }
-
-    /// Attach a class-level generic `Signature` attribute (e.g. `<T:Ljava/lang/Object;>Ljava/lang/Object;`).
-    /// Record the class's generic `Signature`. The VALUE is interned here (it dedups onto the slot
-    /// [`ClassWriter::new_generic`] reserved between the class and superclass names); the attribute
-    /// NAME is interned late, with the other attribute names, matching kotlinc.
-    pub fn set_signature(&mut self, signature: &str) {
-        let sig = self.cp.utf8(signature);
-        self.class_signature = Some(sig);
-    }
-
-    /// Add an implemented interface / extended interface by internal name.
-    pub fn add_interface(&mut self, internal: &str) {
-        let c = self.class_ref(internal);
-        self.interfaces.push(c);
     }
 
     /// Declare an abstract method (no `Code` attribute) — for interfaces.

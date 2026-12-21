@@ -847,14 +847,12 @@ fn new_classifier_writer(
     } else {
         recorded.and_then(|signature| jvm_class_signature(&formatter, signature))
     };
-    let signature = supertype_markers::with_markers(signature, ir, c);
+    let signature = supertype_markers::ClassSignature::new(signature, ir, c);
     let internal = c.fq_name();
     // kotlinc (ASM) visits `(name, signature, superName)`, so the signature VALUE interns between
     // the two class names — it must reach the writer's constructor, not only `set_signature`.
-    let mut cw = new_writer_generic(&internal, signature.as_deref(), super_internal, opts);
-    if let Some(signature) = &signature {
-        cw.set_signature(signature);
-    }
+    let mut cw = new_writer_generic(&internal, signature.full(), super_internal, opts);
+    signature.apply(&mut cw);
     // kotlinc publishes no nullability in a script's classes either.
     cw.set_nullability_annotations(
         !krusty::metadata::local_classifiers::is_local(ir, c) && !ir.is_script(),

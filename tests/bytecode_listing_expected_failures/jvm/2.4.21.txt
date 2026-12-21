@@ -22,7 +22,6 @@ callableReferenceArrayConstructorArguments.kt
 cloneable.kt
 collectionStubs/abstractMapRedefiningGetAny.kt
 collectionStubs/abstractStubSignatures/iterable.kt
-collectionStubs/abstractStubSignatures/mutableMapEntry.kt
 collectionStubs/abstractStubSignatures/specializedGenericMap.kt
 collectionStubs/abstractStubSignatures/stringGenericMap.kt
 collectionStubs/abstractStubSignatures/stringGenericMutableMap.kt
@@ -69,8 +68,6 @@ inlineClasses/constructor.kt
 inlineClasses/inlineClassMembersVisibility.kt
 inlineClasses/inlineClassTypeParametersInConstructor.kt
 inlineClasses/inlineClassWithManyKindsOfMembers.kt
-inlineClasses/inlineCollection/mutableMapEntry.kt
-inlineClasses/inlineCollectionOfInlineClass/mutableMapEntry.kt
 inlineClasses/jvmName.kt
 inlineClasses/nullabilityAnnotationsOnInlineClassMembers.kt
 inlineClasses/primaryValsWithDifferentVisibilities.kt

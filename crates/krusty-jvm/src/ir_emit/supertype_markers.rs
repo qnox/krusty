@@ -45,7 +45,7 @@ pub(super) fn add_interfaces(cw: &mut ClassWriter, ir: &IrFile, class: &IrClass)
         cw.add_interface(&interface);
     }
     for marker in marker_interfaces(ir, class) {
-        cw.add_interface(marker);
+        cw.add_unmapped_interface(marker);
     }
 }
 
@@ -80,18 +80,39 @@ fn declared_interfaces(class: &IrClass) -> Vec<String> {
         .collect()
 }
 
-/// A class `Signature` with the collection markers appended to its interfaces.
-pub(super) fn with_markers(
-    signature: Option<String>,
-    ir: &IrFile,
-    class: &IrClass,
-) -> Option<String> {
-    signature.map(|mut signature| {
+/// A class `Signature` with synthetic collection/suspend markers appended without type mapping.
+pub(super) struct ClassSignature {
+    full: Option<String>,
+    mapped_len: usize,
+}
+
+impl ClassSignature {
+    pub(super) fn new(signature: Option<String>, ir: &IrFile, class: &IrClass) -> Self {
+        let Some(mut full) = signature else {
+            return Self {
+                full: None,
+                mapped_len: 0,
+            };
+        };
+        let mapped_len = full.len();
         for marker in marker_interfaces(ir, class) {
-            signature.push('L');
-            signature.push_str(marker);
-            signature.push(';');
+            full.push('L');
+            full.push_str(marker);
+            full.push(';');
         }
-        signature
-    })
+        Self {
+            full: Some(full),
+            mapped_len,
+        }
+    }
+
+    pub(super) fn full(&self) -> Option<&str> {
+        self.full.as_deref()
+    }
+
+    pub(super) fn apply(&self, cw: &mut ClassWriter) {
+        if let Some(full) = &self.full {
+            cw.set_signature_with_mapped_prefix(full, self.mapped_len);
+        }
+    }
 }
