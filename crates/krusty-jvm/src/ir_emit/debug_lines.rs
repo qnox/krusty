@@ -330,12 +330,8 @@ impl Emitter<'_> {
         // kotlinc's `visitCall` marks an inline call where its source starts
         // (`markLineNumber(startOffset = true)`), so a call chained onto a receiver on an earlier
         // line opens on the receiver's line; the inlined body's opening `nop` marks the call's own.
-        // Generated inlined calls without a separate `start_line` (such as lowered loop
-        // `asElementType` coercions) fall back to their `source_line`.
         let line = if crate::line_numbers::realizes_inlined_call(self.ir, expression) {
-            self.ir
-                .start_line(expression)
-                .or_else(|| self.ir.source_line(expression))
+            self.ir.start_line(expression)
         } else {
             self.ir.source_line(expression)
         };

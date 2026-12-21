@@ -112,6 +112,7 @@ pub fn realize(
             continue;
         };
         let first_generated = ir.exprs.len();
+        let inlined_call_start_line = ir.statement_line(expression as ExprId);
         let mut realizer = Realizer {
             next_slot: next_slot.unwrap_or_else(|| ir.next_value_slot()),
             ir: &mut *ir,
@@ -120,6 +121,7 @@ pub fn realize(
             until_steps,
             unsigned_compare,
             inlined_calls: Vec::new(),
+            inlined_call_start_line,
             represented: Vec::new(),
             derived_constants: Vec::new(),
         };
@@ -238,6 +240,7 @@ fn realize_memberships(
                 _ => None,
             };
             let compare_to = ir.range_runtime.comparable_compare_to.clone();
+            let inlined_call_start_line = ir.source_line(expression as ExprId);
             let mut realizer = Realizer {
                 next_slot: next_slot.unwrap_or_else(|| ir.next_value_slot()),
                 ir: &mut *ir,
@@ -246,6 +249,7 @@ fn realize_memberships(
                 until_steps: UntilSteps::Built,
                 unsigned_compare,
                 inlined_calls: Vec::new(),
+                inlined_call_start_line,
                 represented: Vec::new(),
                 derived_constants: Vec::new(),
             };
@@ -345,6 +349,7 @@ struct Realizer<'a> {
     next_slot: u32,
     unsigned_compare: Option<IrRuntimeFunction>,
     inlined_calls: Vec<ExprId>,
+    inlined_call_start_line: Option<u32>,
     represented: Vec<ExprId>,
     /// Constants built from a written constant, which keep its source offsets.
     derived_constants: Vec<DerivedConstant>,
@@ -585,7 +590,7 @@ impl Realizer<'_> {
             return value;
         }
         let converted = self.add(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, ty));
-        self.inlined_calls.push(converted);
+        self.inlined_call(converted);
         converted
     }
 
@@ -618,9 +623,13 @@ impl Realizer<'_> {
         self.represented.contains(&value)
     }
 
-    /// Mark `call` as one kotlinc inlines, where the target realizes those as such.
+    /// Mark `call` as one kotlinc inlines, where the target realizes those as such, recording
+    /// its construct's start line on creation.
     fn inlined_call(&mut self, call: ExprId) {
         if self.inlining == HeaderInlining::Kotlinc {
+            if let Some(line) = self.inlined_call_start_line {
+                self.ir.set_start_line_if_absent(call, line);
+            }
             self.inlined_calls.push(call);
         }
     }

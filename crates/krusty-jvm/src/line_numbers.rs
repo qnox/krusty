@@ -215,12 +215,18 @@ pub(crate) fn is_in_place_expansion(ir: &IrFile, expression: ExprId) -> bool {
 
 /// Whether `expression` realizes an inlined call in place (`SyntheticOriginKind::InlinedCall`) or
 /// is an external-inline expansion lowered from its declaration plan.
+///
+/// Calls left as bytecode-inlined `Callee::Static` handles are spliced directly during emission
+/// rather than expanded in place in IR, so they mark their own call site and inline frames there.
 pub(crate) fn realizes_inlined_call(ir: &IrFile, expression: ExprId) -> bool {
     if matches!(ir.expr(expression), IrExpr::Const(_))
         && ir
             .reference
             .has(krusty::kotlin_version::Quirk::FoldedInlineCallDropsLineBoundary)
     {
+        return false;
+    }
+    if is_bytecode_inlined_call(ir, expression) {
         return false;
     }
     ir.external_inline_expansions.contains(&expression)
@@ -231,6 +237,17 @@ pub(crate) fn realizes_inlined_call(ir: &IrFile, expression: ExprId) -> bool {
                 ..
             })
         )
+}
+
+fn is_bytecode_inlined_call(ir: &IrFile, expression: ExprId) -> bool {
+    matches!(
+        ir.expr(expression),
+        IrExpr::Call { callee, .. }
+            if matches!(
+                callee.as_ref(),
+                krusty::ir::Callee::Static { inline, .. } if inline.can_inline()
+            )
+    )
 }
 
 /// Whether `expression` is a block whose first statement opens an inline frame.
@@ -258,10 +275,11 @@ pub(crate) fn is_direct_invoke_block(ir: &IrFile, expression: ExprId) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_in_place_expansion;
+    use super::{is_in_place_expansion, realizes_inlined_call};
     use krusty::fir::{OriginId, SyntheticOriginKind};
     use krusty::ir::{Callee, IrExpr, IrFile, IrIntrinsic, IrNodeOrigin, IrTypeOp};
-    use krusty::types::Ty;
+    use krusty::libraries::InlineKind;
+    use krusty::types::{type_name, Ty};
 
     #[test]
     fn non_block_inlined_calls_are_in_place_expansions() {
@@ -291,6 +309,19 @@ mod tests {
         ir.fir_origins.insert(inlined_call, inlined_origin());
         let plain_call = make_call(&mut ir);
 
+        let bytecode_inlined_call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Static {
+                owner: type_name("kotlin/ranges/URangesKt"),
+                name: "rangeUntil".to_string(),
+                descriptor: "(II)Lkotlin/ranges/UIntRange;".to_string(),
+                inline: InlineKind::MustInline,
+            }),
+            dispatch_receiver: None,
+            args: vec![arg, arg],
+        });
+        ir.fir_origins
+            .insert(bytecode_inlined_call, inlined_origin());
+
         let inlined_block = ir.add_expr(IrExpr::Block {
             stmts: Vec::new(),
             value: Some(arg),
@@ -300,6 +331,8 @@ mod tests {
 
         assert!(is_in_place_expansion(&ir, inlined_coercion));
         assert!(is_in_place_expansion(&ir, inlined_call));
+        assert!(!realizes_inlined_call(&ir, bytecode_inlined_call));
+        assert!(!is_in_place_expansion(&ir, bytecode_inlined_call));
         assert!(!is_in_place_expansion(&ir, plain_coercion));
         assert!(!is_in_place_expansion(&ir, plain_call));
         assert!(!is_in_place_expansion(&ir, inlined_block));
