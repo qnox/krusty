@@ -1334,6 +1334,15 @@ fn native_official_dependency_template_folds_constants_of_other_types_runs() {
     );
 }
 
+/// A library lambda post-increments a variable it captures.
+#[test]
+fn native_official_dependency_post_increments_a_captured_variable_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyPostfixIncrementOfACapturedVar.kt"),
+        "DependencyPostfixIncrementOfACapturedVar",
+    );
+}
+
 /// A library body holds function references that kotlinc adapts to their expected function type.
 #[test]
 fn native_official_dependency_adapted_function_references_run() {
