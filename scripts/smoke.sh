@@ -386,11 +386,12 @@ if [ -n "$(affected 'tests/diagnostics_false_accepts/**' 'tests/diagnostics_not_
   diagnostics=1
 fi
 
-# One lane of one version: the sampled corpus slice, then owned regressions. JVM, wasm-js and
-# wasm-wasi run every owned regression; their inventory keeps only the ones that apply to the
-# release under test. Native runs only the regressions this branch changes, because each
-# multi-module one first runs kotlinc-native as its oracle, which takes minutes for the whole set;
-# a changed regression outside the release under test selects nothing there. A narrowed run checks
+# One lane of one version: the sampled corpus slice, then owned regressions. JVM runs every owned
+# regression; its inventory keeps only the ones that apply to the release under test. The other
+# lanes run only the regressions this branch changes, because each one first runs the target's
+# reference compiler as its oracle (kotlinc-native, kotlinc-js, kotlinc-wasm): 5 to 8 seconds a
+# case on a cold cache, so the whole set of 2,384 took over an hour on a 4-CPU host and passed the
+# deadline. A changed regression outside the release under test selects nothing there. A narrowed run checks
 # the expected-failure lists over exactly the cases it scanned.
 run_lane() {
   local lane=$1 infix test deadline only
@@ -417,7 +418,7 @@ run_lane() {
     run_with_deadline "$deadline" env "${require[@]}" "KRUSTY_${infix}BOX_LIMIT=$limit" \
       "$bin" --exact "$test" --nocapture
   fi
-  if [ "$lane" != native ]; then
+  if [ "$lane" = jvm ]; then
     echo "$lane: owned regressions"
     run_with_deadline "$deadline" env "${require[@]}" "KRUSTY_${infix}BOX_ONLY=/tests/box_regressions/" \
       "$bin" --exact "$test" --nocapture
