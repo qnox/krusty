@@ -25,12 +25,12 @@ pub(super) enum RungApplicability {
     TypeMismatch,
 }
 
-impl From<super::candidate_applicability::InapplicableReason> for RungApplicability {
-    fn from(reason: super::candidate_applicability::InapplicableReason) -> Self {
-        use super::candidate_applicability::InapplicableReason;
+impl From<super::candidate_applicability::ApplicabilityLevel> for RungApplicability {
+    fn from(reason: super::candidate_applicability::ApplicabilityLevel) -> Self {
+        use super::candidate_applicability::ApplicabilityLevel;
         match reason {
-            InapplicableReason::ArgumentMapping => Self::ArgumentMapping,
-            InapplicableReason::TypeMismatch => Self::TypeMismatch,
+            ApplicabilityLevel::ArgumentsMappingError => Self::ArgumentMapping,
+            ApplicabilityLevel::Inapplicable => Self::TypeMismatch,
         }
     }
 }

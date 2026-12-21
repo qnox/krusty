@@ -42271,6 +42271,7 @@ impl<'a> Checker<'a> {
         argument_names: Option<&[Option<String>]>,
         trailing_lambda: bool,
     ) -> BareLocalSelection {
+        let mut tower = candidate_applicability::Tower::new();
         for rung in rungs {
             let ranked = rung
                 .iter()
@@ -42299,12 +42300,15 @@ impl<'a> Checker<'a> {
                             &scored.signature.params[..context_count],
                         )
                         .map(|_| scored.rank)
-                        .ok_or(candidate_applicability::InapplicableReason::TypeMismatch)
-                    });
-                    candidate_applicability::RankedCandidate::new(candidate.clone(), applicability)
+                        .ok_or(candidate_applicability::ApplicabilityLevel::Inapplicable)
+                    })
+                    .map_err(|level| candidate_applicability::Inapplicable { level, detail: () });
+                    candidate_applicability::RankedCandidate {
+                        candidate: candidate.clone(),
+                        applicability,
+                    }
                 });
-            let applicable = candidate_applicability::applicable_in_level(ranked);
-            if !applicable.is_empty() {
+            if let Some(applicable) = tower.level(ranked) {
                 let best = applicable
                     .iter()
                     .map(|(score, _)| *score)
@@ -42348,6 +42352,13 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        crate::trace_compiler!(
+            "resolve",
+            "bare local selection inapplicable: {:?}",
+            tower
+                .into_best_inapplicable()
+                .map(|group| (group.level, group.candidates.len()))
+        );
         BareLocalSelection::None
     }
 

@@ -1,6 +1,6 @@
 //! Lexical callable admission through the shared syntax-aware applicability contract.
 
-use super::candidate_applicability::InapplicableReason;
+use super::candidate_applicability::ApplicabilityLevel;
 use super::*;
 
 pub(super) struct ScoredLocalCall {
@@ -17,7 +17,7 @@ pub(super) fn score(
     arg_tys: &[Ty],
     arg_names: Option<&[Option<String>]>,
     trailing_lambda: bool,
-) -> Result<ScoredLocalCall, InapplicableReason> {
+) -> Result<ScoredLocalCall, ApplicabilityLevel> {
     let context_count = signature.context_count.min(signature.params.len());
     let value_parameters = (context_count..signature.params.len()).collect::<Vec<_>>();
     let mut call_sig = signature.call_sig().select_parameters(&value_parameters);
@@ -29,7 +29,7 @@ pub(super) fn score(
         trailing_lambda,
         &call_sig,
     )
-    .ok_or(InapplicableReason::ArgumentMapping)?;
+    .ok_or(ApplicabilityLevel::ArgumentsMappingError)?;
     let (selected, bindings) = if let Some(generic) = signature.generic_sig.as_ref() {
         let source = checker.fed_source();
         let whole_arrays = named_whole_array_varargs(&mapping, arg_names, &call_sig);
@@ -69,7 +69,7 @@ pub(super) fn score(
             &bindings,
             |actual, bound| checker.generic_bound_admits(actual, bound),
         ) {
-            return Err(InapplicableReason::TypeMismatch);
+            return Err(ApplicabilityLevel::Inapplicable);
         }
         let selected = local_extension_applicability::specialize_local_signature(
             &source, signature, generic, &bindings,
@@ -80,7 +80,7 @@ pub(super) fn score(
     };
     if let (Some(actual), Some(expected)) = (signature.source_receiver, selected.source_receiver) {
         if !checker.receiver_is_assignable(actual, expected) {
-            return Err(InapplicableReason::TypeMismatch);
+            return Err(ApplicabilityLevel::Inapplicable);
         }
     }
     let partial_arg_tys = arg_tys.iter().copied().map(Some).collect::<Vec<_>>();
@@ -96,7 +96,7 @@ pub(super) fn score(
             trailing_lambda,
         },
     )
-    .ok_or(InapplicableReason::TypeMismatch)?;
+    .ok_or(ApplicabilityLevel::Inapplicable)?;
     Ok(ScoredLocalCall {
         rank: score.rank,
         signature: selected,
