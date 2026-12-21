@@ -1,5 +1,6 @@
 //! Lexical callable admission through the shared syntax-aware applicability contract.
 
+use super::candidate_applicability::InapplicableReason;
 use super::*;
 
 pub(super) struct ScoredLocalCall {
@@ -16,7 +17,7 @@ pub(super) fn score(
     arg_tys: &[Ty],
     arg_names: Option<&[Option<String>]>,
     trailing_lambda: bool,
-) -> Option<ScoredLocalCall> {
+) -> Result<ScoredLocalCall, InapplicableReason> {
     let context_count = signature.context_count.min(signature.params.len());
     let value_parameters = (context_count..signature.params.len()).collect::<Vec<_>>();
     let mut call_sig = signature.call_sig().select_parameters(&value_parameters);
@@ -27,7 +28,8 @@ pub(super) fn score(
         arg_names,
         trailing_lambda,
         &call_sig,
-    )?;
+    )
+    .ok_or(InapplicableReason::ArgumentMapping)?;
     let (selected, bindings) = if let Some(generic) = signature.generic_sig.as_ref() {
         let source = checker.fed_source();
         let whole_arrays = named_whole_array_varargs(&mapping, arg_names, &call_sig);
@@ -67,7 +69,7 @@ pub(super) fn score(
             &bindings,
             |actual, bound| checker.generic_bound_admits(actual, bound),
         ) {
-            return None;
+            return Err(InapplicableReason::TypeMismatch);
         }
         let selected = local_extension_applicability::specialize_local_signature(
             &source, signature, generic, &bindings,
@@ -78,7 +80,7 @@ pub(super) fn score(
     };
     if let (Some(actual), Some(expected)) = (signature.source_receiver, selected.source_receiver) {
         if !checker.receiver_is_assignable(actual, expected) {
-            return None;
+            return Err(InapplicableReason::TypeMismatch);
         }
     }
     let partial_arg_tys = arg_tys.iter().copied().map(Some).collect::<Vec<_>>();
@@ -93,8 +95,9 @@ pub(super) fn score(
             arg_names,
             trailing_lambda,
         },
-    )?;
-    Some(ScoredLocalCall {
+    )
+    .ok_or(InapplicableReason::TypeMismatch)?;
+    Ok(ScoredLocalCall {
         rank: score.rank,
         signature: selected,
         bindings,

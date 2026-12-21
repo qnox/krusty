@@ -25,6 +25,16 @@ pub(super) enum RungApplicability {
     TypeMismatch,
 }
 
+impl From<super::candidate_applicability::InapplicableReason> for RungApplicability {
+    fn from(reason: super::candidate_applicability::InapplicableReason) -> Self {
+        use super::candidate_applicability::InapplicableReason;
+        match reason {
+            InapplicableReason::ArgumentMapping => Self::ArgumentMapping,
+            InapplicableReason::TypeMismatch => Self::TypeMismatch,
+        }
+    }
+}
+
 /// The constructor rung's own report, replayed when it owns the call's failure.
 pub(super) enum ConstructorFailureReport {
     Source {

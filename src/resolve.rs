@@ -158,6 +158,7 @@ mod callable_reference_outer_selection;
 mod callable_reference_prefilter;
 mod callable_reference_publication;
 mod callable_reference_selection;
+mod candidate_applicability;
 mod candidate_display;
 mod class_literal_array_of_nothing;
 mod class_literal_receiver;
@@ -42218,7 +42219,7 @@ impl<'a> Checker<'a> {
             else {
                 continue;
             };
-            let Some(scored) = local_call_applicability::score(
+            let Ok(scored) = local_call_applicability::score(
                 self,
                 scope,
                 &signature,
@@ -42271,7 +42272,7 @@ impl<'a> Checker<'a> {
         trailing_lambda: bool,
     ) -> BareLocalSelection {
         for rung in rungs {
-            let applicable = rung
+            let ranked = rung
                 .iter()
                 .filter(|candidate| match candidate.origin {
                     LexicalCallableOrigin::Local(statement) => {
@@ -42279,9 +42280,9 @@ impl<'a> Checker<'a> {
                     }
                     LexicalCallableOrigin::Member { .. } => true,
                 })
-                .filter_map(|candidate| {
+                .map(|candidate| {
                     let signature = &candidate.signature;
-                    let scored = local_call_applicability::score(
+                    let applicability = local_call_applicability::score(
                         self,
                         scope,
                         signature,
@@ -42289,13 +42290,26 @@ impl<'a> Checker<'a> {
                         arg_tys,
                         argument_names,
                         trailing_lambda,
-                    )?;
-                    let context_count = scored.signature.context_count.min(scored.signature.params.len());
-                    self.select_context_arguments(scope, &scored.signature.params[..context_count])
-                        .map(|_| (scored.rank, candidate.clone()))
-                })
-                .collect::<Vec<_>>();
-            if let Some(best) = applicable.iter().map(|(score, _)| *score).max() {
+                    )
+                    .and_then(|scored| {
+                        let context_count =
+                            scored.signature.context_count.min(scored.signature.params.len());
+                        self.select_context_arguments(
+                            scope,
+                            &scored.signature.params[..context_count],
+                        )
+                        .map(|_| scored.rank)
+                        .ok_or(candidate_applicability::InapplicableReason::TypeMismatch)
+                    });
+                    candidate_applicability::RankedCandidate::new(candidate.clone(), applicability)
+                });
+            let applicable = candidate_applicability::applicable_in_level(ranked);
+            if !applicable.is_empty() {
+                let best = applicable
+                    .iter()
+                    .map(|(score, _)| *score)
+                    .max()
+                    .expect("an applicable level has a candidate");
                 let mut selected = applicable
                     .into_iter()
                     .filter(|(score, _)| *score == best)
