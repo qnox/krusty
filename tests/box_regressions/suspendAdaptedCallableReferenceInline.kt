@@ -1,4 +1,3 @@
-// TARGET_BACKEND: JVM_IR
 import kotlin.coroutines.*
 
 interface FlowCollector<in T> {
