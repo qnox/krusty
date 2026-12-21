@@ -1016,7 +1016,6 @@ unit/kt4265.kt
 unit/kt56723.kt
 unitConversion/unitConversionWithKotlinSam.kt
 unitConversion/unitConversionWithSamSubtype.kt
-unsignedTypes/boxedUnsignedEqualsZero.kt
 unsignedTypes/forEachIndexedInListOfUInts.kt
 unsignedTypes/forInUnsignedDownTo.kt
 unsignedTypes/forInUnsignedRangeLiteral.kt
