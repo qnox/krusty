@@ -42,6 +42,21 @@ pub(super) fn write_enclosure(
     );
 }
 
+/// Give a generated class its `EnclosingMethod` and its `InnerClasses` rows together: both derive
+/// from the one scope the class is declared in.
+pub(super) fn enclose_class(
+    ir: &IrFile,
+    env: &super::EmitEnv,
+    class: &krusty::ir::IrClass,
+    facade: &str,
+    writer: &mut krusty::jvm::classfile::ClassWriter,
+) {
+    if let Some((owner, method)) = class_enclosure(ir, env.override_results, class, facade) {
+        write_enclosure(writer, &owner, method.as_ref());
+    }
+    env.inner_classes.register(writer);
+}
+
 /// The scope the lambda implemented by `function` is written in, realized as for a class it
 /// declares: a lambda is no scope of its own, so this is the scope around it.
 pub(crate) fn lambda_body_enclosure(
