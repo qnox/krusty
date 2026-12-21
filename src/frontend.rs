@@ -27,6 +27,7 @@ pub(crate) use local_class_names::{
 };
 mod local_function_names;
 mod modifier_containing_declarations;
+mod modifier_pairs;
 mod no_expect_for_actual;
 mod plugin_declarations;
 mod published_declarations;

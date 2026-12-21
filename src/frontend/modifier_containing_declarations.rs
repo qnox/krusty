@@ -11,6 +11,7 @@
 //! kotlinc runs the target rule first and skips this one when the declaration itself cannot carry
 //! the modifier, so each modifier is checked here only on declarations it applies to.
 
+use super::modifier_pairs;
 use crate::ast::{ClassDecl, Decl, DeclId, File, ModifierKeyword};
 use crate::diag::names;
 use crate::diag::{DiagSink, DiagnosticName, Span};
@@ -294,7 +295,9 @@ impl Findings<'_> {
         let Some(prefix) = prefixes.at(anchor.lo) else {
             return;
         };
-        for &(modifier, span) in prefixes.keywords(prefix) {
+        let first_report = self.reports.len();
+        let written = prefixes.keywords(prefix);
+        for &(modifier, span) in written {
             let Some(admitted) = admitted(modifier) else {
                 continue;
             };
@@ -326,6 +329,19 @@ impl Findings<'_> {
                 ),
             });
         }
+        let reported: Vec<Span> = self.reports[first_report..]
+            .iter()
+            .map(|(span, ..)| *span)
+            .collect();
+        let declared = modifier_pairs::Declared {
+            classifier: matches!(
+                declaration,
+                Declaration::Class | Declaration::OtherClassifier | Declaration::Singleton
+            ),
+        };
+        let pairs =
+            modifier_pairs::reports(written, &reported, declared, self.file.language.reference);
+        self.reports.extend(pairs);
     }
 
     fn members(&mut self, class: &ClassDecl, container: Container) {
