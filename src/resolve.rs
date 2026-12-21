@@ -30334,7 +30334,7 @@ impl<'a> Checker<'a> {
             if index < anonymous_prefix && parameter.name == "_" {
                 continue;
             }
-            let ty = self.type_ref_ty(scope, &parameter.ty);
+            let ty = self.type_ref_ty_silent(scope, &parameter.ty);
             self.record_value_parameter_declaration(list, parameter, ty);
         }
     }
