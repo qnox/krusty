@@ -12,6 +12,10 @@ use crate::types::Ty;
 pub(super) enum NullProvenRead {
     /// A safe-call temporary inside the selector its `null` test guards.
     SafeCallTemporary(crate::metadata::klib_ir::KlibIrSymbol),
+    /// The stable value a safe call's temporary snapshots, inside the selector. The selector
+    /// reads the temporary, so the value itself is proven only for the closures nested in the
+    /// selector, which inherit it as [`Self::Value`].
+    SafeCallReceiver(crate::metadata::klib_ir::KlibIrSymbol),
     /// A stable value inside the code a `null` test of it guards
     /// ([`BodyLowering::condition_proofs`]).
     Value(crate::metadata::klib_ir::KlibIrSymbol),
@@ -127,6 +131,7 @@ impl BodyLowering<'_> {
             ));
         };
         let variable = self.arena.variable(temporary);
+        let temporary_initializer = variable.initializer;
         if variable.base.origin != "IR_TEMPORARY_VARIABLE"
             || variable.base.symbol.kind != KlibIrSymbolKind::Variable
         {
@@ -136,8 +141,8 @@ impl BodyLowering<'_> {
         }
         let symbol = variable.base.symbol.clone();
         let input = self.semantic(variable.ty)?;
-        if !input.is_nullable() || !ty.is_nullable() {
-            return Err(mismatch("a safe call is not over and of nullable types"));
+        if !ty.is_nullable() {
+            return Err(mismatch("a safe call has a non-null result type"));
         }
         let expression = self.arena.expr(conditional);
         let KlibIrExprKind::When {
@@ -182,17 +187,38 @@ impl BodyLowering<'_> {
             .locals
             .get(&symbol)
             .expect("the safe-call temporary was declared");
+        let proof = NullProvenRead::SafeCallTemporary(symbol.clone());
+        // The temporary snapshots the receiver, so the selector also runs under the receiver's own
+        // proof when that is a stable value kotlinc smart casts (`f?.let { f(it) }`).
+        let receiver_proof = self
+            .temporary_snapshot_of_stable_value(temporary_initializer)
+            .filter(|proof| !self.null_proven.contains(proof));
+        self.null_proven.insert(proof.clone());
+        self.null_proven.extend(receiver_proof.clone());
+        let selector = self.expression(present.result);
+        self.null_proven.remove(&proof);
+        if let Some(receiver_proof) = &receiver_proof {
+            self.null_proven.remove(receiver_proof);
+        }
+        let selector = selector?;
+        // A producer can retain the safe-call wrapper after smart-casting its receiver. The
+        // authenticated absent branch is unreachable when even the snapshot's upper bound
+        // excludes null. Keep the snapshot and the nullable result without testing its carrier.
+        if !input.upper_bound_admits_null() {
+            let value = self.branch_value(selector, ty)?;
+            let block = self.ir.add_expr(IrExpr::Block {
+                stmts: vec![variable],
+                value: Some(value),
+            });
+            return Ok(self.typed(block, ty));
+        }
         let condition_read = self.ir.add_expr(IrExpr::GetValue(local.index));
         let null = self.ir.add_expr(IrExpr::Const(IrConst::Null));
         let condition =
             self.ir
                 .add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, condition_read, null));
         let null_result = self.ir.add_expr(IrExpr::Const(IrConst::Null));
-        let proof = NullProvenRead::SafeCallTemporary(symbol.clone());
-        self.null_proven.insert(proof.clone());
-        let selector = self.expression(present.result);
-        self.null_proven.remove(&proof);
-        let selector = self.coercion(selector?, ty);
+        let selector = self.coercion(selector, ty);
         let guarded = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(condition), null_result), (None, selector)],
             origin: crate::ir::IrWhenOrigin::SafeCallGuard {
@@ -208,6 +234,19 @@ impl BodyLowering<'_> {
         });
         self.ir.safe_calls.insert(block);
         Ok(self.typed(block, ty))
+    }
+
+    /// The proof of the stable value a safe-call temporary snapshots, when its initializer is a
+    /// plain read of one.
+    fn temporary_snapshot_of_stable_value(
+        &self,
+        initializer: Option<KlibIrExprId>,
+    ) -> Option<NullProvenRead> {
+        let KlibIrExprKind::GetValue { symbol, .. } = &self.arena.expr(initializer?).kind else {
+            return None;
+        };
+        self.stable_value_proof(symbol, false)?;
+        Some(NullProvenRead::SafeCallReceiver(symbol.clone()))
     }
 
     /// Whether `absent` is what a safe call typed `declared` answers when its receiver is absent:
