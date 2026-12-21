@@ -133,7 +133,6 @@ casts/kt48927_privateMethodOnDerivedCastToBase.kt
 casts/kt53677.kt
 casts/mutableCollections/reifiedAsWithMutable.kt
 casts/mutableCollections/weirdMutableCasts.kt
-casts/unitAsSafeAny.kt
 classLiteral/bound/sideEffect.kt
 classes/comanionObjectFieldVsClassField.kt
 classes/inheritSetAndHashSet.kt
@@ -715,7 +714,6 @@ inlineClasses/toStringCallingPrivateFunGeneric.kt
 inlineClasses/toStringOfUnboxedNullable.kt
 inlineClasses/toStringOfUnboxedNullableGeneric.kt
 inlineClasses/unboxGenericParameter/funInterface/resultAnyGeneric.kt
-inlineClasses/unboxGenericParameter/genericArrayInlineClassCast.kt
 inlineClasses/unboxGenericParameter/lambda/resultAnyGeneric.kt
 inlineClasses/unboxParameterOfSuspendLambdaBeforeInvoke.kt
 inlineClasses/unboxParameterOfSuspendLambdaBeforeInvokeGeneric.kt
