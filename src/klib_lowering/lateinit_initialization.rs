@@ -11,7 +11,7 @@ use crate::types::{Ty, TyKind};
 
 /// Whether `selected` is the `isInitialized` getter of the `kotlin` package: the `Boolean`
 /// property of a `KProperty0` at a star projection.
-pub(super) fn authenticate(selected: KlibBodyCallable<'_>) -> bool {
+pub(crate) fn authenticate(selected: KlibBodyCallable<'_>) -> bool {
     let KlibDeclarationSignature::Accessor(signature) = selected.signature() else {
         return false;
     };
