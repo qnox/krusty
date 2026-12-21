@@ -1291,6 +1291,22 @@ impl BodyLowering<'_> {
                     holder
                 }
             }
+            FirExprKind::ClassStorageCaptureRead {
+                owner,
+                field,
+                shared_cell,
+                enclosing_depth,
+            } => {
+                let holder = self.class_storage_captured_value(*owner, *field, *enclosing_depth)?;
+                if *shared_cell {
+                    self.ir.add_expr(IrExpr::RefGet {
+                        elem: expression.ty.get(),
+                        holder,
+                    })
+                } else {
+                    holder
+                }
+            }
             FirExprKind::ConstructorContextRead { owner, parameter } => {
                 self.constructor_context_parameter(*owner, *parameter)?
             }
@@ -1310,6 +1326,22 @@ impl BodyLowering<'_> {
                 conversion,
             } => {
                 let holder = self.enclosing_class_storage_read(*owner, *enclosing_depth, *field)?;
+                let value = self.expression_with_conversion(*value, *conversion)?;
+                self.ir.add_expr(IrExpr::RefSet {
+                    elem: element.get(),
+                    holder,
+                    value,
+                })
+            }
+            FirExprKind::ClassStorageCaptureSharedWrite {
+                owner,
+                field,
+                element,
+                value,
+                conversion,
+                enclosing_depth,
+            } => {
+                let holder = self.class_storage_captured_value(*owner, *field, *enclosing_depth)?;
                 let value = self.expression_with_conversion(*value, *conversion)?;
                 self.ir.add_expr(IrExpr::RefSet {
                     elem: element.get(),
@@ -2054,7 +2086,10 @@ impl BodyLowering<'_> {
                 }
             }
             FirConversionKind::FunctionValue { .. } => unreachable!("converted above"),
-            FirConversionKind::CoerceToUnit => self.unit_value_after_effect(expression, true),
+            FirConversionKind::CoerceToUnit => {
+                let positioned = source_type.canonical_semantic() != crate::types::Ty::Unit;
+                self.unit_value_after_effect(expression, positioned)
+            }
         };
         Ok((converted, None))
     }
@@ -2146,9 +2181,10 @@ impl BodyLowering<'_> {
     /// retains the source effect and names the language-level singleton; target backends decide how
     /// that singleton and a statement-like Unit result are represented physically.
     ///
-    /// `positioned` is whether the `Unit` is an explicit coercion to `Unit`, which kotlinc builds at
-    /// the expression's offsets. The `Unit` a widening to a supertype materializes has no source
-    /// position, so it marks no line.
+    /// `positioned` is whether the `Unit` comes from coercing a non-`Unit` expression to `Unit`,
+    /// which kotlinc builds at the expression's offsets. Materializing `Unit` after a `Unit`-valued
+    /// effect (whether for a `Unit` consumer or widening to a supertype) has no source position,
+    /// so it marks no line.
     fn unit_value_after_effect(&mut self, effect: ExprId, positioned: bool) -> ExprId {
         let unit = self.ir.add_expr(IrExpr::UnitInstance);
         if !positioned {
@@ -2386,7 +2422,7 @@ impl BodyLowering<'_> {
         class.ok_or(FirLoweringFailure::MissingLocalClass(owner))
     }
 
-    fn class_storage_read(
+    pub(super) fn class_storage_read(
         &mut self,
         owner: crate::fir::DeclarationId,
         field: u32,
@@ -2502,6 +2538,28 @@ impl BodyLowering<'_> {
                 return Ok(read);
             }
         };
+        let capture = self
+            .capture_slots
+            .get(&(enclosing_depth, source))
+            .cloned()
+            .ok_or(FirLoweringFailure::MissingCapture {
+                enclosing_depth,
+                source,
+            })?;
+        let read = self.ir.add_expr(IrExpr::GetValue(capture.slot));
+        self.record_crossinline_read(read, capture.crossinline_parameter);
+        Ok(read)
+    }
+
+    /// This body's captured copy of the class field `field` of `owner`, held in the capture table
+    /// of the body at `enclosing_depth`.
+    fn class_storage_captured_value(
+        &mut self,
+        owner: crate::fir::DeclarationId,
+        field: u32,
+        enclosing_depth: u32,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let source = crate::fir::FirCaptureSource::ClassStorage { owner, field };
         let capture = self
             .capture_slots
             .get(&(enclosing_depth, source))

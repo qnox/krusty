@@ -26,9 +26,11 @@ impl FirExprKind {
             | FirExprKind::CapturedValueRead { .. }
             | FirExprKind::ClassStorageRead { .. }
             | FirExprKind::ConstructorCaptureRead { .. }
+            | FirExprKind::ClassStorageCaptureRead { .. }
             | FirExprKind::ConstructorContextRead { .. }
             | FirExprKind::ClassStorageSharedRead { .. }
             | FirExprKind::ClassStorageSharedWrite { .. }
+            | FirExprKind::ClassStorageCaptureSharedWrite { .. }
             | FirExprKind::ConstructorCaptureSharedWrite { .. }
             | FirExprKind::EnclosingClassStorageRead { .. }
             | FirExprKind::LateinitFieldRead { .. }

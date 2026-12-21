@@ -90,7 +90,8 @@ use operand_nullness::operand_null_only;
 pub(crate) use realization_facts::RealizationFacts;
 pub(crate) use representation::{
     boxed_value_class_carrier, boxed_value_class_underlying, instance_representation,
-    is_boxed_value_class, provider_default_stub_value_class_box, type_operation_internal_name,
+    is_boxed_value_class, nullable_value_class_is_boxed, provider_default_stub_value_class_box,
+    type_operation_internal_name,
 };
 use representation::{boxed_vc, erase, is_ref, nullable_is_boxed};
 use sole_property_concat::property_has_erased_generic_slot;
@@ -2323,6 +2324,14 @@ pub(crate) fn lower_value_classes(
                 } else {
                     receiver
                 };
+                let extension_prefix = usize::from(extension_receiver);
+                let omitted_parameters = args
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, argument)| argument.is_none())
+                    .filter_map(|(position, _)| position.checked_sub(extension_prefix))
+                    .map(|logical| logical as u32)
+                    .collect::<Vec<_>>();
                 let (mut call_args, masks) = default_calls::impl_arguments(
                     ir,
                     receiver,
@@ -2352,6 +2361,12 @@ pub(crate) fn lower_value_classes(
                     facts
                         .override_results
                         .record_static_member_call(id, primitive);
+                }
+                // A call that inlines the member's compiled body passes the masks of its
+                // `$default` stub; the omitted ordinals are the fact the backend realizes.
+                if uses_default_stub && ir.compiled_inline_call(id).is_some() {
+                    ir.record_default_stub_call(id, false);
+                    ir.record_static_default_stub_omissions(id, omitted_parameters);
                 }
                 let descriptor = if uses_default_stub {
                     name.push_str("$default");

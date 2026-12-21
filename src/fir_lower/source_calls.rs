@@ -143,6 +143,8 @@ pub(crate) struct ExternalCallRequest<'a> {
     /// receiver names a subclass of it.
     pub(crate) declaring_receiver: Option<ResolvedTy>,
     pub(crate) parameters: &'a [ResolvedTy],
+    pub(crate) declared_parameters: Option<&'a [ResolvedTy]>,
+    pub(crate) inline_modifiers: &'a [crate::types::InlineParameterModifier],
     pub(crate) result: ResolvedTy,
     pub(crate) declared_result: Option<ResolvedTy>,
     pub(crate) overridden_results: &'a [ResolvedTy],
@@ -450,6 +452,8 @@ impl BodyLowering<'_> {
             declared_receiver,
             declaring_receiver,
             parameters,
+            declared_parameters,
+            inline_modifiers,
             result,
             declared_result,
             overridden_results,
@@ -587,6 +591,7 @@ impl BodyLowering<'_> {
                 }
             }
         }
+        let arg_count = args.len();
         let call = self.ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
                 target,
@@ -629,6 +634,33 @@ impl BodyLowering<'_> {
             self.ir.call_declared_ret.insert(call, result.get());
         }
         if inline.can_inline() {
+            let kept = (0..boundary_parameters.len())
+                .filter(|slot| !boundary_defaults.contains(&(*slot as u32)))
+                .collect::<Vec<_>>();
+            if kept.len() == arg_count {
+                if inline_modifiers.len() == boundary_parameters.len() {
+                    let modifiers = kept
+                        .iter()
+                        .map(|&slot| {
+                            if extension_receiver_parameter == Some(slot as u32) {
+                                crate::types::InlineParameterModifier::Noinline
+                            } else {
+                                inline_modifiers[slot]
+                            }
+                        })
+                        .collect::<Box<[crate::types::InlineParameterModifier]>>();
+                    self.ir.call_inline_modifiers.insert(call, modifiers);
+                }
+                if let Some(declared) = declared_parameters
+                    .filter(|declared| declared.len() == boundary_parameters.len())
+                {
+                    let params = kept
+                        .iter()
+                        .map(|&slot| declared[slot].get())
+                        .collect::<Box<[Ty]>>();
+                    self.ir.call_declared_params.insert(call, params);
+                }
+            }
             self.ir.inline_call_sites.insert(call);
         }
         if suspend {
@@ -2015,8 +2047,18 @@ impl BodyLowering<'_> {
         // declaration's default stub, as kotlinc's does, so it expands nothing here. Any other call
         // either stays a call the backend inlines from the callee's compiled body, or expands the
         // callee's template here.
+        // A function the file declares inlines its compiled `$default` stub when the call omits
+        // arguments, as kotlinc does; a template of another file still expands.
+        let inlines_default_stub = has_defaults
+            && function
+                .is_some_and(|function| !self.ir.foreign_inline_templates.contains(&function));
         let route = (callable.is_inline() && inherited_default_provider.is_none()).then(|| {
-            self.same_module_inline_route(target, function, &inline_lambdas, has_defaults)
+            self.same_module_inline_route(
+                target,
+                function,
+                &inline_lambdas,
+                has_defaults && !inlines_default_stub,
+            )
         });
         if let Some(inline_route::InlineCallRoute::Expansion(reason)) = route {
             crate::trace_compiler!(
@@ -2236,7 +2278,9 @@ impl BodyLowering<'_> {
         // carrier, while a generic `T` merely specialized to `X` yields a boxed value across erasure.
         // External/library calls publish the same fact in their respective constructors.
         self.ir.call_declared_ret.insert(call, declaration_result);
-        if !has_defaults {
+        // A call inlined from the compiled `$default` stub names each declared parameter, omitted
+        // ones included, as the stub's operands do.
+        if !has_defaults || route == Some(inline_route::InlineCallRoute::CompiledBody) {
             self.ir.call_declared_params.insert(
                 call,
                 selected_declaration_parameter_types.into_boxed_slice(),

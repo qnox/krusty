@@ -107,7 +107,9 @@ impl Body<'_> {
             return Ok(());
         }
         let name = field.name.clone();
-        let Some(reference @ ValType::Ref { .. }) = carrier(field.ty)? else {
+        let reference @ ValType::Ref { .. } =
+            super::super::classes::field_carrier(self.module, self.ir, class, index)?
+        else {
             return Err("a `lateinit` read without a reference carrier".to_string());
         };
         self.guard_lateinit(reference, &name)
@@ -174,7 +176,7 @@ impl Body<'_> {
             Some(element) => self.shared_field_value(value, element)?,
             None => {
                 let ty = self.ir.classes[class as usize].fields[index as usize].ty;
-                self.value(value, ty)?;
+                self.argument(value, ty)?;
             }
         }
         let field = self.file_classes()?.field(class, index);
@@ -1192,12 +1194,18 @@ impl Body<'_> {
                 (Some(getter), _) => self.direct_member_call(getter, receiver, &[]),
                 (None, Some(field)) => {
                     self.guarded_field_read(receiver, class, field)?;
-                    match property.storage_ty {
-                        Some(storage) if storage != property.ty => {
-                            self.coerce_emitted_value(storage, property.ty)
-                        }
-                        _ => Ok(()),
+                    let raw = property
+                        .storage_ty
+                        .unwrap_or(self.ir.classes[class as usize].fields[field as usize].ty);
+                    let stored = if raw == Ty::Unit {
+                        Ty::nullable(Ty::Unit)
+                    } else {
+                        raw
+                    };
+                    if stored != property.ty {
+                        self.coerce_emitted_value(stored, property.ty)?;
                     }
+                    Ok(())
                 }
                 (None, None) => Err(missing()),
             },
@@ -1387,14 +1395,20 @@ impl Body<'_> {
                 }
                 Some(MemberPropertyAccess::Field(field)) => {
                     self.guarded_field_read(receiver, class, field)?;
-                    // The field keeps its storage type. Callers of the read see the public type:
-                    // the checker lowers a read of the field itself as a field access, so a property
-                    // read that remains is the default getter.
-                    if let Some(storage) = property
+                    // The field keeps its storage type (and stores `Unit` fields as a reference).
+                    // Callers of the read see the public type: the checker lowers a read of the
+                    // field itself as a field access, so a property read that remains is the
+                    // default getter.
+                    let raw = property
                         .storage_ty
-                        .filter(|&storage| storage != property.ty)
-                    {
-                        self.coerce_emitted_value(storage, property.ty)?;
+                        .unwrap_or(self.ir.classes[class as usize].fields[field as usize].ty);
+                    let stored = if raw == Ty::Unit {
+                        Ty::nullable(Ty::Unit)
+                    } else {
+                        raw
+                    };
+                    if stored != property.ty {
+                        self.coerce_emitted_value(stored, property.ty)?;
                     }
                 }
                 None => {
@@ -2168,6 +2182,9 @@ pub(super) fn define_class_functions(
             code.local_get(1).struct_set(structure, index);
         } else {
             code.struct_get(structure, index);
+            if super::super::classes::is_unit_field(context.ir, class, field) {
+                code.drop_();
+            }
         }
         module.define(
             function,
@@ -2321,7 +2338,15 @@ fn emit_module_property_getter(
         .ref_cast(false, HeapType::Concrete(structure))
         .struct_get(structure, classes.field(class, field));
     let Some(storage) = storage else {
+        if public_ty == Ty::Unit {
+            code.drop_();
+        }
         return Ok(Vec::new());
+    };
+    let stored = if storage == Ty::Unit {
+        Ty::nullable(Ty::Unit)
+    } else {
+        storage
     };
     // The field load leaves the storage carrier. The entry answers the public type.
     let receiver = Ty::obj_name(context.ir.classes[class as usize].fq_name);
@@ -2331,7 +2356,7 @@ fn emit_module_property_getter(
         runtime,
         &[receiver],
         code,
-        storage,
+        stored,
         public_ty,
     )
 }

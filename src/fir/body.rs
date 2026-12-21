@@ -356,6 +356,14 @@ pub enum FirCallTarget {
         /// its arguments. `None` when the receiver already names the declaring class.
         declaring_receiver: Option<ResolvedTy>,
         parameters: Box<[ResolvedTy]>,
+        /// Pre-substitution source parameters aligned 1-to-1 with `parameters`, when the provider
+        /// recorded them. Includes context parameters and any extension receiver slot at
+        /// `extension_receiver_parameter`.
+        declared_parameters: Option<Box<[ResolvedTy]>>,
+        /// Per-parameter `crossinline`/`noinline` modifiers aligned 1-to-1 with `parameters`
+        /// when `inline.can_inline()` (with `None` at `extension_receiver_parameter`), or empty
+        /// when not inlineable.
+        inline_modifiers: Box<[crate::types::InlineParameterModifier]>,
         result: ResolvedTy,
         declared_result: Option<ResolvedTy>,
         /// The declared results of the declarations a suspend member overrides, nearest first, as
@@ -1113,6 +1121,15 @@ pub enum FirExprKind {
         /// Where the value is: the prefix parameter itself, or this body's capture of it.
         site: super::FirConstructorCaptureSite,
     },
+    /// Read, in a callable nested in a local class's member, the class capture field's value that
+    /// the callable captured from the member (see [`FirCaptureSource::ClassStorage`]).
+    /// `enclosing_depth` names the body whose capture table holds it.
+    ClassStorageCaptureRead {
+        owner: DeclarationId,
+        field: u32,
+        shared_cell: bool,
+        enclosing_depth: u32,
+    },
     /// Read a language-level class context from the constructor's semantic prefix. `parameter` is
     /// its declaration ordinal, not a storage-field or backend ABI identity.
     ConstructorContextRead {
@@ -1133,6 +1150,16 @@ pub enum FirExprKind {
         element: ResolvedTy,
         value: FirExprId,
         conversion: Option<FirConversion>,
+    },
+    /// Write the shared cell a nested callable captured from its local class member (see
+    /// [`FirCaptureSource::ClassStorage`]); `element` is the captured cell's exact declared type.
+    ClassStorageCaptureSharedWrite {
+        owner: DeclarationId,
+        field: u32,
+        element: ResolvedTy,
+        value: FirExprId,
+        conversion: Option<FirConversion>,
+        enclosing_depth: u32,
     },
     /// Write through a shared capture in the constructor prefix before its field is readable from
     /// `this`; `element` is the captured cell's exact declared type.

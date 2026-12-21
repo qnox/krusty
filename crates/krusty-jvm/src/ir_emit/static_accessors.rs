@@ -1210,8 +1210,10 @@ impl Walk<'_> {
                 StaticAccessor::Protected(_)
                 | StaticAccessor::PrivateMember(_)
                 | StaticAccessor::Constructor { .. } => true,
+                // A call inlined from the compiled `$default` stub runs no invoke of the bridge.
                 StaticAccessor::DefaultBridge(function) => {
-                    inline_exports_private_call(ir, export_private, function)
+                    ir.compiled_inline_call(expression).is_none()
+                        && inline_exports_private_call(ir, export_private, function)
                 }
             };
             if needed {
