@@ -65,3 +65,26 @@ fn an_object_initialized_with_an_inline_call_of_one_module_is_the_reference_comp
 fn an_object_initialized_with_an_inline_call_of_one_module_runs() {
     common::expect_box_ok_with_stdlib(MODULE, "ModuleKt");
 }
+
+/// A literal that reads an inline parameter of its enclosing function (`mapped`'s `step`), handed
+/// to a nested inline call whose object holds a nested object. The compiled body of each level is
+/// regenerated into its caller, the nested object as a class of the copy (`$1$1`).
+const SOURCE_CHAIN: &str = include_str!("box_regressions/nestedInlineSourceChain.kt");
+
+#[test]
+fn a_literal_reading_an_inline_parameter_regenerates_like_the_reference_compiler() {
+    let classes = common::classes_against_kotlinc_module(&[("SourceChain.kt", SOURCE_CHAIN)]);
+    let differences = classes.differences();
+    assert!(
+        differences.is_empty(),
+        "{:?}\n{:?}\n{}",
+        classes.reference.keys().collect::<Vec<_>>(),
+        classes.krusty.keys().collect::<Vec<_>>(),
+        differences.join("\n\n")
+    );
+}
+
+#[test]
+fn a_literal_reading_an_inline_parameter_runs() {
+    common::expect_box_ok_with_stdlib(SOURCE_CHAIN, "SourceChainKt");
+}
