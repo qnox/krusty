@@ -81,8 +81,8 @@ fn a_library_body_reads_a_null_tested_member_property_without_a_serialized_cast(
     let _ =
         krusty::compiler::emit_analyzed(analysis, &["Consumer".to_owned()], &backend, &mut diags);
     // `StreamingJsonEncoder.<init>` lowers. The encoder's `encodePolymorphically` still reaches
-    // the internal `classDiscriminator` extension, which no provider declares, so the program has
-    // this one remaining decline; it is the next gap and this test moves to running the program
+    // a value the producer converts implicitly, so the program has this one remaining
+    // decline; it is the next gap and this test moves to running the program
     // against kotlinc-native when it closes.
     assert_eq!(
         diags
@@ -93,8 +93,8 @@ fn a_library_body_reads_a_null_tested_member_property_without_a_serialized_cast(
         vec![
             "cannot lower a selected KLIB dependency body: the KLIB body of \
              `kotlinx.serialization.json.Json.encodeToString` (it reaches the KLIB body of \
-             `kotlinx.serialization.json.internal.classDiscriminator` (it uses a call through a \
-             property accessor signature))"
+             `kotlinx.serialization.json.internal.encodePolymorphically` (it converts a value \
+             implicitly))"
         ]
     );
 }
