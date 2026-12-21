@@ -141,6 +141,9 @@ pub struct FrontendSelectedCall {
     /// source receiver. Its stable scope coordinate remains keyed by `expression` in `TypeInfo`.
     pub implicit_receiver: Option<Ty>,
     pub owner: TypeName,
+    /// Declaring package of a top-level or package-level extension callable, target-neutrally
+    /// without JVM file-facade class names; `None` for member and companion callables.
+    pub top_level_package: Option<TypeName>,
     pub name: String,
     pub params: Vec<Ty>,
     pub ret: Ty,

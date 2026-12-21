@@ -170,6 +170,7 @@ mod tests {
             explicit_receiver: None,
             implicit_receiver: None,
             owner: crate::types::type_name("kotlinx/serialization/SerializersKt"),
+            top_level_package: Some(crate::types::type_name("kotlinx/serialization")),
             name: "serializer".to_owned(),
             params: Vec::new(),
             ret: Ty::obj_args(

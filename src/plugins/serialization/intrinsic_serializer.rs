@@ -41,7 +41,7 @@ pub(super) fn plan_call(
     if call.implementation.is_some()
         || call.explicit_receiver.is_some()
         || call.implicit_receiver.is_some()
-        || call.owner.namespace() != type_name("kotlinx/serialization")
+        || call.top_level_package != Some(type_name("kotlinx/serialization"))
         || call.name != ACCESSOR_NAME
         || !call.params.is_empty()
         || !call.inline.can_inline()
@@ -429,13 +429,28 @@ mod tests {
     }
 
     fn intrinsic_serializer_call(receiver: Option<Ty>, serialized: Ty) -> FrontendSelectedCall {
+        intrinsic_serializer_call_with_owner(
+            receiver,
+            serialized,
+            type_name("kotlinx/serialization/SerializersKt"),
+            Some(type_name("kotlinx/serialization")),
+        )
+    }
+
+    fn intrinsic_serializer_call_with_owner(
+        receiver: Option<Ty>,
+        serialized: Ty,
+        owner: TypeName,
+        top_level_package: Option<TypeName>,
+    ) -> FrontendSelectedCall {
         let param = crate::types::TyParamName::new("T");
         let type_param = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
         FrontendSelectedCall {
             expression: crate::ast::ExprId(10),
             explicit_receiver: receiver.map(|ty| (crate::ast::ExprId(9), ty)),
             implicit_receiver: None,
-            owner: type_name("kotlinx/serialization/SerializersKt"),
+            owner,
+            top_level_package,
             name: ACCESSOR_NAME.to_owned(),
             params: Vec::new(),
             ret: serializer(serialized),
@@ -551,5 +566,63 @@ mod tests {
         };
         let call = intrinsic_serializer_call(None, Ty::obj("demo/Plain"));
         assert!(plan_call(&ctx, &call).is_none());
+    }
+
+    #[test]
+    fn klib_package_owned_intrinsic_call_plans_like_jvm_facade_call_and_member_call_does_not() {
+        let json_element = type_name("kotlinx/serialization/json/JsonElement");
+        let companion = type_name("kotlinx/serialization/json/JsonElement$Companion");
+        let resolver = CompanionSerializerResolver {
+            owner: json_element,
+            companion,
+            served: Ty::obj_name(json_element),
+        };
+        let annotations = crate::plugins::ClassifierAnnotationMap::default();
+        let ctx = FrontendExpressionContext {
+            calls: Vec::new(),
+            classifier_annotations: &annotations,
+            call_resolver: Some(&resolver),
+        };
+        let jvm_call = intrinsic_serializer_call_with_owner(
+            None,
+            Ty::obj_name(json_element),
+            type_name("kotlinx/serialization/SerializersKt"),
+            Some(type_name("kotlinx/serialization")),
+        );
+        let klib_call = intrinsic_serializer_call_with_owner(
+            None,
+            Ty::obj_name(json_element),
+            type_name("kotlinx/serialization"),
+            Some(type_name("kotlinx/serialization")),
+        );
+        let member_call = intrinsic_serializer_call_with_owner(
+            None,
+            Ty::obj_name(json_element),
+            type_name("kotlinx/serialization/SomeClass"),
+            None,
+        );
+        let Some(PluginExpressionPlan::Synthesized(PluginSynthesizedOperand::SingletonCall {
+            call: klib_resolved,
+            arguments: klib_arguments,
+        })) = plan_call(&ctx, &klib_call)
+        else {
+            panic!("expected synthesized companion call for KLIB package-owned call");
+        };
+        let Some(PluginExpressionPlan::Synthesized(PluginSynthesizedOperand::SingletonCall {
+            call: jvm_resolved,
+            arguments: jvm_arguments,
+        })) = plan_call(&ctx, &jvm_call)
+        else {
+            panic!("expected synthesized companion call for JVM facade-owned call");
+        };
+        assert_eq!(klib_resolved.receiver, jvm_resolved.receiver);
+        assert_eq!(klib_resolved.receiver, companion);
+        assert_eq!(
+            klib_resolved.selected.member.name,
+            jvm_resolved.selected.member.name
+        );
+        assert!(klib_arguments.is_empty());
+        assert!(jvm_arguments.is_empty());
+        assert!(plan_call(&ctx, &member_call).is_none());
     }
 }
