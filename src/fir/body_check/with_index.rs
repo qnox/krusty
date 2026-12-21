@@ -4,9 +4,8 @@
 
 use super::*;
 use crate::fir::{
-    FirBuiltinIterableKind, FirCharSequenceIndexing, FirConversionKind, FirDestructureEntry,
-    FirExprKind, FirIndexedValueComponent, FirStatementId, FirStatementKind,
-    FirUnsignedArrayIndexing, FirWithIndexLoop, LocalValueId,
+    FirBuiltinIterableKind, FirConversionKind, FirDestructureEntry, FirExprKind, FirIndexedMembers,
+    FirIndexedValueComponent, FirStatementId, FirStatementKind, FirWithIndexLoop, LocalValueId,
 };
 use crate::libraries::CompilerIntrinsic;
 use crate::resolve::ResolvedCall;
@@ -284,7 +283,7 @@ impl BodyFirChecker<'_> {
         if declared_receiver.obj_internal() == Some(crate::types::wk::char_sequence()) {
             let element_ty = self.resolved_type(span, Ty::Char)?;
             return self
-                .char_sequence_indexing(span, declared_receiver)?
+                .indexed_members(span, declared_receiver)?
                 .map(|indexing| {
                     Ok(FirLoopHeader::Iterable {
                         variable: element,
@@ -319,61 +318,24 @@ impl BodyFirChecker<'_> {
             .map(Some)
     }
 
-    /// The `length` and `get` of `kotlin.CharSequence` (`char_sequence`) resolution selected for
-    /// indexing a `CharSequence`. `None` keeps the loop iterating `IndexedValue`s.
-    pub(super) fn char_sequence_indexing(
+    /// The size property and `get` resolution selected on the indexed class `receiver`
+    /// (`kotlin.CharSequence` or an unsigned array class). `None` when resolution selected no plan
+    /// for `receiver`.
+    pub(super) fn indexed_members(
         &self,
         span: crate::diag::Span,
-        char_sequence: Ty,
-    ) -> Result<Option<FirCharSequenceIndexing>, BodyCheckFailure> {
-        let Some(indexing) = self.info.char_sequence_indexing() else {
+        receiver: Ty,
+    ) -> Result<Option<FirIndexedMembers>, BodyCheckFailure> {
+        let Some(indexing) = self.info.indexed_members(receiver) else {
             return Ok(None);
         };
-        let length = self.property_target_at(
-            Some(span),
-            None,
-            Some(super::properties::ExternalPropertyTarget {
-                declaring_receiver: None,
-                property: indexing.length.property,
-                receiver: Some(char_sequence),
-                parameters: Vec::new(),
-                result: indexing.length.ty,
-                extension_receiver_parameter: None,
-
-                metadata_constant_read: false,
-                semantic_role: None,
-            }),
-            false,
-            &[],
-        )?;
-        let get = self.selected_call_target(Some(span), Some(&indexing.get))?;
-        Ok(Some(FirCharSequenceIndexing {
-            length,
-            get: get.target,
-        }))
-    }
-
-    /// The `size` and `get` of an unsigned array class (`iterable_ty`) selected for indexing an
-    /// unsigned array loop. `None` when `iterable_ty` is not an unsigned array; an unsigned array
-    /// whose members the resolver did not select was reported there and fails the body here.
-    pub(super) fn unsigned_array_indexing(
-        &self,
-        span: crate::diag::Span,
-        iterable_ty: Ty,
-    ) -> Result<Option<FirUnsignedArrayIndexing>, BodyCheckFailure> {
-        let Some(array_ty) = iterable_ty.unsigned_array_ty() else {
-            return Ok(None);
-        };
-        let indexing = self.info.unsigned_array_indexing(array_ty).ok_or_else(|| {
-            self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget)
-        })?;
         let size = self.property_target_at(
             Some(span),
             None,
             Some(super::properties::ExternalPropertyTarget {
                 declaring_receiver: None,
                 property: indexing.size.property,
-                receiver: Some(array_ty),
+                receiver: Some(receiver),
                 parameters: Vec::new(),
                 result: indexing.size.ty,
                 extension_receiver_parameter: None,
@@ -384,10 +346,26 @@ impl BodyFirChecker<'_> {
             &[],
         )?;
         let get = self.selected_call_target(Some(span), Some(&indexing.get))?;
-        Ok(Some(FirUnsignedArrayIndexing {
+        Ok(Some(FirIndexedMembers {
             size,
             get: get.target,
         }))
+    }
+
+    /// The members of unsigned array class `iterable_ty` selected for indexing it. `None` when
+    /// `iterable_ty` is not an unsigned array; an unsigned array whose members the resolver did not
+    /// select was reported there and fails the body here.
+    pub(super) fn unsigned_array_indexing(
+        &self,
+        span: crate::diag::Span,
+        iterable_ty: Ty,
+    ) -> Result<Option<FirIndexedMembers>, BodyCheckFailure> {
+        let Some(array_ty) = iterable_ty.unsigned_array_ty() else {
+            return Ok(None);
+        };
+        self.indexed_members(span, array_ty)?
+            .map(Some)
+            .ok_or_else(|| self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget))
     }
 }
 

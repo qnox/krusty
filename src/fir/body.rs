@@ -44,9 +44,7 @@ pub use ranges::{
     FirRuntimeConstruction, FirRuntimeFunction,
 };
 mod indexed_iteration;
-pub use indexed_iteration::{
-    FirBuiltinIterableKind, FirCharSequenceIndexing, FirUnsignedArrayIndexing,
-};
+pub use indexed_iteration::{FirBuiltinIterableKind, FirIndexedMembers};
 mod conversions;
 mod source_forms;
 mod with_index;
