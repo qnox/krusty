@@ -1625,7 +1625,8 @@ pub struct IrFile {
     /// by expression id. A target that realizes one as a class of its own records that class's
     /// enclosure.
     pub callable_reference_enclosures: crate::fx_hash::HashMap<u32, IrEnclosure>,
-    /// The scope each [`IrEnclosure::Lambda`] lambda is written in, by the lambda's function.
+    /// The scope each lambda is written in, by the lambda's function: what a declaration inside a
+    /// lambda's body, which names the lambda's function or [`IrEnclosure::Lambda`], is nested in.
     pub lambda_enclosures: crate::fx_hash::HashMap<FunId, IrEnclosure>,
     /// Every lifting site the file's bodies declare (see [`crate::fir::FirLiftingSite`]), by
     /// sequence and source position: the step's source name, and whether it is lifted at all.

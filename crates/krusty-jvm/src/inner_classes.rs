@@ -565,13 +565,14 @@ pub(crate) fn declared_by_another_file(ir: &IrFile, class: &krusty::ir::IrClass)
 }
 
 /// Whether `scope` is code of a function `declares` selects, or is nested in one through
-/// enclosing lambdas and classes.
+/// enclosing lambdas and classes. A lambda's implementation function is code of the scope its
+/// literal is written in, so a class declared in a lambda of the function is declared in it.
 pub(crate) fn scope_within(
     ir: &IrFile,
     scope: krusty::ir::IrEnclosure,
     declares: &dyn Fn(krusty::ir::FunId) -> bool,
 ) -> bool {
-    enclosing_function(ir, scope, declares).is_some()
+    enclosing_function_in(ir, scope, declares, true).is_some()
 }
 
 /// The function `declares` selects whose code `scope` is, or is nested in.
@@ -580,25 +581,52 @@ fn enclosing_function(
     scope: krusty::ir::IrEnclosure,
     declares: &dyn Fn(krusty::ir::FunId) -> bool,
 ) -> Option<krusty::ir::FunId> {
+    enclosing_function_in(ir, scope, declares, false)
+}
+
+/// [`enclosing_function`], optionally continuing from a lambda's implementation function to the
+/// scope its literal is written in.
+fn enclosing_function_in(
+    ir: &IrFile,
+    scope: krusty::ir::IrEnclosure,
+    declares: &dyn Fn(krusty::ir::FunId) -> bool,
+    through_lambdas: bool,
+) -> Option<krusty::ir::FunId> {
     use krusty::ir::IrEnclosure;
     let function = match scope {
         IrEnclosure::Function(function) if !declares(function) => {
             // A method of a local, anonymous or lambda class is code of the scope its class is
             // declared in.
-            let class = ir
+            let Some(class) = ir
                 .classes
                 .iter()
-                .find(|class| class.methods.contains(&function))?;
-            return enclosing_function(ir, class.enclosure?, declares);
+                .find(|class| class.methods.contains(&function))
+            else {
+                let written_in = through_lambdas
+                    .then(|| ir.lambda_enclosures.get(&function))
+                    .flatten()?;
+                return enclosing_function_in(ir, *written_in, declares, through_lambdas);
+            };
+            return enclosing_function_in(ir, class.enclosure?, declares, through_lambdas);
         }
         IrEnclosure::Function(function) | IrEnclosure::VersionWrapper { function, .. } => function,
         IrEnclosure::Lambda(function) => {
-            return enclosing_function(ir, *ir.lambda_enclosures.get(&function)?, declares);
+            return enclosing_function_in(
+                ir,
+                *ir.lambda_enclosures.get(&function)?,
+                declares,
+                through_lambdas,
+            );
         }
         IrEnclosure::ClassInitializer(class)
         | IrEnclosure::Classifier(class)
         | IrEnclosure::Constructor { class, .. } => {
-            return enclosing_function(ir, ir.classes[class as usize].enclosure?, declares);
+            return enclosing_function_in(
+                ir,
+                ir.classes[class as usize].enclosure?,
+                declares,
+                through_lambdas,
+            );
         }
         IrEnclosure::PropertyAccessor { property, setter } => {
             crate::ir_emit::property_accessor_function(ir, property, setter)
@@ -1214,6 +1242,37 @@ mod tests {
             ]
             .map(Rc::new)
         );
+    }
+
+    #[test]
+    fn code_of_a_lambda_implementation_is_within_the_scope_its_literal_is_written_in() {
+        let mut ir = IrFile::default();
+        // Function 6 implements a lambda written in function 4; function 7 implements one written
+        // in that lambda.
+        ir.lambda_enclosures.insert(6, IrEnclosure::Function(4));
+        ir.lambda_enclosures.insert(7, IrEnclosure::Function(6));
+        let declared_in_four = |function| function == 4;
+
+        assert!(scope_within(
+            &ir,
+            IrEnclosure::Function(6),
+            &declared_in_four
+        ));
+        assert!(scope_within(
+            &ir,
+            IrEnclosure::Function(7),
+            &declared_in_four
+        ));
+        assert!(!scope_within(
+            &ir,
+            IrEnclosure::Function(5),
+            &declared_in_four
+        ));
+        assert!(!scope_within(
+            &ir,
+            IrEnclosure::Function(6),
+            &|function| function == 5
+        ));
     }
 
     #[test]
