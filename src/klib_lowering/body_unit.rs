@@ -37,6 +37,7 @@ use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol};
 use crate::types::{Ty, TypeName};
 
 mod class_construction;
+pub(super) use class_construction::OUTER_INSTANCE_FIELD;
 mod constructor_linking;
 mod enum_materialization;
 mod fake_overrides;

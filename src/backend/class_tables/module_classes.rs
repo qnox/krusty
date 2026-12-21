@@ -372,6 +372,11 @@ impl ModuleClasses {
             .map(|(name, interface)| (*name, interface))
     }
 
+    #[cfg(test)]
+    pub(super) fn insert_interface_for_test(&mut self, name: TypeName, interface: ModuleInterface) {
+        self.interfaces.push((name, interface));
+    }
+
     /// Every type a class or interface member carries.
     pub fn carried_types(&self) -> impl Iterator<Item = Ty> + '_ {
         self.classes

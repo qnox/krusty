@@ -1268,7 +1268,7 @@ fn cross_check(
         if !selected
             .compiled_parameters()
             .is_some_and(|compiled| compiled.rewrites_parameter(index))
-            && !same_declared_type(*ty, *chosen)
+            && !same_type_ignoring_type_use_annotations(*ty, *chosen)
         {
             return Err(mismatch(format!(
                 "parameter {index} is {ty:?} serialized and {chosen:?} selected"
@@ -1296,7 +1296,7 @@ fn cross_check(
     if !selected
         .compiled_parameters()
         .is_some_and(crate::libraries::KlibCompiledFunctionParameters::rewrites_result)
-        && !same_declared_type(ret, selected.ret())
+        && !same_type_ignoring_type_use_annotations(ret, selected.ret())
     {
         return Err(mismatch(format!(
             "the result is {ret:?} serialized and {:?} selected",
@@ -1306,13 +1306,12 @@ fn cross_check(
     Ok(checked)
 }
 
-/// Whether a serialized declaration type and the provider's selected type are the same type. A
-/// type-use annotation on a function type is not part of its identity: the serialized IR and the
-/// metadata may each record a different set of them on one declaration.
-fn same_declared_type(serialized: Ty, selected: Ty) -> bool {
-    serialized == selected
-        || crate::types::ty_without_type_use_annotations(serialized)
-            == crate::types::ty_without_type_use_annotations(selected)
+/// Whether a serialized type and a selected one are one type. A type-use annotation on a function
+/// type (`@DisallowComposableCalls () -> T`) is written in the metadata, but an older producer
+/// serializes the function type without it; the annotation is no part of the type's identity.
+pub(super) fn same_type_ignoring_type_use_annotations(serialized: Ty, selected: Ty) -> bool {
+    crate::types::ty_without_type_use_annotations(serialized)
+        == crate::types::ty_without_type_use_annotations(selected)
 }
 
 /// The exact classifier carried by a serialized companion-extension marker. A malformed marker
@@ -1490,32 +1489,4 @@ pub(super) fn declare_function(ir: &mut IrFile, header: &FunctionHeader) -> FunI
             .insert(function, receiver);
     }
     function
-}
-
-#[cfg(test)]
-mod same_declared_type_tests {
-    use super::same_declared_type;
-    use crate::types::{FnAnnotation, FnAnnotationSite, Ty};
-
-    #[test]
-    fn a_type_use_annotation_does_not_distinguish_a_declared_function_type() {
-        let plain = Ty::fun(Vec::new(), Ty::Int);
-        let annotated = Ty::fun_annotated(
-            Vec::new(),
-            Ty::Int,
-            0,
-            false,
-            false,
-            vec![FnAnnotation {
-                site: FnAnnotationSite::Type,
-                annotation: crate::types::type_name(
-                    "androidx/compose/runtime/DisallowComposableCalls",
-                ),
-            }],
-        );
-        assert!(same_declared_type(plain, annotated));
-        assert!(same_declared_type(annotated, plain));
-        assert!(!same_declared_type(plain, Ty::fun(Vec::new(), Ty::Unit)));
-        assert!(!same_declared_type(plain, Ty::Int));
-    }
 }
