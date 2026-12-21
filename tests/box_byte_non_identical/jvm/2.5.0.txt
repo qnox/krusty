@@ -977,11 +977,9 @@ regressions/suspendStateMachineResumesLocalsAndFailure.kt
 regressions/unitLambdaLabeledReturn.kt
 regressions/unitValueMembers.kt
 regressions/unitValuesAndToString.kt
-regressions/unsignedArrayRendering.kt
 regressions/unsignedArrayStorage.kt
 regressions/unsignedValueBoxes.kt
 regressions/unsignedVarargReferenceInvoke.kt
-regressions/valueClassArrayToString.kt
 regressions/valueClassBoxDispatchAcrossSupportUnits.kt
 regressions/valueClassMemberCallBoundaries.kt
 regressions/valueClassNullableNestedToString.kt
@@ -1068,7 +1066,6 @@ unit/kt4265.kt
 unit/kt56723.kt
 unitConversion/unitConversionWithKotlinSam.kt
 unitConversion/unitConversionWithSamSubtype.kt
-unsignedTypes/boxedUnsignedEqualsZero.kt
 unsignedTypes/forEachIndexedInListOfUInts.kt
 unsignedTypes/forInUnsignedDownTo.kt
 unsignedTypes/forInUnsignedRangeLiteral.kt

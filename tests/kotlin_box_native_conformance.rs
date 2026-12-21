@@ -1361,6 +1361,15 @@ fn native_official_dependency_when_subject_proves_non_null_runs() {
     );
 }
 
+/// A library lambda post-increments a variable it captures.
+#[test]
+fn native_official_dependency_post_increments_a_captured_variable_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyPostfixIncrementOfACapturedVar.kt"),
+        "DependencyPostfixIncrementOfACapturedVar",
+    );
+}
+
 /// A library member calls through a star whose type parameter has several upper bounds.
 #[test]
 fn native_official_dependency_calls_through_a_star_of_intersection_bounds_runs() {
