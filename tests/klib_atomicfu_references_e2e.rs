@@ -33,6 +33,8 @@ const INIT_BLOCK: &str =
     include_str!("box_regressions/multimodule/DependencyObjectLiteralWithInitBlock.kt");
 const NULLABLE_ASSERTION: &str =
     include_str!("box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt");
+const LATEINIT_INITIALIZATION: &str =
+    include_str!("box_regressions/multimodule/DependencyTestsLateinitInitialization.kt");
 const PRIVATE_BOUND: &str =
     include_str!("box_regressions/multimodule/DependencyInlineBoundOfAPrivateNestedClassifier.kt");
 const FUNCTION_REFERENCE_NAME: &str =
@@ -108,6 +110,21 @@ fn a_dependency_stores_a_not_null_assertion_into_a_nullable_property() {
 #[test]
 fn a_dependency_template_folds_constants_of_other_types() {
     atomicfu_consumer_runs(TEMPLATE_CONSTANTS, &[]);
+}
+
+/// A library member tests a `lateinit` property of its class through `::property.isInitialized`,
+/// which kotlinc compiles to a null check of the field; the reference is never a value.
+#[test]
+fn a_dependency_tests_whether_a_lateinit_property_is_initialized() {
+    atomicfu_consumer_runs(LATEINIT_INITIALIZATION, &[]);
+}
+
+/// An older producer, or `-Xklib-ir-inliner=disabled`, serializes the `isInitialized` call with
+/// its property reference, as ktor's KLIBs do; a current one has already lowered it to a field
+/// read.
+#[test]
+fn a_dependency_tests_whether_a_lateinit_property_is_initialized_in_an_uninlined_producer() {
+    atomicfu_consumer_runs(LATEINIT_INITIALIZATION, &["-Xklib-ir-inliner=disabled"]);
 }
 
 /// A library inline member bounded by a nested interface of a private sealed interface.
