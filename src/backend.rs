@@ -253,7 +253,7 @@ pub trait Backend: Sync {
         diags: &mut DiagSink,
     ) {
         match decline {
-            CommonIrPreparationError::Suspend(declined) => diags.internal_error(
+            CommonIrPreparationError::Suspend(declined) => diags.error(
                 crate::diag::Span::new(0, 0),
                 self.capability_decline(declined.construct()),
             ),

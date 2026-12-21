@@ -675,7 +675,7 @@ impl Checker<'_> {
             .count();
         if vararg_count > 1 {
             for parameter in f.params.iter().filter(|parameter| parameter.is_vararg) {
-                self.diags.internal_error(
+                self.diags.error(
                     parameter
                         .vararg_span
                         .expect("a parsed vararg parameter must retain its modifier span"),

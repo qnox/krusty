@@ -289,7 +289,7 @@ impl Checker<'_> {
                 function.context_count,
             )
         {
-            self.diags.internal_error(
+            self.diags.error(
                 function
                     .context_span
                     .expect("a function with context parameters must retain its clause span"),

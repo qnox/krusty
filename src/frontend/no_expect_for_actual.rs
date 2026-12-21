@@ -773,7 +773,7 @@ pub(super) fn report_unactualized_members(
             (subject, _) => subject,
         };
         match subject {
-            Ok(rendered) => diags.internal_error(
+            Ok(rendered) => diags.error(
                 actual.name,
                 crate::diagnostic_wording::no_actual_class_members(&rendered, &listing),
             ),
@@ -841,7 +841,7 @@ pub(super) fn report(
                     candidates::expect_listing(stable, counterparts.rejected, counterparts.written)
                 });
                 match listing {
-                    Ok(listing) => diags.internal_error(
+                    Ok(listing) => diags.error(
                         actual.name,
                         crate::diagnostic_wording::actual_without_expect(&rendered, &listing),
                     ),

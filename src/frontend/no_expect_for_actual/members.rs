@@ -302,7 +302,7 @@ pub(super) fn report_members(
                     )
                 });
                 match listing {
-                    Ok(listing) => diags.internal_error(
+                    Ok(listing) => diags.error(
                         member.name,
                         crate::diagnostic_wording::actual_without_expect(&rendered, &listing),
                     ),
