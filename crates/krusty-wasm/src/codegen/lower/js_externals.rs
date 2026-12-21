@@ -51,8 +51,11 @@ pub(super) fn define(
         module,
         runtime,
         source,
-        (function.ret, external.result),
-        &external.callbacks,
+        ImportResult {
+            ty: function.ret,
+            crossing: external.result,
+            callbacks: &external.callbacks,
+        },
         function.params.len() as u32,
         &mut locals,
     )?;
@@ -74,6 +77,13 @@ pub(super) struct ImportCall {
     params: Vec<ValType>,
     crossings: Vec<Crossing>,
     code: Code,
+}
+
+/// The declared result of a JavaScript import and how it crosses.
+pub(super) struct ImportResult<'a> {
+    ty: Ty,
+    crossing: IrJsExternalType,
+    callbacks: &'a [IrJsExternalCallback],
 }
 
 impl ImportCall {
@@ -142,11 +152,15 @@ impl ImportCall {
         module: &mut Module,
         runtime: &mut Runtime,
         source: JsSource,
-        (ret, result_crossing): (Ty, IrJsExternalType),
-        callbacks: &[IrJsExternalCallback],
+        result: ImportResult,
         first_local: u32,
         locals: &mut Vec<ValType>,
     ) -> Result<Code, Unsupported> {
+        let ImportResult {
+            ty: ret,
+            crossing: result_crossing,
+            callbacks,
+        } = result;
         let result_type = crossing_type(ret, result_crossing)?;
         let nullable_result = match result_crossing {
             IrJsExternalType::Kotlin(ty) if IrJsExternalType::is_nullable_scalar(ty) => Some((
@@ -556,8 +570,11 @@ fn define_function_value_entry(
         module,
         runtime,
         JsSource::Inline("(callee, ...args) => callee(...args)".to_owned()),
-        (ret, callback.result),
-        callbacks,
+        ImportResult {
+            ty: ret,
+            crossing: callback.result,
+            callbacks,
+        },
         first_local,
         &mut locals,
     )?;
