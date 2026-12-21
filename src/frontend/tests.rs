@@ -324,24 +324,63 @@ fn settle_generated_class_names_stays_fail_closed_without_released_syntax() {
     ));
 }
 
+fn assert_single_unresolved_reference(
+    diagnostics: &DiagSink,
+    source: &str,
+    identifier: &str,
+    context: &str,
+) {
+    let start = source
+        .find(identifier)
+        .unwrap_or_else(|| panic!("{context}: missing `{identifier}` in source"))
+        as u32;
+    let actual: Vec<_> = diagnostics
+        .diags
+        .iter()
+        .map(|diag| {
+            (
+                diag.file,
+                diag.span,
+                diag.editor_span,
+                diag.severity,
+                diag.name,
+                diag.kind,
+                diag.msg.as_str(),
+            )
+        })
+        .collect();
+    let expected_msg = format!("Unresolved reference '{identifier}'.");
+    assert_eq!(
+        actual,
+        vec![(
+            0,
+            crate::diag::Span::new(start, start + identifier.len() as u32),
+            None,
+            crate::diag::Severity::Error,
+            Some(crate::diag::names::UNRESOLVED_REFERENCE),
+            crate::diag::DiagnosticKind::Compiler,
+            expected_msg.as_str(),
+        )],
+        "{context}: unexpected diagnostics"
+    );
+}
+
 #[test]
 fn local_classifier_inline_host_body_reports_errors_once() {
-    let inputs = [SourceInput::kotlin(
-        "class Host {\n\
-             fun brokenHost(): Int {\n\
-                 val obj = object {\n\
-                     var local = 1\n\
-                     inline fun run(block: () -> Int): Int {\n\
-                         local += 1\n\
-                         return block()\n\
-                     }\n\
-                 }\n\
-                 val unused: Int = missingValue\n\
-                 return obj.run { 40 }\n\
-             }\n\
-         }\n",
-    )
-    .with_file_stem("LocalInlineHostDiag")];
+    let source = "class Host {\n\
+                  fun brokenHost(): Int {\n\
+                      val obj = object {\n\
+                          var local = 1\n\
+                          inline fun run(block: () -> Int): Int {\n\
+                              local += 1\n\
+                              return block()\n\
+                          }\n\
+                      }\n\
+                      val unused: Int = missingValue\n\
+                      return obj.run { 40 }\n\
+                  }\n\
+              }\n";
+    let inputs = [SourceInput::kotlin(source).with_file_stem("LocalInlineHostDiag")];
     let mut diagnostics = DiagSink::new();
     let analysis = analyze_source_set_in_and_prepare(
         &inputs,
@@ -352,16 +391,7 @@ fn local_classifier_inline_host_body_reports_errors_once() {
     );
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let _census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
-    assert_eq!(
-        diagnostics.diags.len(),
-        1,
-        "host body diagnostic must be emitted once, got {:?}",
-        diagnostics.diags
-    );
-    assert_eq!(
-        diagnostics.diags[0].msg,
-        "Unresolved reference 'missingValue'."
-    );
+    assert_single_unresolved_reference(&diagnostics, source, "missingValue", "LocalInlineHostDiag");
 }
 
 #[test]
@@ -408,16 +438,7 @@ fn local_classifier_inline_member_reports_errors_once() {
         );
         assert!(analysis.streamed.is_some(), "{stem}: Pass 1 must finalize");
         let _census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
-        assert_eq!(
-            diagnostics.diags.len(),
-            1,
-            "{stem}: diagnostic must be emitted once, got {:?}",
-            diagnostics.diags
-        );
-        assert_eq!(
-            diagnostics.diags[0].msg,
-            "Unresolved reference 'missingValue'."
-        );
+        assert_single_unresolved_reference(&diagnostics, source, "missingValue", stem);
     }
 
     // Errors directly inside the inline method are reported once in Pass 1 and never doubled.
@@ -457,15 +478,6 @@ fn local_classifier_inline_member_reports_errors_once() {
             &mut diagnostics,
         );
         let _census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
-        assert_eq!(
-            diagnostics.diags.len(),
-            1,
-            "{stem}: inline member diagnostic must be emitted once, got {:?}",
-            diagnostics.diags
-        );
-        assert_eq!(
-            diagnostics.diags[0].msg,
-            "Unresolved reference 'missingInline'."
-        );
+        assert_single_unresolved_reference(&diagnostics, source, "missingInline", stem);
     }
 }
