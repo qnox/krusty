@@ -3509,7 +3509,6 @@ compiler/testData/diagnostics/tests/modifiers/const/wrongTypeInStringConcatenati
 compiler/testData/diagnostics/tests/modifiers/defaultModifier.kt
 compiler/testData/diagnostics/tests/modifiers/incompatibleVarianceModifiers.kt
 compiler/testData/diagnostics/tests/modifiers/inlineParameters.kt
-compiler/testData/diagnostics/tests/modifiers/internalInInterface.kt
 compiler/testData/diagnostics/tests/modifiers/modifierOnParameterInFunctionType.kt
 compiler/testData/diagnostics/tests/modifiers/multipleSuspendFunctionType.kt
 compiler/testData/diagnostics/tests/modifiers/openInExpectInterface.kt
@@ -3521,8 +3520,6 @@ compiler/testData/diagnostics/tests/modifiers/operatorInfix/SimpleOld.kt
 compiler/testData/diagnostics/tests/modifiers/primaryConstructorMissingBrackets.kt
 compiler/testData/diagnostics/tests/modifiers/primaryConstructorMissingKeyword.kt
 compiler/testData/diagnostics/tests/modifiers/privateInInterface.kt
-compiler/testData/diagnostics/tests/modifiers/protected.kt
-compiler/testData/diagnostics/tests/modifiers/protectedEnum.kt
 compiler/testData/diagnostics/tests/modifiers/protectedInExpectActual.kt
 compiler/testData/diagnostics/tests/modifiers/redundantTargets.kt
 compiler/testData/diagnostics/tests/modifiers/repeatedModifiers.kt
