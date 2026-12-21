@@ -1107,3 +1107,26 @@ fn wasm_legacy_dependency_safe_call_reads_smart_cast_snapshots() {
     assert_eq!(outcome, Outcome::Pass);
     std::fs::remove_dir_all(work).expect("remove the safe snapshot fixture directory");
 }
+
+/// A library call of a generic member that a file-private class inherits from a public class.
+#[test]
+fn wasm_library_calls_a_generic_member_inherited_through_a_private_class_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyCallsAGenericMemberInheritedThroughAPrivateClass.kt"
+    );
+    let stem = "DependencyCallsAGenericMemberInheritedThroughAPrivateClass";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a generic member inherited through a private class on {}",
+            target.name()
+        );
+    }
+}

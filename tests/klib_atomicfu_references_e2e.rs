@@ -283,3 +283,22 @@ fn atomicfu_consumer_runs(program: &str, producer_arguments: &[&str]) {
     assert_eq!(output.stderr, Vec::<u8>::new());
     std::fs::remove_dir_all(work).unwrap();
 }
+
+const GENERIC_INHERITED_THROUGH_PRIVATE: &str = include_str!(
+    "box_regressions/multimodule/DependencyCallsAGenericMemberInheritedThroughAPrivateClass.kt"
+);
+
+/// A library call of a generic member that a file-private class inherits from a public class.
+#[test]
+fn a_dependency_calls_a_generic_member_inherited_through_a_private_class() {
+    atomicfu_consumer_runs(GENERIC_INHERITED_THROUGH_PRIVATE, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_calls_a_generic_member_inherited_through_a_private_class() {
+    atomicfu_consumer_runs(
+        GENERIC_INHERITED_THROUGH_PRIVATE,
+        &["-Xklib-ir-inliner=disabled"],
+    );
+}
