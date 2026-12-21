@@ -341,7 +341,8 @@ fn crossing(
 }
 
 /// A plain function type crosses as a JavaScript function that calls the Kotlin function value.
-/// Its components cross by value, as an external declaration's own operands of Kotlin types do.
+/// Its components cross as an external declaration's own operands do: by value, as a reference, or as
+/// a function.
 fn function_crossing(
     source: &dyn SymbolSource,
     bodies: &KlibDeclarationBodies,
@@ -390,13 +391,7 @@ fn function_crossing(
                 "a JavaScript external function type has a star argument",
             ));
         };
-        let crossed = crossing(source, bodies, arena, callbacks, *raw, component)?;
-        if matches!(crossed, IrJsExternalType::Function { .. }) {
-            return Err(unsupported(
-                "a JavaScript external function type with a function component",
-            ));
-        }
-        components.push(crossed);
+        components.push(crossing(source, bodies, arena, callbacks, *raw, component)?);
     }
     let result = components.pop().expect("a function type has a result");
     let callback = IrJsExternalCallback {

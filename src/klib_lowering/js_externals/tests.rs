@@ -572,6 +572,58 @@ fn a_serialized_callback_authenticates_its_reference_components() {
 }
 
 #[test]
+fn a_serialized_callback_authenticates_its_function_components() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_wasm_js_external_function/host.klib");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
+    let bodies = libraries.declaration_bodies();
+    let emitted = fixture_body(&libraries, "composed");
+    let mut declarations = Vec::new();
+    for identity in &emitted.callables {
+        let (_, realization) = libraries.external_callable_by_dependency(identity).unwrap();
+        if let Some(declaration) = authenticate(
+            &libraries,
+            bodies,
+            realization.klib_body_callable().unwrap(),
+        )
+        .unwrap()
+        {
+            declarations.push((declaration.name, declaration.operation));
+        }
+    }
+    let int = IrJsExternalType::Kotlin(Ty::Int);
+    let function = |callback| IrJsExternalType::Function {
+        nullable: false,
+        callback,
+    };
+    assert_eq!(
+        declarations,
+        vec![(
+            "hostCompose".to_string(),
+            IrJsExternal {
+                operation: IrJsExternalOperation::GlobalCall {
+                    name: "hostCompose".into()
+                },
+                parameters: vec![function(1)],
+                result: int,
+                // The inner `(Int) -> Int` is numbered before the function type that has it as
+                // its parameter and its result.
+                callbacks: vec![
+                    IrJsExternalCallback {
+                        parameters: vec![int],
+                        result: int,
+                    },
+                    IrJsExternalCallback {
+                        parameters: vec![function(0)],
+                        result: function(0),
+                    },
+                ],
+            },
+        )]
+    );
+}
+
+#[test]
 fn an_external_returning_a_function_is_declined_until_it_has_an_adapter() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/klib_wasm_js_external_function/host.klib");

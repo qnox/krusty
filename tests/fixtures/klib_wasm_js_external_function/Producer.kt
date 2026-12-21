@@ -115,6 +115,10 @@ external fun hostReferences(visit: (Counter, Counter?) -> Counter?): Int
 
 fun referenceCallback(): Int = hostReferences { first, second -> if (second == null) null else first }
 
+external fun hostCompose(transform: ((Int) -> Int) -> (Int) -> Int): Int
+
+fun composed(): Int = hostCompose { inner -> { value -> inner(value) * 2 } }
+
 external fun hostNarrowCallback(visit: (Byte, Short) -> Int): Int
 
 fun narrowCallback(): Int = hostNarrowCallback { byte, short -> byte * 1000 + short }

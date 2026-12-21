@@ -3,6 +3,7 @@ import fixture.host.bridgedCounter
 import fixture.host.castCounter
 import fixture.host.chars
 import fixture.host.counterAsAny
+import fixture.host.composed
 import fixture.host.counted
 import fixture.host.described
 import fixture.host.flipped
@@ -38,7 +39,7 @@ fun main() {
             wide() == 18_446_744_073_709_551_615uL &&
             privateSum() == 42 && privateTick() == 3 && narrowCallback() == -1001 &&
             nullableScalars() && nullableCallback() == 1 && castCounter() == 42 && bridgedCounter() == 42 &&
-            sourceCastKeepsHostValue() && referenceCallback() == 1
+            sourceCastKeepsHostValue() && referenceCallback() == 1 && composed() == 12
         ) "OK" else "FAIL"
     )
 }
