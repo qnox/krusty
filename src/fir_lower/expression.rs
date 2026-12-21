@@ -233,6 +233,7 @@ impl BodyLowering<'_> {
                 extension_receiver,
                 context_arguments,
                 substitutions,
+                delegated_forwarder,
             } => {
                 let source_line = self.body.expression_debug_lines(expression_id).source;
                 let lowered = self.checked_property_read(
@@ -243,16 +244,25 @@ impl BodyLowering<'_> {
                         context_arguments,
                     },
                     substitutions,
+                    *delegated_forwarder,
                 )?;
-                let declared = match target {
-                    crate::fir::FirPropertyTarget::Module { property, .. } => self
-                        .index
-                        .property_declaration(super::expect_realization::realized_property(
-                            self.index, *property,
-                        ))
-                        .and_then(|declaration| self.index.signature(declaration))
-                        .map(|signature| signature.result.get()),
-                    crate::fir::FirPropertyTarget::External { result, .. } => Some(result.get()),
+                let declared = if let Some(forwarder_id) = *delegated_forwarder {
+                    self.index
+                        .delegated_property(forwarder_id)
+                        .map(|property| property.ty.get())
+                } else {
+                    match target {
+                        crate::fir::FirPropertyTarget::Module { property, .. } => self
+                            .index
+                            .property_declaration(super::expect_realization::realized_property(
+                                self.index, *property,
+                            ))
+                            .and_then(|declaration| self.index.signature(declaration))
+                            .map(|signature| signature.result.get()),
+                        crate::fir::FirPropertyTarget::External { result, .. } => {
+                            Some(result.get())
+                        }
+                    }
                 };
                 self.declaration_result(lowered, declared, expression.ty.get(), source_line)
             }
@@ -264,6 +274,7 @@ impl BodyLowering<'_> {
                 value,
                 conversion,
                 substitutions,
+                delegated_forwarder,
             } => self.checked_property_write(
                 target,
                 super::checked::CheckedPropertyReceivers {
@@ -274,6 +285,7 @@ impl BodyLowering<'_> {
                 *value,
                 *conversion,
                 substitutions,
+                *delegated_forwarder,
             )?,
             FirExprKind::LateinitFieldRead {
                 target,
@@ -342,24 +354,32 @@ impl BodyLowering<'_> {
             FirExprKind::Call(call) => {
                 let source_line = self.body.expression_debug_lines(expression_id).source;
                 let lowered = self.checked_call(call, source_line)?;
-                let declared_result = match call.target {
-                    crate::fir::FirCallTarget::Module(target) => self
-                        .index
-                        .callable(super::expect_realization::realized_callable(
-                            self.index, target,
-                        ))
-                        .and_then(|callable| self.index.signature(callable.declaration))
-                        .map(|signature| signature.result.get()),
-                    crate::fir::FirCallTarget::External { result, .. }
-                    | crate::fir::FirCallTarget::Intrinsic { result, .. }
-                    | crate::fir::FirCallTarget::Classifier { result, .. } => Some(result.get()),
-                    // The PHYSICAL result is what the emitted call leaves on the stack; a generic
-                    // supertype declaration returns its erasure, so the coercion to the logical
-                    // result has to be an explicit IR node.
-                    crate::fir::FirCallTarget::Super {
-                        ref physical_result,
-                        ..
-                    } => Some(physical_result.get()),
+                let declared_result = if let Some(forwarder_id) = call.delegated_forwarder {
+                    self.index
+                        .delegated_function(forwarder_id)
+                        .map(|function| function.call.result.get())
+                } else {
+                    match call.target {
+                        crate::fir::FirCallTarget::Module(target) => self
+                            .index
+                            .callable(super::expect_realization::realized_callable(
+                                self.index, target,
+                            ))
+                            .and_then(|callable| self.index.signature(callable.declaration))
+                            .map(|signature| signature.result.get()),
+                        crate::fir::FirCallTarget::External { result, .. }
+                        | crate::fir::FirCallTarget::Intrinsic { result, .. }
+                        | crate::fir::FirCallTarget::Classifier { result, .. } => {
+                            Some(result.get())
+                        }
+                        // The PHYSICAL result is what the emitted call leaves on the stack; a generic
+                        // supertype declaration returns its erasure, so the coercion to the logical
+                        // result has to be an explicit IR node.
+                        crate::fir::FirCallTarget::Super {
+                            ref physical_result,
+                            ..
+                        } => Some(physical_result.get()),
+                    }
                 };
                 self.declaration_result(lowered, declared_result, expression.ty.get(), source_line)
             }
@@ -1289,6 +1309,22 @@ impl BodyLowering<'_> {
                     holder
                 }
             }
+            FirExprKind::ClassStorageCaptureRead {
+                owner,
+                field,
+                shared_cell,
+                enclosing_depth,
+            } => {
+                let holder = self.class_storage_captured_value(*owner, *field, *enclosing_depth)?;
+                if *shared_cell {
+                    self.ir.add_expr(IrExpr::RefGet {
+                        elem: expression.ty.get(),
+                        holder,
+                    })
+                } else {
+                    holder
+                }
+            }
             FirExprKind::ConstructorContextRead { owner, parameter } => {
                 self.constructor_context_parameter(*owner, *parameter)?
             }
@@ -1308,6 +1344,22 @@ impl BodyLowering<'_> {
                 conversion,
             } => {
                 let holder = self.enclosing_class_storage_read(*owner, *enclosing_depth, *field)?;
+                let value = self.expression_with_conversion(*value, *conversion)?;
+                self.ir.add_expr(IrExpr::RefSet {
+                    elem: element.get(),
+                    holder,
+                    value,
+                })
+            }
+            FirExprKind::ClassStorageCaptureSharedWrite {
+                owner,
+                field,
+                element,
+                value,
+                conversion,
+                enclosing_depth,
+            } => {
+                let holder = self.class_storage_captured_value(*owner, *field, *enclosing_depth)?;
                 let value = self.expression_with_conversion(*value, *conversion)?;
                 self.ir.add_expr(IrExpr::RefSet {
                     elem: element.get(),
@@ -2386,7 +2438,7 @@ impl BodyLowering<'_> {
         class.ok_or(FirLoweringFailure::MissingLocalClass(owner))
     }
 
-    fn class_storage_read(
+    pub(super) fn class_storage_read(
         &mut self,
         owner: crate::fir::DeclarationId,
         field: u32,
@@ -2502,6 +2554,28 @@ impl BodyLowering<'_> {
                 return Ok(read);
             }
         };
+        let capture = self
+            .capture_slots
+            .get(&(enclosing_depth, source))
+            .cloned()
+            .ok_or(FirLoweringFailure::MissingCapture {
+                enclosing_depth,
+                source,
+            })?;
+        let read = self.ir.add_expr(IrExpr::GetValue(capture.slot));
+        self.record_crossinline_read(read, capture.crossinline_parameter);
+        Ok(read)
+    }
+
+    /// This body's captured copy of the class field `field` of `owner`, held in the capture table
+    /// of the body at `enclosing_depth`.
+    fn class_storage_captured_value(
+        &mut self,
+        owner: crate::fir::DeclarationId,
+        field: u32,
+        enclosing_depth: u32,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let source = crate::fir::FirCaptureSource::ClassStorage { owner, field };
         let capture = self
             .capture_slots
             .get(&(enclosing_depth, source))
