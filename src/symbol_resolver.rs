@@ -100,8 +100,7 @@ pub(crate) use callable_shapes::{
 };
 pub(crate) use declaration_specificity::{
     declaration_dominance_maxima, declarations_equally_specific, declarations_incomparable,
-    declared_call_shape, fixed_arity_then_fewer_omitted_defaults,
-    retain_most_specific_declarations,
+    fixed_arity_then_fewer_omitted_defaults, mapped_call_shape, retain_most_specific_declarations,
 };
 use extension_specialization::{
     bind_defaulted_ext_ret, bind_defaulted_ext_ret_slots, bind_ext_ret, bind_ext_ret_tracking,
@@ -125,10 +124,11 @@ pub(crate) use member_hierarchy::{
     imported_object_member_symbols, inherited_nested_classifier_name, inherited_override_inputs,
     inherited_override_result, inherits_nested_classifiers_through,
     lexical_enclosing_classifier_names, member_declarations_in_hierarchy, member_is_inheritable,
-    members_in_hierarchy, nested_classifier_supertypes, normalize_inherited_member_functions,
-    override_input_shapes_match, override_parameter_types_match, property_declaration_identity,
-    specialize_member_function, supertype_preorder, BoundInnerConstructorContext,
-    InheritedNestedClassifier, InnerAliasOuterApplication, OverrideInputShape,
+    member_is_inherited_by, members_in_hierarchy, nested_classifier_supertypes,
+    normalize_inherited_member_functions, override_input_shapes_match,
+    override_parameter_types_match, property_declaration_identity, specialize_member_function,
+    supertype_preorder, BoundInnerConstructorContext, InheritedNestedClassifier,
+    InnerAliasOuterApplication, OverrideInputShape,
 };
 #[cfg(test)]
 use member_specialization::bind_member_return;

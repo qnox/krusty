@@ -2067,6 +2067,11 @@ pub struct CodeBuilder {
     /// of the code that follows, so the line never describes an instruction a rewrite inserts
     /// right after the label.
     marker_ends: Vec<usize>,
+    /// The offsets of labels kotlinc's code generator and inliner place that no jump, line number,
+    /// local variable or protected range names: the one `visitVariable` marks after a local's
+    /// initializing store (a temporary's too), and the ones of an inlined body. Only the first sweep
+    /// of the temporaries pass sees them, before it removes the unused labels.
+    unnamed_labels: Vec<usize>,
     /// Whether each open `beforeInlineCall`/`beforeInlineCallWithReservedLocals` was emitted while
     /// live, so a diverging body still emits its balancing closing `afterInlineCall`.
     inline_bracket_live: Vec<bool>,
@@ -2105,6 +2110,7 @@ impl CodeBuilder {
             dead_line: Default::default(),
             inlined_bytecode: false,
             marker_ends: Vec::new(),
+            unnamed_labels: Vec::new(),
             inline_bracket_live: Vec::new(),
         }
     }
@@ -2113,6 +2119,13 @@ impl CodeBuilder {
     pub fn mark_marker_end(&mut self) {
         if !self.dead {
             self.marker_ends.push(self.bytes.len());
+        }
+    }
+
+    /// A label nothing names stands here (see [`Self::unnamed_labels`]).
+    pub fn mark_unnamed_label(&mut self) {
+        if !self.dead {
+            self.unnamed_labels.push(self.bytes.len());
         }
     }
 
@@ -2996,5 +3009,59 @@ mod tests {
         cw.add_method(ACC_PUBLIC | ACC_STATIC, "m", "()V", &code);
         cw.rewrite_methods(); // the empty entry goes as the method is written
         assert!(cw.methods[0].lvt.is_empty());
+    }
+
+    #[test]
+    fn trailing_empty_local_reserves_slot_through_compaction_then_disappears() {
+        let mut cw = ClassWriter::new("TrailingDeadLocalKt", "java/lang/Object");
+        let mut code = CodeBuilder::new(0);
+        code.push_int(0, &mut cw);
+        code.istore(1);
+        let body_end = code.bytes.len() as u16;
+        code.add_local_entry(0, Some(body_end), 1, "live", "I");
+        code.aconst_null();
+        code.athrow();
+        let code_end = code.bytes.len() as u16;
+        code.add_local_entry(code_end, Some(0), 0, "dead", "Ljava/lang/Object;");
+
+        cw.add_method(ACC_PUBLIC | ACC_STATIC, "m", "()V", &code);
+        let bytes = cw.finish();
+
+        let method = crate::jvm::classreader::read_method_code(&bytes, "m", "()V")
+            .expect("finished method must deserialize");
+        assert!(
+            method.code.contains(&0x3c),
+            "expected slot-1 `istore_1` to survive compaction: {:?}",
+            method.code
+        );
+        assert_eq!(method.locals.len(), 1);
+        assert_eq!(method.locals[0].name, "live");
+        assert_eq!(method.locals[0].slot, 1);
+
+        let (cp, _) =
+            crate::jvm::classreader::read_constant_pool(&bytes).expect("constant pool must parse");
+        assert!(
+            !cp.iter()
+                .any(|entry| matches!(entry, crate::jvm::classreader::C::Utf8(s) if s == "dead")),
+            "dropped trailing local name should not stay in constant pool"
+        );
+    }
+
+    #[test]
+    fn sole_trailing_empty_local_disappears_with_zero_max_locals() {
+        let mut cw = ClassWriter::new("SoleTrailingDeadLocalKt", "java/lang/Object");
+        let mut code = CodeBuilder::new(0);
+        code.aconst_null();
+        code.athrow();
+        let code_end = code.bytes.len() as u16;
+        code.add_local_entry(code_end, Some(0), 0, "dead", "Ljava/lang/Object;");
+
+        cw.add_method(ACC_PUBLIC | ACC_STATIC, "m", "()V", &code);
+        let bytes = cw.finish();
+
+        let method = crate::jvm::classreader::read_method_code(&bytes, "m", "()V")
+            .expect("finished method must deserialize");
+        assert_eq!(method.max_locals, 0);
+        assert!(method.locals.is_empty());
     }
 }

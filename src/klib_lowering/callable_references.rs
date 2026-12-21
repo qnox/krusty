@@ -137,11 +137,13 @@ pub(super) fn declaration_reference<'a>(
         }
         _ => return None,
     };
-    // A public generic declaration binds provider formals this admission does not yet reflect;
-    // only a function private to its file, whose formals the unit itself declares, is generic.
+    // A public generic function binds provider formals this admission does not yet reflect; only
+    // a function private to its file, whose formals the unit itself declares, is generic. A
+    // constructor's type arguments are its class's application, which its call lowering binds.
     if &access.symbol != target
         || (!access.type_arguments.is_empty()
-            && (constructor || matches!(target.signature, KlibIrSignature::Public(_))))
+            && !constructor
+            && matches!(target.signature, KlibIrSignature::Public(_)))
     {
         return None;
     }
