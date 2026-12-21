@@ -4,8 +4,8 @@
 
 use super::metadata_policy::finish_local_synthetic_class;
 use super::{
-    constructor_defaults, emit_return, jvm_declared_ty, load, new_writer, slot_words, EmitEnv,
-    EmitOptions, EmitRun,
+    constructor_defaults, emit_return, jvm_declared_ty, load, new_registered_writer, slot_words,
+    EmitEnv, EmitOptions, EmitRun,
 };
 use krusty::backend::annotation_members::{
     AnnotationInstancePlan, AnnotationValueComparison, ANNOTATION_MEMBER_HASH_MULTIPLIER,
@@ -195,7 +195,7 @@ pub(super) fn emit_annotation_impl_class(
         .map(|(_, ty)| crate::annotation_kclass::annotation_member_jvm_type(*ty))
         .collect();
     let hides_constructor = ir.has_value_param_ctor_of(c.fq_name_id());
-    let mut cw = new_writer(&fq, "java/lang/Object", opts);
+    let mut cw = new_registered_writer(env, &fq, "java/lang/Object", opts);
     cw.set_access(0x0001 | 0x0010 | 0x0020 | 0x1000); // PUBLIC | FINAL | SUPER | SYNTHETIC
     cw.add_interface(iface);
     let (owner, method) = super::class_enclosure(ir, env.override_results, c, facade)
@@ -402,7 +402,6 @@ pub(super) fn emit_annotation_impl_class(
             &mut cw,
         );
     }
-    env.inner_classes.register(&mut cw);
     // Part of the public ABI when created in a public inline function's body.
     if ir
         .public_abi_annotation_implementations
