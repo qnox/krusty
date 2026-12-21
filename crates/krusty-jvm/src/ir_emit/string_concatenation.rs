@@ -51,6 +51,9 @@ impl Emitter<'_> {
                 let method = self
                     .cw
                     .methodref("kotlin/Unit", "toString", "()Ljava/lang/String;");
+                // The conversion is a call at the template's offsets, so it marks them before its
+                // invoke, after an inlined operand made the mapper forget the line.
+                self.mark_expression_start(concat, code);
                 code.invokevirtual(method, 0, 1);
             } else {
                 // A reference is passed to `valueOf(Object)`, which a smart cast reaches uncast.
@@ -61,6 +64,7 @@ impl Emitter<'_> {
                     let method = self
                         .cw
                         .methodref("java/lang/String", "valueOf", valueof_desc(ty));
+                    self.mark_expression_start(concat, code);
                     code.invokestatic(method, slot_words(ty) as i32, 1);
                 }
             }

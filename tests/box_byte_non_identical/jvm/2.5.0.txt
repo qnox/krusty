@@ -612,7 +612,6 @@ inline/getClass.kt
 inline/inline16.kt
 inline/inline21.kt
 inline/inline26.kt
-inline/inlineCallInsideStringTemplate.kt
 inline/kt67024.kt
 inline/kt67866.kt
 inline/kt85104.kt
