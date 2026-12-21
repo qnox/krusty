@@ -1345,6 +1345,17 @@ fn native_official_dependency_inline_bound_of_a_private_nested_classifier_runs()
     );
 }
 
+/// A library class implements a member of a class-private interface that an inline member calls.
+#[test]
+fn native_official_dependency_overrides_a_member_of_a_private_nested_interface_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyOverrideOfAPrivateNestedInterfaceMember.kt"
+        ),
+        "DependencyOverrideOfAPrivateNestedInterfaceMember",
+    );
+}
+
 /// A library body holds function references that kotlinc adapts to their expected function type.
 #[test]
 fn native_official_dependency_adapted_function_references_run() {

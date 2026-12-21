@@ -1942,8 +1942,21 @@ fn member_overrides(
             ));
         }
         // A member of a non-public interface the class implements is no published declaration:
-        // it is the member the installed interface declares. A non-public interface extends no
-        // other, so nothing further is overridden through it.
+        // it is the member the installed interface declares, whether the interface is private to
+        // its file or to its enclosing class and so serializes its members under public
+        // signatures. A non-public interface extends no other that declares members, so nothing
+        // further is overridden through it.
+        let local_interface_member = scope
+            .bodies
+            .module_class_declaring(scope.module, &symbol.signature)
+            .map(|(_, class)| &class.base.symbol.signature)
+            .is_some_and(|class| scope.local_interfaces.contains(class));
+        if local_interface_member {
+            if !installed.contains(&symbol.signature) {
+                installed.push(symbol.signature.clone());
+            }
+            continue;
+        }
         if let KlibIrSignature::FileLocal { file, slot } = symbol.signature {
             let declaring = scope
                 .bodies

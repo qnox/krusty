@@ -35,6 +35,9 @@ const NULLABLE_ASSERTION: &str =
     include_str!("box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt");
 const PRIVATE_BOUND: &str =
     include_str!("box_regressions/multimodule/DependencyInlineBoundOfAPrivateNestedClassifier.kt");
+const PRIVATE_INTERFACE_MEMBER: &str = include_str!(
+    "box_regressions/multimodule/DependencyOverrideOfAPrivateNestedInterfaceMember.kt"
+);
 const FUNCTION_REFERENCE_NAME: &str =
     include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt");
 const GENERIC_CONSTRUCTOR_REFERENCE: &str =
@@ -114,6 +117,18 @@ fn a_dependency_template_folds_constants_of_other_types() {
 #[test]
 fn a_dependency_inline_member_bounded_by_a_private_nested_interface_runs() {
     atomicfu_consumer_runs(PRIVATE_BOUND, &[]);
+}
+
+/// A library class implements a member of a class-private interface that an inline member calls.
+#[test]
+fn a_dependency_overrides_a_member_of_a_private_nested_interface() {
+    atomicfu_consumer_runs(PRIVATE_INTERFACE_MEMBER, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_overrides_a_member_of_a_private_nested_interface() {
+    atomicfu_consumer_runs(PRIVATE_INTERFACE_MEMBER, &["-Xklib-ir-inliner=disabled"]);
 }
 
 #[test]
