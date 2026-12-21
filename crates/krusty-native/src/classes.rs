@@ -172,23 +172,26 @@ pub(super) fn field_storage_ty(
     index: u32,
 ) -> Result<Ty, Unsupported> {
     let declaration = &ir.classes[class as usize];
-    if values.is_value_class(declaration.fq_name)
+    let storage = if values.is_value_class(declaration.fq_name)
         && !is_carried_without_coordinate(declaration)
         && value_field(ir, class)? == index
     {
-        return values.underlying(declaration.fq_name).ok_or_else(|| {
+        values.underlying(declaration.fq_name).ok_or_else(|| {
             format!(
                 "a value class with no checked underlying type (`{}`)",
                 declaration.fq_name()
             )
-        });
-    }
-    Ok(super::captures::physical_ty(
-        ir,
-        class,
-        index,
-        declaration.fields[index as usize].ty,
-    ))
+        })?
+    } else {
+        super::captures::physical_ty(ir, class, index, declaration.fields[index as usize].ty)
+    };
+    // A `Unit` field holds the runtime `Unit` singleton as a traced reference slot so `Unit`
+    // delegates and properties store a valid reference without a zero-byte field representation.
+    Ok(if storage == Ty::Unit {
+        Ty::nullable(Ty::obj("kotlin/Any"))
+    } else {
+        storage
+    })
 }
 
 /// Whether a class is an enum: it extends `kotlin.Enum`, which no file declares.
@@ -284,7 +287,7 @@ pub(super) enum Slot {
     DeclaredBridge {
         parameters: Box<[Ty]>,
         result: Ty,
-        target_slot: u32,
+        target_slot: Option<u32>,
         target: FunId,
     },
     /// See [`class_tables::Slot::LaidOutBridge`].
@@ -1518,5 +1521,19 @@ mod tests {
             Some(0),
             "a familiar spelling without the recorded role remains an ordinary overload"
         );
+    }
+
+    #[test]
+    fn unit_typed_field_lays_out_as_traced_reference_slot() {
+        let mut ir = IrFile::default();
+        let mut holder = IrClass::synthetic(krusty::types::type_name("app/ByUnit"));
+        holder.fields = vec![field("s$delegate", Ty::Unit)];
+        let class = ir.add_class(holder);
+
+        let model = build(&ir).expect("layout");
+        let layout = model.layout(class);
+        assert_eq!(layout.fields.len(), 1);
+        assert_eq!(layout.fields[0].kind, CKind::Ref);
+        assert_eq!(layout.reference_offsets, vec![layout.fields[0].offset]);
     }
 }

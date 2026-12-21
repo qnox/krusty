@@ -940,6 +940,25 @@ impl BackendModuleFacts {
         self.inherited_defaults.get(&classifier).map(Box::as_ref)
     }
 
+    #[cfg(test)]
+    pub(super) fn publish_test_source_class_members(
+        &mut self,
+        classifier: TypeName,
+        members: super::source_class_members::SourceClassMembers,
+    ) {
+        self.source_class_members.insert(classifier, members);
+    }
+
+    #[cfg(test)]
+    pub(super) fn publish_test_inherited_defaults(
+        &mut self,
+        classifier: TypeName,
+        defaults: Vec<crate::fir::ResolvedInheritedDefault>,
+    ) {
+        self.inherited_defaults
+            .insert(classifier, defaults.into_boxed_slice());
+    }
+
     /// Each instantiable source class of the module, whichever file declares it, that can be an
     /// instance of the dependency classifier `dependency` by a supertype written in the module.
     pub fn dependency_implementors(&self, dependency: TypeName) -> &[DependencyImplementor] {

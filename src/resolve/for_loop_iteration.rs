@@ -516,14 +516,46 @@ impl Checker<'_> {
             return Ok(None);
         };
         let elem_ty = next.ret();
+        let receiver_next = self.receiver_iterator_next(scope, statement, iterable_ty, &iterator);
         Ok(Some(IteratorProtocolTarget {
             iterator: Box::new(iterator),
             has_next: Box::new(has_next),
             next: Box::new(next),
+            receiver_next: receiver_next.map(Box::new),
             iter_ty,
             elem_ty,
             enhancement: ProtocolEnhancement::default(),
         }))
+    }
+
+    /// kotlinc's `specializeIteratorIfPossible`: a loop whose selected `iterator()` is the
+    /// identity `Iterator<T>.iterator()` over a class or interface that is a strict subtype of
+    /// `Iterator` iterates the receiver through that classifier's own `next()`, so a more specific
+    /// method than `Iterator.next` is called. The member is the classifier's only `next` taking
+    /// no arguments; without exactly one, the loop keeps the protocol as selected.
+    fn receiver_iterator_next(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        statement: Option<StmtId>,
+        iterable_ty: Ty,
+        iterator: &super::ResolvedOperatorCall,
+    ) -> Option<super::ResolvedOperatorCall> {
+        let identity = matches!(
+            iterator.call.as_ref(),
+            super::ResolvedCall::Extension(call)
+                if call.callable.semantic_role
+                    == Some(crate::types::SemanticCallRole::KotlinIteratorIdentity)
+        );
+        let (class, _) = iterable_ty.obj_parts()?;
+        if !identity || class == wk::iterator() {
+            return None;
+        }
+        self.zero_arg_member_operator_call(
+            scope,
+            statement.map(IncDecSite::Statement),
+            iterable_ty,
+            "next",
+        )
     }
 
     pub(super) fn record_iterator_protocol(

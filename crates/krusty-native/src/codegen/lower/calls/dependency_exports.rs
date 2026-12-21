@@ -5,6 +5,16 @@ use super::super::implementor_dispatch::DependencyInterfaceMember;
 use super::*;
 
 impl BodyLowering<'_, '_, '_> {
+    /// Whether the callable's declaring classifier is an annotation class. Its members are reached
+    /// through the declaring module's exported accessors: an annotation has no implementor in
+    /// source, so there is no interface table to look an override up in.
+    fn owner_is_annotation(&self, realization: &krusty::backend::BackendCallableFact) -> bool {
+        self.file
+            .classifiers
+            .classifier(realization.physical_owner)
+            .is_some_and(|fact| fact.is_annotation())
+    }
+
     /// An interface property without a concrete accessor export still dispatches through the
     /// exact property identity its declaring module and every implementor published. Runtime
     /// property operations have already had priority when this fallback is reached.
@@ -16,6 +26,7 @@ impl BodyLowering<'_, '_, '_> {
         let realization = access.callable;
         if !access.dispatches()
             || !realization.owner_is_interface
+            || self.owner_is_annotation(realization)
             || !realization.is_member_function()
         {
             return None;
@@ -130,6 +141,7 @@ impl BodyLowering<'_, '_, '_> {
         if access.dispatches()
             && access.receiver.is_some()
             && super::is_virtual_interface_member(realization)
+            && !self.owner_is_annotation(realization)
         {
             return None;
         }
