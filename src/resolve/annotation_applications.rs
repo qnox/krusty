@@ -629,7 +629,7 @@ impl Checker<'_> {
             ));
         }
         let Some(shape) = self.applied_annotation_shape(owner) else {
-            self.diags.error(
+            self.diags.internal_error(
                 annotation.span,
                 "resolved annotation has no semantic element declaration".to_string(),
             );
@@ -1297,7 +1297,7 @@ impl Checker<'_> {
             }
             let class = class.clone();
             let Some(canonical) = active.canonical_classifier_declaration(decl_id, index) else {
-                self.diags.error(
+                self.diags.internal_error(
                     class.span,
                     format!(
                         "internal error: missing canonical classifier declaration for {stable_declaration:?}"
