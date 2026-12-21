@@ -130,6 +130,7 @@ impl BodyFirChecker<'_> {
                         parameter_types: parameters,
                         arguments,
                         substitutions,
+                        delegated_forwarder: None,
                     }),
                 }))
             }

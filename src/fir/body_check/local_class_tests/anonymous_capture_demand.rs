@@ -1213,3 +1213,144 @@ fn nested_anonymous_object_in_delegated_property_drops_provisional_receiver_over
         "retried delegate nested object should not conserve provisional overlay captures: {any_object_captures:?}"
     );
 }
+
+#[test]
+fn local_superclass_forwarded_captures_stay_unstored_unless_read_by_members() {
+    fn local_capture_lists(source: &str) -> Vec<Vec<(String, bool)>> {
+        let (index, bodies) = checked_streamed_bodies(source);
+        let box_body = bodies
+            .iter()
+            .find(|body| {
+                index.declaration_name(DeclarationId::from_raw(body.owner().raw())) == Some("box")
+            })
+            .expect("box body");
+        let FirExprKind::Block { statements, .. } = &box_body
+            .expr(root_expression(box_body))
+            .expect("box block")
+            .kind
+        else {
+            panic!("expected block body");
+        };
+        statements
+            .iter()
+            .filter_map(|statement| box_body.statement(*statement))
+            .filter_map(|statement| match &statement.kind {
+                FirStatementKind::LocalDeclaration {
+                    captures,
+                    capture_order,
+                    ..
+                } => Some(
+                    capture_order
+                        .iter()
+                        .map(|&index| {
+                            let capture = &captures[index as usize];
+                            (capture.name.to_string(), capture.stored)
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+
+    let subclass_only = r#"
+        fun box(): String {
+            val forwarded = "O"
+            val storedToo = "K"
+            open class Base {
+                open fun first(): String = forwarded
+                open fun second(): String = storedToo
+            }
+            class Derived : Base() {
+                fun readStoredToo(): String = storedToo
+            }
+            return Derived().first() + Derived().readStoredToo()
+        }
+    "#;
+    let subclass_captures = local_capture_lists(subclass_only);
+    assert_eq!(
+        subclass_captures.as_slice(),
+        [
+            vec![
+                ("forwarded".to_string(), true),
+                ("storedToo".to_string(), true),
+            ],
+            vec![
+                ("forwarded".to_string(), false),
+                ("storedToo".to_string(), true),
+            ],
+        ]
+    );
+
+    let anon_source = r#"
+        fun box(): String {
+            val forwarded = "OK"
+            open class Base {
+                open fun result(): String = forwarded
+            }
+            val obj = object : Base() {}
+            return obj.result()
+        }
+    "#;
+    let (_, anon_bodies) = checked_streamed_bodies(anon_source);
+    let anon_box = anon_bodies
+        .iter()
+        .find_map(|body| {
+            (0..body.expression_count()).find_map(|raw| {
+                match &body.expr(FirExprId::from_raw(raw as u32))?.kind {
+                    FirExprKind::AnonymousObject(object) => Some(
+                        object
+                            .captures
+                            .iter()
+                            .map(|capture| (capture.name.to_string(), capture.stored))
+                            .collect::<Vec<_>>(),
+                    ),
+                    _ => None,
+                }
+            })
+        })
+        .expect("anonymous object");
+    assert_eq!(anon_box, vec![("forwarded".to_string(), false)]);
+
+    let constructed_in_member = r#"
+        fun box(): String {
+            val value = "OK"
+            open class Base {
+                open fun result(): String = value
+            }
+            class Derived : Base() {
+                fun make(): Base = Base()
+            }
+            return Derived().make().result()
+        }
+    "#;
+    let constructed_captures = local_capture_lists(constructed_in_member);
+    assert_eq!(
+        constructed_captures.as_slice(),
+        [
+            vec![("value".to_string(), true)],
+            vec![("value".to_string(), true)],
+        ]
+    );
+
+    let three_level = r#"
+        fun box(): String {
+            val value = "OK"
+            open class Base {
+                open fun result(): String = value
+            }
+            open class Mid : Base()
+            class Sub : Mid()
+            return Sub().result()
+        }
+    "#;
+    let three_level_captures = local_capture_lists(three_level);
+    assert_eq!(
+        three_level_captures.as_slice(),
+        [
+            vec![("value".to_string(), true)],
+            vec![("value".to_string(), false)],
+            vec![("value".to_string(), false)],
+        ]
+    );
+}

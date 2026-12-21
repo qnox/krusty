@@ -372,6 +372,7 @@ pub(super) fn discover_anonymous_object_captures_at(
     syms: &mut SymbolTable,
     selected_declarations: Option<&crate::fx_hash::HashSet<Span>>,
     selected_body_declarations: Option<&crate::fx_hash::HashSet<Span>>,
+    fragment: SourceFragmentMode,
 ) -> HashMap<DeclId, Vec<AnonymousObjectCapture>> {
     let declarations = file
         .anonymous_object_classes
@@ -419,7 +420,7 @@ pub(super) fn discover_anonymous_object_captures_at(
         selected_stable_bodies: None,
         selected_stable_default_containers: None,
         metadata_classifiers: &[],
-        fragment: SourceFragmentMode::Complete,
+        fragment,
         streamed_cache: None,
     });
     let mut discovered = info.anonymous_object_captures_by_class;

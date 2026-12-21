@@ -216,7 +216,8 @@ impl<'a> CommonIrBodySink<'a> {
         )?;
         finalize_constructor_field_indices(index, self.ir)?;
         super::annotation_constructions::publish_element_defaults(self.ir);
-        finalize_interface_delegations(index, self.ir)?;
+        let forwarder_methods = finalize_interface_delegations(index, self.ir)?;
+        super::delegated_calls::rewrite_same_file_delegated_calls(self.ir, &forwarder_methods);
         super::inherited_superclass_members::finalize_inherited_superclass_members(index, self.ir)?;
         finalize_data_classes(index, self.ir)?;
         super::module_declarations::publish_referenced(index, self.ir, redeclares_dependency)?;
@@ -226,6 +227,7 @@ impl<'a> CommonIrBodySink<'a> {
         // null. Record that source evaluation order in common IR before any backend consumes it.
         super::safe_call_equality::fold_safe_call_equalities(self.ir);
         super::version_wrappers::publish(index, self.source, self.ir, &mut self.lowering_context)?;
+        super::delegated_calls::rewrite_same_file_delegated_calls(self.ir, &forwarder_methods);
         // Every inline lambda reaching a backend carries whether it leaves non-locally.
         self.ir.record_lambda_exits();
         // Every type operation, array literal and array read carries what each KLIB platform
