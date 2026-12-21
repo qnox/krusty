@@ -105,6 +105,13 @@ pub(crate) fn marks_line_at_start(ir: &IrFile, expression: ExprId) -> bool {
             !elements.is_empty()
                 || (ir.source_line(expression).is_some() && ir.factory_line(expression).is_none())
         }
+        // A branchless non-exhaustive `when {}` emits no instructions (kotlinc's fir2ir emits no
+        // `IrWhen` for it), so it carries no start line either.
+        IrExpr::When { branches, .. }
+            if branches.is_empty() && !ir.whens.exhaustive.contains_key(&expression) =>
+        {
+            false
+        }
         _ => true,
     }
 }
