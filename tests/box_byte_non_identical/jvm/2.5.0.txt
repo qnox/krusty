@@ -483,7 +483,6 @@ enum/kt46605.kt
 enum/kt7257.kt
 enum/kt7257_anonObjectInit.kt
 enum/loop.kt
-enum/superCallInEnumLiteral.kt
 evaluate/doubleOperations.kt
 evaluate/floatOperations.kt
 evaluate/intrinsicConst/bitwiseOperations.kt
@@ -749,7 +748,6 @@ inlineClasses/valueClassInstanceOfNumberAndComparableInInlineFunction.kt
 inlineEvaluationOrder/for.kt
 inlineStdlib/callableRefToFunInCurrentModule.kt
 innerClass/inCallableReferenceLHSclassReference.kt
-innerClass/qualifiedThis.kt
 innerNested/kt63732.kt
 innerNested/superConstructorCall/localClassOuterDiffersFromInnerOuter.kt
 innerNested/superConstructorCall/objectExtendsClassVararg.kt
@@ -817,14 +815,12 @@ multiplatform/k2/migratedOldTests/remap_expect_property_ref.kt
 nonLocalReturns/returnInsideTwoLambdas.kt
 nonLocalReturns/suspendConversion.kt
 objects/compoundAssignmentToArrayAccessToExtensionPropertyImportedFromObject.kt
-objects/flist.kt
 objects/interfaceCompanionObjectReference.kt
 objects/kt2663.kt
 objects/kt2663_3.kt
 objects/localFunctionInObjectInitializer_kt4516.kt
 objects/objectInLocalAnonymousObject.kt
 objects/objectInitialization_kt5523.kt
-objects/objectLiteral.kt
 objects/objectVsClassInitialization_kt5291.kt
 objects/privateFunctionFromClosureInInitializer_kt5582.kt
 objects/selfReferenceToCompanionObjectInInlineLambdaInSuperConstructorCall.kt
@@ -1039,7 +1035,6 @@ sam/kt64116.kt
 sam/samWithNullableUpperBound.kt
 sealed/multipleFiles_enabled.kt
 sealed/sealedInSameFile.kt
-secondaryConstructors/enums.kt
 secondaryConstructors/localClasses.kt
 smartCasts/implicitMemberReceiver.kt
 smartCasts/kt44932.kt
