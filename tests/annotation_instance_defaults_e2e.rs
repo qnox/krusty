@@ -247,10 +247,7 @@ fun box(): String {
 }
 "#;
     let sources = [("Declarations.kt", declarations), ("Main.kt", main)];
-    assert_eq!(
-        common::kotlinc_box_files_result(&sources, "MainKt"),
-        "OK"
-    );
+    assert_eq!(common::kotlinc_box_files_result(&sources, "MainKt"), "OK");
     assert_eq!(
         common::compile_and_run_files_with_stdlib(&sources).as_deref(),
         Some("OK")
