@@ -131,12 +131,7 @@ casts/genericLambdaBridgeCast.kt
 casts/isNullablePrimitive.kt
 casts/kt48927_privateMethodOnDerivedCastToBase.kt
 casts/kt53677.kt
-casts/mutableCollections/asWithMutable.kt
-casts/mutableCollections/isWithMutable.kt
 casts/mutableCollections/reifiedAsWithMutable.kt
-casts/mutableCollections/reifiedIsWithMutable.kt
-casts/mutableCollections/reifiedSafeAsWithMutable.kt
-casts/mutableCollections/safeAsWithMutable.kt
 casts/mutableCollections/weirdMutableCasts.kt
 casts/unitAsSafeAny.kt
 classLiteral/bound/sideEffect.kt
@@ -440,10 +435,6 @@ delegation/delegatedAnonymousObject_someParametersOnDelegate.kt
 delegation/delegationByCompanionToNothing.kt
 delegation/delegationByIfExpr.kt
 delegation/delegationComplex.kt
-delegation/delegationExtFun1.kt
-delegation/delegationExtFun2.kt
-delegation/delegationExtProp.kt
-delegation/delegationExtensionPropertyDelegated.kt
 delegation/delegationToIntersectionType.kt
 delegation/delegationToIntersectionType3.kt
 delegation/genericFunctionInGenericInterface.kt
@@ -689,11 +680,6 @@ inlineClasses/inlineClassesCheckCast.kt
 inlineClasses/inlineClassesCheckCastGeneric.kt
 inlineClasses/interfaceDelegation/kt38337.kt
 inlineClasses/interfaceDelegation/kt38337Generic.kt
-inlineClasses/interfaceDelegation/memberExtValDelegationWithInlineClassParameterTypes.kt
-inlineClasses/interfaceDelegation/memberExtValDelegationWithInlineClassParameterTypesGeneric.kt
-inlineClasses/interfaceDelegation/memberExtVarDelegationWithInlineClassParameterTypes.kt
-inlineClasses/interfaceDelegation/memberFunDelegationWithInlineClassParameterTypes.kt
-inlineClasses/interfaceDelegation/memberFunDelegationWithInlineClassParameterTypesGeneric.kt
 inlineClasses/interfaceMethodCalls/genericDefaultInterfaceExtensionFunCallGeneric.kt
 inlineClasses/iterateOverArrayOfInlineClassValues.kt
 inlineClasses/iterateOverArrayOfInlineClassValuesGeneric.kt
