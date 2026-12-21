@@ -110,6 +110,9 @@ pub struct KlibCalleeFacts<'a> {
     class_type_oracle: Option<&'a dyn crate::assignable::TypeOracle>,
     /// The classifiers whose representation the target owns, and so their singleton values too.
     target_classifiers: Option<&'a dyn Fn(crate::types::TypeName) -> bool>,
+    /// Whether a superclass no unit could materialize is read as the boundary a target that
+    /// represents it keeps, for a walk that has no target to ask.
+    unadmitted_superclass_is_target_boundary: bool,
     /// The checked call edge facts of reachable dependency members, by declaration.
     ///
     /// This and the other frozen graph facts are filled once, before lowering derives per-body
@@ -390,6 +393,18 @@ impl<'a> KlibCalleeFacts<'a> {
     ) -> Self {
         self.class_type_oracle = Some(oracle);
         self
+    }
+
+    /// Read a superclass whose initialization no unit admits as a class a target lays out itself,
+    /// for a walk that runs before any target is chosen: it plans the class as each target that
+    /// represents that superclass does, and a target that cannot admit it declines it on its own.
+    pub(crate) fn with_unadmitted_superclass_as_target_boundary(mut self) -> Self {
+        self.unadmitted_superclass_is_target_boundary = true;
+        self
+    }
+
+    pub(super) fn unadmitted_superclass_is_target_boundary(&self) -> bool {
+        self.unadmitted_superclass_is_target_boundary
     }
 
     pub(crate) fn with_target_classifiers(
