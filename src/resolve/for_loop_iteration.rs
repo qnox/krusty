@@ -241,6 +241,11 @@ impl SelectsExternalMembers for IndexedMemberPlan {
 }
 
 impl Checker<'_> {
+    /// Report a diagnostic about a `for` loop's iteration protocol at `span`.
+    fn report_loop_error(&mut self, span: Span, message: String) {
+        self.diags.error(span, message);
+    }
+
     /// Publish the extension call selected for `call` on an operand of type `operand`; a
     /// `withIndex()` keeps that operand, which its declared receiver no longer names.
     pub(super) fn insert_extension_call(
@@ -347,7 +352,7 @@ impl Checker<'_> {
                             elem
                         }
                         Ok(None) => {
-                            self.diags.error(
+                            self.report_loop_error(
                                 span,
                                 format!(
                                     "krusty: 'for' over '{}' is not supported (missing iterator convention)",
@@ -361,7 +366,7 @@ impl Checker<'_> {
                 }
                 Some(_) => Ty::Error,
                 None => {
-                    self.diags.error(
+                    self.report_loop_error(
                         span,
                         format!(
                             "operator '{}' cannot be applied to '{}' and '{}'",
@@ -422,7 +427,7 @@ impl Checker<'_> {
             match self.record_iterator_protocol(scope, Some(statement), iterable, iteration_ty) {
                 Ok(Some(elem)) => elem,
                 Ok(None) => {
-                    self.diags.error(self.span(iterable), format!("krusty: 'for' over '{}' is not supported (only arrays, String, and Iterables)", it.source_name()));
+                    self.report_loop_error(self.span(iterable), format!("krusty: 'for' over '{}' is not supported (only arrays, String, and Iterables)", it.source_name()));
                     Ty::Error
                 }
                 Err(()) => Ty::Error,
@@ -531,7 +536,7 @@ impl Checker<'_> {
         };
         if has_next.ret() != Ty::Boolean {
             if diagnose {
-                self.diags.error(
+                self.report_loop_error(
                     span,
                     format!(
                         "the 'iterator().hasNext()' function of the loop range must return \
@@ -814,7 +819,7 @@ impl Checker<'_> {
                 })
         });
         let Some(plan) = selected else {
-            self.diags.error(
+            self.report_loop_error(
                 span,
                 format!(
                     "krusty: 'for' over '{}' needs its `size` property and `get(Int)` operator, \
