@@ -2178,7 +2178,7 @@ pub(crate) fn inherited_nested_classifier_path(
     roots: Vec<TypeName>,
     direct_supertypes: impl FnMut(TypeName) -> Vec<TypeName>,
     root_exists: impl FnMut(TypeName) -> bool,
-    mut direct_child: impl FnMut(TypeName, &str) -> Option<TypeName>,
+    direct_child: impl FnMut(TypeName, &str) -> Option<TypeName>,
 ) -> InheritedNestedClassifierPath {
     let mut segments = spelling
         .split(['.', '/'])
@@ -2187,14 +2187,15 @@ pub(crate) fn inherited_nested_classifier_path(
         return InheritedNestedClassifierPath::NotFound;
     };
     match inherited_nested_classifier_name(first, roots, direct_supertypes, root_exists) {
-        InheritedNestedClassifier::Found(mut current) => {
-            for segment in segments {
-                let Some(next) = direct_child(current, segment) else {
-                    return InheritedNestedClassifierPath::MissingSegment(segment.to_string());
-                };
-                current = next;
+        InheritedNestedClassifier::Found(root) => {
+            match super::qualified_classifiers::direct_nested_classifier_suffix(
+                root,
+                segments,
+                direct_child,
+            ) {
+                Ok(classifier) => InheritedNestedClassifierPath::Found(classifier),
+                Err(segment) => InheritedNestedClassifierPath::MissingSegment(segment),
             }
-            InheritedNestedClassifierPath::Found(current)
         }
         InheritedNestedClassifier::Ambiguous => InheritedNestedClassifierPath::Ambiguous,
         InheritedNestedClassifier::NotFound => InheritedNestedClassifierPath::NotFound,

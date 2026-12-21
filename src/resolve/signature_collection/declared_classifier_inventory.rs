@@ -273,12 +273,11 @@ impl InheritedNestedClassifiers<'_> {
                         if self.visibility.contains_key(&candidate) {
                             Some(candidate)
                         } else {
-                            self.libraries
-                                .classifier_symbols(
-                                    crate::symbol_source::SymbolNamespace::Classifier(owner),
-                                    segment,
-                                )
-                                .classifier_name
+                            crate::symbol_resolver::direct_nested_classifier_child(
+                                self.libraries,
+                                owner,
+                                segment,
+                            )
                         }
                     },
                 ) {

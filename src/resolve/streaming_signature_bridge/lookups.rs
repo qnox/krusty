@@ -4,7 +4,6 @@ use super::super::alias_projection::{star_projected_alias_type, AliasArguments};
 use super::super::source_type_resolution::bound_function_type_annotations;
 use super::*;
 use crate::fir::SignatureScope;
-use crate::symbol_source::SymbolSource;
 
 impl ProductionSignatureSemantics<'_> {
     /// The classifier a call spelling constructs: `lexical` when a nearer rung bound it, else the
@@ -1806,12 +1805,7 @@ impl ProductionSignatureSemantics<'_> {
                     .is_some()
             },
             |owner, segment| {
-                source
-                    .classifier_symbols(
-                        crate::symbol_source::SymbolNamespace::Classifier(owner),
-                        segment,
-                    )
-                    .classifier_name
+                crate::symbol_resolver::direct_nested_classifier_child(&source, owner, segment)
             },
         ) {
             crate::symbol_resolver::InheritedNestedClassifierPath::Found(classifier) => {
