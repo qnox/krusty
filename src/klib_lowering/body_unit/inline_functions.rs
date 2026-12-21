@@ -1006,7 +1006,7 @@ pub(super) fn is_interface(
 ) -> Result<bool, KlibBodyDeclineReason> {
     let record = linker.sources.declarations.classifier(name);
     let declared = record.map(|record| record.is_interface()).or_else(|| {
-        crate::klib_lowering::same_library_class::local_classifier_is_interface(
+        super::super::same_library_class::local_classifier_is_interface(
             linker.sources.bodies,
             &linker.active_module,
             name,
