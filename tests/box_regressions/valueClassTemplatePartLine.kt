@@ -1,5 +1,8 @@
 @file:OptIn(ExperimentalUnsignedTypes::class)
-@JvmInline
+
+import kotlin.jvm.JvmInline
+
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class W(val a: UIntArray)
 fun box(): String {
     val u = uintArrayOf(1u, 2u)

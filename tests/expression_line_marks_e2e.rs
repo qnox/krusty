@@ -883,7 +883,7 @@ const KIND_LINE_RULE: &str = include_str!("box_regressions/nodeKindLineRule.kt")
 // PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.
 #[test]
 fn a_value_class_template_part_is_rendered_at_the_concatenations_line() {
-    let source = VALUE_CLASS_TEMPLATE_PART_LINE;
+    let source = &common::portable_sources::for_jvm(VALUE_CLASS_TEMPLATE_PART_LINE);
     common::byte_diff_against_kotlinc_cp(
         "ValueClassTemplatePartLine",
         source,
