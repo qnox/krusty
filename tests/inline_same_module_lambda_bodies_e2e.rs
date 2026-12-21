@@ -57,11 +57,11 @@ fn a_lambda_in_another_files_inline_body_is_reused_or_regenerated_like_kotlinc()
     assert_like_kotlinc(&[
         (
             "Declaration.kt",
-            &common::portable_sources::program_file(OTHER_FILE_DECLARATION, "Declaration.kt"),
+            &common::program_file(OTHER_FILE_DECLARATION, "Declaration.kt"),
         ),
         (
             "Caller.kt",
-            &common::portable_sources::program_file(OTHER_FILE_CALLER, "Caller.kt"),
+            &common::program_file(OTHER_FILE_CALLER, "Caller.kt"),
         ),
     ]);
 }

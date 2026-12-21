@@ -17,7 +17,7 @@ fn class_literal_equality_is_byte_identical_to_kotlinc() {
     ] {
         common::byte_diff_against_kotlinc_cp(
             name,
-            &common::portable_sources::program_file(SOURCE, "Lib.kt"),
+            &common::program_file(SOURCE, "Lib.kt"),
             class,
             &[common::stdlib_jar()],
         )

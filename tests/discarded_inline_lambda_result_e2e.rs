@@ -16,7 +16,7 @@ const SOURCE: &str = include_str!("box_regressions/aDiscardedInlineLambdaResultR
 fn a_discarded_inline_lambda_result_pops_on_the_call_line_like_kotlinc() {
     let classes = common::classes_against_kotlinc_module(&[(
         "Lambdas.kt",
-        &common::portable_sources::program_file(SOURCE, "Lambdas.kt"),
+        &common::program_file(SOURCE, "Lambdas.kt"),
     )]);
     assert_eq!(classes.differences(), Vec::<String>::new());
 }
