@@ -12,6 +12,7 @@ mod annotation_publication;
 mod builtin_formals;
 mod retention;
 mod signature_default_containers;
+mod signature_forward_references;
 mod streaming;
 
 #[test]
