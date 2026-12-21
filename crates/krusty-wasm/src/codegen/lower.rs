@@ -2298,7 +2298,15 @@ impl<'a> Body<'a> {
             IrExpr::SingletonValue { classifier } => self.singleton(classifier)?,
             // The shared enum lowering realized every enum this file declares; a constant of
             // another file's enum is read through the entry that file exports.
-            IrExpr::EnumEntry { classifier, name } => {
+            IrExpr::EnumEntry {
+                self_receiver: Some(receiver),
+                ..
+            } => self.expression(receiver)?,
+            IrExpr::EnumEntry {
+                classifier,
+                name,
+                self_receiver: None,
+            } => {
                 let entry = self
                     .calls
                     .instance(

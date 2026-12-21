@@ -380,7 +380,8 @@ impl Checker<'_> {
         label_span: Option<Span>,
     ) {
         if self.return_is_prohibited(target) {
-            self.diags.error(span, "'return' is prohibited here.");
+            self.diags
+                .report_error(span, crate::diagnostic_wording::return_not_allowed());
         } else if target == Some(ReturnTarget::Function)
             && self.lambda_returns.inferred_expression_body
         {

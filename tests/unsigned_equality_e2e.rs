@@ -146,3 +146,17 @@ fn an_unsigned_generic_call_result_is_unboxed_before_primitive_equality() {
         None => panic!("reference toolchain unavailable"),
     }
 }
+
+#[test]
+fn unsigned_left_zero_equality_matches_kotlinc_bytes() {
+    const SRC: &str = include_str!("box_regressions/unsignedLeftZeroEquality.kt");
+    common::expect_box_same_as_kotlinc(SRC, "UnsignedLeftZeroEquality");
+    common::byte_diff_against_kotlinc_cp(
+        "UnsignedLeftZeroEquality",
+        SRC,
+        "UnsignedLeftZeroEqualityKt",
+        &[common::stdlib_jar()],
+    )
+    .expect("reference kotlinc is provisioned")
+    .unwrap_or_else(|diff| panic!("UnsignedLeftZeroEquality differs from kotlinc: {diff}"));
+}
