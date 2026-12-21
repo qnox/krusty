@@ -233,3 +233,18 @@ fn atomicfu_consumer_runs(program: &str, producer_arguments: &[&str]) {
     assert_eq!(output.stderr, Vec::<u8>::new());
     std::fs::remove_dir_all(work).unwrap();
 }
+
+const TRY_EVERY_PATH_LEAVES: &str =
+    include_str!("box_regressions/multimodule/DependencyEndsInATryWhoseEveryPathLeaves.kt");
+
+/// A library function ends in a `try` all of whose paths leave it.
+#[test]
+fn a_dependency_ends_in_a_try_whose_every_path_leaves() {
+    atomicfu_consumer_runs(TRY_EVERY_PATH_LEAVES, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_ends_in_a_try_whose_every_path_leaves() {
+    atomicfu_consumer_runs(TRY_EVERY_PATH_LEAVES, &["-Xklib-ir-inliner=disabled"]);
+}

@@ -2189,3 +2189,12 @@ fn native_links_a_library_s_value_classes_from_its_klib() {
         "nativeLibraryValueClasses",
     );
 }
+
+/// A library function ends in a `try` all of whose paths leave it.
+#[test]
+fn native_official_dependency_ends_in_a_try_whose_every_path_leaves_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyEndsInATryWhoseEveryPathLeaves.kt"),
+        "DependencyEndsInATryWhoseEveryPathLeaves",
+    );
+}

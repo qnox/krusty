@@ -664,6 +664,46 @@ fn try_lowers_as_the_source_try_does() {
 }
 
 #[test]
+fn a_valued_body_ending_in_a_try_whose_paths_all_leave_lowers_as_its_source_does() {
+    let shapes: [Shape; 1] = [("f", &[T::Int, T::Throwable], T::Int)];
+    let demo = demo(&shapes, |_, body| {
+        let a = body.param(0);
+        let returned = body.ret(a);
+        let attempt = body.block(vec![returned], T::Unit);
+        let caught = body.try_catch(
+            attempt,
+            |body, parameter| {
+                let thrown = body.get(parameter, T::Throwable);
+                let thrown = body.throw(thrown);
+                body.block(vec![KlibIrStatement::Expression(thrown)], T::Nothing)
+            },
+            T::Unit,
+        );
+        Some(vec![KlibIrStatement::Expression(caught)])
+    });
+    let source = format!(
+        "{THROWABLE}fun f(a: Int, e: Throwable): Int {{\n try {{ return a }} catch (local2001: Throwable) {{ throw local2001 }}\n}}\n"
+    );
+    assert_eq!(lowered(&demo, "f", &[]), source_body(&source, "f", 2));
+}
+
+#[test]
+fn a_valued_body_ending_in_a_try_whose_catch_can_end_declines() {
+    let shapes: [Shape; 1] = [("f", &[T::Int, T::Throwable], T::Int)];
+    let demo = demo(&shapes, |_, body| {
+        let a = body.param(0);
+        let returned = body.ret(a);
+        let attempt = body.block(vec![returned], T::Unit);
+        let caught = body.try_catch(attempt, |body, _| body.block(Vec::new(), T::Unit), T::Unit);
+        Some(vec![KlibIrStatement::Expression(caught)])
+    });
+    assert_eq!(
+        demo.declined("f", &[]),
+        "the KLIB body of `demo.f` (it ends without a `return`)"
+    );
+}
+
+#[test]
 fn a_constructor_call_requires_an_exact_serialized_constructor() {
     let demo = demo(&[("f", &[T::Throwable], T::Nothing)], |_, body| {
         let KlibIrSignature::Public(signature) = body.function.signature.clone() else {

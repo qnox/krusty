@@ -2,7 +2,7 @@
 //!
 //! The checker reads a source block syntactically: a jump or `throw` diverges, a loop on the
 //! constant `true` with no `break` of its own never ends, and an `if` with an `else` terminates
-//! when every branch does. A KLIB body may also come from a compiler plugin that ran after the
+//! when every branch does, and a `try` terminates when its block and every `catch` do. A KLIB body may also come from a compiler plugin that ran after the
 //! checker, such as atomicfu, which ends a valued body with a call of an inline function it
 //! generated, typed `Unit`, whose body loops forever. kotlinc inlines that call before it emits
 //! the body, and the expansion never ends; such a call terminates its body here too. A producer
@@ -88,6 +88,19 @@ impl Termination<'_> {
             } if origin == "IF" => {
                 has_else(self.arena, branches)
                     && branches.iter().all(|branch| self.terminates(branch.result))
+            }
+            // A `try` leaves the function on every path when its block and every `catch` do, or
+            // when its `finally` does.
+            KlibIrExprKind::Try {
+                result,
+                catches,
+                finally,
+            } => {
+                (self.terminates(*result)
+                    && catches
+                        .iter()
+                        .all(|handler| self.terminates(handler.result)))
+                    || finally.is_some_and(|finally| self.terminates(finally))
             }
             KlibIrExprKind::Call {
                 access,

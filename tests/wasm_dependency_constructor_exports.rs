@@ -621,3 +621,25 @@ fn wasm_official_dependency_file_private_class_inherited_property_runs() {
         "DependencyFilePrivateClassInheritedProperty",
     );
 }
+
+/// A library function ends in a `try` all of whose paths leave it.
+#[test]
+fn wasm_library_ends_in_a_try_whose_every_path_leaves_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyEndsInATryWhoseEveryPathLeaves.kt");
+    let stem = "DependencyEndsInATryWhoseEveryPathLeaves";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library body ending in a try on {}",
+            target.name()
+        );
+    }
+}
