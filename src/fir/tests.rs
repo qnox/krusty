@@ -2373,11 +2373,11 @@ impl SignatureSemantics for TestSignatureSemantics {
         _refresh_typed_postponed: bool,
         _expected: Option<ResolvedTy>,
         _demand: &mut SignatureDemand<'_>,
-    ) -> Result<Box<[Option<ResolvedTy>]>, DiagnosticId> {
+    ) -> Result<Box<[SigCallArgumentExpectation]>, DiagnosticId> {
         self.operations
             .borrow_mut()
             .push("call-expectations".into());
-        Ok(vec![None; arguments.len()].into_boxed_slice())
+        Ok(SigCallArgumentExpectation::empty(arguments.len()))
     }
     fn select_callable_reference(
         &self,
@@ -2517,11 +2517,11 @@ impl SignatureSemantics for TestSignatureSemantics {
         _refresh_typed_postponed: bool,
         _result_constraint: Option<SignatureCallResultConstraint>,
         _demand: &mut SignatureDemand<'_>,
-    ) -> Result<Box<[Option<ResolvedTy>]>, DiagnosticId> {
+    ) -> Result<Box<[SigCallArgumentExpectation]>, DiagnosticId> {
         self.operations
             .borrow_mut()
             .push("member-call-expectations".into());
-        Ok(vec![None; arguments.len()].into_boxed_slice())
+        Ok(SigCallArgumentExpectation::empty(arguments.len()))
     }
 
     fn select_binary(
@@ -2556,15 +2556,15 @@ impl SignatureSemantics for TestSignatureSemantics {
         _scope: SignatureScope,
         callee: ResolvedTy,
         arguments: &[SigCallArgumentProbe<'_>],
-    ) -> Result<Box<[Option<ResolvedTy>]>, DiagnosticId> {
+    ) -> Result<Box<[SigCallArgumentExpectation]>, DiagnosticId> {
         self.operations
             .borrow_mut()
             .push("invoke-expectations".into());
         let TyKind::Fun(signature) = callee.get().non_null().kind() else {
-            return Ok(vec![None; arguments.len()].into_boxed_slice());
+            return Ok(SigCallArgumentExpectation::empty(arguments.len()));
         };
         if signature.params.len() != arguments.len() {
-            return Ok(vec![None; arguments.len()].into_boxed_slice());
+            return Ok(SigCallArgumentExpectation::empty(arguments.len()));
         }
         signature
             .params
@@ -2572,7 +2572,7 @@ impl SignatureSemantics for TestSignatureSemantics {
             .copied()
             .map(|parameter| {
                 ResolvedTy::new(parameter)
-                    .map(Some)
+                    .map(|ty| SigCallArgumentExpectation::deferred(Some(ty)))
                     .map_err(|_| DiagnosticId::from_raw(2_004))
             })
             .collect::<Result<Vec<_>, _>>()
