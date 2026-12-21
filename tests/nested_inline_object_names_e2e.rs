@@ -69,25 +69,7 @@ fn an_object_initialized_with_an_inline_call_of_one_module_runs() {
 /// A literal that reads an inline parameter of its enclosing function (`mapped`'s `step`), handed
 /// to a nested inline call whose object holds a nested object. The compiled body of each level is
 /// regenerated into its caller, the nested object as a class of the copy (`$1$1`).
-const SOURCE_CHAIN: &str = r#"
-interface Collector<in T> { fun emit(value: T) }
-interface Source<out T> { fun collect(collector: Collector<T>) }
-inline fun <T, R> Source<T>.transform(crossinline step: Collector<R>.(T) -> Unit): Source<R> = object : Source<R> {
-    override fun collect(collector: Collector<R>) {
-        this@transform.collect(object : Collector<T> {
-            override fun emit(value: T) { collector.step(value) }
-        })
-    }
-}
-inline fun <T, R> Source<T>.mapped(crossinline step: (T) -> R): Source<R> = transform { value -> emit(step(value)) }
-fun joined(source: Source<List<String>>): Source<String> = source.mapped { it.joinToString(":") }
-fun box(): String {
-    val src = object : Source<List<String>> { override fun collect(collector: Collector<List<String>>) { collector.emit(listOf("a", "b")) } }
-    var r = ""
-    joined(src).collect(object : Collector<String> { override fun emit(value: String) { r = value } })
-    return if (r == "a:b") "OK" else r
-}
-"#;
+const SOURCE_CHAIN: &str = include_str!("box_regressions/nestedInlineSourceChain.kt");
 
 #[test]
 fn a_literal_reading_an_inline_parameter_regenerates_like_the_reference_compiler() {
