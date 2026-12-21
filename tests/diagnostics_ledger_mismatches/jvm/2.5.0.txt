@@ -276,7 +276,6 @@ compiler/testData/diagnostics/tests/annotations/rendering/memberProjectedOut.kt
 compiler/testData/diagnostics/tests/annotations/rendering/multipleInheritedDefaults.kt
 compiler/testData/diagnostics/tests/annotations/rendering/notImplementedMembers.kt
 compiler/testData/diagnostics/tests/annotations/rendering/notImplementedMembersAroundJava.kt
-compiler/testData/diagnostics/tests/annotations/rendering/tooManyArguments.kt
 compiler/testData/diagnostics/tests/annotations/rendering/typeMismatchDueToTypeProjections.kt
 compiler/testData/diagnostics/tests/annotations/rendering/typeMismatchOnOverride.kt
 compiler/testData/diagnostics/tests/annotations/rendering/typeMismatchOnOverrideJavaNullable.kt
@@ -919,7 +918,6 @@ compiler/testData/diagnostics/tests/companionExtensions/illegalCompanionExtensio
 compiler/testData/diagnostics/tests/companionExtensions/implicitInvokeLfDisabled.kt
 compiler/testData/diagnostics/tests/companionExtensions/implicitInvokeLfEnabled.kt
 compiler/testData/diagnostics/tests/companionExtensions/infix.kt
-compiler/testData/diagnostics/tests/companionExtensions/multiModuleExtensionsDisabledInLeaf.kt
 compiler/testData/diagnostics/tests/companionExtensions/operators.kt
 compiler/testData/diagnostics/tests/companionExtensions/resolutionToCompanionExtension.kt
 compiler/testData/diagnostics/tests/companionExtensions/resolutionToCompanionExtensionOnObject.kt
@@ -1278,7 +1276,6 @@ compiler/testData/diagnostics/tests/controlFlowAnalysis/tryCatchFinallyIfs.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/uninintializedProperyWithDirectAndDelayedInitialization.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/uninitializedCompanionOfEnum.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/uninitializedQualifiedEnumEntry.kt
-compiler/testData/diagnostics/tests/controlFlowAnalysis/unmappedArgs.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/unnecessaryLateinit/lateinitRecursiveInLambda.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/unnecessaryLateinit/lateinitWithConstructor.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/unnecessaryLateinit/lateinitWithErroneousDelegation.kt
@@ -3040,7 +3037,6 @@ compiler/testData/diagnostics/tests/inner/innerErrorForClassObjects.kt
 compiler/testData/diagnostics/tests/inner/innerErrorForObjects.kt
 compiler/testData/diagnostics/tests/inner/innerThisSuper.kt
 compiler/testData/diagnostics/tests/inner/interfaceInInnerClass.kt
-compiler/testData/diagnostics/tests/inner/kt5854.kt
 compiler/testData/diagnostics/tests/inner/kt6026.kt
 compiler/testData/diagnostics/tests/inner/localClassInsideNested.kt
 compiler/testData/diagnostics/tests/inner/modality.kt
@@ -4781,7 +4777,6 @@ compiler/testData/diagnostics/tests/secondaryConstructors/redeclarations.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/redeclarationsOfConstructorsIgnored.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/reportResolutionErrorOnImplicitOnce.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/return.kt
-compiler/testData/diagnostics/tests/secondaryConstructors/superAnyNonEmpty.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/superSecondaryNonExisting.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/thisNonExisting.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/unreachableCode.kt
@@ -5329,7 +5324,6 @@ compiler/testData/diagnostics/tests/typealias/typeAliasConstructorWrongVisibilit
 compiler/testData/diagnostics/tests/typealias/typeAliasExpansionRepeatedAnnotations.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasForProjectionInSuperInterfaces.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasInvisibleObject.kt
-compiler/testData/diagnostics/tests/typealias/typeAliasObjectWithInvoke.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasShouldExpandToClass.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasesInImportDirectives.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasesInQualifiers.kt
@@ -5873,7 +5867,6 @@ compiler/testData/diagnostics/testsWithStdLib/coroutines/synchronizedOnSuspendAf
 compiler/testData/diagnostics/testsWithStdLib/coroutines/usageOfResultTypeInReturnType.kt
 compiler/testData/diagnostics/testsWithStdLib/delegates/propertyWithFunctionalType.kt
 compiler/testData/diagnostics/testsWithStdLib/delegationTypeMismatchAnonymous.kt
-compiler/testData/diagnostics/testsWithStdLib/deprecated/deprecationOnReadBytes.kt
 compiler/testData/diagnostics/testsWithStdLib/diagnostics/forLoopChecker.kt
 compiler/testData/diagnostics/testsWithStdLib/diagnostics/functionReturnTypeMismatchChecker/basic.kt
 compiler/testData/diagnostics/testsWithStdLib/diagnostics/initializerTypeMismatchChecker/functionType.kt

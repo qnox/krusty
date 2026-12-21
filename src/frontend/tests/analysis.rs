@@ -972,7 +972,7 @@ fn unrelated_inferred_return_arity_diagnostic_keeps_return_type() {
     assert!(diagnostics
         .diags
         .iter()
-        .any(|diagnostic| { diagnostic.msg == "too many arguments for 'fun inferred(): Int'." }));
+        .any(|diagnostic| { diagnostic.msg == "Too many arguments for 'fun inferred(): Int'." }));
 }
 
 #[test]
