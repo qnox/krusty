@@ -357,6 +357,15 @@ impl<'a> FileLowering<'a> {
             let Some(site) = closure_site(self, &self.ir.exprs[index]) else {
                 continue;
             };
+            // A callable reference the inliner spliced is retired like a spliced lambda: its
+            // expression stays in the arena, orphaned, with no carrier to declare.
+            if self
+                .ir
+                .inline_callable_reference_arguments
+                .contains(&(index as u32))
+            {
+                continue;
+            }
             let Site {
                 impl_fn,
                 captures,
