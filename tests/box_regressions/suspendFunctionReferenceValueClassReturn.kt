@@ -1,6 +1,6 @@
 import kotlin.coroutines.*
 
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class BoxedResult(val value: String)
 
 suspend fun produce(): BoxedResult = BoxedResult("OK")
