@@ -640,13 +640,13 @@ mod tests {
                 (at(5, 5), mismatch),
                 (
                     at(2, 12),
-                    "too many arguments for 'fun hostAction(): Unit'."
+                    "Too many arguments for 'fun hostAction(): Unit'."
                 ),
                 (at(3, 23), mismatch),
                 (at(3, 1), "Unresolved reference 'hostNamed'."),
                 (
                     at(4, 13),
-                    "too many arguments for 'fun localAction(): Unit'."
+                    "Too many arguments for 'fun localAction(): Unit'."
                 ),
             ]
         );

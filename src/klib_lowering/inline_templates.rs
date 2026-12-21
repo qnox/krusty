@@ -935,18 +935,12 @@ impl CallLinker for TemplateCalls<'_, '_> {
     }
 
     fn is_interface(&self, name: crate::types::TypeName) -> Result<bool, KlibBodyDeclineReason> {
-        let declared = self
-            .callees
-            .source
-            .classifier(name)
-            .map(|record| record.is_interface())
-            .or_else(|| {
-                super::same_library_class::local_classifier_is_interface(
-                    self.bodies,
-                    self.module,
-                    name,
-                )
-            });
+        let declared = super::same_library_class::classifier_is_interface(
+            self.callees.source,
+            self.bodies,
+            self.module,
+            name,
+        );
         declared.ok_or_else(|| {
             KlibBodyDeclineReason::SignatureMismatch(format!(
                 "an object literal's supertype {name:?} is not a selected classifier"
