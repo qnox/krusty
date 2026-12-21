@@ -1785,10 +1785,15 @@ impl BodyLowering<'_> {
                     let (lowered, erased) = self.generic_receiver(argument, declared)?;
                     erased_receiver = erased;
                     let applied = self.class_arguments(lowered, declared)?;
-                    let captured = self.star_captures(applied, callee.class_type_parameters);
-                    serialized_captures =
-                        self.star_serialization(applied, callee.class_type_parameters);
-                    bindings.extend(callee.class_type_parameters.iter().cloned().zip(captured));
+                    let reduction = self.star_reduction(applied, callee.class_type_parameters);
+                    serialized_captures = reduction.serialized;
+                    bindings.extend(
+                        callee
+                            .class_type_parameters
+                            .iter()
+                            .cloned()
+                            .zip(reduction.captured),
+                    );
                     (Some(lowered), Some(applied))
                 }
             }
@@ -1811,40 +1816,34 @@ impl BodyLowering<'_> {
         } else {
             &[]
         };
-        let mut approximated = false;
-        let ret = match super::call_result_types::checked_call_result(
+        // The producer serializes a star of several bounds at their approximation, so the
+        // serialized type is checked against the type read at that approximation; the call itself
+        // keeps the precise type it was read at.
+        let approximated = serialized_captures.is_some();
+        let expected = match serialized_captures {
+            Some(captured) => {
+                let through = callee
+                    .class_type_parameters
+                    .iter()
+                    .cloned()
+                    .zip(captured)
+                    .collect();
+                read_result(crate::types::ty_subst_formals(
+                    callee.ret,
+                    callee.class_type_parameters,
+                    &through,
+                ))
+            }
+            None => ret,
+        };
+        let checked = super::call_result_types::checked_call_result(
             callee.declared_result,
             erased_receiver_formals,
-            ret,
+            expected,
             ty,
             |left, right| self.linker.same_type(left, right),
-        ) {
-            Ok(ret) => ret,
-            Err(disagreement) => {
-                // A star of several bounds is serialized as their approximation; the call is
-                // typed by the precise bound it was read at.
-                let agrees = serialized_captures.is_some_and(|captured| {
-                    let through = callee
-                        .class_type_parameters
-                        .iter()
-                        .cloned()
-                        .zip(captured)
-                        .collect();
-                    let result = crate::types::ty_subst_formals(
-                        callee.ret,
-                        callee.class_type_parameters,
-                        &through,
-                    );
-                    let result = read_result(result);
-                    self.linker.same_type(result, ty)
-                });
-                if !agrees {
-                    return Err(disagreement);
-                }
-                approximated = true;
-                ret
-            }
-        };
+        )?;
+        let ret = if approximated { ret } else { checked };
         let params = callee
             .params
             .iter()
@@ -1899,60 +1898,65 @@ impl BodyLowering<'_> {
         })
     }
 
-    /// The arguments through which kotlinc serializes a call on a star-projected receiver whose
-    /// slots declare several upper bounds, or `None` when no slot does. The captured type is the
-    /// intersection of the bounds, which the producer serializes as the one bound below all the
-    /// others and as `Any` when there is none (`T : Throwable, T : Comparable<T>`); the call keeps
-    /// its precise first-bound type, and this is only what its serialized type is checked against.
-    fn star_serialization(&self, applied: Ty, formals: &[String]) -> Option<Vec<Ty>> {
-        let owner = applied.kotlin_class_internal()?;
-        let mut reduced = false;
-        let bounds = (0..formals.len())
-            .map(|slot| {
-                let bounds = self.linker.classifier_parameter_bounds(owner, slot);
-                if bounds.len() < 2 {
-                    return bounds;
-                }
-                reduced = true;
-                vec![self
-                    .bound_below_all(&bounds)
-                    .unwrap_or_else(|| Ty::obj("kotlin/Any"))]
-            })
-            .collect::<Vec<_>>();
-        let slots = crate::types::TypeParameters::invariant(formals.to_vec(), bounds);
-        reduced.then(|| {
-            crate::libraries::application_arguments_with_star_bounds(&slots, applied.type_args())
-        })
-    }
-
-    /// The bound of `bounds` that is below all the others, if there is one.
-    fn bound_below_all(&self, bounds: &[Ty]) -> Option<Ty> {
-        let parameters = self.header.type_parameters();
-        bounds.iter().copied().find(|&bound| {
-            bounds
-                .iter()
-                .all(|&other| self.linker.is_subtype(parameters, bound, other))
-        })
-    }
-
     /// The arguments a call through `applied` binds its class's formals to: a star reads as the
     /// star of its declared bound, specialized by the whole application, through the one operation
     /// source calls use.
     pub(super) fn star_captures(&self, applied: Ty, formals: &[String]) -> Vec<Ty> {
+        self.star_reduction(applied, formals).captured
+    }
+
+    /// The arguments of a call on a star-projected receiver. A slot of several upper bounds
+    /// captures their intersection, which the producer serializes as the bound below all the
+    /// others and as `Any` when there is none (`T : Throwable, T : Comparable<T>`). The call
+    /// itself is read at that bound, or at the first bound when there is none, so the one
+    /// reduction yields both: what the call binds, and what the producer serializes for it. The
+    /// bounds are compared as the declaring class sees them, over its own formals.
+    pub(super) fn star_reduction(&self, applied: Ty, formals: &[String]) -> StarReduction {
         let Some(owner) = applied.kotlin_class_internal() else {
-            return applied.type_args().to_vec();
+            return StarReduction {
+                captured: applied.type_args().to_vec(),
+                serialized: None,
+            };
         };
-        let bounds = (0..formals.len())
-            .map(|slot| {
-                let bounds = self.linker.classifier_parameter_bounds(owner, slot);
-                match self.bound_below_all(&bounds) {
-                    Some(below_all) if bounds.len() > 1 => vec![below_all],
-                    _ => bounds,
-                }
-            })
+        let declared = (0..formals.len())
+            .map(|slot| self.linker.classifier_parameter_bounds(owner, slot))
             .collect::<Vec<_>>();
-        let parameters = crate::types::TypeParameters::invariant(formals.to_vec(), bounds);
-        crate::libraries::application_arguments_with_star_bounds(&parameters, applied.type_args())
+        let mut scope = crate::metadata::klib_ir::semantic_types::KlibTypeParameters::default();
+        for (formal, bounds) in formals.iter().zip(&declared) {
+            let first = bounds
+                .first()
+                .copied()
+                .unwrap_or_else(|| Ty::obj("kotlin/Any"));
+            scope.record_bounds(Ty::ty_param(formal, first), bounds.clone());
+        }
+        let mut read = Vec::with_capacity(declared.len());
+        let mut serialized = Vec::with_capacity(declared.len());
+        let mut intersected = false;
+        for bounds in declared {
+            if bounds.len() < 2 {
+                serialized.push(bounds.clone());
+                read.push(bounds);
+                continue;
+            }
+            intersected = true;
+            let below_all = bounds.iter().copied().find(|&bound| {
+                bounds
+                    .iter()
+                    .all(|&other| self.linker.is_subtype(&scope, bound, other))
+            });
+            serialized.push(vec![below_all.unwrap_or_else(|| Ty::obj("kotlin/Any"))]);
+            read.push(below_all.map_or(bounds, |below_all| vec![below_all]));
+        }
+        let arguments = |bounds| {
+            crate::libraries::application_arguments_with_star_bounds(
+                &crate::types::TypeParameters::invariant(formals.to_vec(), bounds),
+                applied.type_args(),
+            )
+        };
+        StarReduction {
+            captured: arguments(read),
+            serialized: intersected.then(|| arguments(serialized)),
+        }
     }
 
     /// Read a generic member's receiver and apply its authenticated coercion. An erased atomic
@@ -2411,6 +2415,14 @@ struct CalleeShape<'a> {
 
 /// A call's lowered dispatch receiver and arguments, with the receiver type, parameters and
 /// result they were read at.
+/// The arguments a star-projected receiver's class is bound to when called through.
+pub(super) struct StarReduction {
+    /// What the call binds the formals to.
+    captured: Vec<Ty>,
+    /// What the producer serializes them as, when a slot intersects several bounds.
+    serialized: Option<Vec<Ty>>,
+}
+
 struct CallOperands {
     receiver: Option<ExprId>,
     /// The supplied arguments, in parameter order.
