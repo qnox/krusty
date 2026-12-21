@@ -42,7 +42,8 @@
 # regressions only), KRUSTY_SMOKE_LANES (overrides the selected lanes, e.g. "jvm native wasm-js
 # wasm-wasi"; empty runs none), KRUSTY_SMOKE_VERSIONS (default: newest, then the rest on failure;
 # "all" runs every version, or list versions), KRUSTY_SMOKE_JOBS (parallel jobs, default half the CPUs, fewer on a host with less memory),
-# KRUSTY_SMOKE_DIAGNOSTICS=1 (always run the diagnostics lane),
+# KRUSTY_SMOKE_REGRESSIONS_TIMEOUT_SECONDS (deadline of the owned-regression run per lane, default
+# 7200), KRUSTY_SMOKE_DIAGNOSTICS=1 (always run the diagnostics lane),
 # KRUSTY_SMOKE_BYTE_IDENTITY=0 (sample the newest version's JVM lane too, skipping the whole-corpus
 # byte-identity run; its deadline is KRUSTY_SMOKE_BYTE_IDENTITY_TIMEOUT_SECONDS, default 3600),
 # KRUSTY_JDK_CACHE (where missing JDK 8, 11, 17, 21 and 25 are downloaded),
@@ -366,6 +367,10 @@ fi
 export KRUSTY_CONFORMANCE_TIMEOUT_SECONDS="${KRUSTY_SMOKE_CONFORMANCE_TIMEOUT_SECONDS:-600}"
 export KRUSTY_NATIVE_CONFORMANCE_TIMEOUT_SECONDS="${KRUSTY_SMOKE_TARGET_TIMEOUT_SECONDS:-1800}"
 export KRUSTY_TARGET_CONFORMANCE_TIMEOUT_SECONDS="${KRUSTY_SMOKE_TARGET_TIMEOUT_SECONDS:-1800}"
+# The whole owned-regression inventory is run on every lane. On a cold reference cache each
+# regression first runs the target's reference compiler as its oracle (5 to 8 seconds a case), and
+# the 2,384 wasm cases took over an hour on a 4-CPU host, so that run has a deadline of its own.
+regressions_timeout_seconds="${KRUSTY_SMOKE_REGRESSIONS_TIMEOUT_SECONDS:-7200}"
 
 # The JDKs the CLI corpus names (8, 11, 17, 21) and the box runner's 25, downloaded into
 # target/cache/jdks when no installed home provides them (scripts/provision-jdks.sh).
@@ -394,6 +399,7 @@ fi
 # the expected-failure lists over exactly the cases it scanned.
 run_lane() {
   local lane=$1 infix test deadline only
+  local regressions_deadline=$regressions_timeout_seconds
   case "$lane" in
     jvm) infix="" test=kotlin_box_ir_jvm_conformance::kotlin_codegen_box_conformance deadline=$KRUSTY_CONFORMANCE_TIMEOUT_SECONDS ;;
     native) infix=NATIVE_ test=kotlin_box_native_conformance::kotlin_codegen_box_native_conformance deadline=$KRUSTY_NATIVE_CONFORMANCE_TIMEOUT_SECONDS ;;
@@ -419,7 +425,7 @@ run_lane() {
   fi
   if [ "$lane" != native ]; then
     echo "$lane: owned regressions"
-    run_with_deadline "$deadline" env "${require[@]}" "KRUSTY_${infix}BOX_ONLY=/tests/box_regressions/" \
+    run_with_deadline "$regressions_deadline" env "${require[@]}" "KRUSTY_${infix}BOX_ONLY=/tests/box_regressions/" \
       "$bin" --exact "$test" --nocapture
     return
   fi
