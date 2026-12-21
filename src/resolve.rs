@@ -426,6 +426,7 @@ mod scope_constructor_selection;
 use provider_constructor_selection::ConstructorPreselection;
 mod sam_conversion_recording;
 mod serialization_generated_members;
+mod signature_call_expectations;
 mod signature_default_selection;
 mod source_constructor_type_oracle;
 mod source_fragment;
