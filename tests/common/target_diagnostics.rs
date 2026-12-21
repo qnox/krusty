@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use super::common_core as common;
+use crate::common::compiler_diagnostics_with_reference_args;
 
 /// Complete front-end diagnostic records, in emission order, under the explicitly selected
 /// target's source rules.
@@ -94,4 +95,58 @@ pub fn diagnostic_locations(src: &str, records: &[krusty::diag::Diagnostic]) -> 
             )
         })
         .collect()
+}
+
+/// Assert that krusty's errors carry kotlinc's factory names at kotlinc's positions, in kotlinc's
+/// order. kotlinc's names come from its own run with `-Xrender-internal-diagnostic-names`; a krusty
+/// error without a name compares as `<unnamed>`, so a message that merely reads like kotlinc's
+/// cannot stand in for the factory it belongs to.
+pub fn assert_error_names_match_kotlinc(src: &str) {
+    let records = front_end_diagnostic_records_for(
+        krusty::compilation_target::CompilationTarget::Jvm,
+        src,
+        &[common::stdlib_jar()],
+        Some(common::jdk_modules().as_path()),
+    );
+    let krusty: Vec<(u32, u32, String)> = records
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == krusty::diag::Severity::Error)
+        .map(|diagnostic| {
+            let (line, column) = krusty::diag::line_col(src, diagnostic.span.lo);
+            let name = diagnostic
+                .name
+                .map_or_else(|| "<unnamed>".to_string(), |name| name.to_string());
+            (line as u32, column as u32, name)
+        })
+        .collect();
+    let reference = compiler_diagnostics_with_reference_args(
+        &[("Main.kt", src)],
+        &[],
+        &["-Xrender-internal-diagnostic-names".to_string()],
+    );
+    let kotlinc: Vec<(u32, u32, String)> = reference
+        .reference_stderr
+        .lines()
+        .filter_map(|line| {
+            let rest = &line[line.find("Main.kt:")? + "Main.kt:".len()..];
+            let (line_no, rest) = rest.split_once(':')?;
+            let (column, rest) = rest.split_once(':')?;
+            let rest = rest.strip_prefix(" error: [")?;
+            let (name, _) = rest.split_once(']')?;
+            Some((
+                line_no.parse().ok()?,
+                column.parse().ok()?,
+                name.to_string(),
+            ))
+        })
+        .collect();
+    assert!(
+        !kotlinc.is_empty(),
+        "kotlinc reported no named error: {}",
+        reference.reference_stderr
+    );
+    assert_eq!(
+        krusty, kotlinc,
+        "krusty's error names and positions against kotlinc's"
+    );
 }

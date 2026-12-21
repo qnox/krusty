@@ -254,6 +254,17 @@ pub fn abstract_super_call() -> NamedMessage {
     }
 }
 
+/// `DSL_SCOPE_VIOLATION`: a call or read that binds an implicit receiver a nearer receiver of the
+/// same `@DslMarker` shadows. `symbol` is the rendered declaration it selected.
+pub(crate) fn dsl_scope_violation(symbol: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::DSL_SCOPE_VIOLATION,
+        message: format!(
+            "'{symbol}' cannot be called in this context with an implicit receiver. Use an explicit receiver if necessary."
+        ),
+    }
+}
+
 /// `CANNOT_CHECK_FOR_ERASED`: a runtime type test whose target's arguments the operand's type does
 /// not prove.
 pub(crate) fn cannot_check_for_erased(rendered: &str) -> NamedMessage {
