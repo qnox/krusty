@@ -435,6 +435,15 @@ fn native_library_constructor_reads_a_companion_property_runs() {
     );
 }
 
+/// A library member tests a `lateinit` property of its class through `::property.isInitialized`.
+#[test]
+fn native_official_dependency_tests_whether_a_lateinit_property_is_initialized_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyTestsLateinitInitialization.kt"),
+        "DependencyTestsLateinitInitialization",
+    );
+}
+
 #[test]
 fn native_library_class_with_vararg_constructor_runs() {
     let source =
@@ -1331,6 +1340,15 @@ fn native_official_dependency_template_folds_constants_of_other_types_runs() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyTemplateFoldsConstants.kt"),
         "DependencyTemplateFoldsConstants",
+    );
+}
+
+/// A library suspend member of a generic class bounded by an interface and its nested class.
+#[test]
+fn native_official_dependency_continuation_bound_of_a_class_formal_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyContinuationBoundOfAClassFormal.kt"),
+        "DependencyContinuationBoundOfAClassFormal",
     );
 }
 

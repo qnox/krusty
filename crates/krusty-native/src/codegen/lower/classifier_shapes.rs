@@ -561,7 +561,7 @@ pub(super) fn function_type_descriptor(
                 function_check_descriptor(TypeCheckRole::FunctionOfArity(physical))
             })
         }
-        ClassifierRole::MappedCollection(_) => None,
+        ClassifierRole::MappedCollection(_) | ClassifierRole::ExternalInterface => None,
     }
 }
 
@@ -622,9 +622,8 @@ fn runtime_interface_descriptors(
             Some(ClassifierRole::FunctionOfArity(arity)) => {
                 function_check_descriptor(TypeCheckRole::FunctionOfArity(arity))
             }
-            Some(ClassifierRole::SuspendFunctionOfArity(_)) | None => {
-                standard_interface_descriptor(internal)
-            }
+            Some(ClassifierRole::SuspendFunctionOfArity(_) | ClassifierRole::ExternalInterface)
+            | None => standard_interface_descriptor(internal),
         }
     }
 
