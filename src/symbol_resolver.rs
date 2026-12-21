@@ -121,13 +121,15 @@ pub(crate) use member_hierarchy::{
     checked_function_result_refines, declared_member_callables, declared_member_declarations,
     extension_overrides_receiver_parameter, function_declaration_identity,
     function_input_shapes_match, function_override_input_slots_match, function_result_refines,
-    imported_object_member_symbols, inherited_nested_classifier_name, inherited_override_inputs,
-    inherited_override_result, inherits_nested_classifiers_through,
-    lexical_enclosing_classifier_names, member_declarations_in_hierarchy, member_is_inheritable,
+    imported_object_member_symbols, inherited_nested_classifier_name,
+    inherited_nested_classifier_path, inherited_override_inputs, inherited_override_result,
+    inherits_nested_classifiers_through, lexical_enclosing_classifier_names,
+    member_declarations_in_hierarchy, member_is_inheritable, member_is_inherited_by,
     members_in_hierarchy, nested_classifier_supertypes, normalize_inherited_member_functions,
     override_input_shapes_match, override_parameter_types_match, property_declaration_identity,
     specialize_member_function, supertype_preorder, BoundInnerConstructorContext,
-    InheritedNestedClassifier, InnerAliasOuterApplication, OverrideInputShape,
+    InheritedNestedClassifier, InheritedNestedClassifierPath, InnerAliasOuterApplication,
+    OverrideInputShape,
 };
 #[cfg(test)]
 use member_specialization::bind_member_return;

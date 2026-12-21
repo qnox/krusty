@@ -196,8 +196,9 @@ impl BodyLowering<'_> {
             defaults: Box::new([]),
             default_prefix_count: 0,
         });
-        // An object literal has exactly one constructor; naming it keeps backends from matching
-        // the construction's parameter types against the class once inlining substitutes them.
+        // An anonymous object declares only its primary constructor. Naming it here keeps a copy
+        // of the construction, whose parameter types an inline expansion substitutes, from being
+        // matched to the constructor by those types.
         self.ir.construction_targets.insert(
             construction,
             crate::ir::IrConstructorTarget::UNRESTRICTED_PRIMARY,

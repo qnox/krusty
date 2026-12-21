@@ -159,6 +159,22 @@ fn only_literals_reading_an_inline_parameter_and_holding_a_lambda_stay_expanded(
     assert!(expanded.contains(&"forwardsDeeper"), "{expanded:?}");
 }
 
+#[test]
+fn crossinline_literals_reading_an_inline_parameter_take_compiled_bodies() {
+    let source = r#"fun take(f: () -> Unit) { f() }
+inline fun inner(crossinline g: () -> Unit) { take { g() } }
+inline fun forwardsCrossinline(crossinline f: () -> Unit) { inner { f() } }
+fun box(): String {
+    forwardsCrossinline {}
+    return "OK"
+}
+"#;
+    let ir = lowered_for_compiled_bodies(source);
+    let (compiled, expanded) = routed_bodies(&ir);
+    assert!(compiled.contains(&"forwardsCrossinline"), "{compiled:?}");
+    assert!(!expanded.contains(&"forwardsCrossinline"), "{expanded:?}");
+}
+
 const NESTED_TEMPLATES: &str = r#"import kotlin.enums.enumEntries
 
 enum class Color { RED, GREEN }

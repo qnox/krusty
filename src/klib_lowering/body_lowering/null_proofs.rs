@@ -131,9 +131,25 @@ impl BodyLowering<'_> {
         self.stable_value_proof(symbol, mutable)
     }
 
+    /// The proofs a closure or local function body inherits from the code enclosing it: those of
+    /// stable values, a parameter or an immutable local, whose smart cast no assignment can end,
+    /// so it holds in a nested declaration as it does where the test was made. Every other proof
+    /// is a fact of the enclosing flow and ends at the declaration's frame.
+    pub(super) fn inherited_null_proofs(&self) -> crate::fx_hash::HashSet<NullProvenRead> {
+        self.null_proven
+            .iter()
+            .filter_map(|proof| match proof {
+                NullProvenRead::Value(symbol) | NullProvenRead::SafeCallReceiver(symbol) => {
+                    self.stable_value_proof(symbol, false)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The proof for the value `symbol`, when it is stable (a parameter or an immutable local) or,
     /// with `mutable`, a `var` no nested declaration captures.
-    fn stable_value_proof(
+    pub(super) fn stable_value_proof(
         &self,
         symbol: &crate::metadata::klib_ir::KlibIrSymbol,
         mutable: bool,

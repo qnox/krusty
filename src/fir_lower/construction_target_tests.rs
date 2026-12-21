@@ -214,21 +214,26 @@ fn a_data_class_copy_names_its_primary_constructor() {
     assert_eq!(constructions_under(&ir, body), [(target(0), vec![])]);
 }
 
-/// An object literal's single constructor is named like any other selection, so a construction
-/// the inliner later retypes still reaches the class's primary constructor.
+/// An object expression names its primary constructor as a declared class does, so a backend
+/// never matches its construction to a constructor by parameter types.
 #[test]
-fn an_object_literal_construction_names_its_primary_constructor() {
+fn an_object_expression_construction_names_its_primary_constructor() {
     let ir = lower_single_source(
-        "interface Source\nfun make(): Source = object : Source {}\n",
-        "ObjectLiteralTarget",
+        "interface Sink { fun put(): String }\nfun make(prefix: String): Sink = object : Sink { override fun put() = prefix }\n",
+        "ObjectConstructionTarget",
     );
-    let mut pending = vec![body(&ir, "make")];
+    let constructions = constructions_of_local_classes(&ir, body(&ir, "make"));
+    assert_eq!(constructions, [target(0)]);
+}
+
+fn constructions_of_local_classes(ir: &IrFile, root: u32) -> Vec<IrConstructorTarget> {
+    let mut pending = vec![root];
     let mut targets = Vec::new();
     while let Some(expression) = pending.pop() {
-        if matches!(ir.expr(expression), IrExpr::New { .. }) {
-            targets.push(ir.construction_targets.get(&expression).copied());
+        if let IrExpr::New { .. } = ir.expr(expression) {
+            targets.push(ir.construction_targets[&expression]);
         }
         for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
     }
-    assert_eq!(targets, [Some(target(0))]);
+    targets
 }

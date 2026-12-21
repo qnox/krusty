@@ -1683,6 +1683,7 @@ fn enum_entry_property_initializers_stream_with_the_entry_receiver() {
                     extension_receiver,
                     context_arguments,
                     substitutions,
+                    ..
                 } => Some((
                     target,
                     dispatch_receiver,
