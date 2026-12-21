@@ -116,12 +116,13 @@ impl AnyToStringCalls {
                 && args.is_empty() =>
             {
                 let resolved_target = target
+                    .as_ref()
                     .and_then(|target| match target {
                         IrVirtualTarget::Function(function)
                         | IrVirtualTarget::DelegatedFunction {
                             overridden: function,
                             ..
-                        } => Some(function),
+                        } => Some(*function),
                         IrVirtualTarget::PropertyGetter(_)
                         | IrVirtualTarget::PropertySetter(_)
                         | IrVirtualTarget::DelegatedPropertyGetter { .. }

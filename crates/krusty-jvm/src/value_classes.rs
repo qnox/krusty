@@ -1053,6 +1053,7 @@ pub(crate) fn lower_value_classes(
                     let id = id as ExprId;
                     let is_suspend = ir.suspend_calls.contains_key(&id);
                     if let Some(boxed) = target
+                        .clone()
                         .and_then(|t| {
                             facts
                                 .override_results
@@ -1067,7 +1068,7 @@ pub(crate) fn lower_value_classes(
                     if dispatch_receiver.is_some()
                         && module_value_classes.contains_key(owner)
                         && !cls_by_name.contains_key(owner)
-                        && !vc_getters.reads(owner, name, *target)
+                        && !vc_getters.reads(owner, name, target.clone())
                     {
                         let impl_name =
                             vc_member_impl_name(name, params, ret, &callable_under, is_suspend);
@@ -1888,7 +1889,7 @@ pub(crate) fn lower_value_classes(
                 target,
                 ..
             } = &**call_callee
-                && vc_getters.reads(owner, name, *target) =>
+                && vc_getters.reads(owner, name, target.clone()) =>
             {
                 value_class_name(*owner, &under).map(|owner| Rw::Prop {
                     receiver: *receiver,

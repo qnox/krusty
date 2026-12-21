@@ -123,7 +123,7 @@ impl InheritedDefaultStatics {
                     ..
                 } = &**call_callee =>
                 {
-                    Some(InheritedMember::from_virtual(*target))
+                    Some(InheritedMember::from_virtual(target.clone()))
                 }
                 IrExpr::PropertyRead {
                     operation: Some(operation),
@@ -235,7 +235,7 @@ impl InheritedDefaultStatics {
             } = &**call_callee =>
             {
                 (
-                    InheritedMember::from_virtual(*target),
+                    InheritedMember::from_virtual(target.clone()),
                     *receiver,
                     args.clone(),
                 )
