@@ -112,7 +112,7 @@ pub(crate) fn authenticate(
                 .accessor()
                 .is_none_or(|accessor| accessor.name.as_ref() != property.name.as_str())
             || (function.body.is_some()
-                && function.base.origin != super::function_lowering::DEFAULT_PROPERTY_ACCESSOR)
+                && function.base.origin != crate::klib_libraries::DEFAULT_PROPERTY_ACCESSOR)
         {
             return Err(mismatch(
                 "the serialized property disagrees with the external getter",
