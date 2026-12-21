@@ -41847,7 +41847,8 @@ impl<'a> Checker<'a> {
                             vararg_index: candidate.call_sig.vararg_index,
                             context_count: candidate.context_count,
                             ret: candidate.callable.ret,
-                            source_display: None,
+                            source_display: self
+                                .module_source_display(&candidate, candidate.callable.ret),
                         },
                         failure,
                     );
