@@ -2160,6 +2160,47 @@ pub(crate) fn inherited_nested_classifier_name(
     InheritedNestedClassifier::NotFound
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum InheritedNestedClassifierPath {
+    Found(TypeName),
+    Ambiguous,
+    /// Root matched an inherited nested classifier, but this suffix segment is not a direct
+    /// nested classifier of the preceding owner.
+    MissingSegment(String),
+    NotFound,
+}
+
+/// Resolve a bare or qualified classifier path (`Dir` or `Dir.Sub`) whose root is inherited along
+/// the superclass chain of `roots`. Trailing segments match direct nested classifiers only (Kotlin
+/// does not inherit nested classifiers through a qualified type segment).
+pub(crate) fn inherited_nested_classifier_path(
+    spelling: &str,
+    roots: Vec<TypeName>,
+    direct_supertypes: impl FnMut(TypeName) -> Vec<TypeName>,
+    root_exists: impl FnMut(TypeName) -> bool,
+    mut direct_child: impl FnMut(TypeName, &str) -> Option<TypeName>,
+) -> InheritedNestedClassifierPath {
+    let mut segments = spelling
+        .split(['.', '/'])
+        .filter(|segment| !segment.is_empty());
+    let Some(first) = segments.next() else {
+        return InheritedNestedClassifierPath::NotFound;
+    };
+    match inherited_nested_classifier_name(first, roots, direct_supertypes, root_exists) {
+        InheritedNestedClassifier::Found(mut current) => {
+            for segment in segments {
+                let Some(next) = direct_child(current, segment) else {
+                    return InheritedNestedClassifierPath::MissingSegment(segment.to_string());
+                };
+                current = next;
+            }
+            InheritedNestedClassifierPath::Found(current)
+        }
+        InheritedNestedClassifier::Ambiguous => InheritedNestedClassifierPath::Ambiguous,
+        InheritedNestedClassifier::NotFound => InheritedNestedClassifierPath::NotFound,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2660,5 +2701,85 @@ mod tests {
             assert_eq!(set.overloads[0].call_sig.param_defaults.as_slice(), [true]);
             assert_eq!(set.overloads[0].call_sig.required, 0);
         }
+    }
+
+    #[test]
+    fn inherited_nested_classifier_path_resolves_direct_suffixes_and_stops_at_missing_segments() {
+        use crate::types::type_name;
+
+        let child = type_name("test/Child");
+        let base = type_name("test/Base");
+        let dir_base = type_name("test/DirBase");
+        let base_dir = type_name("test/Base$Dir");
+        let base_dir_sub = type_name("test/Base$Dir$Sub");
+        let base_dir_sub_deep = type_name("test/Base$Dir$Sub$Deep");
+        let left = type_name("test/Left");
+        let right = type_name("test/Right");
+
+        let resolve = |spelling: &str, root: TypeName| {
+            inherited_nested_classifier_path(
+                spelling,
+                vec![root],
+                |owner| {
+                    if owner == child {
+                        vec![base]
+                    } else if owner == base_dir {
+                        vec![dir_base]
+                    } else {
+                        Vec::new()
+                    }
+                },
+                |candidate| {
+                    matches!(
+                        candidate,
+                        c if c == base_dir
+                            || c == type_name("test/Left$Clash")
+                            || c == type_name("test/Right$Clash")
+                    )
+                },
+                |owner, segment| match (owner, segment) {
+                    (o, "Sub") if o == base_dir => Some(base_dir_sub),
+                    (o, "Deep") if o == base_dir_sub => Some(base_dir_sub_deep),
+                    (o, "OnlyInDirBase") if o == dir_base => {
+                        Some(type_name("test/DirBase$OnlyInDirBase"))
+                    }
+                    _ => None,
+                },
+            )
+        };
+
+        assert_eq!(
+            resolve("Dir", child),
+            InheritedNestedClassifierPath::Found(base_dir)
+        );
+        assert_eq!(
+            resolve("Dir.Sub", child),
+            InheritedNestedClassifierPath::Found(base_dir_sub)
+        );
+        assert_eq!(
+            resolve("Dir.Sub.Deep", child),
+            InheritedNestedClassifierPath::Found(base_dir_sub_deep)
+        );
+        assert_eq!(
+            resolve("Dir.OnlyInDirBase", child),
+            InheritedNestedClassifierPath::MissingSegment("OnlyInDirBase".to_string())
+        );
+        assert_eq!(
+            resolve("Missing.Sub", child),
+            InheritedNestedClassifierPath::NotFound
+        );
+        assert_eq!(
+            inherited_nested_classifier_path(
+                "Clash.Sub",
+                vec![left, right],
+                |_| Vec::new(),
+                |candidate| {
+                    candidate == type_name("test/Left$Clash")
+                        || candidate == type_name("test/Right$Clash")
+                },
+                |_, _| None,
+            ),
+            InheritedNestedClassifierPath::Ambiguous
+        );
     }
 }

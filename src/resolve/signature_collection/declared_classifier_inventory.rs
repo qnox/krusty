@@ -239,7 +239,8 @@ impl InheritedNestedClassifiers<'_> {
             if only_if_unbound && class_names.contains_binding(name) {
                 continue;
             }
-            let mut inherited = crate::symbol_resolver::InheritedNestedClassifier::NotFound;
+            let mut inherited = crate::symbol_resolver::InheritedNestedClassifierPath::NotFound;
+            let mut first_missing_segment = None;
             let inheriting_supertypes = |owner| {
                 source_nested_classifier_supertypes(
                     self.direct_supertypes,
@@ -249,7 +250,7 @@ impl InheritedNestedClassifiers<'_> {
                 )
             };
             for &lexical_inheritor in lexical_inheritors {
-                inherited = crate::symbol_resolver::inherited_nested_classifier_name(
+                match crate::symbol_resolver::inherited_nested_classifier_path(
                     name,
                     inheriting_supertypes(lexical_inheritor),
                     inheriting_supertypes,
@@ -265,19 +266,55 @@ impl InheritedNestedClassifiers<'_> {
                             )
                             .is_some()
                     },
-                );
-                if inherited != crate::symbol_resolver::InheritedNestedClassifier::NotFound {
-                    break;
+                    |owner, segment| {
+                        let candidate = owner.existing_nested_child(segment).unwrap_or_else(|| {
+                            crate::types::type_name_nested_child(owner, segment)
+                        });
+                        if self.visibility.contains_key(&candidate) {
+                            Some(candidate)
+                        } else {
+                            self.libraries
+                                .classifier_symbols(
+                                    crate::symbol_source::SymbolNamespace::Classifier(owner),
+                                    segment,
+                                )
+                                .classifier_name
+                        }
+                    },
+                ) {
+                    crate::symbol_resolver::InheritedNestedClassifierPath::Found(resolved) => {
+                        inherited =
+                            crate::symbol_resolver::InheritedNestedClassifierPath::Found(resolved);
+                        break;
+                    }
+                    crate::symbol_resolver::InheritedNestedClassifierPath::Ambiguous => {
+                        inherited =
+                            crate::symbol_resolver::InheritedNestedClassifierPath::Ambiguous;
+                        break;
+                    }
+                    crate::symbol_resolver::InheritedNestedClassifierPath::MissingSegment(
+                        segment,
+                    ) => {
+                        first_missing_segment.get_or_insert(segment);
+                    }
+                    crate::symbol_resolver::InheritedNestedClassifierPath::NotFound => {}
                 }
             }
             match inherited {
-                crate::symbol_resolver::InheritedNestedClassifier::Found(inherited) => {
+                crate::symbol_resolver::InheritedNestedClassifierPath::Found(inherited) => {
                     class_names.insert_name(name.clone(), inherited);
                 }
-                crate::symbol_resolver::InheritedNestedClassifier::Ambiguous => {
+                crate::symbol_resolver::InheritedNestedClassifierPath::Ambiguous => {
                     class_names.mark_ambiguous(name.clone());
                 }
-                crate::symbol_resolver::InheritedNestedClassifier::NotFound => {}
+                crate::symbol_resolver::InheritedNestedClassifierPath::MissingSegment(_)
+                | crate::symbol_resolver::InheritedNestedClassifierPath::NotFound => {
+                    if let Some(segment) = first_missing_segment {
+                        if !class_names.contains_binding(name) {
+                            class_names.insert_unresolved_segment(name.clone(), segment);
+                        }
+                    }
+                }
             }
         }
     }

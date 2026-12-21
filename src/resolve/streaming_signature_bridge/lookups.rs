@@ -4,6 +4,7 @@ use super::super::alias_projection::{star_projected_alias_type, AliasArguments};
 use super::super::source_type_resolution::bound_function_type_annotations;
 use super::*;
 use crate::fir::SignatureScope;
+use crate::symbol_source::SymbolSource;
 
 impl ProductionSignatureSemantics<'_> {
     /// The classifier a call spelling constructs: `lexical` when a nearer rung bound it, else the
@@ -865,16 +866,18 @@ impl ProductionSignatureSemantics<'_> {
             }
             // As in `qualified_scoped_classifier_binding`, every lexical owner's inherited
             // classifiers rank before the file and imports.
-            let inherited = || {
+            let mut inherited = || {
                 for &owner in &lexical_owners {
                     match resolver.nested_classifier(Ty::obj_name(owner), first) {
                         crate::symbol_resolver::CandidateSelection::Selected(classifier) => {
-                            let (selected, _) = resolver
+                            let (selected, failed_segment) = resolver
                                 .classifier_path_from_selected_root(classifier, &segments[1..]);
                             if let Some(classifier) = selected {
                                 return crate::symbol_resolver::CandidateSelection::Selected(
                                     classifier,
                                 );
+                            } else if failure.is_none() {
+                                failure = failed_segment;
                             }
                         }
                         crate::symbol_resolver::CandidateSelection::Ambiguous => {
@@ -1782,9 +1785,6 @@ impl ProductionSignatureSemantics<'_> {
         header_owner: crate::fir::DeclarationId,
         spelling: &str,
     ) -> Option<crate::types::TypeName> {
-        if spelling.contains('.') {
-            return None;
-        }
         let owner = self.classifier_types.get(&header_owner).copied()?;
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
         let source = self.source_over(&module);
@@ -1797,7 +1797,7 @@ impl ProductionSignatureSemantics<'_> {
                 })
                 .collect::<Vec<_>>()
         };
-        match crate::symbol_resolver::inherited_nested_classifier_name(
+        match crate::symbol_resolver::inherited_nested_classifier_path(
             spelling,
             inheriting_supertypes(owner),
             inheriting_supertypes,
@@ -1805,12 +1805,19 @@ impl ProductionSignatureSemantics<'_> {
                 crate::symbol_resolver::inherited_classifier_shape(&source, candidate, owner)
                     .is_some()
             },
+            |owner, segment| {
+                source
+                    .classifier_symbols(
+                        crate::symbol_source::SymbolNamespace::Classifier(owner),
+                        segment,
+                    )
+                    .classifier_name
+            },
         ) {
-            crate::symbol_resolver::InheritedNestedClassifier::Found(classifier) => {
+            crate::symbol_resolver::InheritedNestedClassifierPath::Found(classifier) => {
                 Some(classifier)
             }
-            crate::symbol_resolver::InheritedNestedClassifier::NotFound
-            | crate::symbol_resolver::InheritedNestedClassifier::Ambiguous => None,
+            _ => None,
         }
     }
 
