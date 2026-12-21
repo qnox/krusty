@@ -21,7 +21,7 @@ pub(super) struct InnerClasses {
     /// Each class declared in executable code of this file, with the realized scope its
     /// `EnclosingMethod` names. The `declaring` map and every writer's `EnclosingMethod` read this
     /// one computation.
-    enclosures: HashMap<String, crate::ir_emit::RealizedEnclosure>,
+    enclosures: HashMap<TypeName, crate::ir_emit::RealizedEnclosure>,
     /// Source declaration visitation order, independent of emitted constructor evaluation.
     source_orders: Rc<HashMap<String, u32>>,
     /// Specialized lambdas regenerated at a call site. kotlinc's inliner copies the
@@ -263,13 +263,13 @@ impl InnerClasses {
         // whose code declares it, and lists it there: the class its `EnclosingMethod` names.
         // Every class the file can write, including one an inline function of another source file
         // declares when this file compiles it from that function's body.
-        let enclosures: HashMap<String, crate::ir_emit::RealizedEnclosure> = ir
+        let enclosures: HashMap<TypeName, crate::ir_emit::RealizedEnclosure> = ir
             .classes
             .iter()
             .filter_map(|class| {
                 let enclosure =
                     crate::ir_emit::class_enclosure(ir, override_results, class, facade)?;
-                Some((class.fq_name(), enclosure))
+                Some((class.fq_name_id(), enclosure))
             })
             .collect();
         let declaring = ir
@@ -281,7 +281,7 @@ impl InnerClasses {
                     .is_some_and(|scope| !foreign_scope(ir, scope))
             })
             .filter_map(|class| {
-                let (owner, _) = enclosures.get(&class.fq_name())?;
+                let (owner, _) = enclosures.get(&class.fq_name_id())?;
                 Some((class.fq_name(), owner.clone()))
             })
             .collect();
@@ -317,7 +317,7 @@ impl InnerClasses {
         &self,
         class: &IrClass,
     ) -> Option<&crate::ir_emit::RealizedEnclosure> {
-        self.enclosures.get(&class.fq_name())
+        self.enclosures.get(&class.fq_name_id())
     }
 
     pub(super) fn register(&self, writer: &mut ClassWriter) {
