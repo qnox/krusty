@@ -224,3 +224,91 @@ fn inline_capture_discovery_handles_compacted_siblings_with_sam_conversion() {
         "expected `seed` parameter capture in {captured_sources:?}"
     );
 }
+
+struct ContractIntrinsicPlatform;
+
+impl crate::libraries::SemanticPlatform for ContractIntrinsicPlatform {
+    fn is_erased_contract_callable(&self, callable: &crate::libraries::LibraryCallable) -> bool {
+        callable.owner == crate::types::type_name("contracts/ContractKt")
+            && callable.name == "contract"
+    }
+}
+
+impl crate::symbol_source::SymbolSource for ContractIntrinsicPlatform {
+    fn package_exists(&self, parent: crate::types::TypeName, name: &str) -> bool {
+        parent == crate::types::TypeName::ROOT && name == "contracts"
+    }
+
+    fn symbols(
+        &self,
+        namespace: crate::symbol_source::SymbolNamespace,
+        name: &str,
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
+        if namespace
+            == crate::symbol_source::SymbolNamespace::Package(crate::types::type_name("contracts"))
+            && name == "contract"
+        {
+            let owner = crate::types::type_name("contracts/ContractKt");
+            let callable = crate::libraries::LibraryCallable::library(
+                owner,
+                "contract",
+                vec![Ty::fun(vec![], Ty::Unit)],
+                Ty::Unit,
+                Ty::Unit,
+                "(Lkotlin/jvm/functions/Function0;)V",
+            );
+            return std::sync::Arc::new(crate::libraries::ResolvedSymbols {
+                callables: crate::libraries::Callables::Functions(crate::libraries::FunctionSet {
+                    overloads: vec![crate::libraries::FunctionInfo::plain(
+                        crate::libraries::FnKind::TopLevel,
+                        None,
+                        callable,
+                    )],
+                }),
+                importable_declaration: true,
+                ..crate::libraries::ResolvedSymbols::default()
+            });
+        }
+        std::sync::Arc::new(crate::libraries::ResolvedSymbols::default())
+    }
+}
+
+#[test]
+fn inline_capture_discovery_settles_anonymous_ordinal_past_contract() {
+    let source = "import contracts.contract\n\
+         interface Value { fun read(): Int }\n\
+         fun ordinarySibling(x: Int): Int = x + 1\n\
+         inline fun buildWithContract(seed: Int, block: () -> Int): Value {\n\
+             contract { }\n\
+             val computed = block()\n\
+             return object : Value {\n\
+                 override fun read(): Int = seed + computed\n\
+             }\n\
+         }\n";
+    let inputs = [crate::source::SourceInput::kotlin(source).with_file_stem("ContractOrdinal")];
+    let mut diagnostics = DiagSink::new();
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(ContractIntrinsicPlatform)),
+        &crate::features::Session::default(),
+        |_, _| {},
+        &mut diagnostics,
+    );
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+    let streamed = analysis
+        .streamed
+        .expect("Pass 1 retains the inline declaration");
+    let bodies = streamed
+        .module
+        .inline_bodies()
+        .bodies_for_source(streamed.module.index(), SourceFileId::from_raw(0));
+    let [(_, body)] = bodies.as_slice() else {
+        panic!("one retained inline body expected: {bodies:?}")
+    };
+    let object = anonymous_object(body);
+    let settled = body
+        .settled_class_name(object.declaration)
+        .expect("inline anonymous object publishes settled class name");
+    assert_eq!(settled.segments.as_ref(), ["buildWithContract"]);
+    assert_eq!(settled.ordinal, Some(1));
+}
