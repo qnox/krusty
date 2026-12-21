@@ -769,27 +769,46 @@ fn type_parameter_context(
     }
     let mut formal_bounds = inherited_bounds.to_vec();
     formal_bounds.resize(inherited.len(), Vec::new());
-    // Upper bounds are decoded before the erasure map exists, so they see an empty bound table.
-    let bounds = HashMap::default();
-    let source = MetadataTypeSource {
-        type_table,
-        records,
-        d2,
-        tparams: &names,
-        bounds: &bounds,
-    };
-    formal_bounds.extend(resolved.into_iter().map(|parameter| {
-        let inline = parameter
-            .upper_bound_bodies
+    // A bound can name another parameter (`E : T?` with `T : Any`), whose own declared bound the
+    // decoded occurrence must carry. The first pass has no erasure table, so it sees every
+    // parameter as unbounded; each further pass decodes against the table of the one before, until
+    // the bounds stop changing (a chain of dependent parameters settles in as many passes as it is
+    // long).
+    let inherited_count = inherited.len();
+    let mut bounds = HashMap::default();
+    let mut erasure_bounds;
+    let mut passes = 0;
+    loop {
+        let source = MetadataTypeSource {
+            type_table,
+            records,
+            d2,
+            tparams: &names,
+            bounds: &bounds,
+        };
+        let declared_bounds = resolved
             .iter()
-            .filter_map(|body| decode_metadata_type(body, &source, false, 0));
-        let indexed = parameter.upper_bound_ids.iter().filter_map(|id| {
-            let (body, nullable) = type_table_entry(type_table?, *id as usize)?;
-            decode_metadata_type(body, &source, nullable, 0)
-        });
-        inline.chain(indexed).collect()
-    }));
-    let erasure_bounds = primary_erasure_bounds(&formals, &formal_bounds);
+            .map(|parameter| {
+                let inline = parameter
+                    .upper_bound_bodies
+                    .iter()
+                    .filter_map(|body| decode_metadata_type(body, &source, false, 0));
+                let indexed = parameter.upper_bound_ids.iter().filter_map(|id| {
+                    let (body, nullable) = type_table_entry(type_table?, *id as usize)?;
+                    decode_metadata_type(body, &source, nullable, 0)
+                });
+                inline.chain(indexed).collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        formal_bounds.truncate(inherited_count);
+        formal_bounds.extend(declared_bounds);
+        erasure_bounds = primary_erasure_bounds(&formals, &formal_bounds);
+        passes += 1;
+        if erasure_bounds == bounds || passes > formals.len() {
+            break;
+        }
+        bounds = erasure_bounds.clone();
+    }
     Some(TypeParameterContext {
         names,
         formals,

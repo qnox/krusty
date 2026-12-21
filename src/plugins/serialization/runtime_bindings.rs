@@ -132,9 +132,8 @@ fn standard_constructor_signatures() -> Vec<(&'static str, Vec<Ty>)> {
         })
         .collect();
     // `ReferenceArraySerializer<T : Any, E : T?>(KClass<T>, KSerializer<E>)`.
-    // The provider spells the element's bound over its class parameter with an unbounded one.
     let element_class = Ty::ty_param("T", Ty::obj("kotlin/Any"));
-    let element = Ty::ty_param("E", Ty::nullable(Ty::ty_param("T", any)));
+    let element = Ty::ty_param("E", Ty::nullable(element_class));
     signatures.push((
         REFERENCE_ARRAY_SERIALIZER,
         vec![
