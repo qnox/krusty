@@ -313,6 +313,21 @@ pub enum IrVirtualTarget {
     PropertyGetter(crate::fir::ResolvedPropertyOverrideTarget),
     /// The setter of a checker-selected current-module or dependency property.
     PropertySetter(crate::fir::ResolvedPropertyOverrideTarget),
+    /// An interface-delegation function forwarder selected directly for a concrete receiver.
+    DelegatedFunction {
+        member: crate::fir::ResolvedDelegatedMemberId,
+        overridden: crate::fir::ResolvedFunctionOverrideTarget,
+    },
+    /// The getter of an interface-delegation property forwarder selected for a concrete receiver.
+    DelegatedPropertyGetter {
+        member: crate::fir::ResolvedDelegatedMemberId,
+        overridden: crate::fir::ResolvedPropertyOverrideTarget,
+    },
+    /// The setter of an interface-delegation property forwarder selected for a concrete receiver.
+    DelegatedPropertySetter {
+        member: crate::fir::ResolvedDelegatedMemberId,
+        overridden: crate::fir::ResolvedPropertyOverrideTarget,
+    },
 }
 
 impl Callee {
