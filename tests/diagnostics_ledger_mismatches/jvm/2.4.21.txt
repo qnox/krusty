@@ -419,7 +419,6 @@ compiler/testData/diagnostics/tests/callableReference/bareType.kt
 compiler/testData/diagnostics/tests/callableReference/bound/controlFlow.kt
 compiler/testData/diagnostics/tests/callableReference/bound/expressionWithNullableType.kt
 compiler/testData/diagnostics/tests/callableReference/bound/functionCallWithoutArguments.kt
-compiler/testData/diagnostics/tests/callableReference/bound/noThisInSuperCall.kt
 compiler/testData/diagnostics/tests/callableReference/bound/privateToThis.kt
 compiler/testData/diagnostics/tests/callableReference/bound/reservedExpressionSyntax.kt
 compiler/testData/diagnostics/tests/callableReference/bound/reservedExpressionSyntax2.kt
@@ -1748,7 +1747,6 @@ compiler/testData/diagnostics/tests/diagnostics/abstractSuperCall.kt
 compiler/testData/diagnostics/tests/diagnostics/annotationArgumentKClassLiteralTypeError.kt
 compiler/testData/diagnostics/tests/diagnostics/annotationArgumentRegex.kt
 compiler/testData/diagnostics/tests/diagnostics/annotationClassMember.kt
-compiler/testData/diagnostics/tests/diagnostics/anonymousObjectByDelegate.kt
 compiler/testData/diagnostics/tests/diagnostics/classInSupertypeForEnum.kt
 compiler/testData/diagnostics/tests/diagnostics/conflictingOverloads.kt
 compiler/testData/diagnostics/tests/diagnostics/conflictingProjection.kt
@@ -4674,7 +4672,6 @@ compiler/testData/diagnostics/tests/secondaryConstructors/headerCallChecker/oper
 compiler/testData/diagnostics/tests/secondaryConstructors/headerCallChecker/passingInstance.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/headerCallChecker/primaryVsSecondaryConstructor.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/headerCallChecker/propertyAccess.kt
-compiler/testData/diagnostics/tests/secondaryConstructors/headerCallChecker/propertyAccessUnitialized.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/headerCallChecker/superFunAccess.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/headerCallChecker/superFunAccessOverriden.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/headerCallChecker/superPropertyAccess.kt

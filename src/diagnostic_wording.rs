@@ -265,6 +265,15 @@ pub(crate) fn dsl_scope_violation(symbol: &str) -> NamedMessage {
     }
 }
 
+/// `INSTANCE_ACCESS_BEFORE_SUPER_CALL`: a read of `this`, or of a member through it, in a
+/// constructor header before the supertype constructor has run.
+pub(crate) fn instance_access_before_super_call() -> NamedMessage {
+    NamedMessage {
+        name: names::INSTANCE_ACCESS_BEFORE_SUPER_CALL,
+        message: "Cannot access '<this>' before the instance has been initialized.".to_string(),
+    }
+}
+
 /// `CANNOT_CHECK_FOR_ERASED`: a runtime type test whose target's arguments the operand's type does
 /// not prove.
 pub(crate) fn cannot_check_for_erased(rendered: &str) -> NamedMessage {
