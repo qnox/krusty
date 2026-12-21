@@ -291,6 +291,14 @@ pub fn no_value_for_parameter(parameter: &str) -> NamedMessage {
     }
 }
 
+/// `TOO_MANY_ARGUMENTS`: a call with more arguments than the callee `declaration` declares.
+pub fn too_many_arguments(declaration: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::TOO_MANY_ARGUMENTS,
+        message: format!("Too many arguments for '{declaration}'."),
+    }
+}
+
 /// `NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY`: a block-body function with a result type whose body
 /// can reach its end.
 pub(crate) fn no_return_in_function_with_block_body() -> NamedMessage {
