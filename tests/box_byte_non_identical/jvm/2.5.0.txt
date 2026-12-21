@@ -30,10 +30,6 @@ arrays/arraysAreCloneable.kt
 arrays/arraysOfInlineClass/arrayOfInlineClassOfArrayOfInlineClass.kt
 arrays/collectionAssignGetMultiIndex.kt
 arrays/forInReversed/reversedOriginalUpdatedInLoopBody.kt
-arrays/forInUnsignedArray/forInUnsignedArray.kt
-arrays/forInUnsignedArray/forInUnsignedArrayWithIndex.kt
-arrays/forInUnsignedArray/forInUnsignedArrayWithIndexNoElementVar.kt
-arrays/forInUnsignedArray/forInUnsignedArrayWithIndexNoIndexVar.kt
 arrays/genericArrayInObjectLiteralConstructor.kt
 arrays/inlineInitializer.kt
 arrays/kt42932.kt
@@ -465,7 +461,6 @@ elvis/ofNonNullableResultType.kt
 elvis/withNothingConstraintAndExpectedType.kt
 enum/kt20651_inlineLambda.kt
 enum/kt20651b.kt
-enum/kt44744.kt
 enum/kt46605.kt
 enum/kt7257.kt
 enum/kt7257_anonObjectInit.kt
@@ -776,7 +771,6 @@ localClasses/localExtendsInnerAndReferencesOuterMember.kt
 localClasses/nameWithWhitespace.kt
 localClasses/subclassingExtensionReceiverClass.kt
 lower/forLoopsLowering/progressions.kt
-lower/forLoopsLowering/withIndex.kt
 multiplatform/k2/annotations/expectAnnotationCallInLibrary.kt
 multiplatform/k2/annotations/optionalExpectation.kt
 multiplatform/k2/annotations/optionalExpectationAnnotation.kt
@@ -975,7 +969,6 @@ regressions/suspendStateMachineResumesLocalsAndFailure.kt
 regressions/unitLambdaLabeledReturn.kt
 regressions/unitValueMembers.kt
 regressions/unitValuesAndToString.kt
-regressions/unsignedArrayStorage.kt
 regressions/unsignedValueBoxes.kt
 regressions/unsignedVarargReferenceInvoke.kt
 regressions/valueClassBoxDispatchAcrossSupportUnits.kt
@@ -1071,10 +1064,8 @@ unsignedTypes/forInUnsignedUntil.kt
 unsignedTypes/implicitIntegerCoercionNamedArg.kt
 unsignedTypes/implicitIntegerCoercionOverloadResolutionAmbiguity.kt
 unsignedTypes/inUnsignedRange.kt
-unsignedTypes/iterateOverArrayOfUnsignedValues.kt
 unsignedTypes/signedToUnsignedConversions.kt
 unsignedTypes/unsignedTypePrefixIncrementDecrementBoxing.kt
-unsignedTypes/varargsOfUnsignedTypes.kt
 vararg/doNotCopyImmediatelyCreatedArrays.kt
 vararg/evaluationOrder.kt
 vararg/varargInTailrec.kt

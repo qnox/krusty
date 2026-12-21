@@ -87,7 +87,7 @@ pub(super) fn emit_func_ref_class(
             };
             format!("L{superclass};{function}{marker}")
         });
-    let mut cw = new_writer_generic(&fq, signature.as_deref(), &superclass, opts);
+    let mut cw = new_registered_writer_generic(env, &fq, signature.as_deref(), &superclass, opts);
     if let Some(signature) = &signature {
         cw.set_signature(signature);
     }
