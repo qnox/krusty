@@ -29,6 +29,48 @@ pub(crate) fn class_enclosure(
     scope_enclosure(ir, override_results, c.enclosure?, facade)
 }
 
+/// Record `owner` and its `method` (`(name, descriptor)`, when a method immediately encloses the
+/// class) as a class's `EnclosingMethod`.
+pub(super) fn write_enclosure(
+    writer: &mut krusty::jvm::classfile::ClassWriter,
+    owner: &str,
+    method: Option<&(String, String)>,
+) {
+    writer.set_enclosure(
+        owner,
+        method.map(|(name, descriptor)| (name.as_str(), descriptor.as_str())),
+    );
+}
+
+/// A class's realized enclosure: its owner class and, when a method immediately encloses it, that
+/// method's `(name, descriptor)`.
+pub(super) type RealizedEnclosure = (String, Option<(String, String)>);
+
+/// Give a generated class its `EnclosingMethod` and its `InnerClasses` rows together: both derive
+/// from the one scope the class is declared in.
+pub(super) fn enclose_class(
+    ir: &IrFile,
+    env: &super::EmitEnv,
+    class: &krusty::ir::IrClass,
+    facade: &str,
+    writer: &mut krusty::jvm::classfile::ClassWriter,
+) {
+    let enclosure = class_enclosure(ir, env.override_results, class, facade);
+    enclose_class_in(env, enclosure, writer);
+}
+
+/// [`enclose_class`] for a producer that has already settled the class's enclosure.
+pub(super) fn enclose_class_in(
+    env: &super::EmitEnv,
+    enclosure: Option<RealizedEnclosure>,
+    writer: &mut krusty::jvm::classfile::ClassWriter,
+) {
+    if let Some((owner, method)) = enclosure {
+        write_enclosure(writer, &owner, method.as_ref());
+    }
+    env.inner_classes.register(writer);
+}
+
 /// The scope the lambda implemented by `function` is written in, realized as for a class it
 /// declares: a lambda is no scope of its own, so this is the scope around it.
 pub(crate) fn lambda_body_enclosure(
@@ -140,10 +182,9 @@ pub(super) fn write_continuation_enclosure(
     metadata: Option<&crate::suspend::ContinuationMetadata>,
 ) {
     let Some(metadata) = metadata else { return };
-    writer.set_enclosing_method(
+    writer.set_enclosure(
         &metadata.enclosing_class,
-        &metadata.enclosing_method,
-        &metadata.enclosing_descriptor,
+        Some((&metadata.enclosing_method, &metadata.enclosing_descriptor)),
     );
     // Inlining copies a continuation of an inline function and maps its lines through this class.
     if metadata

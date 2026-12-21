@@ -944,6 +944,7 @@ impl Emitter<'_> {
             || self.transformed_result(initializer).is_some()
             || self.machine_suspensions.contains_key(&initializer)
             || self.ir.evaluated_result_end_line(initializer).is_some()
+            || self.unit_switch_wrapper_effect(initializer).is_some()
         {
             return None;
         }
