@@ -4,75 +4,37 @@
 
 use super::common;
 
-const LIB: &str = r#"
-package lib
+const NAMES: &str = include_str!("box_regressions/multimodule/nestedInlineObjectNames.kt");
 
-interface Collector {
-    fun emit(): String
+/// The library and the program that calls it, from the portable multimodule regression.
+fn library_and_main() -> (String, String) {
+    let modules = krusty::conformance::split_modules(NAMES).expect("a library and its consumer");
+    let [library, main] = modules.as_slice() else {
+        panic!("one library and its consumer")
+    };
+    let [(_, library)] = library.files.as_slice() else {
+        panic!("the library file")
+    };
+    let [(_, main)] = main.files.as_slice() else {
+        panic!("the consumer file")
+    };
+    (library.clone(), main.clone())
 }
-
-inline fun transform(prefix: String): Collector = object : Collector {
-    override fun emit(): String = prefix + "t"
-}
-
-inline fun mapped(prefix: String): Collector {
-    val inner = transform(prefix)
-    return object : Collector {
-        override fun emit(): String = inner.emit() + "m"
-    }
-}
-
-inline fun joined(prefix: String): Collector {
-    val inner = mapped(prefix)
-    return object : Collector {
-        override fun emit(): String = inner.emit() + "j"
-    }
-}
-
-inline fun lambdaTransform(crossinline block: (String) -> String): Collector = object : Collector {
-    override fun emit(): String = block("t")
-}
-
-inline fun lambdaMapped(crossinline block: (String) -> String): Collector = object : Collector {
-    override fun emit(): String = lambdaTransform { block(it) + "l" }.emit() + "m"
-}
-
-inline fun lambdaJoined(crossinline block: (String) -> String): Collector = object : Collector {
-    override fun emit(): String = lambdaMapped { block(it) + "x" }.emit() + "j"
-}
-"#;
-
-const MAIN: &str = r#"
-import lib.*
-
-fun viaMapped(): String = mapped("a").emit()
-
-fun viaJoined(): String = joined("b").emit()
-
-fun viaLambdaMapped(): String = lambdaMapped { "c" + it }.emit()
-
-fun viaLambdaJoined(): String = lambdaJoined { "d" + it }.emit()
-
-fun box(): String {
-    if (viaMapped() != "atm") return "FAIL mapped: " + viaMapped()
-    if (viaJoined() != "btmj") return "FAIL joined: " + viaJoined()
-    if (viaLambdaMapped() != "ctlm") return "FAIL lambda: " + viaLambdaMapped()
-    if (viaLambdaJoined() != "dtxlmj") return "FAIL lambda joined: " + viaLambdaJoined()
-    return "OK"
-}
-"#;
 
 #[test]
 fn nested_regenerated_objects_run_like_the_reference_compiler() {
-    let output = common::expect_box_run_against_ref("nested_inline_object_names", LIB, MAIN)
+    let (library, main) = library_and_main();
+    let output = common::expect_box_run_against_ref("nested_inline_object_names", &library, &main)
         .expect("reference kotlinc is provisioned");
     assert_eq!(output, "OK");
 }
 
 #[test]
 fn nested_regenerated_objects_are_the_reference_compilers_classes() {
-    let classes = common::classes_against_kotlinc_lib("NestedNames", &[("Lib.kt", LIB)], MAIN)
-        .expect("reference kotlinc is provisioned");
+    let (library, main) = library_and_main();
+    let classes =
+        common::classes_against_kotlinc_lib("NestedNames", &[("Lib.kt", library.as_str())], &main)
+            .expect("reference kotlinc is provisioned");
     let differences = classes.differences();
     assert!(
         differences.is_empty(),
@@ -84,25 +46,7 @@ fn nested_regenerated_objects_are_the_reference_compilers_classes() {
 
 /// An object whose property initializer calls another same-module inline function. The callee's
 /// compiled body holds the nested object's regeneration, so that callee is compiled first.
-const MODULE: &str = r#"
-interface Collector {
-    fun emit(): String
-}
-
-inline fun transform(crossinline block: (String) -> String): Collector = object : Collector {
-    override fun emit(): String = block("t")
-}
-
-inline fun mapped(crossinline block: (String) -> String): Collector = object : Collector {
-    val inner = transform { block(it) + "l" }
-
-    override fun emit(): String = inner.emit() + "m"
-}
-
-fun viaMapped(): String = mapped { "c" + it }.emit()
-
-fun box(): String = if (viaMapped() == "ctlm") "OK" else "FAIL: " + viaMapped()
-"#;
+const MODULE: &str = include_str!("box_regressions/nestedInlineObjectInitializerCalls.kt");
 
 #[test]
 fn an_object_initialized_with_an_inline_call_of_one_module_is_the_reference_compilers_class() {
