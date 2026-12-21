@@ -897,3 +897,23 @@ fn a_value_class_template_part_is_rendered_at_the_concatenations_line() {
 
 const VALUE_CLASS_TEMPLATE_PART_LINE: &str =
     include_str!("box_regressions/valueClassTemplatePartLine.kt");
+
+/// A single-operand template is a call of `String.valueOf` at the template's offsets: it marks the
+/// template's line before its invoke, which an inlined operand made the mapper forget.
+// PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.
+#[test]
+fn a_single_operand_template_marks_its_line_before_its_conversion() {
+    let source = TEMPLATE_CONVERSION_LINE;
+    common::byte_diff_against_kotlinc_cp(
+        "TemplateConversionLine",
+        source,
+        "TemplateConversionLineKt",
+        &[common::stdlib_jar()],
+    )
+    .expect("the reference kotlinc is provisioned")
+    .unwrap_or_else(|why| panic!("{why}"));
+    common::expect_box_same_as_kotlinc(source, "TemplateConversionLineBox");
+}
+
+const TEMPLATE_CONVERSION_LINE: &str =
+    include_str!("box_regressions/templateConversionLineAfterInline.kt");
