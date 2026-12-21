@@ -168,12 +168,12 @@ fn declaration_reference_identity(
                         "a constructor reference without its module-qualified dependency identity",
                     )?
                 }
-                // A constructor of a class private to its library is named by that class and
-                // the constructor it selects by place.
+                // A constructor of a class private to its library is named by the interned class identity, never
+                // its sanitized spelling, and the constructor it selects by place.
                 Constructor::Local(target) => {
                     return Ok(ReferenceIdentity::Local(format!(
                         "kt_refid_{bound}_constructor_{}_{}",
-                        super::super::super::symbols::c_identifier(&classifier.render()),
+                        classifier.name_id().index(),
                         target.ordinal,
                     )));
                 }
