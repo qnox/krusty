@@ -1223,7 +1223,11 @@ impl BodyLowering<'_> {
                 .external_singleton_dispatches
                 .insert(call, classifier);
         }
-        Ok(self.local_result(call, declared_ret, operands.ret))
+        let result = self.local_result(call, declared_ret, operands.ret);
+        if operands.approximated {
+            self.approximated_calls.insert(result, operands.ret);
+        }
+        Ok(result)
     }
 
     /// A call of the local function `local`: the arguments the call passes, with the values the
@@ -1496,6 +1500,7 @@ impl BodyLowering<'_> {
                 receiver_type: Some(coroutine),
                 params: Vec::new(),
                 ret: intercepted_type,
+                approximated: false,
             },
             CallDispatch::Virtual,
             None,
@@ -1598,6 +1603,7 @@ impl BodyLowering<'_> {
             params: parameters,
             ret: result,
             omitted: _,
+            approximated: _,
         } = self.call_operands(
             access,
             ty,
@@ -1764,6 +1770,7 @@ impl BodyLowering<'_> {
         let mut arguments = arguments.into_iter();
         let mut bindings = crate::fx_hash::HashMap::default();
         let mut erased_receiver = false;
+        let mut serialized_captures = None;
         let (receiver, receiver_type) = match callee.receiver {
             None => (None, None),
             Some(declared) => {
@@ -1779,6 +1786,8 @@ impl BodyLowering<'_> {
                     erased_receiver = erased;
                     let applied = self.class_arguments(lowered, declared)?;
                     let captured = self.star_captures(applied, callee.class_type_parameters);
+                    serialized_captures =
+                        self.star_serialization(applied, callee.class_type_parameters);
                     bindings.extend(callee.class_type_parameters.iter().cloned().zip(captured));
                     (Some(lowered), Some(applied))
                 }
@@ -1792,22 +1801,50 @@ impl BodyLowering<'_> {
         // A result read through a projected receiver argument (`Array<out T>.get`) is that
         // projection's read type, as a source call's result is; a nullable result reads its
         // projection the same way (`MutableMap<in K, in V>.put` answers `Any?`).
-        let ret = match substitute(callee.ret).kind() {
+        let read_result = |result: Ty| match result.kind() {
             crate::types::TyKind::Nullable(inner) => Ty::nullable(inner.projection_read_ty()),
-            _ => substitute(callee.ret).projection_read_ty(),
+            _ => result.projection_read_ty(),
         };
+        let ret = read_result(substitute(callee.ret));
         let erased_receiver_formals = if erased_receiver {
             callee.class_type_parameters
         } else {
             &[]
         };
-        let ret = super::call_result_types::checked_call_result(
+        let mut approximated = false;
+        let ret = match super::call_result_types::checked_call_result(
             callee.declared_result,
             erased_receiver_formals,
             ret,
             ty,
             |left, right| self.linker.same_type(left, right),
-        )?;
+        ) {
+            Ok(ret) => ret,
+            Err(disagreement) => {
+                // A star of several bounds is serialized as their approximation; the call is
+                // typed by the precise bound it was read at.
+                let agrees = serialized_captures.is_some_and(|captured| {
+                    let through = callee
+                        .class_type_parameters
+                        .iter()
+                        .cloned()
+                        .zip(captured)
+                        .collect();
+                    let result = crate::types::ty_subst_formals(
+                        callee.ret,
+                        callee.class_type_parameters,
+                        &through,
+                    );
+                    let result = read_result(result);
+                    self.linker.same_type(result, ty)
+                });
+                if !agrees {
+                    return Err(disagreement);
+                }
+                approximated = true;
+                ret
+            }
+        };
         let params = callee
             .params
             .iter()
@@ -1858,6 +1895,43 @@ impl BodyLowering<'_> {
             receiver_type,
             params,
             ret,
+            approximated,
+        })
+    }
+
+    /// The arguments through which kotlinc serializes a call on a star-projected receiver whose
+    /// slots declare several upper bounds, or `None` when no slot does. The captured type is the
+    /// intersection of the bounds, which the producer serializes as the one bound below all the
+    /// others and as `Any` when there is none (`T : Throwable, T : Comparable<T>`); the call keeps
+    /// its precise first-bound type, and this is only what its serialized type is checked against.
+    fn star_serialization(&self, applied: Ty, formals: &[String]) -> Option<Vec<Ty>> {
+        let owner = applied.kotlin_class_internal()?;
+        let mut reduced = false;
+        let bounds = (0..formals.len())
+            .map(|slot| {
+                let bounds = self.linker.classifier_parameter_bounds(owner, slot);
+                if bounds.len() < 2 {
+                    return bounds;
+                }
+                reduced = true;
+                vec![self
+                    .bound_below_all(&bounds)
+                    .unwrap_or_else(|| Ty::obj("kotlin/Any"))]
+            })
+            .collect::<Vec<_>>();
+        let slots = crate::types::TypeParameters::invariant(formals.to_vec(), bounds);
+        reduced.then(|| {
+            crate::libraries::application_arguments_with_star_bounds(&slots, applied.type_args())
+        })
+    }
+
+    /// The bound of `bounds` that is below all the others, if there is one.
+    fn bound_below_all(&self, bounds: &[Ty]) -> Option<Ty> {
+        let parameters = self.header.type_parameters();
+        bounds.iter().copied().find(|&bound| {
+            bounds
+                .iter()
+                .all(|&other| self.linker.is_subtype(parameters, bound, other))
         })
     }
 
@@ -1869,7 +1943,13 @@ impl BodyLowering<'_> {
             return applied.type_args().to_vec();
         };
         let bounds = (0..formals.len())
-            .map(|slot| self.linker.classifier_parameter_bounds(owner, slot))
+            .map(|slot| {
+                let bounds = self.linker.classifier_parameter_bounds(owner, slot);
+                match self.bound_below_all(&bounds) {
+                    Some(below_all) if bounds.len() > 1 => vec![below_all],
+                    _ => bounds,
+                }
+            })
             .collect::<Vec<_>>();
         let parameters = crate::types::TypeParameters::invariant(formals.to_vec(), bounds);
         crate::libraries::application_arguments_with_star_bounds(&parameters, applied.type_args())
@@ -2340,6 +2420,8 @@ struct CallOperands {
     receiver_type: Option<Ty>,
     params: Vec<Ty>,
     ret: Ty,
+    /// The precise result of a call serialized at the approximation of an intersection.
+    approximated: bool,
 }
 
 /// A call's arguments in the order of its callee's parameters: dispatch receiver, context

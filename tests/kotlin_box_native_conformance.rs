@@ -1361,6 +1361,17 @@ fn native_official_dependency_when_subject_proves_non_null_runs() {
     );
 }
 
+/// A library member calls through a star whose type parameter has several upper bounds.
+#[test]
+fn native_official_dependency_calls_through_a_star_of_intersection_bounds_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyCallsThroughAStarOfIntersectionBounds.kt"
+        ),
+        "DependencyCallsThroughAStarOfIntersectionBounds",
+    );
+}
+
 /// A library body holds function references that kotlinc adapts to their expected function type.
 #[test]
 fn native_official_dependency_adapted_function_references_run() {
