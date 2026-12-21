@@ -15,10 +15,14 @@ pub(super) fn check(group: &ConflictGroup, reporter: &mut Reporter<'_>) {
             .map(|declaration| &declaration.display),
     );
     for declaration in &group.declarations {
+        let spans = SourceSpans {
+            name: Some(declaration.name),
+            ..SourceSpans::at(declaration.name)
+        };
         reporter.report(
-            &SourceSpans::at(declaration.name),
+            &spans,
             names::REDECLARATION,
-            Position::Whole,
+            Position::DeclarationName,
             message.clone(),
         );
     }

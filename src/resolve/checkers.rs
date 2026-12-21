@@ -206,6 +206,7 @@ mod tests {
                 default: Span::new(10, 30),
                 modifiers: Vec::new(),
                 annotations: vec![(type_name("kotlin/jvm/JvmStatic"), Span::new(2, 12))],
+                name: None,
             },
             host,
             is_override: false,
@@ -306,6 +307,7 @@ mod tests {
             default: Span::new(1, 9),
             modifiers: vec![(ModifierKeyword::Tailrec, Span::new(2, 3))],
             annotations: Vec::new(),
+            name: None,
         };
         assert_eq!(
             spans.locate(Position::Modifier(ModifierKeyword::Tailrec)),
