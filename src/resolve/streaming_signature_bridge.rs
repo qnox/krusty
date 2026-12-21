@@ -103,6 +103,9 @@ pub(super) struct ProductionSignatureSemantics<'a> {
     source_orders: HashMap<crate::fir::DeclarationId, u32>,
     signature_origins: HashMap<crate::fir::DeclarationId, crate::fir::OriginId>,
     scoped_receivers: RefCell<HashMap<crate::fir::DeclarationId, Vec<SignatureImplicitReceiver>>>,
+    /// Depth of non-inlined deferred bodies (lambdas / function literals) currently entered per
+    /// declaration. Reads inside such bodies are not subject to eager top-level initialization order.
+    deferred_body_depth: RefCell<crate::fir::DeferredBodyDepth>,
     /// The declarations whose context parameter types are being resolved, innermost last.
     context_headers_in_resolution: RefCell<Vec<crate::fir::DeclarationId>>,
     scoped_frames: semantics::scoped_constraint_frames::ScopedConstraintFrames,
@@ -1471,124 +1474,46 @@ impl ProductionSignatureSemantics<'_> {
         }
     }
 
-    fn postponed_call_expectations(
-        arguments: &[crate::fir::SigCallArgumentProbe<'_>],
-        parameters: &[Ty],
-        call_sig: &crate::libraries::CallSig,
-        trailing_lambda: bool,
-        refresh_typed_postponed: bool,
-    ) -> Option<Box<[Option<crate::fir::ResolvedTy>]>> {
-        let names = Self::probe_argument_names(arguments);
-        let sources = (0..arguments.len()).collect::<Vec<_>>();
-        let slots = crate::libraries::map_call_args(
-            &sources,
-            Some(&names),
-            crate::libraries::ParameterSlots::of(call_sig, parameters.len()),
-            trailing_lambda,
-        )
-        .ok()?;
-        let mut expectations = vec![None; arguments.len()];
-        for (source, argument) in arguments.iter().enumerate() {
-            let contextual_call = matches!(
-                argument,
-                crate::fir::SigCallArgumentProbe::Typed(argument) if argument.contextual_call
-            );
-            let postponed_callable = matches!(
-                argument,
-                crate::fir::SigCallArgumentProbe::PostponedLambda { .. }
-                    | crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. }
-            );
-            if !contextual_call && !postponed_callable && !refresh_typed_postponed {
-                continue;
-            }
-            let parameter = slots
-                .iter()
-                .position(|slot| *slot == Some(source))
-                .or(call_sig.vararg_index)?;
-            let mut expected = *parameters.get(parameter)?;
-            let whole_vararg = call_sig.vararg_index == Some(parameter)
-                && match argument {
-                    crate::fir::SigCallArgumentProbe::Typed(argument) => {
-                        argument.name.is_some() || argument.spread
-                    }
-                    crate::fir::SigCallArgumentProbe::PostponedLambda { name, spread, .. }
-                    | crate::fir::SigCallArgumentProbe::PostponedCallableReference {
-                        name,
-                        spread,
-                    } => name.is_some() || *spread,
-                };
-            if call_sig.vararg_index == Some(parameter) && !whole_vararg {
-                expected = expected.array_read_elem().unwrap_or(expected);
-            }
-            expectations[source] = (contextual_call || expected.non_null().is_fun())
-                .then(|| crate::fir::ResolvedTy::new(expected).ok())
-                .flatten();
-        }
-        Some(expectations.into_boxed_slice())
+    pub(super) fn enter_deferred_body(&self, declaration: crate::fir::DeclarationId) {
+        self.deferred_body_depth.borrow_mut().enter(declaration);
+    }
+
+    pub(super) fn exit_deferred_body(&self, declaration: crate::fir::DeclarationId) {
+        self.deferred_body_depth.borrow_mut().exit(declaration);
     }
 
     fn demanded_source_signature(
         &self,
-        from: Option<crate::fir::SignatureScope>,
         declaration: Option<crate::fir::DeclarationId>,
         demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<Option<crate::fir::ResolvedSignature>, crate::fir::DiagnosticId> {
-        self.demanded_source_signature_at(from, declaration, None, demand)
+        declaration.map_or(Ok(None), |declaration| demand(declaration).map(Some))
     }
 
-    fn demanded_source_signature_at(
+    fn demanded_eager_source_signature(
         &self,
-        from: Option<crate::fir::SignatureScope>,
+        from: crate::fir::SignatureScope,
         declaration: Option<crate::fir::DeclarationId>,
-        origin: Option<crate::fir::OriginId>,
+        origin: crate::fir::OriginId,
         demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<Option<crate::fir::ResolvedSignature>, crate::fir::DiagnosticId> {
         let Some(declaration) = declaration else {
             return Ok(None);
         };
-        if let Some(from) = from {
-            let source_stub = self.headers.stub(from.owner);
-            let target_stub = self.headers.stub(declaration);
-            let eager_forward_reference =
-                source_stub
-                    .zip(target_stub)
-                    .is_some_and(|(source, target)| {
-                        let source_order = self.source_orders.get(&source.id);
-                        let target_order = self.source_orders.get(&target.id);
-                        source.source == target.source
-                            && source_order
-                                .zip(target_order)
-                                .is_some_and(|(source, target)| source < target)
-                            && self
-                                .headers
-                                .declarations
-                                .anchor(source.id)
-                                .is_some_and(|anchor| anchor.owner.is_none())
-                            && matches!(
-                                source.signature_inference,
-                                Some(
-                                    crate::fir::InferredSignatureKind::PropertyInitializer
-                                        | crate::fir::InferredSignatureKind::BackingFieldInitializer
-                                        | crate::fir::InferredSignatureKind::DelegatedProperty
-                                )
-                            )
-                    });
-            if eager_forward_reference {
-                // A same-file eager read is illegal even when the later declaration has a
-                // perfectly valid signature, but it may also be an edge in a recursive inference
-                // cycle. Demand the target first so the solver can classify and mark every member
-                // of such a cycle. Only a successfully resolved target turns this edge into the
-                // ordinary "must be initialized" diagnostic.
-                demand(declaration)?;
-                return Err(origin.map_or_else(Self::failure, |origin| {
-                    self.record_eager_forward_reference(from.owner, declaration, origin)
-                }));
-            }
+        if !self.deferred_body_depth.borrow().is_deferred(from.owner)
+            && crate::fir::is_eager_top_level_forward_read(
+                self.headers,
+                &self.source_orders,
+                from.owner,
+                declaration,
+            )
+        {
+            // A same-file eager read is illegal even when the later declaration has a valid
+            // signature, and may also close a cycle: demand the target first so cycles are
+            // classified uniformly before emitting the "must be initialized" diagnostic.
+            demand(declaration)?;
+            return Err(self.record_eager_forward_reference(from.owner, declaration, origin));
         }
-        // Explicit signatures are already resolved states in the same solver. Demand them through
-        // the stable declaration identity too: provider call shapes may be transitional/erased,
-        // while the published signature preserves captured classifier arguments and every other
-        // source-level semantic type decision.
         demand(declaration).map(Some)
     }
 
@@ -1739,16 +1664,25 @@ impl ProductionSignatureSemantics<'_> {
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         let (class_super, interface_supers) = self.direct_super_receivers(scope, super_spelling)?;
         if let Some(receiver) = class_super {
-            if let Some(result) =
-                self.selected_member_property_type(scope, receiver, member_spelling, None, demand)?
-            {
+            if let Some(result) = self.selected_member_property_type(
+                scope,
+                receiver,
+                member_spelling,
+                member_property_selection::MemberPropertyOrigin::Probe,
+                demand,
+            )? {
                 return Ok(result);
             }
         }
         let mut selected = None;
         for receiver in interface_supers {
-            let Some(result) =
-                self.selected_member_property_type(scope, receiver, member_spelling, None, demand)?
+            let Some(result) = self.selected_member_property_type(
+                scope,
+                receiver,
+                member_spelling,
+                member_property_selection::MemberPropertyOrigin::Probe,
+                demand,
+            )?
             else {
                 continue;
             };
@@ -2614,6 +2548,7 @@ pub(crate) fn finalized_streamed_signature_index(
         source_orders: HashMap::default(),
         signature_origins: HashMap::default(),
         scoped_receivers: RefCell::new(HashMap::default()),
+        deferred_body_depth: RefCell::default(),
         context_headers_in_resolution: Default::default(),
         scoped_frames: Default::default(),
         stable_functions: stable_function_index::StableFunctionIndex::default(),
@@ -3375,6 +3310,7 @@ pub(crate) fn finalized_streamed_signature_index(
         source_orders,
         signature_origins,
         scoped_receivers: RefCell::new(HashMap::default()),
+        deferred_body_depth: RefCell::default(),
         context_headers_in_resolution: Default::default(),
         scoped_frames: Default::default(),
         stable_functions: stable_function_index::StableFunctionIndex::default(),

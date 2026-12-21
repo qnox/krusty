@@ -543,6 +543,7 @@ pub enum DelegateGetValueTarget {
         generic_sig: Option<Box<crate::libraries::GenericSig>>,
         reified_type_parameter_ordinals: Box<[u32]>,
         inline: InlineKind,
+        inline_modifiers: Box<[crate::types::InlineParameterModifier]>,
         inline_body_plan: Option<Box<crate::libraries::InlineBodyPlan>>,
         suspend: bool,
         callable_declared_ret: Option<Ty>,
@@ -582,8 +583,10 @@ pub enum DelegateGetValueTarget {
         physical_params: Vec<Ty>,
         physical_ret: Ty,
         inline: InlineKind,
+        inline_modifiers: Box<[crate::types::InlineParameterModifier]>,
         inline_body_plan: Option<Box<crate::libraries::InlineBodyPlan>>,
         suspend: bool,
+        generic_sig: Option<Box<crate::libraries::GenericSig>>,
         /// See [`Self::Member::declared_params`].
         declared_params: Vec<Ty>,
         declared_ret: Option<Ty>,
@@ -2143,8 +2146,10 @@ impl Checker<'_> {
                             physical_params: selected.physical_params,
                             physical_ret: selected.physical_ret,
                             inline: selected.inline,
+                            inline_modifiers: selected.call_sig.inline_modifiers.into_boxed_slice(),
                             inline_body_plan: selected.inline_body_plan,
                             suspend: selected.suspend,
+                            generic_sig: selected.generic_sig,
                             declared_params,
                             declared_ret: selected.declared_ret,
                             interface,
@@ -2239,6 +2244,11 @@ impl Checker<'_> {
             return DelegateOperatorSelection::None;
         };
         let generic_sig = selected.generic_sig.clone().map(Box::new);
+        let inline_modifiers = selected
+            .call_sig
+            .inline_modifiers
+            .clone()
+            .into_boxed_slice();
         let reified_type_parameter_ordinals = selected
             .call_sig
             .reified_type_parameter_ordinals
@@ -2283,6 +2293,7 @@ impl Checker<'_> {
             generic_sig,
             reified_type_parameter_ordinals,
             inline,
+            inline_modifiers,
             inline_body_plan,
             suspend,
             callable_declared_ret,

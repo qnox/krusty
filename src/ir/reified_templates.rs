@@ -40,31 +40,38 @@ impl IrFile {
                 | IrEnclosure::DefaultFunction(function)
                 | IrEnclosure::VersionWrapper { function, .. }
                 | IrEnclosure::Lambda(function) => {
-                    if self.specialized_functions.contains_key(&function) {
-                        return false;
-                    }
-                    // A default-argument entry holds its declaration's defaults: it is the
-                    // declaration's own code.
-                    let function = self
-                        .default_entries
-                        .iter()
-                        .find_map(|(declaration, entry)| {
-                            (*entry == function).then_some(*declaration)
-                        })
-                        .unwrap_or(function);
-                    match self.declaring_scope(function) {
-                        // A lambda or anonymous function declares no type parameter of its own;
-                        // one its signature captures continues the walk to its declaration.
-                        DeclaringScope::LambdaNode(enclosure) => Some(enclosure),
-                        DeclaringScope::Unproven => return false,
-                        DeclaringScope::Member(class) => {
-                            if self.declares_reified_occurrence(function, tested) {
-                                return true;
+                    // A specialized copy lives inside the caller that expanded it: walk up to its
+                    // enclosing copy or caller scope so a reified parameter belonging to that caller
+                    // is recognized as its template without excusing a leaked callee parameter.
+                    if let Some(specialized) = self.specialized_functions.get(&function) {
+                        specialized
+                            .parent
+                            .map(IrEnclosure::Lambda)
+                            .or(specialized.caller)
+                    } else {
+                        // A default-argument entry holds its declaration's defaults: it is the
+                        // declaration's own code.
+                        let function = self
+                            .default_entries
+                            .iter()
+                            .find_map(|(declaration, entry)| {
+                                (*entry == function).then_some(*declaration)
+                            })
+                            .unwrap_or(function);
+                        match self.declaring_scope(function) {
+                            // A lambda or anonymous function declares no type parameter of its own;
+                            // one its signature captures continues the walk to its declaration.
+                            DeclaringScope::LambdaNode(enclosure) => Some(enclosure),
+                            DeclaringScope::Unproven => return false,
+                            DeclaringScope::Member(class) => {
+                                if self.declares_reified_occurrence(function, tested) {
+                                    return true;
+                                }
+                                Some(IrEnclosure::Classifier(class))
                             }
-                            Some(IrEnclosure::Classifier(class))
-                        }
-                        DeclaringScope::Declaration => {
-                            return self.declares_reified_occurrence(function, tested);
+                            DeclaringScope::Declaration => {
+                                return self.declares_reified_occurrence(function, tested);
+                            }
                         }
                     }
                 }
@@ -72,10 +79,16 @@ impl IrFile {
                 | IrEnclosure::DefaultConstructor { class, .. }
                 | IrEnclosure::ClassInitializer(class)
                 | IrEnclosure::Classifier(class) => {
-                    if !self.is_template_class(class) {
+                    if let Some(specialized) = self.specialized_anonymous_classes.get(&class) {
+                        specialized
+                            .parent
+                            .map(IrEnclosure::Classifier)
+                            .or(specialized.caller)
+                    } else if self.is_template_class(class) {
+                        self.classes[class as usize].enclosure
+                    } else {
                         return false;
                     }
-                    self.classes[class as usize].enclosure
                 }
                 IrEnclosure::PropertyAccessor { .. } | IrEnclosure::File => None,
             };
@@ -168,12 +181,9 @@ impl IrFile {
         nodes
     }
 
-    /// Whether `class` is a declaration's own class rather than an expansion's copy of one: no
-    /// expansion specialized it, and no code an expansion copied into its caller constructs it.
+    /// Whether `class` is a declaration's own class rather than an expansion's copied
+    /// construction site.
     fn is_template_class(&self, class: ClassId) -> bool {
-        if self.specialized_anonymous_classes.contains_key(&class) {
-            return false;
-        }
         let name = self.classes[class as usize].fq_name;
         !self.exprs.iter().enumerate().any(|(node, expression)| {
             matches!(expression, IrExpr::New { internal, .. } if *internal == name)
@@ -325,5 +335,147 @@ mod tests {
         assert!(ir.is_reified_template_operation(scope, parameter().ty()));
         ir.callable_reference_enclosures.remove(&node);
         assert!(!ir.is_reified_template_operation(scope, parameter().ty()));
+    }
+
+    fn outer_parameter() -> IrTypeParameter {
+        IrTypeParameter {
+            name: "Outer".to_owned(),
+            semantic_name: "\0tp:outer-reified:Outer".to_owned(),
+            erased_upper_bound: crate::ir::erased_upper_bound(&[]),
+            bounds: Vec::new(),
+            variance: crate::types::TypeVariance::Invariant,
+            reified: true,
+            captured_from_enclosing: false,
+        }
+    }
+
+    fn specialized_lambda(
+        source: FunId,
+        caller: Option<IrEnclosure>,
+    ) -> crate::ir::IrSpecializedFunction {
+        crate::ir::IrSpecializedFunction {
+            source,
+            caller_declaration: crate::fir::DeclarationId::from_raw(0),
+            caller,
+            caller_is_default: false,
+            caller_source_name: "caller".to_owned(),
+            inline_callee: crate::ir::IrInlineCallee::Module(crate::fir::CallableId::from_raw(0)),
+            inline_callee_source_name: "checks".to_owned(),
+            inline_callee_default_entry: false,
+            parent: None,
+            consumed_inline_capture: false,
+        }
+    }
+
+    #[test]
+    fn a_specialized_lambda_inside_a_reified_caller_is_only_that_callers_template() {
+        let (mut ir, template_lambda, _, _) = template();
+        let outer_reified = function(&mut ir, "outerReified");
+        ir.signatures.insert(
+            outer_reified,
+            IrGenericSig {
+                type_params: vec![outer_parameter()],
+                params: Vec::new(),
+                ret: Some(Ty::Boolean),
+                supers: Vec::new(),
+            },
+        );
+        let non_reified = function(&mut ir, "ordinaryCaller");
+
+        let reified_copy = function(&mut ir, "outerReified$$inlined$checks$1");
+        ir.specialized_functions.insert(
+            reified_copy,
+            specialized_lambda(template_lambda, Some(IrEnclosure::Function(outer_reified))),
+        );
+        assert!(ir.is_reified_template_operation(
+            IrEnclosure::Function(reified_copy),
+            outer_parameter().ty(),
+        ));
+        assert!(!ir
+            .is_reified_template_operation(IrEnclosure::Function(reified_copy), parameter().ty(),));
+
+        let non_reified_copy = function(&mut ir, "ordinaryCaller$$inlined$checks$1");
+        ir.specialized_functions.insert(
+            non_reified_copy,
+            specialized_lambda(template_lambda, Some(IrEnclosure::Function(non_reified))),
+        );
+        assert!(!ir.is_reified_template_operation(
+            IrEnclosure::Function(non_reified_copy),
+            outer_parameter().ty(),
+        ));
+
+        let unattached_copy = function(&mut ir, "unattached$$inlined$checks$1");
+        ir.specialized_functions
+            .insert(unattached_copy, specialized_lambda(template_lambda, None));
+        assert!(!ir.is_reified_template_operation(
+            IrEnclosure::Function(unattached_copy),
+            outer_parameter().ty(),
+        ));
+    }
+
+    #[test]
+    fn a_specialized_anonymous_class_inside_a_reified_caller_is_only_that_callers_template() {
+        let (mut ir, _, _, _) = template();
+        let outer_reified = function(&mut ir, "outerReified");
+        ir.signatures.insert(
+            outer_reified,
+            IrGenericSig {
+                type_params: vec![outer_parameter()],
+                params: Vec::new(),
+                ret: Some(Ty::Boolean),
+                supers: Vec::new(),
+            },
+        );
+        let non_reified = function(&mut ir, "ordinaryCaller");
+        let spec_class = |caller| crate::ir::IrSpecializedAnonymousClass {
+            source: 0,
+            order: 0,
+            caller_declaration: crate::fir::DeclarationId::from_raw(1),
+            caller,
+            caller_is_default: false,
+            caller_source_name: "caller".into(),
+            inline_callee: crate::ir::IrInlineCallee::Module(crate::fir::CallableId::from_raw(0)),
+            inline_callee_source_name: "checks".into(),
+            inline_callee_default_entry: false,
+            crossinline_operands: Vec::new(),
+            parent: None,
+            method_clones: Default::default(),
+            bindings: Default::default(),
+            reified_bindings: Default::default(),
+            field_count: 0,
+            property_count: 0,
+            omitted_capture_fields: 0,
+            constructor_parameters: Vec::new(),
+            caller_property_uses: Vec::new(),
+            pending_property_roots: Vec::new(),
+        };
+
+        ir.classes
+            .push(crate::plugins::synthetic_class("ReifiedCallerObj"));
+        let reified_class_id = (ir.classes.len() - 1) as ClassId;
+        ir.specialized_anonymous_classes.insert(
+            reified_class_id,
+            spec_class(Some(IrEnclosure::Function(outer_reified))),
+        );
+        assert!(ir.is_reified_template_operation(
+            IrEnclosure::Classifier(reified_class_id),
+            outer_parameter().ty(),
+        ));
+        assert!(!ir.is_reified_template_operation(
+            IrEnclosure::Classifier(reified_class_id),
+            parameter().ty(),
+        ));
+
+        ir.classes
+            .push(crate::plugins::synthetic_class("OrdinaryCallerObj"));
+        let ordinary_class_id = (ir.classes.len() - 1) as ClassId;
+        ir.specialized_anonymous_classes.insert(
+            ordinary_class_id,
+            spec_class(Some(IrEnclosure::Function(non_reified))),
+        );
+        assert!(!ir.is_reified_template_operation(
+            IrEnclosure::Classifier(ordinary_class_id),
+            outer_parameter().ty(),
+        ));
     }
 }

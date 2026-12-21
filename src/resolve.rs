@@ -209,7 +209,9 @@ mod constructor_arguments;
 mod constructor_commitment;
 mod declined_header_receiver;
 pub(crate) use constructor_commitment::ConstructorCaptureSource;
-pub use constructor_commitment::{ConstructorCapturePlan, ResolvedAnnotationConstruction};
+pub use constructor_commitment::{
+    ConstructorCapturePlan, ResolvedAnnotationConstruction, ResolvedConstructor,
+};
 mod context_argument_selection;
 mod context_capture;
 mod context_receiver_priority;
@@ -424,6 +426,8 @@ mod scope_constructor_selection;
 use provider_constructor_selection::ConstructorPreselection;
 mod sam_conversion_recording;
 mod serialization_generated_members;
+mod signature_call_expectations;
+mod signature_default_selection;
 mod source_constructor_type_oracle;
 mod source_fragment;
 mod source_generic_signatures;
@@ -508,6 +512,7 @@ use type_parameter_owners::ty_param_names_into;
 mod checked_source_results;
 mod cyclic_upper_bounds;
 mod equality_operand;
+mod local_overload_clash;
 mod resolved_bound_view;
 mod type_argument_arity;
 mod uninferred_call_results;
@@ -1688,6 +1693,8 @@ pub enum ResolvedCall {
         name: String,
         params: Vec<Ty>,
         physical_params: Vec<Ty>,
+        declared_params: Box<[Ty]>,
+        inline_modifiers: Box<[crate::types::InlineParameterModifier]>,
         /// Per leading context parameter: `Some` from scope, `None` an explicitly named argument.
         context_args: Vec<Option<ResolvedContextArgument>>,
         ret: Ty,
@@ -1783,79 +1790,6 @@ impl ResolvedCall {
             Self::Companion(member) => member.owner,
             Self::MemberExtension { owner, .. } => Some(*owner),
             Self::LocalFunction(_) => None,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub enum ResolvedConstructor {
-    Source {
-        owner: TypeName,
-        stable_declaration: Option<crate::fir::DeclarationId>,
-        /// Explicit enclosing instance for `outer.Inner(...)`; implicit enclosing instances remain
-        /// in the checker's ordinary implicit-receiver selection table.
-        outer: Option<ExprId>,
-        primary: bool,
-        /// Already-selected implicit values for the constructor's leading context parameters.
-        context_args: Vec<ResolvedContextArgument>,
-        /// Declaration-owned parameter shapes before classifier type-argument substitution.
-        /// Value enhancement consumes these with `argument_bindings`; it never reconstructs the
-        /// constructor mapping from source syntax.
-        declaration_params: Vec<Ty>,
-        params: Vec<Ty>,
-        argument_slots: Vec<usize>,
-        /// Exact written-argument mapping selected by the frontend, including whether an argument
-        /// is one expanded vararg element or the complete vararg array.
-        argument_bindings: Vec<SelectedArgumentBinding>,
-        argument_types: Vec<Ty>,
-        omitted: Vec<usize>,
-        vararg: Option<usize>,
-        default_masks: Vec<i32>,
-    },
-    Plain {
-        owner: TypeName,
-        outer: Option<ExprId>,
-        member: crate::libraries::LibraryMember,
-        /// Present only for a selected annotation-class constructor. This declaration-owned shape
-        /// must cross into checked FIR because common lowering cannot query the symbol provider.
-        annotation: Option<ResolvedAnnotationConstruction>,
-        context_args: Vec<ResolvedContextArgument>,
-        args: Vec<ExprId>,
-    },
-    PlainSlots {
-        owner: TypeName,
-        outer: Option<ExprId>,
-        member: crate::libraries::LibraryMember,
-        annotation: Option<ResolvedAnnotationConstruction>,
-        context_args: Vec<ResolvedContextArgument>,
-        slots: Vec<Option<ExprId>>,
-    },
-    Synthetic {
-        owner: TypeName,
-        outer: Option<ExprId>,
-        ctor: crate::symbol_resolver::SyntheticCtorCall,
-        annotation: Option<ResolvedAnnotationConstruction>,
-        context_args: Vec<ResolvedContextArgument>,
-        args: Vec<ExprId>,
-    },
-}
-
-impl ResolvedConstructor {
-    pub(crate) fn owner(&self) -> TypeName {
-        match self {
-            Self::Source { owner, .. }
-            | Self::Plain { owner, .. }
-            | Self::PlainSlots { owner, .. }
-            | Self::Synthetic { owner, .. } => *owner,
-        }
-    }
-
-    fn bind_outer(&mut self, expression: ExprId) {
-        match self {
-            Self::Source { outer, .. }
-            | Self::Plain { outer, .. }
-            | Self::PlainSlots { outer, .. }
-            | Self::Synthetic { outer, .. } => *outer = Some(expression),
         }
     }
 }
@@ -6697,7 +6631,7 @@ impl<'a> Checker<'a> {
         let mut arguments = Vec::with_capacity(class.type_params.len());
         for parameter in class.type_params.iter() {
             let Some((ty, _, _)) = scope.tparam_binding(parameter) else {
-                self.diags.error(
+                self.diags.internal_error(
                     class.span,
                     format!(
                         "internal error: anonymous object type parameter '{parameter}' is not in its lexical scope"
@@ -6718,7 +6652,7 @@ impl<'a> Checker<'a> {
                     .tparam_binding(source_name)
                     .map(|(binding, _, _)| binding);
                 let Some(binding) = exact.or(lexical) else {
-                    self.diags.error(
+                    self.diags.internal_error(
                         class.span,
                         format!(
                             "internal error: anonymous classifier '{}' has no lexical binding for captured type parameter '{}'",
@@ -7069,7 +7003,7 @@ impl<'a> Checker<'a> {
                     ) {
                         property_shadows.insert(name.to_string());
                         if !self.enum_entry_storage_has_declaring_receiver(scope, local) {
-                            self.diags.error(
+                            self.diags.internal_error(
                                 span,
                                 "selected enum-entry property has no declaring receiver",
                             );
@@ -7178,7 +7112,7 @@ impl<'a> Checker<'a> {
                         let captured_field = match captured_field {
                             Some((declaration, field)) => {
                                 let Some(owner) = self.body_class_storage_owner(declaration) else {
-                                    self.diags.error(
+                                    self.diags.internal_error(
                                         span,
                                         "class storage has no checked classifier owner",
                                     );
@@ -7190,7 +7124,7 @@ impl<'a> Checker<'a> {
                                     .and_then(|captures| captures.get(field as usize))
                                     .and_then(|capture| capture.logical_identity(owner))
                                 else {
-                                    self.diags.error(
+                                    self.diags.internal_error(
                                         span,
                                         "class storage has no selected logical capture identity",
                                     );
@@ -7293,7 +7227,11 @@ impl<'a> Checker<'a> {
                     .map(|(candidate, ..)| candidate.clone())
                     .collect::<Vec<_>>();
                 provisional_candidates.extend(candidates.iter().cloned());
-                self.record_provisional_anonymous_captures(call, &provisional_candidates);
+                let established = self.record_provisional_anonymous_captures(
+                    declaration,
+                    call,
+                    &provisional_candidates,
+                );
                 self.refresh_anonymous_receiver_capture_fields(
                     declaration,
                     &provisional_candidates,
@@ -7365,28 +7303,20 @@ impl<'a> Checker<'a> {
                 }
                 selected_receiver_candidates.extend(candidates);
                 candidates = selected_receiver_candidates;
-                // Finalize away receiver rungs the scratch body did not select. A capture whose type
-                // is still undetermined (pending inference, or an open call's inference variable)
-                // remains provisional so an incomplete revisit cannot discard an established field
-                // and the solved revisit records the capture's determined type.
-                let undetermined = |ty: Ty| ty.mentions_pending() || ty.mentions_type_variable();
-                let provisional = self.postponed_argument_depth != 0
-                    || candidates.iter().any(|candidate| {
-                        undetermined(candidate.ty)
-                            || candidate.delegate_storage.is_some_and(undetermined)
-                    });
-                if !provisional {
-                    self.finalized_anonymous_captures.insert(declaration);
-                }
+                // Finalize away receiver rungs the scratch body did not select while keeping any
+                // previously established fields when the construction is postponed or undetermined.
                 if !self.finish_anonymous_capture_layout(
                     scope,
-                    declaration,
-                    call,
-                    &candidates,
-                    provisional,
-                    &forwarded_uses,
+                    capture_field_order::AnonymousCaptureFinalization {
+                        declaration,
+                        construction: call,
+                        candidates: &candidates,
+                        established: established.as_deref(),
+                        postponed: self.postponed_argument_depth != 0,
+                        forwarded: &forwarded_uses,
+                    },
                 ) {
-                    self.diags.error(
+                    self.diags.internal_error(
                         span,
                         "anonymous capture storage identity was removed during finalization",
                     );
@@ -7402,7 +7332,7 @@ impl<'a> Checker<'a> {
                 .cloned()
             else {
                 self.diags
-                    .error(span, "anonymous object capture selection was not published");
+                    .internal_error(span, "anonymous object capture selection was not published");
                 return Ty::Error;
             };
             {
@@ -13561,7 +13491,7 @@ impl<'a> Checker<'a> {
             scoped.filter(|local| local.enum_entry_storage().is_some())
         {
             let Some((storage, selected)) = self.selected_enum_entry_receiver(scope, local) else {
-                self.diags.error(
+                self.diags.internal_error(
                     self.assignment_target_span(s),
                     "selected enum-entry property has no declaring receiver",
                 );
@@ -14713,6 +14643,7 @@ mod tests {
     mod annotation_identity;
     mod explicit_backing_fields;
     mod function_receiver_variance;
+    mod inherited_nested_qualified_signature;
     mod range_membership;
     mod unknown_named_argument;
 
@@ -17611,6 +17542,7 @@ fun box(): String {
                     annotation_targets: None,
                     mapped_collection: None,
                     mapped_builtin: false,
+                    is_external: false,
                     annotation_element_defaults: Vec::new(),
                     deprecation: None,
                 }));
@@ -17758,6 +17690,7 @@ fun box(): String {
                     annotation_targets: None,
                     mapped_collection: None,
                     mapped_builtin: false,
+                    is_external: false,
                     annotation_element_defaults: Vec::new(),
                     deprecation: None,
                 })
@@ -22882,6 +22815,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         diags,
         selected_body_declarations: None,
         selected_stable_body_declarations: None,
+        selected_stable_default_containers: None,
         signature_defaults_only: false,
         fragment: SourceFragmentMode::Complete,
         expr_types: vec![Ty::Error; file.expr_arena.len()],
@@ -22914,6 +22848,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         resolved_unsafe_variance_occurrences: HashSet::default(),
         resolved_declaration_type_parameters: HashMap::default(),
         lexical_type_parameter_bounds: Default::default(),
+        local_overload_clashes: Default::default(),
         applied_annotations: Default::default(),
         bound_annotation_identities: HashMap::default(),
         ret_ty: Ty::Unit,
@@ -23542,6 +23477,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         active_declarations,
         selected_stable_roots,
         selected_stable_bodies,
+        selected_stable_default_containers,
         metadata_classifiers,
         fragment,
         streamed_cache,
@@ -23563,6 +23499,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     );
     c.selected_body_declarations = selected_body_declarations.cloned();
     c.selected_stable_body_declarations = selected_stable_bodies.cloned();
+    c.selected_stable_default_containers = selected_stable_default_containers.cloned();
     match captures {
         CaptureDiscovery::Published => {
             c.discovered_anonymous_captures = anonymous_object_capture::published_captures(
@@ -23882,7 +23819,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     let builtin_implementations = match builtin_implementation::for_checked_unit(&c) {
         Ok(implementations) => implementations,
         Err(error) => {
-            c.diags.error(
+            c.diags.internal_error(
                 Span::new(0, 0),
                 format!(
                     "internal error: selected external member has incomplete builtin implementation facts: {error:?}"
@@ -24196,6 +24133,7 @@ pub(crate) struct SpanBodySelection<'a> {
 pub(crate) struct StableDefaultSelection<'a> {
     pub(crate) roots: &'a crate::fx_hash::HashSet<crate::fir::DeclarationId>,
     pub(crate) defaults: &'a crate::fx_hash::HashSet<crate::fir::DeclarationId>,
+    pub(crate) containers: &'a crate::fx_hash::HashSet<crate::fir::DeclarationId>,
 }
 
 pub(crate) fn check_preinferred_inline_declarations_at_with_index(
@@ -24220,6 +24158,7 @@ pub(crate) fn check_preinferred_inline_declarations_at_with_index(
             active_declarations: Some(active_declarations),
             selected_stable_roots: None,
             selected_stable_bodies: Some(selection.stable_bodies),
+            selected_stable_default_containers: None,
             metadata_classifiers: selection.metadata_classifiers,
             fragment: SourceFragmentMode::InlinePreparation,
             streamed_cache: None,
@@ -24250,6 +24189,7 @@ pub(crate) fn check_selected_declarations_in_pass_two(
             active_declarations: Some(active_declarations),
             selected_stable_roots: None,
             selected_stable_bodies: Some(selection.stable_bodies),
+            selected_stable_default_containers: None,
             metadata_classifiers: selection.metadata_classifiers,
             fragment: SourceFragmentMode::Complete,
             streamed_cache: Some(streamed_cache),
@@ -24282,6 +24222,7 @@ pub(crate) fn check_signature_default_declarations_at_with_index(
             active_declarations: Some(active_declarations),
             selected_stable_roots: Some(selection.roots),
             selected_stable_bodies: Some(selection.defaults),
+            selected_stable_default_containers: Some(selection.containers),
             metadata_classifiers: &[],
             fragment: SourceFragmentMode::SignatureDefaults,
             streamed_cache: None,
@@ -24571,6 +24512,9 @@ struct Checker<'a> {
     /// Stable callable/classifier identities selected for Pass-1 default checking. This replaces
     /// source ranges as the authority whenever `signature_defaults_only` is active.
     selected_stable_body_declarations: Option<crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
+    /// Stable lexical containers (methods, properties, initializers, secondary constructors, enum
+    /// entries, and local classifiers) whose bodies introduce a selected Pass-1 default provider.
+    selected_stable_default_containers: Option<crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
     /// This selected Pass-1 check owns only parameter-default expressions. Finalized signatures
     /// already supply callable result types, so no ordinary body may be reopened for inference.
     ///
@@ -24694,6 +24638,7 @@ struct Checker<'a> {
     /// Local functions have no stable module header, but assignability still needs the same bound
     /// inventory while their bodies are checked.
     lexical_type_parameter_bounds: type_parameter_bounds::LexicalBoundsIndex,
+    local_overload_clashes: local_overload_clash::LocalOverloadClashes,
     applied_annotations: annotation_applications::CheckedAnnotationApplications,
     /// Exact Pass-1 binding for each annotation occurrence owned by a bounded metadata fragment.
     /// The fragment consumes this handoff directly instead of reopening the temporary module
@@ -26055,7 +26000,7 @@ impl<'a> Checker<'a> {
             (None, Some(_), Origin::Module { .. }) => {}
             (None, None, Origin::Library) if target.external_identity.is_some() => {}
             _ => {
-                self.diags.error(
+                self.diags.internal_error(
                     self.member_name_span(expression, name),
                     format!(
                         "cannot reference '{name}': the selected callable has no stable identity"
@@ -28895,25 +28840,6 @@ impl<'a> Checker<'a> {
                 .lookup_lexical_callable_overloads(scope, name)
                 .is_some_and(|overloads| !overloads.is_empty())
     }
-    /// Declare a local function in the CURRENT scope, appending to its overload set.
-    fn register_local_fun(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        name: &str,
-        stmt_id: StmtId,
-        sig: Signature,
-    ) {
-        let mut entries = scope
-            .own_binding(name, Ns::Function)
-            .map(|binding| binding.funs().to_vec())
-            .unwrap_or_default();
-        entries.push(LexicalCallable {
-            origin: LexicalCallableOrigin::Local(stmt_id),
-            signature: sig,
-        });
-        scope.rebind(name, Ns::Function, ScopeBinding::Funs(entries));
-    }
-
     fn register_lexical_member(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -32031,8 +31957,9 @@ impl<'a> Checker<'a> {
                         owner: d.0,
                         method: method_index as u32,
                     };
-                    let selected_default =
-                        self.selected_signature_default_source_member(source_member);
+                    let selected_default = self
+                        .selected_signature_default_source_member(source_member)
+                        || self.selected_signature_default_source_member_container(source_member);
                     if self.signature_defaults_only && !default_owned_class && !selected_default {
                         continue;
                     }
@@ -32140,7 +32067,10 @@ impl<'a> Checker<'a> {
                         &candidates,
                     );
                 }
-                if !self.signature_defaults_only || default_owned_class {
+                if !self.signature_defaults_only
+                    || default_owned_class
+                    || self.has_selected_signature_default_class_init_or_property(d, cl)
+                {
                     self.check_final_property_overrides(&cl.body_props, &direct_supertypes);
                 }
             }
@@ -32188,7 +32118,10 @@ impl<'a> Checker<'a> {
                         self.check_class(scope, &class, declaration);
                         self.restore_body_state(saved);
                     }
-                    if !self.signature_defaults_only || default_owned_class {
+                    if !self.signature_defaults_only
+                        || default_owned_class
+                        || self.has_selected_signature_default_class_init_or_property(d, cl)
+                    {
                         self.retry_body_local_properties_after_nested(scope, d, cl, &mut props);
                     }
                 }
@@ -32202,8 +32135,7 @@ impl<'a> Checker<'a> {
                         method: method_index as u32,
                     };
                     let selected = if self.signature_defaults_only {
-                        default_owned_class
-                            || self.selected_signature_default_source_member(source_member)
+                        true
                     } else {
                         self.selected_body_declarations
                             .as_ref()
@@ -32233,14 +32165,8 @@ impl<'a> Checker<'a> {
                     method: method_index as u32,
                 };
                 let stable_declaration = self.member_declaration(d, current_owner, method_index);
-                let selected = if self.signature_defaults_only {
-                    default_owned_class
-                        || self.selected_signature_default_source_member(source_member)
-                } else {
-                    self.selected_body_declarations
-                        .as_ref()
-                        .is_none_or(|selected| selected.contains(&m.span))
-                };
+                let selected =
+                    self.class_method_is_selected(source_member, m.span, default_owned_class);
                 if !selected {
                     self.check_unselected_method_annotation_applications(scope, m);
                     self.check_bodyless_method_bounds(scope, m, stable_declaration);
@@ -32490,7 +32416,7 @@ impl<'a> Checker<'a> {
                         self.declared_default_provider_constructor_shapes(scope, cl)
                     }
                     None => {
-                        self.diags.error(
+                        self.diags.internal_error(
                             cl.span,
                             "internal error: Pass-2 class has no finalized constructor signatures",
                         );
@@ -32577,14 +32503,14 @@ impl<'a> Checker<'a> {
                     .collect::<Vec<_>>(),
             );
             for (sc_index, sc) in cl.secondary_ctors.iter().enumerate() {
-                let selected_constructor = if self.signature_defaults_only {
-                    default_owned_class
-                        || self.selected_signature_default_constructor(d, Some(sc_index))
-                } else {
-                    self.selected_body_declarations
-                        .as_ref()
-                        .is_none_or(|selected| selected.contains(&sc.span))
-                };
+                let selected_constructor_container =
+                    self.selected_signature_default_constructor_container(d, Some(sc_index));
+                let selected_constructor = self.class_secondary_constructor_is_selected(
+                    d,
+                    sc_index,
+                    sc,
+                    default_owned_class,
+                );
                 if !selected_constructor {
                     continue;
                 }
@@ -32612,7 +32538,10 @@ impl<'a> Checker<'a> {
                     semantic_params,
                     stable_classifier_header,
                 );
-                if self.signature_defaults_only && !default_owned_class {
+                if self.signature_defaults_only
+                    && !default_owned_class
+                    && !selected_constructor_container
+                {
                     self.active_lexical_policies
                         .truncate(constructor_suppression_depth);
                     continue;
@@ -32748,7 +32677,10 @@ impl<'a> Checker<'a> {
                 self.active_lexical_policies
                     .truncate(constructor_suppression_depth);
             }
-            if !self.signature_defaults_only || default_owned_class {
+            if !self.signature_defaults_only
+                || default_owned_class
+                || self.has_selected_signature_default_class_init_or_property(d, cl)
+            {
                 self.validate_ctor_delegation_graph(d, cl);
             }
             // Primary-constructor parameter defaults are evaluated without a dispatch `this`, but
@@ -32777,39 +32709,16 @@ impl<'a> Checker<'a> {
                     .truncate(constructor_suppression_depth);
             }
             // A signature-owned default declared by a local classifier must be checked from the
-            // lexical expression that introduces that classifier. A class-header lambda is one
-            // such expression (`class C(x: T) : Base({ class L(val y: T = x) })`): constructor
-            // parameters are in scope, while the dispatch instance is not initialized yet. Walk
-            // the bounded header expressions now so the ordinary statement path discovers L's
-            // captures before its default becomes retained FIR. Nothing from the enclosing header
-            // is retained, and Pass 2 still checks it authoritatively as ordinary body work.
-            let selected_primary_default = self.selected_signature_default_constructor(d, None);
-            if self.signature_defaults_only {
-                crate::trace_compiler!(
-                    "fir",
-                    "Pass 1 default class context class={} parser={d:?} selected_primary={selected_primary_default}",
-                    cl.name,
-                );
-            }
-            if self.signature_defaults_only && !default_owned_class && !selected_primary_default {
-                let header_scope = scope.child(ScopeKind::Block);
-                for (parameter, &ty) in cl.props.iter().zip(&source_primary_params) {
-                    self.declare(&header_scope, &parameter.name, ty, parameter.is_var);
-                    self.record_lexical_declaration(
-                        &header_scope,
-                        &parameter.name,
-                        lexical_bindings::LexicalValueRole::Parameter(parameter.declaration_span),
-                    );
-                }
-                self.with_this_unavailable(|checker| {
-                    for &argument in &cl.base_args {
-                        checker.expr(&header_scope, argument);
-                    }
-                    for delegation in &cl.interface_delegations {
-                        checker.expr(&header_scope, delegation.value);
-                    }
-                });
-            }
+            // lexical expression that introduces that classifier (for example `class C(x: T) :
+            // Base({ class L(val y: T = x) })`). Walk the bounded header expressions in
+            // SignatureDefaults before returning to Pass 2.
+            self.check_signature_default_class_header_expressions(
+                scope,
+                d,
+                cl,
+                &source_primary_params,
+                default_owned_class,
+            );
             // Body-property initializers and `init` blocks see the properties (implicit `this`)
             // and plain primary-constructor parameters. A constructor property is still the
             // parameter in `super(…)` and interface delegation, and the property after it is stored.
@@ -32827,7 +32736,10 @@ impl<'a> Checker<'a> {
                 })
                 .map(|bp| bp.name.as_str())
                 .collect();
-            if !self.signature_defaults_only || default_owned_class {
+            if !self.signature_defaults_only
+                || default_owned_class
+                || self.has_selected_signature_default_class_init_or_property(d, cl)
+            {
                 // Dispatch properties and constructor parameters occupy separate tower rungs.
                 // Initializers see both; accessor methods start from the dispatch rung and cannot
                 // accidentally capture a constructor parameter as a local.
@@ -32862,19 +32774,24 @@ impl<'a> Checker<'a> {
                     // keeps an enclosing function local in front of a same-named constructor `val`.
                     self.declare_body_class_storage_captures(scope, d);
                 }
-                self.check_primary_constructor_arguments(
-                    scope,
-                    enclosing_declaration_scope,
-                    primary_constructor_arguments::PrimaryConstructorSite {
-                        class: cl,
-                        declaration: d,
-                        owner: current_owner,
-                        anonymous: is_anonymous_object,
-                    },
-                );
+                if !self.signature_defaults_only || default_owned_class {
+                    self.check_primary_constructor_arguments(
+                        scope,
+                        enclosing_declaration_scope,
+                        primary_constructor_arguments::PrimaryConstructorSite {
+                            class: cl,
+                            declaration: d,
+                            owner: current_owner,
+                            anonymous: is_anonymous_object,
+                        },
+                    );
+                }
                 // Interface-delegation expressions (`: I by mk(x)`) are evaluated in the constructor too,
                 // so they're typed here — with the ctor params and `this` in scope.
-                if check_primary_constructor_body && !cl.interface_delegations.is_empty() {
+                if (!self.signature_defaults_only || default_owned_class)
+                    && check_primary_constructor_body
+                    && !cl.interface_delegations.is_empty()
+                {
                     // An object expression's synthetic class is parser-hoisted, but its supertype
                     // and interface-delegate expressions are evaluated at the lexical construction
                     // site, before the anonymous dispatch instance exists. Consequently `super.m()`
@@ -32947,25 +32864,7 @@ impl<'a> Checker<'a> {
                 );
                 for (bp_index, bp) in cl.body_props.iter().enumerate() {
                     let selected_property =
-                        self.selected_body_declarations
-                            .as_ref()
-                            .is_none_or(|selected| {
-                                selected.contains(&bp.span)
-                                    || bp.getter.as_ref().is_some_and(|body| {
-                                        fun_body_expr(body)
-                                            .and_then(|root| self.file.expr_span(root))
-                                            .is_some_and(|span| selected.contains(&span))
-                                    })
-                                    || bp
-                                        .setter
-                                        .as_ref()
-                                        .and_then(|setter| setter.body.as_ref())
-                                        .is_some_and(|body| {
-                                            fun_body_expr(body)
-                                                .and_then(|root| self.file.expr_span(root))
-                                                .is_some_and(|span| selected.contains(&span))
-                                        })
-                            });
+                        self.class_body_property_is_selected(d, bp_index, bp, default_owned_class);
                     if !selected_property {
                         let declaration = self.active_declarations.and_then(|active| {
                             active.class_body_property_declaration(
@@ -32982,9 +32881,12 @@ impl<'a> Checker<'a> {
                         &bp.annotation_args,
                     );
                     let check_ordinary_property_body = self
-                        .selected_body_declarations
-                        .as_ref()
-                        .is_none_or(|selected| selected.contains(&bp.span));
+                        .class_ordinary_property_body_is_selected(
+                            d,
+                            bp_index,
+                            bp,
+                            default_owned_class,
+                        );
                     // This is the body-property ordinal, not the constructor-prefixed source
                     // ordinal. A demanded local property has already bound its complete header in
                     // Pass 1; an absent spelling marker is the sole signal that Pass 2 owns it.
@@ -33640,16 +33542,14 @@ impl<'a> Checker<'a> {
                     self.active_lexical_policies
                         .truncate(property_suppression_depth);
                 }
-                for step in &cl.init_order {
+                for (step_index, step) in cl.init_order.iter().enumerate() {
                     if let ClassInit::Block(b) = step {
-                        let selected =
-                            self.selected_body_declarations
-                                .as_ref()
-                                .is_none_or(|selected| {
-                                    self.file
-                                        .expr_span(*b)
-                                        .is_some_and(|span| selected.contains(&span))
-                                });
+                        let selected = self.class_initializer_is_selected(
+                            d,
+                            step_index,
+                            *b,
+                            default_owned_class,
+                        );
                         if selected && self.file.script_class == Some(d) {
                             self.check_script_statement(scope, *b);
                         } else if selected {
@@ -39093,7 +38993,7 @@ impl<'a> Checker<'a> {
                     if self.publish_enum_entry_storage_read(scope, e, l) {
                         return self.set(e, self.local_narrowing(scope, &n).unwrap_or(l.ty));
                     }
-                    self.diags.error(
+                    self.diags.internal_error(
                         self.span(e),
                         "selected enum-entry property has no declaring receiver",
                     );
@@ -39128,7 +39028,7 @@ impl<'a> Checker<'a> {
                         ) {
                             return self.set(e, self.local_narrowing(scope, &n).unwrap_or(l.ty));
                         }
-                        self.diags.error(
+                        self.diags.internal_error(
                             self.span(e),
                             "selected enum-entry property has no declaring receiver",
                         );
@@ -40148,7 +40048,7 @@ impl<'a> Checker<'a> {
                             ) {
                                 return self.set(e, binding.ty);
                             }
-                            self.diags.error(
+                            self.diags.internal_error(
                                 self.span(e),
                                 "selected enum-entry property receiver is unavailable",
                             );
@@ -42165,7 +42065,7 @@ impl<'a> Checker<'a> {
                     selected.call_sig,
                     selected.callable,
                 );
-                self.diags.error(
+                self.diags.internal_error(
                     self.call_callee_name_span(e),
                     format!("selected extension '{name}' has no callable realization"),
                 );
@@ -42220,7 +42120,7 @@ impl<'a> Checker<'a> {
                     | crate::libraries::InlineBodyPlan::InvokeLambda { .. } => Some(()),
                 };
                 if publishable.is_none() {
-                    self.diags.error(
+                    self.diags.internal_error(
                         self.call_callee_name_span(e),
                         "selected inline body has an unpublishable declaration dependency"
                             .to_string(),
@@ -44227,7 +44127,7 @@ impl<'a> Checker<'a> {
                         None
                     });
                 let Some(applied_outer) = applied_outer else {
-                    self.diags.error(
+                    self.diags.internal_error(
                         self.span(call),
                         format!(
                             "internal error: construction of inner classifier '{}' has no enclosing '{}' receiver",
@@ -44254,7 +44154,7 @@ impl<'a> Checker<'a> {
                         binding.ty_param_name().is_some_and(|name| name == semantic)
                     });
                     let Some(binding) = binding else {
-                        self.diags.error(
+                        self.diags.internal_error(
                             self.span(call),
                             format!(
                                 "internal error: local classifier '{}' has no lexical binding for captured type parameter '{}'",
@@ -44268,7 +44168,7 @@ impl<'a> Checker<'a> {
                 }
             }
             if arguments.len() != parameters.len() {
-                self.diags.error(
+                self.diags.internal_error(
                     self.span(call),
                     format!(
                         "internal error: classifier '{}' captured {} type arguments but {} were required",
@@ -44362,7 +44262,7 @@ impl<'a> Checker<'a> {
                         .find_map(|(owner, applied, _)| (owner == outer_owner).then_some(applied))
                 });
             let Some(outer) = outer else {
-                self.diags.error(
+                self.diags.internal_error(
                     self.span(call),
                     format!(
                         "internal error: construction of inner classifier '{}' has no enclosing '{}' receiver",
@@ -44380,7 +44280,7 @@ impl<'a> Checker<'a> {
                     .binding_types()
                     .find(|binding| binding.ty_param_name().is_some_and(|name| name == captured));
                 let Some(binding) = binding else {
-                    self.diags.error(
+                    self.diags.internal_error(
                         self.span(call),
                         format!(
                             "internal error: local classifier '{}' has no lexical binding for captured type parameter '{}'",
@@ -44394,7 +44294,7 @@ impl<'a> Checker<'a> {
             }
         }
         if arguments.len() != own_count + captured_count {
-            self.diags.error(
+            self.diags.internal_error(
                 self.span(call),
                 format!(
                     "internal error: classifier '{}' captured {} type arguments but {} were required",

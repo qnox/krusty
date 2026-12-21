@@ -51,6 +51,7 @@ mod constructors;
 mod default_arguments;
 mod endless_loops;
 mod enum_switch_whens;
+mod shared_cell_aliases;
 pub mod version_overloads;
 pub use enum_switch_whens::EnumSwitchWhen;
 mod declared_hierarchy;
@@ -62,7 +63,9 @@ mod fresh_values;
 mod host_imports;
 pub use host_imports::IrHostImport;
 mod js_externals;
-pub use js_externals::{IrJsExternal, IrJsExternalOperation, IrJsExternalType};
+pub use js_externals::{
+    IrJsExternal, IrJsExternalCallback, IrJsExternalOperation, IrJsExternalType,
+};
 mod expect_actualization;
 pub(crate) use expect_actualization::actualized_classifier_identities;
 mod expression_copy;
@@ -404,6 +407,9 @@ pub struct IrAnnotationConstruction {
     /// evaluated at every construction that omits that element, so it has theirs, and none when no
     /// construction in this source uses that default.
     pub scopes: Vec<Option<TypeName>>,
+    /// Whether this construction came from an external dependency annotation rather than a module
+    /// declaration whose selected constructor is recorded in `module_constructions.selected`.
+    pub external: bool,
 }
 
 /// kotlinc's `WithIndexLoopHeader` over a counted loop: each iteration binds the index, steps the

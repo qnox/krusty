@@ -33,7 +33,7 @@ enum InPlaceDelegate {
     /// still evaluated where the field was initialized, since reading it may run a class
     /// initializer.
     Singleton,
-    /// A literal: nothing to evaluate.
+    /// A literal, `this`, or `inner`-class enclosing `this` chain: nothing to evaluate.
     Constant,
 }
 
@@ -77,9 +77,14 @@ fn in_place_delegate(
         IrExpr::GetStatic(index) if reads_final_stored_value(&ir.statics[*index as usize]) => {
             Some(InPlaceDelegate::Singleton)
         }
-        // A member initializer's value 0 is its class's instance receiver, which every accessor
-        // and the generated delegate method also read as value 0.
-        IrExpr::GetValue(0) if scope == DelegateScope::Member => Some(InPlaceDelegate::Singleton),
+        // A member initializer's value 0 is its class's instance receiver (`this`), and an
+        // `inner`-class `EnclosingInstance` chain from it reads an enclosing receiver (`this@Outer`).
+        // Neither has an initialization side effect, so kotlinc drops the field store without a `nop`.
+        IrExpr::GetValue(0) | IrExpr::EnclosingInstance { .. }
+            if scope == DelegateScope::Member && is_member_this_chain(ir, delegate) =>
+        {
+            Some(InPlaceDelegate::Constant)
+        }
         IrExpr::PropertyRead {
             receiver,
             operation,
@@ -92,6 +97,16 @@ fn in_place_delegate(
             Some(InPlaceDelegate::Singleton)
         }
         _ => None,
+    }
+}
+
+/// Whether `delegate` reads the class's own instance receiver (`this`, value 0) or follows a chain
+/// of `inner`-class enclosing-instance edges (`this@Outer`) from it.
+fn is_member_this_chain(ir: &IrFile, delegate: ExprId) -> bool {
+    match ir.expr(delegate) {
+        IrExpr::GetValue(0) => true,
+        IrExpr::EnclosingInstance { receiver, .. } => is_member_this_chain(ir, *receiver),
+        _ => false,
     }
 }
 
