@@ -1073,20 +1073,14 @@ fn property_reference_writer(
     env: &EmitEnv,
     opts: &EmitOptions,
 ) -> ClassWriter {
-    let mut cw = new_writer(&c.fq_name(), &c.superclass(), opts);
+    let mut cw = new_registered_writer(env, &c.fq_name(), &c.superclass(), opts);
     let public = u16::from(super::inline_class_is_public(
         ir,
         c.enclosure,
         super::enclosure::in_inline_function_scope(ir, c),
     ));
     cw.set_access(0x1000 | 0x0010 | 0x0020 | public); // SYNTHETIC | FINAL | SUPER
-    if let Some((owner, method)) = class_enclosure(ir, env.override_results, c, facade) {
-        match method {
-            Some((name, descriptor)) => cw.set_enclosing_method(&owner, &name, &descriptor),
-            None => cw.set_enclosing_class(&owner),
-        }
-    }
-    env.inner_classes.register(&mut cw);
+    super::enclosure::enclose_class(ir, env, c, facade, &mut cw);
     cw
 }
 

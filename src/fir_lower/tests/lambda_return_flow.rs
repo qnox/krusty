@@ -171,3 +171,29 @@ fn unit_lambda_callable_materializes_unit_on_an_explicit_bare_return() {
         }
     ));
 }
+
+#[test]
+fn spliced_labeled_immediate_suspend_lambda_omits_lambda_body() {
+    let ir = lower_single_source(
+        r#"
+            suspend fun withLabeled(flag: Boolean): String = (suspend l@{
+                if (flag) return@l "OK"
+                "OK"
+            })()
+        "#,
+        "SplicedLabeledImmediateSuspendLambda",
+    );
+
+    let lambdas: Vec<_> = ir.lambda_origins.keys().copied().collect();
+    assert_eq!(lambdas.len(), 1, "one labeled immediate suspend lambda");
+    let lambda_fn = lambdas[0];
+    assert!(ir.inline_only_fns.contains(&lambda_fn));
+    assert!(ir.functions[lambda_fn as usize].body.is_none());
+    assert!(!ir.lifted_functions.contains_key(&lambda_fn));
+    assert_eq!(
+        ir.lambda_origins[&lambda_fn].label.as_deref(),
+        Some("l"),
+        "labeled suspend lambda retains its label"
+    );
+    assert!(ir.lambda_origins[&lambda_fn].explicit_suspend);
+}

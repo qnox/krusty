@@ -136,11 +136,9 @@ impl Checker<'_> {
             _ => (self.span(expression), self.dsl_read_symbol(expression)),
         };
         let symbol = symbol.unwrap_or_else(|| self.implicit_callee_name(expression));
-        self.diags.error(
+        self.diags.report_error(
             span,
-            format!(
-                "'{symbol}' cannot be called in this context with an implicit receiver. Use an explicit receiver if necessary."
-            ),
+            crate::diagnostic_wording::dsl_scope_violation(&symbol),
         );
     }
 

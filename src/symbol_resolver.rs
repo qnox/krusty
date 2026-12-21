@@ -100,8 +100,7 @@ pub(crate) use callable_shapes::{
 };
 pub(crate) use declaration_specificity::{
     declaration_dominance_maxima, declarations_equally_specific, declarations_incomparable,
-    declared_call_shape, fixed_arity_then_fewer_omitted_defaults,
-    retain_most_specific_declarations,
+    fixed_arity_then_fewer_omitted_defaults, mapped_call_shape, retain_most_specific_declarations,
 };
 use extension_specialization::{
     bind_defaulted_ext_ret, bind_defaulted_ext_ret_slots, bind_ext_ret, bind_ext_ret_tracking,
@@ -122,13 +121,15 @@ pub(crate) use member_hierarchy::{
     checked_function_result_refines, declared_member_callables, declared_member_declarations,
     extension_overrides_receiver_parameter, function_declaration_identity,
     function_input_shapes_match, function_override_input_slots_match, function_result_refines,
-    imported_object_member_symbols, inherited_nested_classifier_name, inherited_override_inputs,
-    inherited_override_result, inherits_nested_classifiers_through,
-    lexical_enclosing_classifier_names, member_declarations_in_hierarchy, member_is_inheritable,
+    imported_object_member_symbols, inherited_nested_classifier_name,
+    inherited_nested_classifier_path, inherited_override_inputs, inherited_override_result,
+    inherits_nested_classifiers_through, lexical_enclosing_classifier_names,
+    member_declarations_in_hierarchy, member_is_inheritable, member_is_inherited_by,
     members_in_hierarchy, nested_classifier_supertypes, normalize_inherited_member_functions,
     override_input_shapes_match, override_parameter_types_match, property_declaration_identity,
-    specialize_member_function, supertype_preorder, BoundInnerConstructorContext,
-    InheritedNestedClassifier, InnerAliasOuterApplication, OverrideInputShape,
+    property_override_input_slots_match, specialize_member_function, supertype_preorder,
+    BoundInnerConstructorContext, InheritedNestedClassifier, InheritedNestedClassifierPath,
+    InnerAliasOuterApplication, OverrideInputShape,
 };
 #[cfg(test)]
 use member_specialization::bind_member_return;
@@ -391,20 +392,8 @@ fn best_callable_member_overload<'a>(
     type_args: &[Ty],
 ) -> Option<&'a LibraryMember> {
     let adapts = |p: &Ty, arg: &CallArgKind, _i: usize| arg.adapts_integer_literal_to(*p);
-    let fits = |_position: usize, param: &Ty, arg: &CallArgKind| {
-        if arg.is_omitted_default() || arg.constructible_as(*param) {
-            return true;
-        }
-        if arg.is_lambda_literal() {
-            if param.non_null().fun_arity().is_some() {
-                arg_fits_source(lib, src, param, &arg.ty())
-            } else {
-                sam_arg_matches(src, *param, arg)
-            }
-        } else {
-            arg_fits_source(lib, src, param, &arg.ty())
-        }
-    };
+    let fits =
+        |_position: usize, param: &Ty, arg: &CallArgKind| arg.fits_parameter(lib, src, *param);
     let logical = |member: &LibraryMember| {
         let params = specialized_member_params(member, args, type_args);
         apply_platform_call_parameter_nullability(
@@ -595,6 +584,10 @@ struct ExtensionCallShape {
 }
 
 impl<'a> SymbolResolver<'a> {
+    pub(crate) fn source(&self) -> &dyn SymbolSource {
+        &self.src
+    }
+
     /// Value receiver denoted by a classifier in call position: the object itself, or its declared
     /// companion. Synthetic language/plugin calls use this same semantic projection as source calls.
     pub(crate) fn classifier_value_receiver(&self, classifier: TypeName) -> Option<Ty> {

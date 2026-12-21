@@ -629,7 +629,7 @@ impl Checker<'_> {
             ));
         }
         let Some(shape) = self.applied_annotation_shape(owner) else {
-            self.diags.error(
+            self.diags.internal_error(
                 annotation.span,
                 "resolved annotation has no semantic element declaration".to_string(),
             );
@@ -890,8 +890,9 @@ impl Checker<'_> {
                     None,
                 );
                 if sites.is_empty() && !self.suppresses_diagnostic("WRONG_ANNOTATION_TARGET") {
-                    self.diags.error(
+                    self.diags.error_named(
                         Span::new(annotation.at, annotation.span.hi),
+                        crate::diag::names::WRONG_ANNOTATION_TARGET,
                         wrong_annotation_target_message(description, targets),
                     );
                     self.discard_annotation_application(annotation);
@@ -989,10 +990,16 @@ impl Checker<'_> {
         let use_site = annotation.property_site.map_or_else(String::new, |site| {
             format!(" and use-site target '@{}'", site.keyword())
         });
-        self.diags.error(
+        let name = if annotation.property_site.is_some() {
+            crate::diag::names::WRONG_ANNOTATION_TARGET_WITH_USE_SITE_TARGET
+        } else {
+            crate::diag::names::WRONG_ANNOTATION_TARGET
+        };
+        self.diags.error_named(
             Span::new(annotation.at, annotation.span.hi),
+            name,
             format!(
-                "this annotation is not applicable to target '{target_description}'{use_site}. \
+                "This annotation is not applicable to target '{target_description}'{use_site}. \
                  Applicable targets: {applicable}"
             ),
         );
@@ -1231,12 +1238,155 @@ impl Checker<'_> {
             let targets = self
                 .diagnostic_annotation_targets(classifier)
                 .unwrap_or(crate::types::AnnotationTargets::DEFAULT);
-            self.diags.error(
+            self.diags.error_named(
                 Span::new(annotation.at, annotation.span.hi),
+                crate::diag::names::WRONG_ANNOTATION_TARGET,
                 wrong_annotation_target_message("initializer", targets),
             );
             self.discard_annotation_application(annotation);
         }
         self.active_lexical_policies.truncate(policy_depth);
+    }
+
+    /// Check every member declaration annotation application on `class` (enum entries,
+    /// constructors, properties, accessors) inside `scope`.
+    pub(super) fn check_classifier_member_declaration_annotations(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        class: &ClassDecl,
+        owner: Option<TypeName>,
+    ) {
+        let member_rung = self.enter_annotation_class_rung(owner);
+        for entry in &class.enum_entries {
+            self.check_non_property_annotation_applications_in_declaration_scope(
+                scope,
+                &entry.annotations,
+                &entry.annotation_args,
+                AnnotationHostKind::EnumEntry,
+            );
+        }
+        self.check_secondary_constructor_annotations(scope, class, &|_| true);
+        for property in class.body_props.iter() {
+            self.check_member_property_annotation_applications(
+                scope,
+                property,
+                class.is_interface(),
+            );
+            self.check_accessor_annotations(scope, property);
+        }
+        self.check_primary_constructor_annotations(scope, class, &|_| true);
+        self.exit_annotation_class_rung(member_rung);
+    }
+
+    /// Materialize checked declaration-annotation applications in Pass 2 for body-local/anonymous
+    /// classifiers whose enclosing inline/default body was checked in Pass 1 and was not reopened
+    /// in the active body group.
+    pub(super) fn check_unselected_local_classifier_annotations(
+        &mut self,
+        root_scope: &CheckerScope<'_>,
+        index: &crate::fir::ResolvedModuleIndex,
+        active: &crate::fir::ActiveSourceDeclarations,
+        metadata_classifiers: &[crate::fir::DeclarationId],
+    ) {
+        let mut folded = crate::fx_hash::HashSet::default();
+        for &stable_declaration in metadata_classifiers {
+            let Some((decl_id, class)) = active.class(self.file, stable_declaration) else {
+                continue;
+            };
+            let body_local = self.file.is_local_declaration(decl_id)
+                || self
+                    .anonymous_lexical_scope
+                    .belongs_to_anonymous_subtree(decl_id);
+            if !body_local
+                || self.checked_local_class_declarations.contains(&decl_id)
+                || !folded.insert(decl_id)
+            {
+                continue;
+            }
+            let class = class.clone();
+            let Some(canonical) = active.canonical_classifier_declaration(decl_id, index) else {
+                self.diags.internal_error(
+                    class.span,
+                    format!(
+                        "internal error: missing canonical classifier declaration for {stable_declaration:?}"
+                    ),
+                );
+                continue;
+            };
+            let mut enclosing_owners = Vec::new();
+            let mut seen = crate::fx_hash::HashSet::default();
+            let mut current = index.lexical_owner_step(canonical);
+            while let Some(candidate) = current {
+                if !seen.insert(candidate) {
+                    break;
+                }
+                enclosing_owners.push(candidate);
+                current = index.lexical_owner_step(candidate);
+            }
+            enclosing_owners.reverse();
+
+            let saved_context = self.lexical_class_context.clone();
+            let saved_exact = self.exact_anonymous_class_roots.clone();
+            let class_scope = self.enter_inline_local_classifier_scope(
+                root_scope,
+                decl_id,
+                index,
+                &enclosing_owners,
+            );
+
+            let diagnostics_before = self.diags.diags.len();
+            let current_owner = self.active_classifier_internal(decl_id, &class);
+            let policy_depth = self.push_declaration_policies(
+                &class_scope,
+                &class.annotations,
+                &class.annotation_args,
+            );
+            self.check_classifier_own_annotations(&class_scope, &class, current_owner);
+            let type_parameters = class_scope
+                .visible_tparams()
+                .symbolic_extended_with(&class.type_params, &class.type_param_bounds, &|name| {
+                    self.select_classifier(&class_scope, name).found()
+                })
+                .alpha_renamed_declaration(
+                    &class.type_params,
+                    self.compilation_id,
+                    self.file_index,
+                    class.span.lo,
+                );
+            class_scope.declare_tparams(&class.type_params, &type_parameters, |_| false);
+            self.check_classifier_member_declaration_annotations(
+                &class_scope,
+                &class,
+                current_owner,
+            );
+            let member_rung = self.enter_annotation_class_rung(current_owner);
+            for method in &class.methods {
+                self.check_unselected_method_annotation_applications(&class_scope, method);
+            }
+            self.exit_annotation_class_rung(member_rung);
+            self.active_lexical_policies.truncate(policy_depth);
+            let mut cursor = diagnostics_before;
+            while cursor < self.diags.diags.len() {
+                let candidate = &self.diags.diags[cursor];
+                let already_reported =
+                    self.diags.diags[..diagnostics_before]
+                        .iter()
+                        .any(|existing| {
+                            existing.file == candidate.file
+                                && existing.span == candidate.span
+                                && existing.severity == candidate.severity
+                                && existing.name == candidate.name
+                                && existing.kind == candidate.kind
+                                && existing.msg == candidate.msg
+                        });
+                if already_reported {
+                    self.diags.diags.remove(cursor);
+                } else {
+                    cursor += 1;
+                }
+            }
+            self.lexical_class_context = saved_context;
+            self.exact_anonymous_class_roots = saved_exact;
+        }
     }
 }

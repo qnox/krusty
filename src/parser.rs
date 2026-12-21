@@ -992,6 +992,7 @@ impl<'a> Parser<'a> {
         declaration_index: usize,
     ) {
         declaration.visibility = visibility_of(modifiers);
+        declaration.is_external = modifiers.iter().any(|modifier| modifier == "external");
         let id = self.file.add_decl(Decl::Class(declaration));
         self.file.decls.insert(declaration_index, id);
         self.file
@@ -1795,6 +1796,7 @@ impl<'a> Parser<'a> {
                 Vec::new(),
             ),
             context_params: Vec::new(),
+            rejected_context: None,
             lexical_type_parameter_captures: Vec::new(),
             props: Vec::new(),
             methods,
@@ -1810,6 +1812,7 @@ impl<'a> Parser<'a> {
             primary_constructor_signature_span: None,
             enum_entries: Vec::new(),
             is_fun_interface: false,
+            is_external: false,
             modality: crate::ast::Modality::Final,
             final_modifier: false,
             inner_of: None,
@@ -1846,7 +1849,7 @@ impl<'a> Parser<'a> {
     fn parse_enum_inner(&mut self) -> ClassDecl {
         let annotations = self.take_pending_annotations();
         let annotation_args = self.take_pending_annotation_args();
-        let context_params = std::mem::take(&mut self.pending_context_params);
+        let (context_params, rejected_context) = self.take_class_context_params();
         let start = self.tok().span;
         self.bump(); // 'enum'
         self.bump(); // 'class'
@@ -1969,6 +1972,7 @@ impl<'a> Parser<'a> {
                 Vec::new(),
             ),
             context_params,
+            rejected_context,
             lexical_type_parameter_captures: Vec::new(),
             props,
             methods,
@@ -1984,6 +1988,7 @@ impl<'a> Parser<'a> {
             singleton: false,
             enum_entries: entries,
             is_fun_interface: false,
+            is_external: false,
             modality: crate::ast::Modality::Final,
             final_modifier: false,
             inner_of: None,
@@ -2380,6 +2385,7 @@ impl<'a> Parser<'a> {
             self.lexical_type_parameters = enclosing_type_parameters;
         }
 
+        nested.is_external = modifiers.iter().any(|modifier| modifier == "external");
         if matches!(nested.kind, ClassKind::Class | ClassKind::Interface) {
             nested.modality = modality_from_modifiers(modifiers);
             nested.final_modifier = modifiers.iter().any(|modifier| modifier == "final");
@@ -2445,7 +2451,7 @@ impl<'a> Parser<'a> {
         let annotation_parameters = std::mem::take(&mut self.annotation_class_header);
         let annotations = self.take_pending_annotations();
         let annotation_args = self.take_pending_annotation_args();
-        let context_params = std::mem::take(&mut self.pending_context_params);
+        let (context_params, rejected_context) = self.take_class_context_params();
         let start = self.tok().span;
         // `class`, then the name — the grammar lets it follow on a later line (`value class⏎N(…)`).
         self.bump();
@@ -2603,6 +2609,7 @@ impl<'a> Parser<'a> {
                 type_param_variances,
             ),
             context_params,
+            rejected_context,
             lexical_type_parameter_captures: Vec::new(),
             props,
             methods,
@@ -2618,6 +2625,7 @@ impl<'a> Parser<'a> {
             singleton: false,
             enum_entries: Vec::new(),
             is_fun_interface: false,
+            is_external: false,
             modality: crate::ast::Modality::Final,
             final_modifier: false,
             inner_of: None,
@@ -2654,7 +2662,7 @@ impl<'a> Parser<'a> {
     fn parse_interface_inner(&mut self) -> ClassDecl {
         let annotations = self.take_pending_annotations();
         let annotation_args = self.take_pending_annotation_args();
-        let context_params = std::mem::take(&mut self.pending_context_params);
+        let (context_params, rejected_context) = self.take_class_context_params();
         let start = self.tok().span;
         self.bump(); // 'interface'
         let name = self.ident_or_error("interface name");
@@ -2767,6 +2775,7 @@ impl<'a> Parser<'a> {
                 type_param_variances,
             ),
             context_params,
+            rejected_context,
             lexical_type_parameter_captures: Vec::new(),
             props: Vec::new(),
             methods,
@@ -2782,6 +2791,7 @@ impl<'a> Parser<'a> {
             singleton: false,
             enum_entries: Vec::new(),
             is_fun_interface: false,
+            is_external: false,
             modality: crate::ast::Modality::Final,
             final_modifier: false,
             inner_of: None,
@@ -2884,6 +2894,7 @@ impl<'a> Parser<'a> {
             annotation_args: Vec::new(),
             type_parameters: crate::ast::ClassTypeParameters::default(),
             context_params: Vec::new(),
+            rejected_context: None,
             lexical_type_parameter_captures: self.current_lexical_type_params(),
             props: Vec::new(),
             methods,
@@ -2899,6 +2910,7 @@ impl<'a> Parser<'a> {
             singleton: false,
             enum_entries: Vec::new(),
             is_fun_interface: false,
+            is_external: false,
             modality: crate::ast::Modality::Final,
             final_modifier: false,
             inner_of: None,
@@ -2937,7 +2949,7 @@ impl<'a> Parser<'a> {
     fn parse_object_inner(&mut self) -> ClassDecl {
         let annotations = self.take_pending_annotations();
         let annotation_args = self.take_pending_annotation_args();
-        let context_params = std::mem::take(&mut self.pending_context_params);
+        let (context_params, rejected_context) = self.take_class_context_params();
         let start = self.tok().span;
         self.bump(); // 'object'
         let name = self.ident_or_error("object name");
@@ -3021,6 +3033,7 @@ impl<'a> Parser<'a> {
                 Vec::new(),
             ),
             context_params,
+            rejected_context,
             lexical_type_parameter_captures: Vec::new(),
             props: Vec::new(),
             methods,
@@ -3036,6 +3049,7 @@ impl<'a> Parser<'a> {
             singleton: true,
             enum_entries: Vec::new(),
             is_fun_interface: false,
+            is_external: false,
             modality: crate::ast::Modality::Final,
             final_modifier: false,
             inner_of: None,

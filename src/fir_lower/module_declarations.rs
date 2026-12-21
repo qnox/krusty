@@ -643,11 +643,46 @@ pub(super) fn publish_referenced(
                 callee: call_callee,
                 ..
             } if let Callee::Virtual {
-                module_target: Some(target),
+                module_target,
+                target,
                 ..
             } = &**call_callee =>
             {
-                callables.insert(*target);
+                if let Some(target) = module_target {
+                    callables.insert(*target);
+                }
+                match target {
+                    Some(
+                        crate::ir::IrVirtualTarget::Function(
+                            crate::fir::ResolvedFunctionOverrideTarget::Module(callable),
+                        )
+                        | crate::ir::IrVirtualTarget::DelegatedFunction {
+                            overridden: crate::fir::ResolvedFunctionOverrideTarget::Module(callable),
+                            ..
+                        },
+                    ) => {
+                        callables.insert(*callable);
+                    }
+                    Some(
+                        crate::ir::IrVirtualTarget::PropertyGetter(
+                            crate::fir::ResolvedPropertyOverrideTarget::Module(property),
+                        )
+                        | crate::ir::IrVirtualTarget::PropertySetter(
+                            crate::fir::ResolvedPropertyOverrideTarget::Module(property),
+                        )
+                        | crate::ir::IrVirtualTarget::DelegatedPropertyGetter {
+                            overridden: crate::fir::ResolvedPropertyOverrideTarget::Module(property),
+                            ..
+                        }
+                        | crate::ir::IrVirtualTarget::DelegatedPropertySetter {
+                            overridden: crate::fir::ResolvedPropertyOverrideTarget::Module(property),
+                            ..
+                        },
+                    ) => {
+                        properties.insert(*property);
+                    }
+                    _ => {}
+                }
             }
             IrExpr::Call {
                 callee: call_callee,

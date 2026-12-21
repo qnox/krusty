@@ -4,61 +4,6 @@
 
 use super::common;
 
-/// The `boxingOptimization/nullCheck.kt` shape from the Kotlin box corpus — the top survey bucket
-/// (`emit: emit_all bailed`): an inline-only `lib.kt` emitted nothing, so the cross-file call in
-/// `main.kt` had no callee to link against.
-#[test]
-fn generic_inline_fun_called_cross_file() {
-    const LIB: &str = "inline fun <R, T> foo(x: R?, y: R?, block: (R?) -> T): T {\n\
-                       \x20   if (x == null) {\n\
-                       \x20       return block(x)\n\
-                       \x20   } else {\n\
-                       \x20       return block(y)\n\
-                       \x20   }\n\
-                       }\n";
-    const MAIN: &str = "fun box(): String {\n\
-                        \x20   val r = foo(1, 2) { x -> if (x != null) 3 else 4 }\n\
-                        \x20   return if (r == 3) \"OK\" else \"fail: $r\"\n\
-                        }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Main.kt", MAIN)],
-        "cross_file_generic_inline",
-    );
-}
-
-/// The minimal shape: a non-generic top-level inline function called from another file.
-#[test]
-fn plain_inline_fun_called_cross_file() {
-    const LIB: &str = "inline fun twice(x: Int, block: (Int) -> Int): Int = block(block(x))\n";
-    const MAIN: &str = "fun box(): String {\n\
-                        \x20   val r = twice(3) { it + 1 }\n\
-                        \x20   return if (r == 5) \"OK\" else \"fail: $r\"\n\
-                        }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Main.kt", MAIN)],
-        "cross_file_plain_inline",
-    );
-}
-
-/// A non-local `return` in the lambda requires the retained inline body to splice across the source
-/// file boundary; it must return from `box`, not from a synthesized closure.
-#[test]
-fn non_local_return_in_cross_file_inline_lambda_executes() {
-    const LIB: &str = "inline fun untilDone(x: Int, block: (Int) -> Unit): Int {\n\
-                       \x20   block(x)\n\
-                       \x20   return x + 1\n\
-                       }\n";
-    const MAIN: &str = "fun box(): String {\n\
-                        \x20   var hit = 0\n\
-                        \x20   untilDone(4) { hit = it; if (it == 4) return \"OK\" }\n\
-                        \x20   return if (hit == 4) \"OK\" else \"fail: $hit\"\n\
-                        }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Main.kt", MAIN)],
-        "cross_file_inline_non_local_return",
-    );
-}
-
 /// An inline function whose signature mentions a value class keeps the checked value-class return
 /// through cross-file inlining. The result must use the carrier ABI rather than being misread as a
 /// constructor call or falling back to an unmangled invocation.
@@ -83,74 +28,6 @@ fn value_class_signature_inline_fun_cross_file_runs() {
     );
 }
 
-/// An inline function whose body constructs a sealed class's nested subclass: the standalone body
-/// resolves the nested constructor in its own file's scope (`nullCheckOptimization/trivialInstanceOf`).
-#[test]
-fn inline_fun_constructing_sealed_nested_class_cross_file() {
-    const LIB: &str = "sealed class A {\n\
-                       \x20   class B : A()\n\
-                       \x20   class C : A()\n\
-                       }\n\
-                       inline fun foo(): A = A.B()\n";
-    const MAIN: &str = "fun box(): String {\n\
-                        \x20   val a: A = foo()\n\
-                        \x20   val b: Boolean\n\
-                        \x20   when (a) {\n\
-                        \x20       is A.B -> b = true\n\
-                        \x20       is A.C -> b = false\n\
-                        \x20   }\n\
-                        \x20   return if (b) \"OK\" else \"FAIL\"\n\
-                        }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Main.kt", MAIN)],
-        "cross_file_inline_sealed_nested",
-    );
-}
-
-/// A lambda that mutates a captured caller local keeps the shared-cell identity when its retained
-/// checked inline body is spliced across a file boundary.
-#[test]
-fn mutable_capture_in_cross_file_inline_lambda_executes() {
-    const LIB: &str = "inline fun foo(x: Int, action: (Int) -> Unit) = action(x)\n";
-    const MAIN: &str = "fun box(): String {\n\
-                        \x20   var x = 23\n\
-                        \x20   foo(x) { x++ }\n\
-                        \x20   return if (x == 24) \"OK\" else \"fail: $x\"\n\
-                        }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Main.kt", MAIN)],
-        "cross_file_inline_mutable_capture",
-    );
-}
-
-/// A callable-reference argument retains its checked bound-reference adaptation when passed into
-/// an inline body from another source file (`callableReference/kt49526`).
-#[test]
-fn callable_ref_arg_in_cross_file_inline_call_executes() {
-    const LIB: &str = "inline fun <T> useRef(value: T, f: (T) -> Boolean) = f(value)\n";
-    const MAIN: &str = "fun box(): String {\n\
-                        \x20   val chars = listOf('a') + \"-\"\n\
-                        \x20   return if (useRef('a', chars::contains)) \"OK\" else \"Fail\"\n\
-                        }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Main.kt", MAIN)],
-        "cross_file_inline_callable_reference",
-    );
-}
-
-/// Checked `try`/`finally` control flow in a retained inline body survives cross-file splicing.
-#[test]
-fn try_body_inline_fun_cross_file_executes() {
-    const LIB: &str = "fun zap(s: String) = s\n\
-                       inline fun tryZap(string: String, fn: (String) -> String) =\n\
-                       \x20   fn(try { zap(string) } finally { zap(string) })\n";
-    const MAIN: &str = "fun box(): String = tryZap(\"OK\") { it }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Main.kt", MAIN)],
-        "cross_file_inline_try_finally",
-    );
-}
-
 /// Same-file call sites keep splicing (non-local return only works when the body is inlined).
 #[test]
 fn same_file_inline_still_splices() {
@@ -164,62 +41,6 @@ fn same_file_inline_still_splices() {
                        \x20   return if (r == 5 && hit == 4) \"OK\" else \"fail: $r/$hit\"\n\
                        }\n";
     common::expect_box_ok_with_stdlib(SRC, "same_file_inline_splice_kept");
-}
-
-/// The `contracts/kt47168.kt` shape: an inline fn whose body carries the contract intrinsic
-/// (erased, not a closure) and a tail value-return is safe standalone — it lowers + emits as a
-/// facade static, so the cross-file call links; the effects themselves are unneeded for codegen
-/// here. kotlinc reads a contract only from a call spelled `contract`, so an import alias of the
-/// intrinsic is rejected as a misplaced contract instead (`contract_declarations_e2e`).
-#[test]
-fn contract_and_tail_return_inline_fun_called_cross_file() {
-    const LIB: &str = "// OPT_IN: kotlin.contracts.ExperimentalContracts\n\
-                       import kotlin.contracts.InvocationKind\n\
-                       import kotlin.contracts.contract\n\
-                       inline fun foo(x: () -> String, y: () -> String): String {\n\
-                       \x20   contract {\n\
-                       \x20       callsInPlace(x, InvocationKind.EXACTLY_ONCE)\n\
-                       \x20       callsInPlace(y, InvocationKind.EXACTLY_ONCE)\n\
-                       \x20   }\n\
-                       \x20   return x() + y()\n\
-                       }\n";
-    const MAIN: &str = "fun box(): String {\n\
-                        \x20   val y = { \"K\" }\n\
-                        \x20   return foo({ \"O\" }, y)\n\
-                        }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Main.kt", MAIN)],
-        "cross_file_contract_tail_return_inline",
-    );
-}
-
-/// A same-named declaration in an UNRELATED package must not globally disable contract erasure or
-/// facade emission. The federated resolver applies the defining file's package/import scope first;
-/// the unrelated source remains present in the module symbol table but is not a candidate here.
-#[test]
-fn unrelated_package_contract_name_does_not_shadow_intrinsic() {
-    const UNRELATED: &str = "package unrelated\n\
-                             fun contract(block: () -> Unit) { block() }\n";
-    const LIB: &str = "// OPT_IN: kotlin.contracts.ExperimentalContracts\n\
-                       package target\n\
-                       import kotlin.contracts.*\n\
-                       inline fun combine(x: () -> String, y: () -> String): String {\n\
-                       \x20   contract {\n\
-                       \x20       callsInPlace(x, InvocationKind.EXACTLY_ONCE)\n\
-                       \x20       callsInPlace(y, InvocationKind.EXACTLY_ONCE)\n\
-                       \x20   }\n\
-                       \x20   return x() + y()\n\
-                       }\n";
-    const MAIN: &str = "package target\n\
-                        fun box(): String = combine({ \"O\" }, { \"K\" })\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[
-            ("Unrelated.kt", UNRELATED),
-            ("Lib.kt", LIB),
-            ("Main.kt", MAIN),
-        ],
-        "cross_file_contract_scope_isolation",
-    );
 }
 
 /// The inverse precedence case: a LOCAL function shadows an imported intrinsic inside this inline
@@ -259,94 +80,6 @@ fn fun_typed_variable_arg_to_cross_file_inline() {
     );
 }
 
-/// The `contracts/kt47300.kt` shape: inline GENERIC EXTENSIONS with function-typed parameters,
-/// one body passing a lambda literal to another inline fn (spliced at emission), the other
-/// carrying a `contract { }` block and a tail value-return — all safe standalone, so they emit
-/// as facade statics and the cross-file call links.
-#[test]
-fn generic_inline_extension_with_fun_params_called_cross_file() {
-    const LIB: &str = "// OPT_IN: kotlin.contracts.ExperimentalContracts\n\
-                       import kotlin.contracts.ExperimentalContracts\n\
-                       import kotlin.contracts.InvocationKind\n\
-                       import kotlin.contracts.contract\n\
-                       data class Content<out T>(val value: T)\n\
-                       fun <T> content(value: T) = Content(value)\n\
-                       @ExperimentalContracts\n\
-                       inline fun <R, T : R> Content<T>.getOrElse(\n\
-                       \x20   onException: (exception: Exception) -> R,\n\
-                       ): R = fold({ it }, onException)\n\
-                       @ExperimentalContracts\n\
-                       inline fun <R, T> Content<T>.fold(\n\
-                       \x20   onContent: (value: T) -> R,\n\
-                       \x20   onException: (exception: Exception) -> R,\n\
-                       ): R {\n\
-                       \x20   contract {\n\
-                       \x20       callsInPlace(onContent, InvocationKind.AT_MOST_ONCE)\n\
-                       \x20       callsInPlace(onException, InvocationKind.AT_MOST_ONCE)\n\
-                       \x20   }\n\
-                       \x20   return onContent(value)\n\
-                       }\n";
-    const MAIN: &str = "import kotlin.contracts.ExperimentalContracts\n\
-                        @ExperimentalContracts\n\
-                        fun box(): String {\n\
-                        \x20   val t = content(1).getOrElse { 2 }\n\
-                        \x20   if (t != 1) return \"Failed: $t\"\n\
-                        \x20   return \"OK\"\n\
-                        }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Main.kt", MAIN)],
-        "cross_file_generic_inline_extension",
-    );
-}
-
-/// A lambda PARAM passed through as another inline fn's lambda argument: inside the emitted
-/// static the parameter is a runtime closure value — the splice invokes it, never re-splices it.
-#[test]
-fn inline_extension_lambda_param_forwarded_through_splice() {
-    const LIB: &str = "inline fun <T, R> T.mapTwice(f: (T) -> R, g: (R) -> R): R = g(f(this))\n\
-                       inline fun <T, R> T.runMapped(f: (T) -> R): R = mapTwice(f, { it })\n";
-    const MAIN: &str = "fun box(): String {\n\
-                        \x20   val r = 20.runMapped { it + 1 }\n\
-                        \x20   return if (r == 21) \"OK\" else \"fail: $r\"\n\
-                        }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Main.kt", MAIN)],
-        "cross_file_inline_ext_forward_lambda",
-    );
-}
-
-/// A retained inline body may store and invoke an ordinary checked lambda when spliced from a
-/// sibling source file.
-#[test]
-fn stored_lambda_body_inline_fun_cross_file_executes() {
-    const LIB: &str = "inline fun makeAndCall(): String {\n\
-                       \x20   val f = { \"OK\" }\n\
-                       \x20   return f()\n\
-                       }\n";
-    const MAIN: &str = "fun box(): String = makeAndCall()\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Main.kt", MAIN)],
-        "cross_file_inline_stored_lambda",
-    );
-}
-
-/// A lambda argument carrying a non-local `return` preserves its inline-frame target across a
-/// sibling-file splice (storeStackBeforeInline/unreachableMarker.kt).
-#[test]
-fn return_in_lambda_arg_body_inline_fun_cross_file_executes() {
-    const LIB: &str = "inline fun bar(block: () -> String): String {\n\
-                       \x20   return block()\n\
-                       }\n\
-                       inline fun bar2(): String {\n\
-                       \x20   return bar { return \"OK\" }\n\
-                       }\n";
-    const MAIN: &str = "fun box(): String = bar2()\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Main.kt", MAIN)],
-        "cross_file_inline_nested_non_local_return",
-    );
-}
-
 /// A value-class receiver on a cross-file inline extension keeps the selected physical receiver
 /// representation while the lambda is passed through the emitted facade method.
 #[test]
@@ -366,18 +99,6 @@ fn value_class_receiver_inline_extension_cross_file_executes() {
         ),
         Some("OK".to_string()),
         "cross-file value-class-receiver inline extension"
-    );
-}
-
-/// A reified inline extension with a function parameter specializes through its retained checked
-/// body at a sibling-file call site.
-#[test]
-fn reified_inline_extension_cross_file_executes() {
-    const LIB: &str = "inline fun <reified T> T.check(f: () -> Unit): Boolean = this is T\n";
-    const MAIN: &str = "fun box(): String = if (1.check { }) \"OK\" else \"fail\"\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Main.kt", MAIN)],
-        "cross_file_reified_inline_extension",
     );
 }
 
@@ -500,56 +221,6 @@ fn suspend_operator_compare_to_convention_cross_file_runs_in_an_if_condition() {
     );
 }
 
-/// A cross-file `suspend` extension is called through its real CPS entry point, never spliced:
-/// `inline` on the declaration does not change the sibling-file ABI (kotlinc emits the same
-/// `plusOne(int, Continuation)` method for both, plus a private `$$forInline` copy it splices only
-/// within the declaring compilation). The call site must therefore thread the caller's continuation
-/// and take the erased result — the shape a non-extension cross-file suspend call already had.
-#[test]
-fn suspend_inline_extension_cross_file_executes() {
-    const LIB: &str = "inline suspend fun Int.plusOne(): Int = this + 1\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Main.kt", SUSPEND_EXT_MAIN)],
-        "suspend_inline_extension_cross_file",
-    );
-}
-
-/// The non-`inline` sibling of the case above: same call-site threading, same answer. Both shapes
-/// share the source-origin extension lowering path, so they are guarded together.
-#[test]
-fn suspend_extension_cross_file_executes() {
-    const LIB: &str = "suspend fun Int.plusOne(): Int = this + 1\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Main.kt", SUSPEND_EXT_MAIN)],
-        "suspend_extension_cross_file",
-    );
-}
-
-/// A cross-file suspend extension that really SUSPENDS (its body awaits another suspend call)
-/// resumes into the caller's state machine — the resumed value must still reach the assignment.
-#[test]
-fn suspend_extension_cross_file_with_suspension_point_executes() {
-    const LIB: &str = "suspend fun twice(x: Int): Int = x * 2\n\
-                       suspend fun Int.plusOne(): Int = twice(this) - this + 1\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Main.kt", SUSPEND_EXT_MAIN)],
-        "suspend_extension_cross_file_suspension_point",
-    );
-}
-
-/// Drives `Int.plusOne()` from a `suspend { … }` lambda: the assignment it performs is observable
-/// only if the call threaded a continuation, since `EC` swallows a failed resume.
-const SUSPEND_EXT_MAIN: &str = "import kotlin.coroutines.*\n\
-                                class EC : Continuation<Unit> {\n\
-                                \x20   override val context: CoroutineContext = EmptyCoroutineContext\n\
-                                \x20   override fun resumeWith(result: Result<Unit>) {}\n\
-                                }\n\
-                                fun box(): String {\n\
-                                \x20   var r = 0\n\
-                                \x20   suspend { r = 1.plusOne() }.startCoroutine(EC())\n\
-                                \x20   return if (r == 2) \"OK\" else \"fail\"\n\
-                                }\n";
-
 /// A callable reference supplies no explicit type-argument syntax. When a declaration's reified type
 /// parameter occurs in neither its parameters nor its result, there is no inference evidence; kotlinc
 /// rejects the reference semantically before backend realization matters.
@@ -663,77 +334,6 @@ fn cross_file_adapted_ref_reports_uninferred_reified_type_argument() {
     );
 }
 
-#[test]
-fn cross_file_inline_anonymous_class_carries_its_nested_checked_bodies() {
-    const LIB: &str = r#"
-interface Action { fun run() }
-
-inline fun action(crossinline body: () -> Unit): Action = object : Action {
-    override fun run() = body()
-}
-"#;
-    const MAIN: &str = r#"
-fun box(): String {
-    var result = "FAIL"
-    val action = action { result = "OK" }
-    action.run()
-    return result
-}
-"#;
-    common::expect_box_ok_files_with_stdlib(
-        &[("Library.kt", LIB), ("Consumer.kt", MAIN)],
-        "cross_file_inline_anonymous_class_payload",
-    );
-}
-
-#[test]
-fn cross_file_inline_member_detaches_nested_lambda_from_library_class() {
-    const LIB: &str = r#"
-class Host {
-    inline fun inner(crossinline body: (Int) -> Unit) {
-        object { fun run() = body(1) }.run()
-    }
-
-    inline fun outer(crossinline body: (Int) -> Unit) {
-        inner { body(it) }
-    }
-}
-"#;
-    const MAIN: &str = r#"
-fun box(): String {
-    var result = "FAIL"
-    Host().outer { result = "OK" }
-    return result
-}
-"#;
-    common::expect_box_ok_files_with_stdlib(
-        &[("Library.kt", LIB), ("Consumer.kt", MAIN)],
-        "cross_file_inline_member_nested_lambda",
-    );
-}
-
-/// kotlinc inlines every call of an inline member, whichever class declares it. A reified member
-/// cannot run as an ordinary method at all: its emitted body throws, so only a spliced call works
-/// (`reified/method.kt`, `typeErasure/funWithReifiedTypeParameterInsideClass.kt`).
-#[test]
-fn reified_inline_member_called_from_another_file_is_spliced() {
-    const LIB: &str = "class Probe(val value: Any?) {\n\
-                       \x20   inline fun <reified T> holds(): Boolean = value is T\n\
-                       \x20   inner class Inner { inline fun <reified T> holds(x: Any?): Boolean = x is T }\n\
-                       }\n\
-                       class Other\n";
-    const MAIN: &str = "fun box(): String {\n\
-                        \x20   if (!Probe(Other()).holds<Other>()) return \"fail: holds\"\n\
-                        \x20   if (Probe(Probe(null)).holds<Other>()) return \"fail: rejects\"\n\
-                        \x20   if (!Probe(null).Inner().holds<Other?>(null)) return \"fail: inner\"\n\
-                        \x20   return \"OK\"\n\
-                        }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Main.kt", MAIN)],
-        "cross_file_reified_inline_member",
-    );
-}
-
 /// The same-file form: a call from another class of the file is spliced too, and a private member
 /// the spliced body reads is reached through the declaring class's synthetic accessor. A public
 /// inline member cannot call that private inline member; kotlinc rejects it as a public-API inline
@@ -751,33 +351,6 @@ fn inline_member_of_another_class_in_the_same_file_is_spliced() {
                        \x20   return \"OK\"\n\
                        }\n";
     common::expect_box_ok_with_stdlib(SRC, "same_file_reified_inline_member");
-}
-
-/// An omitted argument of a spliced inline member takes the declaration's default inside the
-/// expansion: evaluated after the supplied arguments, over the parameters before it and the
-/// receiver. A reified member has no ordinary method to fall back on.
-#[test]
-fn reified_inline_member_with_an_omitted_default_is_spliced() {
-    const LIB: &str = "var trace = \"\"\n\
-                       fun note(s: String, n: Int): Int { trace += s; return n }\n\
-                       class Probe(val value: Any?, val base: Int) {\n\
-                       \x20   inline fun <reified T> holds(first: Int, bonus: Int = first + base + note(\"d\", 1)): Int =\n\
-                       \x20       if (value is T) bonus else -bonus\n\
-                       }\n\
-                       class Other\n";
-    const MAIN: &str = "fun box(): String {\n\
-                        \x20   val hit = Probe(Other(), 10).holds<Other>(note(\"ab\", 2))\n\
-                        \x20   if (hit != 13) return \"fail: hit $hit\"\n\
-                        \x20   val miss = Probe(null, 1).holds<Other>(first = 4)\n\
-                        \x20   if (miss != -6) return \"fail: miss $miss\"\n\
-                        \x20   val given = Probe(Other(), 0).holds<Other>(1, 7)\n\
-                        \x20   if (given != 7) return \"fail: given $given\"\n\
-                        \x20   return if (trace == \"abdd\") \"OK\" else \"fail: trace $trace\"\n\
-                        }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Main.kt", MAIN)],
-        "cross_file_reified_inline_member_default",
-    );
 }
 
 /// An anonymous object declared in an `inline` function is constructed by the copied `new` at

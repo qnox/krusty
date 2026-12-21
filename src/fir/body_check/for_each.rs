@@ -2,17 +2,48 @@
 //! the order of kotlinc's `HeaderInfoBuilder`.
 
 use super::*;
+use crate::ast::TypeRef;
+
+/// Source inputs for a checked `for (name (: Type)? in iterable) body` loop.
+pub(super) struct ForEachLoop<'a> {
+    pub(super) name: &'a str,
+    pub(super) ty: Option<&'a TypeRef>,
+    pub(super) iterable: ExprId,
+    pub(super) body: ExprId,
+    pub(super) label: &'a Option<String>,
+}
 
 impl BodyFirChecker<'_> {
+    pub(super) fn loop_variable_type(
+        &self,
+        ty: Option<&TypeRef>,
+        default: ResolvedTy,
+    ) -> Result<ResolvedTy, BodyCheckFailure> {
+        let Some(annotation) = ty else {
+            return Ok(default);
+        };
+        let declared = self.info.resolved_type(annotation).ok_or_else(|| {
+            self.failure(
+                Some(annotation.span),
+                BodyCheckFailureKind::UnresolvedTypeSyntax,
+            )
+        })?;
+        self.resolved_type(annotation.span, declared)
+    }
+
     pub(super) fn for_each_statement(
         &mut self,
         statement: StmtId,
         origin: OriginId,
-        name: &str,
-        iterable: ExprId,
-        body: ExprId,
-        label: &Option<String>,
+        for_each: ForEachLoop<'_>,
     ) -> Result<FirStatementKind, BodyCheckFailure> {
+        let ForEachLoop {
+            name,
+            ty,
+            iterable,
+            body,
+            label,
+        } = for_each;
         let target = self.body.add_control_target(FirControlTarget {
             origin,
             kind: FirControlTargetKind::Loop,
@@ -39,6 +70,7 @@ impl BodyFirChecker<'_> {
             .copied()
             .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
         let element_ty = self.resolved_type(span, element_ty)?;
+        let variable_ty = self.loop_variable_type(ty, element_ty)?;
         let variable = self.loop_variable(statement, name);
         // The iterable runs before the body, and a counted loop's header is known from it alone.
         let iterable_expression = self.expression(iterable)?;
@@ -49,7 +81,13 @@ impl BodyFirChecker<'_> {
         {
             None
         } else {
-            self.progression_loop_header(variable, element_ty, iterable, iterable_expression)?
+            self.progression_loop_header(
+                variable,
+                element_ty,
+                variable_ty,
+                iterable,
+                iterable_expression,
+            )?
         };
         if progression.is_some() {
             self.counted_loop_variables.insert(variable);
@@ -61,8 +99,8 @@ impl BodyFirChecker<'_> {
                 name,
                 LocalBinding {
                     value: variable,
-                    ty: element_ty,
-                    declared_ty: element_ty,
+                    ty: variable_ty,
+                    declared_ty: variable_ty,
                     mutable: false,
                     lateinit: false,
                 },
@@ -74,10 +112,19 @@ impl BodyFirChecker<'_> {
         {
             body = consumed;
             header
+        } else if let Some(indexing) = self.unsigned_array_indexing(span, iteration_ty)? {
+            FirLoopHeader::Iterable {
+                variable,
+                element_ty,
+                variable_ty,
+                kind: FirBuiltinIterableKind::UnsignedArray(Box::new(indexing)),
+                iterable: iterable_expression,
+            }
         } else if iteration_ty.array_elem().is_some() || iteration_ty == Ty::String {
             FirLoopHeader::Iterable {
                 variable,
-                variable_ty: element_ty,
+                element_ty,
+                variable_ty,
                 kind: if iteration_ty == Ty::String {
                     FirBuiltinIterableKind::String
                 } else {
@@ -96,7 +143,8 @@ impl BodyFirChecker<'_> {
                 })?;
             FirLoopHeader::Iterable {
                 variable,
-                variable_ty: element_ty,
+                element_ty,
+                variable_ty,
                 kind: FirBuiltinIterableKind::CharSequence(Box::new(indexing)),
                 iterable: iterable_expression,
             }
@@ -107,7 +155,7 @@ impl BodyFirChecker<'_> {
                 statement,
                 iterable,
                 variable,
-                element_ty,
+                variable_ty,
                 iterable_expression,
             )?
         };

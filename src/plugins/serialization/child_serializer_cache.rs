@@ -90,7 +90,7 @@ pub(super) fn cached_element(
     }
     let cached = read_cached_slot(ir, local, k);
     Some(if super::is_nullable(ty) {
-        super::wrap_nullable_serializer(ir, cached)
+        super::wrap_nullable_serializer(ir, cached, *ty)
     } else {
         cached
     })
@@ -529,7 +529,7 @@ impl ChildSerializersBody<'_> {
                         &annotated,
                     );
                     if super::is_nullable(&element.serializer_ty) {
-                        super::wrap_nullable_serializer(ir, base)
+                        super::wrap_nullable_serializer(ir, base, element.serializer_ty)
                     } else {
                         base
                     }
@@ -548,7 +548,7 @@ impl ChildSerializersBody<'_> {
                     if super::is_nullable(&element.serializer_ty) {
                         let narrowed =
                             super::deserialize_body::narrowed(ir, base, super::KSERIALIZER_FQ);
-                        super::wrap_nullable_serializer(ir, narrowed)
+                        super::wrap_nullable_serializer(ir, narrowed, element.serializer_ty)
                     } else {
                         base
                     }
