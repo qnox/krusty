@@ -3,7 +3,7 @@
 use super::*;
 
 impl BodyFirChecker<'_> {
-    fn record_expression_suspension(&mut self, source: ExprId) {
+    pub(super) fn record_expression_suspension(&mut self, source: ExprId) {
         let invoke = match self.info.expr_lowers.get(&source) {
             Some(
                 ExprLowering::Invoke { kind, .. } | ExprLowering::SafePropertyInvoke { kind, .. },
