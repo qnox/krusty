@@ -1037,3 +1037,24 @@ fn wasm_legacy_dependency_negates_a_positive_membership_call() {
     assert_eq!(run.stdout.as_slice(), reference.as_bytes());
     std::fs::remove_dir_all(work).expect("remove the membership fixture directory");
 }
+
+/// A library body calls an override and leaves out arguments an interface member declares.
+#[test]
+fn wasm_library_override_of_an_interface_member_takes_its_defaults() {
+    let source = include_str!("box_regressions/multimodule/DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults.kt");
+    let stem = "DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library body calling an override of an interface member on {}",
+            target.name()
+        );
+    }
+}

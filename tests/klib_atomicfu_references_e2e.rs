@@ -274,3 +274,21 @@ fn atomicfu_consumer_runs(program: &str, producer_arguments: &[&str]) {
     assert_eq!(output.stderr, Vec::<u8>::new());
     std::fs::remove_dir_all(work).unwrap();
 }
+
+const OVERRIDE_OF_INTERFACE_MEMBER_DEFAULTS: &str =
+    include_str!("box_regressions/multimodule/DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults.kt");
+
+/// A library body calls an override and leaves out arguments an interface member declares.
+#[test]
+fn a_dependency_body_calls_an_override_of_an_interface_member_leaving_defaults() {
+    atomicfu_consumer_runs(OVERRIDE_OF_INTERFACE_MEMBER_DEFAULTS, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_body_calls_an_override_of_an_interface_member_leaving_defaults() {
+    atomicfu_consumer_runs(
+        OVERRIDE_OF_INTERFACE_MEMBER_DEFAULTS,
+        &["-Xklib-ir-inliner=disabled"],
+    );
+}

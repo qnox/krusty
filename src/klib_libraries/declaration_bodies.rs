@@ -1835,21 +1835,52 @@ impl KlibDeclarationBodies {
         inherited: &dyn Fn(&KlibIrSignature) -> Option<KlibIrSignature>,
     ) -> EmittedBody {
         let inventory = self.emitted_body_symbols(identity, forms);
-        let callables = inventory
-            .callables
-            .into_iter()
-            .filter_map(|symbol| {
-                let resolved = inherited(&symbol.signature);
-                declaration_signature(resolved.as_ref().unwrap_or(&symbol.signature))
-            })
-            .filter_map(
-                |declaration| match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
+        let resolve = |symbols: Vec<&KlibIrSymbol>| -> Vec<KlibDependencyCallable> {
+            symbols
+                .into_iter()
+                .filter_map(|symbol| {
+                    let resolved = inherited(&symbol.signature);
+                    declaration_signature(resolved.as_ref().unwrap_or(&symbol.signature))
+                })
+                .filter_map(|declaration| {
+                    match self.linked_origin(&identity.module, &declaration) {
+                        KlibCalleeOrigin::Exact(callee) => Some(callee),
+                        KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
+                    }
+                })
+                .collect()
+        };
+        let mut callables = resolve(inventory.callables);
+        // A call leaving an argument out of an override takes the default entry of the
+        // declaration that declares it, so that declaration is reached with the call.
+        let suppliers = callables
+            .iter()
+            .filter_map(|callee| self.inherited_defaults_supplier(callee).ok().flatten())
+            .filter_map(|supplier| {
+                match self.linked_origin(
+                    &identity.module,
+                    &KlibDeclarationSignature::Public(supplier),
+                ) {
+                    KlibCalleeOrigin::Exact(supplier) => Some(supplier),
                     KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
-            .collect::<Vec<KlibDependencyCallable>>();
-        let mut callables = callables;
+                }
+            })
+            .collect::<Vec<_>>();
+        callables.extend(suppliers);
+        // A bodyless member's defaults run in the entry a call leaving them out goes through, so
+        // what they call is reached with the member.
+        let defaulted = callables
+            .iter()
+            .filter(|callee| {
+                self.function(callee).is_some_and(|(_, function)| {
+                    function.body.is_none() && function.declares_default()
+                })
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for callee in defaulted {
+            callables.extend(resolve(self.emitted_body_symbols(&callee, forms).callables));
+        }
         callables.extend(inventory.inherited_class_bodies);
         let exact = |symbols: Vec<&KlibIrSymbol>| -> Vec<KlibDependencyCallable> {
             symbols

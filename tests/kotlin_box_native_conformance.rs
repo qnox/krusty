@@ -2668,3 +2668,12 @@ fn native_links_a_library_s_value_classes_from_its_klib() {
         "nativeLibraryValueClasses",
     );
 }
+
+/// A library body calls an override and leaves out arguments an interface member declares.
+#[test]
+fn native_official_dependency_override_of_an_interface_member_takes_its_defaults() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults.kt"),
+        "DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults",
+    );
+}
