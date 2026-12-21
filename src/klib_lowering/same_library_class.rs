@@ -560,18 +560,24 @@ pub(super) fn classifier(
     }
 }
 
-/// Whether the classifier `name` is an interface `module` itself declares without publishing it,
-/// or `None` when `module` declares no such class.
-pub(super) fn local_classifier_is_interface(
+/// Whether the classifier `name` is an interface, or `None` when no declaration of it is known.
+/// A class `module` declares without publishing it is that library's own declaration of the name,
+/// so it is read from its bodies; every other classifier is the selected declarations'. This is the
+/// one lookup the linkers share.
+pub(super) fn classifier_is_interface(
+    declarations: &dyn crate::symbol_source::SymbolSource,
     bodies: &KlibDeclarationBodies,
     module: &str,
     name: TypeName,
 ) -> Option<bool> {
-    bodies
-        .module_local_class_where(module, |signature| {
-            classifier_name(module, signature) == Some(name)
-        })
-        .map(|(_, class)| class_kind(class.base.flags) == TypeKind::Interface)
+    match bodies.module_local_class_where(module, |signature| {
+        classifier_name(module, signature) == Some(name)
+    }) {
+        Some((_, class)) => Some(class_kind(class.base.flags) == TypeKind::Interface),
+        None => declarations
+            .classifier(name)
+            .map(|record| record.is_interface()),
+    }
 }
 
 /// The calling compilation's class model `public`, extended with the same-library classes
@@ -1008,6 +1014,34 @@ pub(super) fn link_interface<'bodies>(
     )?)))
 }
 
+/// Whether the interface `module` declares at `signature` has a member, its own or one it inherits
+/// from the interfaces of `module` it extends. An interface `module` does not declare is assumed
+/// to have members.
+fn local_interface_has_members(
+    bodies: &KlibDeclarationBodies,
+    module: &str,
+    signature: &KlibIrSignature,
+    visited: &mut Vec<KlibIrSignature>,
+) -> bool {
+    let Some((arena, class)) = bodies.module_local_class(module, signature) else {
+        return true;
+    };
+    if visited.contains(signature) {
+        return false;
+    }
+    visited.push(signature.clone());
+    class.members.iter().any(|member| {
+        matches!(
+            member,
+            KlibIrMember::Function(_) | KlibIrMember::Property(_) | KlibIrMember::Field(_)
+        )
+    }) || class.supertypes.iter().any(|&supertype| {
+        matches!(arena.ty(supertype), KlibIrType::Simple { classifier, .. }
+            if bodies.module_local_class(module, &classifier.signature).is_some()
+                && local_interface_has_members(bodies, module, &classifier.signature, visited))
+    })
+}
+
 fn prepare_interface<'a>(
     source: LocalClassSource<'a, '_>,
     arena: &'a KlibIrArena,
@@ -1038,21 +1072,11 @@ fn prepare_interface<'a>(
     }
     // An installed interface's members take numbers of their own, which one extending it would
     // have to share.
-    // An interface that declares none takes no number, so extending it shares nothing.
+    // An interface with no member of its own or inherited one takes no number, so extending it
+    // shares nothing.
     for (parent, _) in &local_interfaces {
-        let declares_members = source
-            .bodies
-            .module_local_class(source.module, parent)
-            .is_none_or(|(_, parent)| {
-                parent.members.iter().any(|member| {
-                    matches!(
-                        member,
-                        KlibIrMember::Function(_)
-                            | KlibIrMember::Property(_)
-                            | KlibIrMember::Field(_)
-                    )
-                })
-            });
+        let declares_members =
+            local_interface_has_members(source.bodies, source.module, parent, &mut Vec::new());
         if declares_members {
             return Err(unsupported(
                 "a non-public interface extending a non-public interface that declares members",

@@ -322,7 +322,7 @@ impl Checker<'_> {
         let Some(signature) = self.constructor_candidate_signature(scope, class, candidate) else {
             return false;
         };
-        let message = format!("too many arguments for '{signature}'.");
+        let message = crate::diagnostic_wording::too_many_arguments(&signature);
         let mut reported = false;
         for error in &failure.errors {
             let CallArgMappingError::TooManyArguments { argument, .. } = error else {
@@ -331,7 +331,8 @@ impl Checker<'_> {
             let Some(&expression) = arguments.args.get(*argument) else {
                 continue;
             };
-            self.diags.error(self.span(expression), message.clone());
+            self.diags
+                .report_error(self.span(expression), message.clone());
             reported = true;
         }
         reported
