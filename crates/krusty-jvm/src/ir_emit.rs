@@ -204,7 +204,7 @@ use class_pool_seed::{
     seed_enum_constructor_locals, seed_plain_constructor_locals, seed_plain_constructor_tail,
     seed_value_class_method_locals, seed_value_ctor_after_members, PlainClassPoolSeed,
 };
-pub(super) use enclosure::{class_enclosure, property_accessor_function};
+pub(super) use enclosure::{class_enclosure, property_accessor_function, RealizedEnclosure};
 use primary_constructor_parameters::{
     primary_ctor_parameter_fields, primary_ctor_source_parameters,
 };
@@ -1787,7 +1787,7 @@ fn emit_class(
     // A LOCAL or ANONYMOUS class carries kotlinc's `EnclosingMethod` attribute: without it
     // reflection reads the class as top-level and `simpleName` reports the whole `owner$Local` name.
     // Lowering records the exact semantic scope; the backend realizes its owner and descriptor.
-    enclosure::enclose_class(ir, env, c, facade, &mut cw);
+    enclosure::enclose_class(env, c, &mut cw);
     if ir.specialized_anonymous_classes.contains_key(&class_id) {
         start_regenerated_anonymous_source_map(ir, class_id, &mut cw);
     } else {

@@ -18,6 +18,10 @@ pub(super) struct InnerClasses {
     paths: DeclarationPaths,
     /// The class each class declared in executable code is declared in, by internal name.
     declaring: Rc<HashMap<String, String>>,
+    /// Each class declared in executable code of this file, with the realized scope its
+    /// `EnclosingMethod` names. The `declaring` map and every writer's `EnclosingMethod` read this
+    /// one computation.
+    enclosures: HashMap<String, crate::ir_emit::RealizedEnclosure>,
     /// Source declaration visitation order, independent of emitted constructor evaluation.
     source_orders: Rc<HashMap<String, u32>>,
     /// Specialized lambdas regenerated at a call site. kotlinc's inliner copies the
@@ -257,6 +261,17 @@ impl InnerClasses {
         }
         // kotlinc's `ClassCodegen` generates a class declared in executable code from the class
         // whose code declares it, and lists it there: the class its `EnclosingMethod` names.
+        // Every class the file can write, including one an inline function of another source file
+        // declares when this file compiles it from that function's body.
+        let enclosures: HashMap<String, crate::ir_emit::RealizedEnclosure> = ir
+            .classes
+            .iter()
+            .filter_map(|class| {
+                let enclosure =
+                    crate::ir_emit::class_enclosure(ir, override_results, class, facade)?;
+                Some((class.fq_name(), enclosure))
+            })
+            .collect();
         let declaring = ir
             .classes
             .iter()
@@ -266,9 +281,8 @@ impl InnerClasses {
                     .is_some_and(|scope| !foreign_scope(ir, scope))
             })
             .filter_map(|class| {
-                let (owner, _) =
-                    crate::ir_emit::class_enclosure(ir, override_results, class, facade)?;
-                Some((class.fq_name(), owner))
+                let (owner, _) = enclosures.get(&class.fq_name())?;
+                Some((class.fq_name(), owner.clone()))
             })
             .collect();
         let source_orders = ir
@@ -284,6 +298,7 @@ impl InnerClasses {
             specs: specs.into_iter().map(Rc::new).collect(),
             paths: Rc::new(paths),
             declaring: Rc::new(declaring),
+            enclosures,
             source_orders: Rc::new(source_orders),
             call_sites: Rc::new(call_site_regenerated_lambdas(ir)),
             copied_inline_holders: Rc::new(copied_inline_capture_holders(ir, facade, lambda_modes)),
@@ -295,6 +310,14 @@ impl InnerClasses {
             )),
             orders: Rc::default(),
         }
+    }
+
+    /// The realized scope `class` is declared in, as computed once for the file.
+    pub(super) fn enclosure_of(
+        &self,
+        class: &IrClass,
+    ) -> Option<&crate::ir_emit::RealizedEnclosure> {
+        self.enclosures.get(&class.fq_name())
     }
 
     pub(super) fn register(&self, writer: &mut ClassWriter) {
