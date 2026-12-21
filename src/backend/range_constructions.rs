@@ -69,6 +69,7 @@ pub(crate) fn realize(
         };
         ir.exprs[expression] = IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target,
                 default_provider: None,
                 params,

@@ -710,12 +710,14 @@ fun use() { two(1); P(y = 2); listOf(1).subList(0) }
             source: "\
 fun two(a: Int, b: Int = 0) = a + b
 class P(val x: Int)
-fun use() { two(1, 2, 3); P(1, 2) }
+fun Int.ext(a: Int): Int = a
+fun use() { two(1, 2, 3); P(1, 2); 5.ext(1, 2) }
 ",
             arguments: &[],
             diagnostics: &[
-                "TooMany.kt:3:23: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'fun two(a: Int, b: Int = ...): Int'.",
-                "TooMany.kt:3:32: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'constructor(x: Int): P'.",
+                "TooMany.kt:4:23: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'fun two(a: Int, b: Int = ...): Int'.",
+                "TooMany.kt:4:32: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'constructor(x: Int): P'.",
+                "TooMany.kt:4:45: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'fun Int.ext(a: Int): Int'.",
             ],
         },
         // A block body that can reach its end where a value is required: kotlinc reports it at the
