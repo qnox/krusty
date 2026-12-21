@@ -25,6 +25,8 @@ struct Args<'a> {
     /// of its own: `expect`/`actual` outside one is rejected at the modifier by both compilers,
     /// and this check must not pile a second sentence on top of that.
     multiplatform: bool,
+    /// Whether both compilers render each diagnostic's factory name (`[NAME] message`).
+    render_names: bool,
 }
 
 /// Run both compilers over the files already written into `dir` and return both complete ledgers.
@@ -45,6 +47,9 @@ fn both_reports(
             .iter()
             .map(|argument| (*argument).to_string()),
     );
+    if args.render_names {
+        reference_args.push("-Xrender-internal-diagnostic-names".to_string());
+    }
     reference_args.extend([
         "-d".to_string(),
         reference_out.to_string_lossy().into_owned(),
@@ -64,6 +69,7 @@ fn both_reports(
             args.multiplatform
                 .then_some("-XXLanguage:+MultiPlatformProjects")
                 .into_iter()
+                .chain(args.render_names.then_some("-Xrender-internal-diagnostic-names"))
                 .chain(["-no-stdlib", "-cp"]),
         )
         .arg(common::stdlib_jar())
@@ -141,6 +147,7 @@ fn both(source: &str, stem: &str) -> (Vec<Reported>, Vec<Reported>) {
             sources: std::slice::from_ref(&file),
             reference: &[],
             multiplatform: true,
+            render_names: false,
         },
     )
 }
@@ -193,6 +200,7 @@ fn split_reports(
             sources: &sources,
             reference: &["-Xexpect-actual-classes", &common_sources],
             multiplatform: true,
+            render_names: false,
         },
     )
 }
@@ -491,6 +499,7 @@ fn the_check_needs_the_multiplatform_feature() {
             sources: std::slice::from_ref(&file),
             reference: &[],
             multiplatform: false,
+            render_names: false,
         },
     );
     assert_eq!(krusty, reference, "the complete ledgers must agree");
@@ -2575,5 +2584,144 @@ fn an_alias_chain_to_a_dependency_class_is_compared_with_that_class() {
         reference.iter().map(ToString::to_string).collect(),
         5,
         "the alias chain, the partial application and the mutable list are each judged by their class",
+    );
+}
+
+/// The factory name of each diagnostic in the complete ledger, with its position and message, for a
+/// split source set both compilers are asked to render names for.
+fn named_split_reports(
+    stem: &str,
+    common_sources: &[(&str, &str)],
+    platform: &[(&str, &str)],
+) -> (Vec<Reported>, Vec<Reported>) {
+    let dir = common::scratch_dir().expect("scratch dir");
+    let write = |files: &[(&str, &str)]| {
+        files
+            .iter()
+            .map(|(name, source)| {
+                let path = dir.join(name);
+                std::fs::write(&path, source).expect("write a fragment");
+                path
+            })
+            .collect::<Vec<_>>()
+    };
+    let common_paths = write(common_sources);
+    let mut sources = common_paths.clone();
+    sources.extend(write(platform));
+    let common_flag = format!(
+        "-Xcommon-sources={}",
+        common_paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    both_reports(
+        &dir,
+        stem,
+        Args {
+            sources: &sources,
+            reference: &["-Xexpect-actual-classes", &common_flag],
+            multiplatform: true,
+            render_names: true,
+        },
+    )
+}
+
+/// Assert both compilers report the same complete ledger, that it names `names` in order, and that
+/// every entry carries a factory name.
+fn assert_named_identical(
+    (reference, krusty): (Vec<Reported>, Vec<Reported>),
+    names: &[&str],
+) {
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    let rendered = reference
+        .iter()
+        .map(|entry| {
+            let message = entry.rendered.as_str();
+            let end = message.find("] ").unwrap_or(0);
+            message.get(..end + 1).unwrap_or(message).to_string()
+        })
+        .collect::<Vec<_>>();
+    let expected = names
+        .iter()
+        .map(|name| format!("[{name}]"))
+        .collect::<Vec<_>>();
+    assert_eq!(rendered, expected);
+}
+
+#[test]
+fn an_expect_without_actual_is_named_no_actual_for_expect() {
+    assert_named_identical(
+        {
+            let dir = common::scratch_dir().expect("scratch dir");
+            let file = dir.join("NamedNoActual.kt");
+            std::fs::write(&file, "expect fun answer(): Int\n").expect("write the fixture");
+            both_reports(
+                &dir,
+                "NamedNoActual",
+                Args {
+                    sources: std::slice::from_ref(&file),
+                    reference: &[],
+                    multiplatform: true,
+                    render_names: true,
+                },
+            )
+        },
+        &["NO_ACTUAL_FOR_EXPECT"],
+    );
+}
+
+#[test]
+fn an_actual_without_expect_is_named_actual_without_expect() {
+    assert_named_identical(
+        named_split_reports(
+            "NamedActualWithoutExpect",
+            &[("common.kt", "expect fun answer(): Int\n")],
+            &[(
+                "platform.kt",
+                "actual fun answer(): Int = 1\nactual fun extra(): Int = 2\n",
+            )],
+        ),
+        &["ACTUAL_WITHOUT_EXPECT"],
+    );
+}
+
+#[test]
+fn an_actual_member_without_expect_is_named_actual_without_expect() {
+    assert_named_identical(
+        named_split_reports(
+            "NamedActualMemberWithoutExpect",
+            &[("common.kt", "expect class Box {\n    fun get(): Int\n}\n")],
+            &[(
+                "platform.kt",
+                "actual class Box {\n    actual fun get(): Int = 1\n    actual fun extra(): Int = 2\n}\n",
+            )],
+        ),
+        &["ACTUAL_WITHOUT_EXPECT"],
+    );
+}
+
+#[test]
+fn an_actual_class_missing_members_is_named_no_actual_class_member_for_expected_class() {
+    assert_named_identical(
+        named_split_reports(
+            "NamedMissingClassMember",
+            &[("common.kt", "expect class Box {\n    fun get(): Int\n}\n")],
+            &[("platform.kt", "actual class Box\n")],
+        ),
+        &["NO_ACTUAL_CLASS_MEMBER_FOR_EXPECTED_CLASS"],
+    );
+}
+
+#[test]
+fn an_implementation_without_actual_is_named_actual_missing() {
+    assert_named_identical(
+        named_split_reports(
+            "NamedActualMissing",
+            &[("common.kt", "expect fun answer(): Int\n")],
+            &[("platform.kt", "fun answer(): Int = 1\n")],
+        ),
+        &["ACTUAL_MISSING"],
     );
 }

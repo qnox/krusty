@@ -250,7 +250,7 @@ pub(super) fn report_unmarked_implementations(
         diags.error_named(
             name,
             crate::diag::names::ACTUAL_MISSING,
-            "declaration must be marked with 'actual'.".to_string(),
+            "Declaration must be marked with 'actual'.".to_string(),
         );
     }
 }

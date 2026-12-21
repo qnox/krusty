@@ -42,12 +42,12 @@ pub fn no_actual_for_expect(
                 std::borrow::Cow::Owned(format!("{}.{name}", package.render().replace('/', ".")))
             });
         format!(
-            "the 'expect' declaration '{name}' from '<{declaration_module}> for {platform}' has no \
+            "The 'expect' declaration '{name}' from '<{declaration_module}> for {platform}' has no \
              'actual' declaration in module '<{compilation_module}> for {platform}'."
         )
     } else {
         format!(
-            "the 'expect' declaration '{name}' has no 'actual' declaration in module \
+            "The 'expect' declaration '{name}' has no 'actual' declaration in module \
              '<{declaration_module}> for {platform}'."
         )
     }
