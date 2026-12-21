@@ -384,13 +384,12 @@ fn check_body_unit_with_parameters_and_defaults(
     let mut checker = BodyFirChecker::new(unit, owner, root_span, origins, session);
     if let Some(root) = root {
         let declaration = DeclarationId::from_raw(owner.raw());
-        checker.property_reference_delegate = matches!(file.expr(root), Expr::CallableRef { .. })
-            && !checker
-                .info
-                .context_args
-                .get(&root)
-                .is_some_and(|args| !args.is_empty())
-            && index.declaration_anchor(declaration).is_some_and(|anchor| {
+        checker.property_reference_delegate =
+            crate::resolve::capture_field_order::is_property_reference_delegate(
+                file,
+                &checker.info.context_args,
+                root,
+            ) && index.declaration_anchor(declaration).is_some_and(|anchor| {
                 anchor.kind == DeclarationKind::Property
                     && index.declaration_header(declaration).is_some_and(|header| {
                         header.flags.has(crate::fir::DeclarationFlags::DELEGATED)

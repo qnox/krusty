@@ -13,7 +13,8 @@ use super::scope::PathRoot;
 use super::CheckerScope;
 use super::{
     AnonymousObjectCapture, AnonymousObjectCaptureSource, ExprLowering, Local,
-    ReceiverFnValueOrigin, ResolvedCall, SelectedContextSources, StmtLowering, Ty,
+    ReceiverFnValueOrigin, ResolvedCall, ResolvedContextArgument, SelectedContextSources,
+    StmtLowering, Ty,
 };
 use crate::ast::{
     ClassDecl, ClassInit, CtorDelegation, Decl, DeclId, Expr, ExprId, FunBody, FunDecl, Stmt,
@@ -21,6 +22,23 @@ use crate::ast::{
 };
 use crate::diag::Span;
 use crate::fx_hash::{HashMap, HashSet};
+
+/// Whether `delegate` is a non-contextual callable reference (`by receiver::property`).
+///
+/// Such a delegate is copied into the generated member accessors, so the captures it names cannot
+/// stay constructor-parameter-only. A contextual reference instead keeps a `$delegate` field
+/// initialized in `<init>`. The resolver's capture layout and the body checker both ask this one
+/// question so that they agree on where a captured value is read.
+pub(crate) fn is_property_reference_delegate(
+    file: &crate::ast::File,
+    context_args: &HashMap<ExprId, Vec<ResolvedContextArgument>>,
+    delegate: ExprId,
+) -> bool {
+    matches!(file.expr(delegate), Expr::CallableRef { .. })
+        && !context_args
+            .get(&delegate)
+            .is_some_and(|args| !args.is_empty())
+}
 
 /// Reconcile `selected` with the fields a previous check `established`. Returns the capture list
 /// and, for each established field, its new ordinal (`None` when the capture was dropped).
@@ -1317,13 +1335,11 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                         // member accessors, so captures they name must stay stored. Contextual
                         // property-reference delegates keep a `$delegate` field initialized in
                         // `<init>`, so their captures stay construction-only.
-                        let callable_ref_delegate =
-                            matches!(self.checker.file.expr(delegate), Expr::CallableRef { .. })
-                                && !self
-                                    .checker
-                                    .context_args
-                                    .get(&delegate)
-                                    .is_some_and(|args| !args.is_empty());
+                        let callable_ref_delegate = is_property_reference_delegate(
+                            self.checker.file,
+                            &self.checker.context_args,
+                            delegate,
+                        );
                         let previous = self.use_site;
                         if callable_ref_delegate {
                             self.use_site = CaptureUseSite::Body;
