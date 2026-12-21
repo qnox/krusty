@@ -451,6 +451,15 @@ fn native_library_constructor_reads_a_companion_property_runs() {
     );
 }
 
+/// A library member tests a `lateinit` property of its class through `::property.isInitialized`.
+#[test]
+fn native_official_dependency_tests_whether_a_lateinit_property_is_initialized_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyTestsLateinitInitialization.kt"),
+        "DependencyTestsLateinitInitialization",
+    );
+}
+
 #[test]
 fn native_library_class_with_vararg_constructor_runs() {
     let source =
@@ -1350,6 +1359,24 @@ fn native_official_dependency_template_folds_constants_of_other_types_runs() {
     );
 }
 
+/// A library suspend member of a generic class bounded by an interface and its nested class.
+#[test]
+fn native_official_dependency_continuation_bound_of_a_class_formal_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyContinuationBoundOfAClassFormal.kt"),
+        "DependencyContinuationBoundOfAClassFormal",
+    );
+}
+
+/// A library `when` over a nullable parameter proves it non-null in its `else` branch.
+#[test]
+fn native_official_dependency_when_subject_proves_non_null_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyWhenSubjectProvesNonNull.kt"),
+        "DependencyWhenSubjectProvesNonNull",
+    );
+}
+
 /// A library body holds function references that kotlinc adapts to their expected function type.
 #[test]
 fn native_official_dependency_adapted_function_references_run() {
@@ -1374,6 +1401,18 @@ fn native_official_dependency_references_a_generic_class_constructor_runs() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyReferencesGenericConstructor.kt"),
         "DependencyReferencesGenericConstructor",
+    );
+}
+
+/// A library's file-private factory builds an object literal extending a generic builder and
+/// passes a builder-receiver lambda to a file-private generic setup extension.
+#[test]
+fn native_official_dependency_builds_an_object_literal_through_a_private_setup_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBuildsAnObjectLiteralThroughAPrivateSetup.kt"
+        ),
+        "DependencyBuildsAnObjectLiteralThroughAPrivateSetup",
     );
 }
 

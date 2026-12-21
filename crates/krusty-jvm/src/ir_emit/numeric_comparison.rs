@@ -39,9 +39,12 @@ impl Emitter<'_> {
                 self.ir.expr(rhs),
             );
         }
-        // Numeric. A comparison against the integer literal `0` uses the single-operand compare-to-zero
-        // branch (`ifeq`/`iflt`/… — kotlinc's form), saving the `iconst_0`. Only the int category; the
-        // others compare 3-way through `lcmp`/`dcmp*`/`fcmp*`, which already tests the result vs 0.
+        // Numeric. An equality against the integer literal `0` uses the single-operand compare-to-zero
+        // branch (`ifeq`/`ifne`), saving the `iconst_0`. An ordering keeps the constant and its
+        // `if_icmp<cond>`, as kotlinc writes it: `ConstantConditionElimination` rewrites it to the
+        // compare-to-zero branch, and that pass's dead-code removal depends on the constant being there.
+        // Only the int category; the others compare 3-way through `lcmp`/`dcmp*`/`fcmp*`, which
+        // already tests the result vs 0.
         let int_cat = numeric_cmp_int_category(lt, rt);
         // An unsigned zero is the carrier's zero: equality with it is a compare-to-zero branch too
         // (ordering an unsigned value goes through its comparator, never through here).
@@ -58,7 +61,7 @@ impl Emitter<'_> {
                 _ => false,
             }
         };
-        let cmp0_int = if int_cat && zero(rhs) {
+        let cmp0_int = if int_cat && zero(rhs) && matches!(op, Eq | Ne) {
             self.emit_value(lhs, code);
             Some((op, lt))
         } else if int_cat && zero(lhs) && matches!(op, Eq | Ne) {

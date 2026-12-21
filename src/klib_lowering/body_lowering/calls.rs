@@ -1538,6 +1538,9 @@ impl BodyLowering<'_> {
         if let Some((classifier, member)) = self.linker.implicit_enum_member(self.ir, &signature)? {
             return self.implicit_enum_member(classifier, member, access, ty);
         }
+        if self.linker.lateinit_initialization(&signature)? {
+            return self.lateinit_initialization(access, ty);
+        }
         if access.type_arguments.is_empty() {
             if let Some(primitive) = self.linker.common_primitive(&signature)? {
                 return self.primitive_call(primitive, access, ty);

@@ -126,7 +126,14 @@ impl BodyLowering<'_> {
     /// nested declaration captures qualifies as well.
     fn tested_value_proof(&self, read: KlibIrExprId, mutable: bool) -> Option<NullProvenRead> {
         match &self.arena.expr(read).kind {
-            KlibIrExprKind::GetValue { symbol, .. } => self.stable_value_proof(symbol, mutable),
+            KlibIrExprKind::GetValue { symbol, .. } => {
+                // A compiler temporary that names a stable value (a `when` subject) is read as
+                // that value, so its test proves the value itself.
+                if let Some((_, initializer)) = self.compiler_alias(symbol) {
+                    return self.tested_value_proof(initializer, mutable);
+                }
+                self.stable_value_proof(symbol, mutable)
+            }
             KlibIrExprKind::Call {
                 super_qualifier: None,
                 ..
