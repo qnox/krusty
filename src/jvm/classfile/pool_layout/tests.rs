@@ -292,6 +292,46 @@ fn an_orphaned_descriptor_settles_after_the_header_of_a_method_without_code_entr
 }
 
 #[test]
+fn an_orphaned_descriptor_settles_before_the_annotation_types_of_its_header() {
+    // A removed instruction originally interned `()V`. Its first remaining user is the descriptor
+    // of `g`, whose own annotation type follows the header. An attribute name (`Deprecated`,
+    // `RuntimeVisibleAnnotations`) is interned only when the writer writes the attribute, so it
+    // does not end the orphan: ASM interns `()V` ahead of the annotation type.
+    let mut writer = ClassWriter::new("T", "java/lang/Object");
+    let before = writer.cp.slot_count();
+    writer.reserve_descriptor("()V");
+    add_static(&mut writer, "f", "()I", |code, writer| {
+        code.push_int(1, writer);
+        code.ireturn();
+    });
+    let after = writer.cp.slot_count();
+    writer.reserve_method_name("g");
+    add_static(&mut writer, "g", "()V", |code, _| code.ret_void());
+    writer.mark_method_deprecated("g", "()V");
+    writer.add_method_visible_marker_annotation("g", "()V", "LMarker;");
+    writer.set_source_file(Some("T.kt".to_string()));
+    let class = writer.finish();
+    let relaid = [RelaidMethod {
+        index: 0,
+        added: before + 1..after + 1,
+        leading: Vec::new(),
+        interned: after + 1..after + 1,
+    }];
+    let laid_out = relaid_class(&class, &relaid, Unnamed::Dropped, &[], &[])
+        .expect("the class reads")
+        .expect("the orphan moves behind `g`");
+    let entries = pool(&laid_out);
+    let position = |entry: &str| {
+        entries
+            .iter()
+            .position(|candidate| candidate == entry)
+            .unwrap_or_else(|| panic!("{entry} in {entries:?}"))
+    };
+    assert_eq!(position("g") + 1, position("()V"), "{entries:?}");
+    assert!(position("()V") < position("LMarker;"), "{entries:?}");
+}
+
+#[test]
 fn a_removed_body_class_moves_to_its_late_inner_class_row() {
     let mut writer = ClassWriter::new("T", "java/lang/Object");
     writer.reserve_method_name("f");

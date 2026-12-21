@@ -206,6 +206,7 @@ fn official_references_preserve_raw_prepared_identity_and_refusal_rollback() {
     );
     assert_raw_and_prepared(&libraries, &declarations);
     assert_refusals_and_reuse(&libraries, &declarations);
+    assert_adapted_reference_lowers(&libraries, &declarations);
     assert_ambiguous_identity(&libraries);
 }
 
@@ -272,16 +273,11 @@ fn assert_refusals_and_reuse(
 ) {
     let externals = reference_externals(libraries, declarations);
     let step = selected(libraries, "referenceStep");
-    for (name, reason) in [
-        (
+    {
+        let (name, reason) = (
             "specializedReference",
             "a bound or reflective rich function reference",
-        ),
-        (
-            "unitAdaptedReference",
-            "a bound or reflective rich function reference",
-        ),
-    ] {
+        );
         let (_, declaration) = selected(libraries, name);
         let callable = declaration.klib_body_callable().unwrap();
         let facts = KlibCalleeFacts::with_reference_declarations(
@@ -329,6 +325,44 @@ fn assert_refusals_and_reuse(
         .unwrap();
         assert_reference(unit.ir(), step.0);
     }
+}
+
+/// A reference whose invocation drops the declaration's result for `Unit` lowers to the closure
+/// that adapts it, not to a reflective declaration reference.
+fn assert_adapted_reference_lowers(
+    libraries: &KlibLibraries,
+    declarations: &[(ExternalCallableId, ExternalCallableRealization)],
+) {
+    let externals = reference_externals(libraries, declarations);
+    let (_, declaration) = selected(libraries, "unitAdaptedReference");
+    let callable = declaration.klib_body_callable().unwrap();
+    let facts = KlibCalleeFacts::with_reference_declarations(
+        [callable],
+        declarations.iter().filter_map(|(target, declaration)| {
+            declaration
+                .klib_body_callable()
+                .map(|callable| (*target, callable))
+        }),
+    );
+    let mut unit = DependencyBodyUnit::default();
+    unit.lower_function_with_intrinsics_and_externals(
+        callable,
+        libraries.declaration_bodies(),
+        &facts,
+        libraries.intrinsic_facts(),
+        &externals,
+    )
+    .unwrap();
+    let ir = unit.ir();
+    validated(ir);
+    assert!(ir
+        .exprs
+        .iter()
+        .any(|expression| matches!(expression, IrExpr::Lambda { .. })));
+    assert!(!ir
+        .exprs
+        .iter()
+        .any(|expression| matches!(expression, IrExpr::CallableReference(_))));
 }
 
 fn assert_ambiguous_identity(libraries: &KlibLibraries) {

@@ -51,6 +51,7 @@ mod constructors;
 mod default_arguments;
 mod endless_loops;
 mod enum_switch_whens;
+mod shared_cell_aliases;
 pub mod version_overloads;
 pub use enum_switch_whens::EnumSwitchWhen;
 mod declared_hierarchy;
@@ -1513,11 +1514,16 @@ pub struct IrFile {
     /// `NullPointerException`. [`IrFile::record_klib_checks`] decides it for the file's
     /// compilation; the KLIB backends realize it and never ask the profile.
     pub null_receiver_is_unchecked: IrKlibChecks<bool>,
-    /// Whether kotlinc-native fails compiling a call of a function whose type parameter has a
+    /// Where `==` asks a non-nullable left operand for its `equals` without testing it, as
+    /// kotlinc-native does ([`crate::kotlin_version::Quirk::NativeEqualityReceiverIsNotChecked`]),
+    /// instead of comparing `null` safely as the JVM does. Recorded with
+    /// [`Self::null_receiver_is_unchecked`].
+    pub equality_receiver_is_unchecked: IrKlibChecks<bool>,
+    /// Where the KLIB kotlinc fails compiling a call of a function whose type parameter has a
     /// primitive class bound after an interface bound
-    /// ([`crate::kotlin_version::Quirk::NativePrimitiveBoundAfterInterfaceBoundCrashes`]); the
-    /// Native backend reproduces that failure.
-    pub native_primitive_bound_crashes: bool,
+    /// ([`crate::kotlin_version::Quirk::PrimitiveBoundAfterInterfaceBoundCrashes`]); the backends
+    /// reproduce that failure.
+    pub primitive_bound_crashes: IrKlibChecks<bool>,
     /// Checked file-level annotation applications. These are declaration metadata, not syntax;
     /// backend plugins consume their folded values without retaining or reopening the source AST.
     pub file_annotations: DeclarationAnnotations,
