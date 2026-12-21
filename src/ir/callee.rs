@@ -326,6 +326,21 @@ pub enum IrVirtualTarget {
     PropertyGetter(crate::fir::ResolvedPropertyOverrideTarget),
     /// The setter of a checker-selected current-module or dependency property.
     PropertySetter(crate::fir::ResolvedPropertyOverrideTarget),
+    /// An interface-delegation function forwarder selected directly for a concrete receiver.
+    DelegatedFunction {
+        member: crate::fir::ResolvedDelegatedMemberId,
+        overridden: crate::fir::ResolvedFunctionOverrideTarget,
+    },
+    /// The getter of an interface-delegation property forwarder selected for a concrete receiver.
+    DelegatedPropertyGetter {
+        member: crate::fir::ResolvedDelegatedMemberId,
+        overridden: crate::fir::ResolvedPropertyOverrideTarget,
+    },
+    /// The setter of an interface-delegation property forwarder selected for a concrete receiver.
+    DelegatedPropertySetter {
+        member: crate::fir::ResolvedDelegatedMemberId,
+        overridden: crate::fir::ResolvedPropertyOverrideTarget,
+    },
 }
 
 impl Callee {
@@ -401,6 +416,24 @@ impl super::IrFile {
             target: Some(IrVirtualTarget::PropertyGetter(
                 crate::fir::ResolvedPropertyOverrideTarget::Module(property),
             )),
+        }
+    }
+}
+
+impl IrCheckedSubstitution {
+    /// The plain (non-reified) type argument `value` a plugin passes for the type parameter at
+    /// `ordinal` of the dependency function `callable`.
+    pub fn dependency_argument(
+        callable: crate::fir::ExternalCallableId,
+        ordinal: u32,
+        value: Ty,
+    ) -> Self {
+        Self {
+            parameter: crate::fir::FirTypeParameterRef::External { callable, ordinal },
+            reified: false,
+            value,
+            reified_runtime: value,
+            additional_bounds: Vec::new(),
         }
     }
 }

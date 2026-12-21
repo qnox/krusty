@@ -54,15 +54,6 @@ fn list_add_all_at_symbol(profile: krusty::kotlin_version::ReferenceProfile) -> 
     }
 }
 
-/// The runtime's `list += elements`, read as [`add_all_grows_first`] says.
-fn list_add_all_symbol(profile: krusty::kotlin_version::ReferenceProfile) -> &'static str {
-    if add_all_grows_first(profile) {
-        "kt_mutable_list_add_all"
-    } else {
-        "kt_mutable_list_add_all_reading_first"
-    }
-}
-
 /// Whether a type is one of the list shapes the runtime builds.
 ///
 /// `Iterable` is deliberately NOT one of them — a range is one, and answering a range's `size` out
@@ -252,6 +243,12 @@ fn list_symbol(
         {
             ("kt_mutable_list_set", vec![any(), Ty::Int, any()], any())
         }
+        // `ArrayList.ensureCapacity`: a hint about storage, which the runtime's list sizes itself.
+        ("ensureCapacity", [Ty::Int], Ty::Unit) if mutates => (
+            "kt_mutable_list_ensure_capacity",
+            vec![any(), Ty::Int],
+            Ty::Unit,
+        ),
         ("removeAt", [Ty::Int], ret) if mutates && ret.is_reference() => {
             ("kt_mutable_list_remove_at", vec![any(), Ty::Int], any())
         }
@@ -944,33 +941,37 @@ impl BodyLowering<'_, '_, '_> {
             CollectionAlgorithm::ToTypedArray if args.is_empty() => {
                 ("kt_iterable_to_typed_array", vec![any()], any(), args)
             }
-            CollectionAlgorithm::PlusAssignElement
-                if args.len() == 1
-                    && is_list(self.file, receiver_ty)
-                    && !self.file.implements_collection_of(receiver_ty) =>
-            {
-                (
-                    "kt_mutable_list_plus_assign",
-                    vec![any(), any()],
-                    Ty::Unit,
-                    args,
-                )
-            }
-            CollectionAlgorithm::PlusAssignAll
-                if args.len() == 1
-                    && is_list(self.file, receiver_ty)
-                    && !self.file.implements_collection_of(receiver_ty) =>
-            {
-                (
-                    list_add_all_symbol(self.file.ir.reference),
-                    vec![any(), any()],
-                    Ty::Unit,
-                    args,
-                )
-            }
             _ => return None,
         };
         Some(self.list_call(symbol, &carried, answer, receiver, operands, ret))
+    }
+
+    /// The runtime entry point that answers one exact selected iteration declaration on a receiver
+    /// of type `receiver`: the runtime's own iteration protocol, which reaches a program class's
+    /// slots as well as the objects it makes. `None` for a member the protocol does not carry.
+    pub(super) fn iteration_protocol_member(
+        &self,
+        receiver: Ty,
+        signature: super::super::super::intrinsics::FunctionSignature<'_>,
+    ) -> Option<(&'static str, Vec<Ty>, Ty)> {
+        let declaration_shape = signature
+            .owner
+            .semantic_classifier()
+            .and_then(|owner| self.file.iteration_shape_of(Ty::obj_name(owner)))
+            .or_else(|| {
+                signature
+                    .receiver
+                    .and_then(|receiver| self.file.iteration_shape_of(receiver))
+            });
+        let result_shape = self.file.iteration_shape_of(signature.ret);
+        self.file.iteration_shape_of(receiver).and_then(|shape| {
+            super::super::super::intrinsics::iteration_runtime_member(
+                shape,
+                declaration_shape,
+                result_shape,
+                signature,
+            )
+        })
     }
 
     /// The runtime entry point that answers one exact declaration on a receiver of type `ty`, which
@@ -988,27 +989,8 @@ impl BodyLowering<'_, '_, '_> {
         // declaration signature; the SCALAR one, keyed on the owner AND the parameter types, because that is
         // what tells `s[i]` from a member of the same name over something else; and the map one.
         let owner = super::super::super::intrinsics::DeclarationOwner::callable(internal, None);
-        let declaration_shape = signature
-            .owner
-            .semantic_classifier()
-            .and_then(|owner| self.file.iteration_shape_of(Ty::obj_name(owner)))
-            .or_else(|| {
-                signature
-                    .receiver
-                    .and_then(|receiver| self.file.iteration_shape_of(receiver))
-            });
-        let result_shape = self.file.iteration_shape_of(signature.ret);
         let (symbol, carried, answer) = self
-            .file
-            .iteration_shape_of(ty)
-            .and_then(|shape| {
-                super::super::super::intrinsics::iteration_runtime_member(
-                    shape,
-                    declaration_shape,
-                    result_shape,
-                    signature,
-                )
-            })
+            .iteration_protocol_member(ty, signature)
             .or_else(|| super::super::super::intrinsics::scalar_member(owner, name, params))
             .or_else(|| super::maps::runtime_symbol(self.file, internal, signature))
             // `Comparable.compareTo` is answered from the DESCRIPTOR rather than from a table

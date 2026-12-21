@@ -7,9 +7,7 @@ assert/jvmCrossinlineAssertInLambda.kt
 assert/jvmInline.kt
 assert/jvmInlineLambda.kt
 assert/jvmNestedClass.kt
-boxingOptimization/checkcastAndInstanceOf.kt
 boxingOptimization/checkcastAndInstanceOf_before.kt
-boxingOptimization/safeCallToPrimitiveEquality3.kt
 callableReference/kt39612.kt
 capturedVarsOptimization/capturedValInLambdaInitializedOutside.kt
 capturedVarsOptimization/returnValueOfArrayConstructor.kt
@@ -20,7 +18,6 @@ constructors/localPrimaryDefaults.kt
 coroutines/nonLocalReturn.kt
 coroutines/stateMachine/kt25893.kt
 coroutines/stateMachine/withTypeParameter.kt
-deadCodeElimination/unusedPrimitiveAndObjectEquals.kt
 enum/enumEntriesIntrinsicForJava.kt
 fieldsForCapturedValues/innerAndOuterThis.kt
 fieldsForCapturedValues/multipleExtensionReceivers.kt
@@ -46,8 +43,6 @@ forLoop/forInRangeWithUpperBoundMinus1/shortArray.kt
 forLoop/forInRangeWithUpperBoundMinus1/string.kt
 forLoop/unsigned/forInConstBoundUnsignedRange.kt
 forLoop/unsigned/forInUnsignedArrayWithIndex.kt
-ieee754/smartCastsForDouble.kt
-ieee754/smartCastsForFloat.kt
 inaccessibleTypeInArray.kt
 inline/noFakeVariableForInlineOnlyFun.kt
 inlineClasses/assertionsForExposedBoxedParameters.kt

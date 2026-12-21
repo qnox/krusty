@@ -103,6 +103,7 @@ fn top_level_property_read_keeps_only_its_stable_property_identity() {
         extension_receiver,
         context_arguments: _,
         substitutions,
+        ..
     } = &body
         .expr(root_expression(&body))
         .expect("root expression")
@@ -349,6 +350,7 @@ fn dependency_static_field_read_keeps_only_its_provider_identity() {
         extension_receiver,
         context_arguments,
         substitutions,
+        ..
     } = &body.expr(property).expect("static field read").kind
     else {
         panic!("a selected dependency field must become checked property FIR")
@@ -1383,4 +1385,53 @@ fn the_char_code_realization_alone_does_not_end_an_inlined_call() {
     assert!(!char_code_ends_inlined_call(Some(
         crate::libraries::InlineKind::None
     )));
+}
+
+#[test]
+fn generic_member_extension_property_read_publishes_the_selected_type_argument() {
+    let (body, _) = checked_function_body(
+        "class Host {\n\
+             val <T> T.self: T get() = this\n\
+             fun read(): String = \"x\".self\n\
+         }\n",
+        "read",
+    );
+    let FirExprKind::PropertyRead { substitutions, .. } = &body
+        .expr(root_expression(&body))
+        .expect("member extension property read")
+        .kind
+    else {
+        panic!("a member extension property read must stay a checked property read")
+    };
+    let [substitution] = substitutions.as_ref() else {
+        panic!("expected one substitution, got {substitutions:?}")
+    };
+    assert_eq!(substitution.value.get(), Ty::String);
+}
+
+#[test]
+fn generic_member_extension_property_write_publishes_the_selected_type_argument() {
+    let (body, _) = checked_function_body(
+        "class Host {\n\
+             var <T> T.cell: T\n\
+                 get() = this\n\
+                 set(value) {}\n\
+             fun write() { \"x\".cell = \"y\" }\n\
+         }\n",
+        "write",
+    );
+    let FirExprKind::PropertyWrite {
+        substitutions: write,
+        ..
+    } = &body
+        .expr(only_block_statement(&body))
+        .expect("member extension property write")
+        .kind
+    else {
+        panic!("a member extension property write must stay a checked property write")
+    };
+    let [substitution] = write.as_ref() else {
+        panic!("expected one substitution, got {write:?}")
+    };
+    assert_eq!(substitution.value.get(), Ty::String);
 }
