@@ -92,7 +92,7 @@ impl Checker<'_> {
                 entry_index as u32,
                 field as u32,
             ) else {
-                self.diags.error(
+                self.diags.internal_error(
                     property.span,
                     "enum-entry property has no active declaration",
                 );
@@ -115,7 +115,7 @@ impl Checker<'_> {
                         .map(|initializer| self.expr(property_scope, initializer))
                 })
             else {
-                self.diags.error(
+                self.diags.internal_error(
                     property.span,
                     "enum-entry property has no active declaration",
                 );
@@ -136,7 +136,7 @@ impl Checker<'_> {
                 )
                 .is_err()
             {
-                self.diags.error(
+                self.diags.internal_error(
                     property.span,
                     "selected enum-entry property has no declaring receiver",
                 );

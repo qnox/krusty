@@ -519,20 +519,6 @@ impl BodyLowering<'_, '_, '_> {
                 }) {
                     return self.invoke_function(receiver, args, params, *ret);
                 }
-                if let Some(result) =
-                    self.published_dependency_member_call(dispatch::PublishedDependencyCall {
-                        site,
-                        target: *target,
-                        key: PlanKey::DependencyCallable(*target),
-                        slot_identity: *target,
-                        fact: realization.clone(),
-                        callee: Ok(callee.clone()),
-                        receiver: dispatch_receiver,
-                        args,
-                    })
-                {
-                    return result;
-                }
                 let owner = super::super::super::intrinsics::DeclarationOwner::callable(
                     realization.physical_owner,
                     realization.declaration_owner,
@@ -583,6 +569,31 @@ impl BodyLowering<'_, '_, '_> {
                 .with_receiver(declared_receiver)
                 .with_context_count(realization.context_count)
                 .with_overridden(&realization.overridden_declarations);
+                // A member the runtime's own iteration protocol answers: the receiver may be an
+                // object the runtime made, which has neither an emitted body nor a class table of
+                // the declaring class. The protocol reaches a program class's slots as well.
+                let runtime_protocol_member = dispatch_receiver.is_some_and(|receiver| {
+                    realization.is_member_function()
+                        && self.checked_type(receiver).is_some_and(|ty| {
+                            self.iteration_protocol_member(ty, signature).is_some()
+                        })
+                });
+                if !runtime_protocol_member {
+                    if let Some(result) =
+                        self.published_dependency_member_call(dispatch::PublishedDependencyCall {
+                            site,
+                            target: *target,
+                            key: PlanKey::DependencyCallable(*target),
+                            slot_identity: *target,
+                            fact: realization.clone(),
+                            callee: Ok(callee.clone()),
+                            receiver: dispatch_receiver,
+                            args,
+                        })
+                    {
+                        return result;
+                    }
+                }
                 let symbols = self.file.dependency_symbols;
                 // A bodyless member, an abstract interface function, has no export; a call
                 // leaving its arguments out goes through the default entry its module published.
@@ -636,7 +647,7 @@ impl BodyLowering<'_, '_, '_> {
                         frame.applied_result,
                     );
                 }
-                let export = if virtual_interface_member {
+                let export = if virtual_interface_member || runtime_protocol_member {
                     None
                 } else {
                     export_of(realization)

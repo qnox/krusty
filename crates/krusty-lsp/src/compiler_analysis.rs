@@ -265,6 +265,7 @@ fn diagnostic_key(diagnostic: &Diagnostic) -> DiagnosticKey {
             DiagnosticKind::ValReassignment => 3,
             DiagnosticKind::Actualization => 4,
             DiagnosticKind::PluginRefusal => 5,
+            DiagnosticKind::InternalInvariant => 6,
         },
     )
 }
