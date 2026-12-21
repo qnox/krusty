@@ -2178,7 +2178,14 @@ fn emit_class(
             let initializer = c.init_body.filter(|_| !static_storage(ir, c));
             let mut initializer_rest = c
                 .init_body
-                .map(|body| e.emit_interface_delegation_initializers(class_id, body, &mut ctor))
+                .map(|body| {
+                    e.emit_interface_delegation_initializers(
+                        class_id,
+                        body,
+                        &mut ctor,
+                        &mut ctor_lines,
+                    )
+                })
                 .unwrap_or_default();
             if static_storage(ir, c) {
                 initializer_rest.clear();

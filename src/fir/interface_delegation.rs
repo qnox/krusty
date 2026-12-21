@@ -33,6 +33,9 @@ pub enum ResolvedInterfaceDelegateSource {
 pub struct ResolvedInterfaceDelegation {
     pub interface: ResolvedTy,
     pub source: ResolvedInterfaceDelegateSource,
+    /// 1-based source line of the delegate expression after `by` (0 = unknown). The delegate
+    /// field's store is positioned there, as kotlinc positions it at the delegate expression.
+    pub delegate_line: u32,
     /// The compiled fragment whose actual interface surface generated these forwarders.
     pub(crate) actual_surface_source: Option<u32>,
     /// Exact forwarding declaration order selected in Pass 1. Function/property interleaving is a

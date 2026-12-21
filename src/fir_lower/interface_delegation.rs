@@ -264,6 +264,8 @@ fn materialize_delegation(
             let parameter_index = declared_parameter_index(declaration, ir, class, parameter)?;
             ir.classes[class as usize].fields[field as usize].ty =
                 ir.classes[class as usize].ctor_args[parameter_index].ty;
+            ir.classes[class as usize].fields[field as usize].constructor_store_line =
+                delegation.delegate_line;
             parameter_stores.push(parameter_initializer(ir, class, field, parameter_index)?);
         }
         ResolvedInterfaceDelegateSource::SyntheticConstructorParameter(parameter) => {
@@ -294,6 +296,8 @@ fn materialize_delegation(
             {
                 return Err(FirFileLoweringFailure::MissingClassifier(declaration));
             }
+            ir.classes[class as usize].fields[field as usize].constructor_store_line =
+                delegation.delegate_line;
         }
     }
 

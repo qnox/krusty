@@ -3722,7 +3722,7 @@ pub(crate) fn finalized_streamed_signature_index(
                         crate::fir::ResolvedInterfaceDelegateSource::ConstructorBodyInitializer
                     }
                 };
-                Some((interface, source))
+                Some((interface, source, delegation.line))
             })
             .collect::<Option<Vec<_>>>();
         let Some(interface_delegations) = interface_delegations else {

@@ -169,6 +169,7 @@ impl Emitter<'_> {
         class: krusty::ir::ClassId,
         init_body: krusty::ir::ExprId,
         code: &mut CodeBuilder,
+        lines: &mut Vec<(u16, u32)>,
     ) -> Vec<krusty::ir::ExprId> {
         let fields = interface_delegation_storage(self.ir, class);
         if fields.is_empty() {
@@ -185,6 +186,15 @@ impl Emitter<'_> {
             &mut rest,
         );
         for statement in delegation {
+            // A delegate stored from a constructor parameter maps to the delegate expression's
+            // line, which lowering recorded on the field.
+            if let krusty::ir::IrExpr::SetField { class, index, .. } = self.ir.expr(statement) {
+                let line =
+                    self.ir.classes[*class as usize].fields[*index as usize].constructor_store_line;
+                if line != 0 {
+                    lines.push((code.bytes.len() as u16, line));
+                }
+            }
             self.emit(statement, code);
         }
         rest

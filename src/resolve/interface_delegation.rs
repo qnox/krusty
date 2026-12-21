@@ -1299,18 +1299,18 @@ pub(super) fn publish_forwarding_surface(
     table: &SymbolTable,
     index: &mut ResolvedModuleIndex,
     (declaration, source_file, classifier): (crate::fir::DeclarationId, u32, TypeName),
-    delegations: Vec<(Ty, ResolvedInterfaceDelegateSource)>,
+    delegations: Vec<(Ty, ResolvedInterfaceDelegateSource, u32)>,
 ) -> Result<(), &'static str> {
     let delegations = delegations
         .into_iter()
-        .map(|(interface, delegate_source)| {
+        .map(|(interface, delegate_source, line)| {
             resolve_interface_delegation(
                 table,
                 index,
                 source_file,
                 classifier,
                 interface,
-                delegate_source,
+                (delegate_source, line),
             )
         })
         .collect::<Option<Vec<_>>>()
@@ -1357,7 +1357,7 @@ pub(super) fn resolve_interface_delegation(
     source_file: u32,
     delegating_classifier: TypeName,
     interface: Ty,
-    source: ResolvedInterfaceDelegateSource,
+    source: (ResolvedInterfaceDelegateSource, u32),
 ) -> Option<ResolvedInterfaceDelegation> {
     resolve_delegation(
         index,
@@ -1376,7 +1376,7 @@ pub(super) fn resolve_streamed_interface_delegation(
     source_file: u32,
     delegating_classifier: TypeName,
     interface: Ty,
-    source: ResolvedInterfaceDelegateSource,
+    source: (ResolvedInterfaceDelegateSource, u32),
 ) -> Option<ResolvedInterfaceDelegation> {
     resolve_delegation(
         index,
@@ -1395,7 +1395,7 @@ fn resolve_delegation<Module: SymbolSource>(
     platform: &dyn crate::libraries::SemanticPlatform,
     source_file: u32,
     delegating_classifier: TypeName,
-    (interface, source): (Ty, ResolvedInterfaceDelegateSource),
+    (interface, source): (Ty, (ResolvedInterfaceDelegateSource, u32)),
     module_for_file: impl Fn(u32) -> Module,
 ) -> Option<ResolvedInterfaceDelegation> {
     let source_module = module_for_file(source_file);
@@ -1414,7 +1414,8 @@ fn resolve_delegation<Module: SymbolSource>(
     )?;
     Some(ResolvedInterfaceDelegation {
         interface: ResolvedTy::new(interface).ok()?,
-        source,
+        source: source.0,
+        delegate_line: source.1,
         actual_surface_source,
         members: plan.members,
         error_signature_declarations: plan.error_signature_declarations,

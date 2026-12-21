@@ -449,7 +449,7 @@ fn publish_checked_local_signatures_selected(
         declaration: DeclarationId,
         transient: DeclId,
         class: &ClassDecl,
-    ) -> Option<Vec<(Ty, crate::fir::ResolvedInterfaceDelegateSource)>> {
+    ) -> Option<Vec<(Ty, crate::fir::ResolvedInterfaceDelegateSource, u32)>> {
         let anonymous_construction =
             file.anonymous_object_classes
                 .iter()
@@ -510,7 +510,14 @@ fn publish_checked_local_signatures_selected(
                     }
                     None => crate::fir::ResolvedInterfaceDelegateSource::ConstructorBodyInitializer,
                 };
-                Some((interface, source))
+                Some((
+                    interface,
+                    source,
+                    file.expr_lines
+                        .get(delegation.value.0 as usize)
+                        .copied()
+                        .unwrap_or(0),
+                ))
             })
             .collect()
     }
@@ -2293,7 +2300,7 @@ fn publish_checked_local_signatures_selected(
     for (declaration, classifier, delegations) in deferred_interface_delegations {
         let delegations = delegations
             .into_iter()
-            .map(|(interface, delegate_source)| {
+            .map(|(interface, delegate_source, line)| {
                 let resolved = match table {
                     Some(table) => {
                         super::super::interface_delegation::resolve_interface_delegation(
@@ -2302,7 +2309,7 @@ fn publish_checked_local_signatures_selected(
                             source.raw(),
                             classifier,
                             interface,
-                            delegate_source,
+                            (delegate_source, line),
                         )
                     }
                     None => super::super::interface_delegation::resolve_streamed_interface_delegation(
@@ -2311,7 +2318,7 @@ fn publish_checked_local_signatures_selected(
                         source.raw(),
                         classifier,
                         interface,
-                        delegate_source,
+                        (delegate_source, line),
                     ),
                 };
                 crate::trace_compiler!(
