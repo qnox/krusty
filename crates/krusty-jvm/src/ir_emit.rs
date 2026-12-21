@@ -1714,7 +1714,6 @@ fn start_regenerated_anonymous_source_map(
 fn retain_declaration_enclosure(
     ir: &IrFile,
     class_id: ClassId,
-    facade: &str,
     env: &EmitEnv,
     writer: &mut krusty::jvm::classfile::ClassWriter,
 ) {
@@ -1724,13 +1723,11 @@ fn retain_declaration_enclosure(
     let Some(source) = ir.classes.get(specialization.source as usize) else {
         return;
     };
-    let Some((owner, method)) =
-        enclosure::class_enclosure(ir, env.override_results, source, facade)
-    else {
+    let Some((owner, method)) = env.inner_classes.enclosure_of(source) else {
         return;
     };
     if let Some((name, descriptor)) = method {
-        writer.retain_replaced_enclosing_method(&owner, &name, &descriptor);
+        writer.retain_replaced_enclosing_method(owner, name, descriptor);
     }
 }
 
@@ -1818,7 +1815,7 @@ fn emit_class(
     // ahead of the pool seeding below.
     supertype_markers::add_interfaces(&mut cw, ir, c);
     if ir.specialized_anonymous_classes.contains_key(&class_id) {
-        retain_declaration_enclosure(ir, class_id, facade, env, &mut cw);
+        retain_declaration_enclosure(ir, class_id, env, &mut cw);
     }
     // Seed the constant pool in kotlinc's interning order for a plain property class that will carry a
     // computed `@Metadata` + debug tables — so the emitted class is byte-identical, not just

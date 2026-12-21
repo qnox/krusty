@@ -102,10 +102,7 @@ pub(super) fn emit_lambda_class(
     // A class built in a lambda whose every use an inline call spliced has no method of that
     // lambda around it: it is enclosed by the scope the lambda is written in, as kotlinc encloses
     // a class declared in `suspendCoroutine`'s block by the `invokeSuspend` it was spliced into.
-    let enclosure = match (
-        class_enclosure(ir, env.override_results, c, facade),
-        c.enclosure,
-    ) {
+    let enclosure = match (env.inner_classes.enclosure_of(c).cloned(), c.enclosure) {
         (Some(_), Some(krusty::ir::IrEnclosure::Function(function)))
             if ir.lambda_origins.contains_key(&function)
                 && super::lambda_implementation_placement::standalone_method_is_elided(
