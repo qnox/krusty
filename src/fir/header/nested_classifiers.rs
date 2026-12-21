@@ -235,6 +235,15 @@ pub(super) fn nested_classifier_owners(
             kind: DeclarationKind::Classifier,
             sibling,
         });
+        for (entry_index, entry) in class.enum_entries.iter().enumerate() {
+            ids.intern(DeclarationAnchor {
+                source,
+                range: entry.span,
+                owner: Some(id),
+                kind: DeclarationKind::EnumEntry,
+                sibling: u32::try_from(entry_index).expect("too many enum entries"),
+            });
+        }
         stable.insert(declaration, id);
         if let Some(owner) = owner {
             owners.insert(declaration, owner);

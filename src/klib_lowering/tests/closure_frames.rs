@@ -19,8 +19,21 @@ fn closure(
     foreign: bool,
     form: Option<&str>,
 ) -> KlibIrExprId {
+    closure_declaring(body, rich, first_read, foreign, form, T::Int)
+}
+
+/// [`closure`] whose first parameter is declared `first`, where its function type says `Int`.
+fn closure_declaring(
+    body: &mut Body,
+    rich: Option<usize>,
+    first_read: Option<KlibIrExprId>,
+    foreign: bool,
+    form: Option<&str>,
+    first: T,
+) -> KlibIrExprId {
     let symbol = local_symbol(KlibIrSymbolKind::Function, 90000);
     let int = body.ty(T::Int);
+    let first = body.ty(first);
     let params = (0..2)
         .map(|ordinal| KlibIrParameter {
             base: base(local_symbol(
@@ -29,7 +42,7 @@ fn closure(
             )),
             // Deliberately shadows the enclosing parameter's spelling.
             name: "a".to_owned(),
-            ty: int,
+            ty: if ordinal == 0 { first } else { int },
             vararg_element_type: None,
             default_value: None,
         })
@@ -446,6 +459,36 @@ fn a_foreign_read_rolls_back_an_already_declared_serialized_closure() {
     super::demo_package::assert_unit_is_empty(&unit);
     assert!(unit.ir().lambda_own_params_from.is_empty());
     assert!(unit.ir().method_visibilities.is_empty());
+}
+
+/// The closure is invoked with the function type's arguments, so a parameter declared with a
+/// supertype of the type's (Compose's `$composer: Composer?` for `Composer`) is accepted, and one
+/// declared with an unrelated type is not.
+#[test]
+fn a_closure_parameter_may_be_a_supertype_of_its_function_types() {
+    let fixture = |first| {
+        demo(&[("a", &[T::Int, T::String], T::Int)], move |_, body| {
+            let lambda = closure_declaring(body, Some(2), None, false, Some("LAMBDA"), first);
+            let answer = body.int(0);
+            Some(vec![KlibIrStatement::Expression(lambda), body.ret(answer)])
+        })
+    };
+    let mut unit = DependencyBodyUnit::default();
+    fixture(T::NullableInt)
+        .lower(&mut unit, "a", &[])
+        .expect("a nullable parameter accepts the type's Int");
+    validated(unit.ir());
+    let mut unit = DependencyBodyUnit::default();
+    let decline = fixture(T::String)
+        .lower(&mut unit, "a", &[])
+        .expect_err("a String parameter does not accept the type's Int");
+    assert_eq!(
+        decline.reason(),
+        &crate::klib_lowering::KlibBodyDeclineReason::SignatureMismatch(
+            "a closure's declaration disagrees with its function type".to_owned()
+        )
+    );
+    super::demo_package::assert_unit_is_empty(&unit);
 }
 
 #[test]

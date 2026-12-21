@@ -3301,7 +3301,7 @@ pub(crate) fn lower_value_classes(
                 BoxOp::Unbox(_) => "Unbox",
                 BoxOp::UnboxNull(_) => "UnboxNull",
                 BoxOp::Narrow(_) => "Narrow",
-                BoxOp::StringOf(_) => "StringOf",
+                BoxOp::StringOf(..) => "StringOf",
                 BoxOp::StringOfNull(_) => "StringOfNull",
             }
         );
@@ -3331,7 +3331,7 @@ pub(crate) fn lower_value_classes(
                 fresh += 1;
             }
             BoxOp::Narrow(x) => narrow_wrap(ir, id, x),
-            BoxOp::StringOf(x) => to_string_wrap(ir, id, x, &under),
+            BoxOp::StringOf(x, concat) => to_string_wrap(ir, id, concat, x, &under),
             BoxOp::StringOfNull(x) => {
                 to_string_wrap_nullable(ir, id, x, &under, fresh);
                 fresh += 1;
@@ -3348,31 +3348,26 @@ pub(crate) fn lower_value_classes(
     constructor_bodies::erase_delegation_targets(ir, &under);
 
     // Execute the storage realization decided above. A facade property marked erased takes the
-    // carrier, and its setter takes the mangled name a value-class PARAMETER always earns (the
-    // getter keeps its plain one: a value-class RESULT alone contributes no hash inside a file
-    // class). Its initializer is already the unboxed `constructor-impl(…)` step 4 left, so nothing
-    // boxes it back. Every other value-class-typed static keeps the boxed field, so its initializer
-    // is boxed to match — `box_tail` only boxes an unboxed `constructor-impl`/`unbox-impl` tail, so
-    // an already-boxed init is left untouched.
+    // carrier; every other value-class-typed static keeps the boxed field (`box_tail` only boxes
+    // an unboxed `constructor-impl`/`unbox-impl` tail). Facade setter mangling covers every value
+    // class in `callable_under` (built-in unsigned types included): a value-class parameter always
+    // contributes to the JVM setter name even when storage stays boxed or natively carried.
     for si in 0..ir.statics.len() {
-        let Some(x) = ir.statics[si]
-            .ty
+        let declared = ir.statics[si].ty;
+        if let Some(x) = declared
             .non_null()
             .obj_internal()
             .filter(|fq| under.contains_key(fq))
-        else {
-            continue;
-        };
-        let erased = ir.statics[si].erased_declared_ty.is_some();
-        let declared = ir.statics[si].ty;
-        if let Some(root) = ir.statics[si].init.filter(|_| !erased) {
-            box_tail(ir, root, x);
+        {
+            let erased = ir.statics[si].erased_declared_ty.is_some();
+            if let Some(root) = ir.statics[si].init.filter(|_| !erased) {
+                box_tail(ir, root, x);
+            }
+            if erased {
+                ir.statics[si].ty = erase(&declared, &under);
+            }
         }
-        let property = &mut ir.statics[si];
-        if erased {
-            property.ty = erase(&declared, &under);
-        }
-        accessor_names::stamp_facade_setter(ir, si as u32, declared, &under);
+        accessor_names::stamp_facade_setter(ir, si as u32, declared, &callable_under);
     }
 
     let lambda_implementation_ids: HashSet<u32> = ir

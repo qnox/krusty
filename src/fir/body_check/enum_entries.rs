@@ -16,6 +16,7 @@ impl BodyFirChecker<'_> {
             classifier: entry.classifier,
             ordinal: entry.ordinal,
             name: entry.name.clone().into_boxed_str(),
+            self_receiver: None,
         };
         let Some(declaration) = entry.declaration else {
             return Ok(ordinary());
@@ -407,6 +408,131 @@ enum class EntryHost(val label: String) {
         assert!(
             !has_enclosing_receiver,
             "non-inner anonymous object in enum entry must not emit EnclosingReceiver"
+        );
+    }
+
+    #[test]
+    fn when_subject_equality_preserves_enum_entry_identity_for_enclosing_entry() {
+        let source = "\
+fun other(): Test = Test.BAR
+enum class Test {
+    BAR,
+    FOO {
+        inner class Inner {
+            fun nestedSwitch(x: Test): Int = when (x) {
+                FOO -> 1
+                BAR -> 2
+            }
+        }
+        fun ownSwitch(x: Test): Int = when (x) {
+            FOO -> 1
+            BAR -> 2
+        }
+        fun literalThis(x: Test): Int = when (x) {
+            this -> 1
+            BAR -> 2
+            else -> 3
+        }
+        fun nonSwitch(x: Test): Int = when (x) {
+            FOO -> 1
+            other() -> 2
+            else -> 3
+        }
+    }
+}
+";
+        let inputs = [SourceInput::kotlin(source).with_file_stem("EnumEntryWhenSwitch")];
+        let mut prepared = prepare_fir_source(
+            &inputs,
+            0,
+            Box::new(EmptySymbolSource),
+            &LangFeatures::new(),
+        );
+        let test_enum = prepared
+            .index
+            .classifier_declaration(crate::types::type_name("Test"))
+            .expect("Test enum declaration");
+        let entry_order: Vec<_> = prepared
+            .index
+            .owned_declarations(test_enum)
+            .iter()
+            .copied()
+            .filter(|declaration| {
+                prepared
+                    .index
+                    .declaration_anchor(*declaration)
+                    .is_some_and(|anchor| anchor.kind == crate::fir::DeclarationKind::EnumEntry)
+            })
+            .filter_map(|declaration| prepared.index.declaration_name(declaration))
+            .collect();
+        assert_eq!(entry_order, vec!["BAR", "FOO"]);
+        let mut sink = RecordingSink::default();
+        prepared
+            .check_all_bodies(&mut sink)
+            .expect("enum entry when bodies must check");
+
+        let find_body = |name: &str| -> &FirBody {
+            &sink
+                .0
+                .iter()
+                .find(|(_, body)| {
+                    prepared
+                        .index
+                        .declaration_name(DeclarationId::from_raw(body.owner().raw()))
+                        == Some(name)
+                })
+                .expect("checked method body")
+                .1
+        };
+        fn first_subject_condition(body: &FirBody) -> Option<&FirExprKind> {
+            (0..body.expression_count())
+                .filter_map(|raw| body.expr(FirExprId::from_raw(raw as u32)))
+                .find_map(|expr| match &expr.kind {
+                    FirExprKind::When { branches, .. } => branches
+                        .first()?
+                        .conditions
+                        .first()
+                        .and_then(|cond| match cond {
+                            crate::fir::FirWhenCondition::SubjectEquals { candidate, .. } => {
+                                Some(&body.expr(*candidate)?.kind)
+                            }
+                            crate::fir::FirWhenCondition::Predicate(_) => None,
+                        }),
+                    _ => None,
+                })
+        }
+
+        assert!(matches!(
+            first_subject_condition(find_body("ownSwitch")),
+            Some(FirExprKind::EnumEntry {
+                name,
+                self_receiver: Some(_),
+                ..
+            }) if &**name == "FOO"
+        ));
+        assert!(matches!(
+            first_subject_condition(find_body("nestedSwitch")),
+            Some(FirExprKind::EnumEntry {
+                name,
+                self_receiver: Some(_),
+                ..
+            }) if &**name == "FOO"
+        ));
+        assert!(matches!(
+            first_subject_condition(find_body("nonSwitch")),
+            Some(FirExprKind::EnumEntry {
+                name,
+                self_receiver: Some(_),
+                ..
+            }) if &**name == "FOO"
+        ));
+        let literal_this = first_subject_condition(find_body("literalThis"));
+        assert!(
+            matches!(
+                literal_this,
+                Some(FirExprKind::EnclosingReceiver { path }) if path.is_empty()
+            ),
+            "unexpected literalThis condition: {literal_this:?}"
         );
     }
 }

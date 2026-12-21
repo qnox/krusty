@@ -130,12 +130,7 @@ casts/functions/reifiedAsFunKSmall.kt
 casts/isNullablePrimitive.kt
 casts/kt48927_privateMethodOnDerivedCastToBase.kt
 casts/kt53677.kt
-casts/mutableCollections/asWithMutable.kt
-casts/mutableCollections/isWithMutable.kt
 casts/mutableCollections/reifiedAsWithMutable.kt
-casts/mutableCollections/reifiedIsWithMutable.kt
-casts/mutableCollections/reifiedSafeAsWithMutable.kt
-casts/mutableCollections/safeAsWithMutable.kt
 casts/mutableCollections/weirdMutableCasts.kt
 casts/unitAsSafeAny.kt
 classLiteral/bound/sideEffect.kt
@@ -441,7 +436,6 @@ elvis/ofNonNullableResultType.kt
 elvis/withNothingConstraintAndExpectedType.kt
 enum/enumEntriesNameClashes.kt
 enum/kt20651_inlineLambda.kt
-enum/kt44744.kt
 enum/kt46605.kt
 enum/kt7257.kt
 enum/kt7257_anonObjectInit.kt
@@ -513,12 +507,6 @@ functions/localFunctions/localFunctionVsLocalVariable.kt
 ieee754/asComparableToDouble.kt
 ieee754/asComparableToDouble_properIeeeComparisons.kt
 ieee754/comparableTypeCast.kt
-ieee754/equalsDouble_properIeeeComparisons.kt
-ieee754/equalsFloat_properIeeeComparisons.kt
-ieee754/equalsNullableDouble_properIeeeComparisons.kt
-ieee754/equalsNullableFloat_properIeeeComparisons.kt
-ieee754/smartCastOnWhenSubjectAfterCheckInBranch_properIeeeComparisons.kt
-ieee754/smartCastToDifferentTypesWithNumericPromotion_properIeeeComparisons.kt
 increment/arrayElement.kt
 increment/classNaryGetSet.kt
 increment/classVarargGetSet.kt
@@ -648,11 +636,6 @@ inlineClasses/inlineClassesCheckCast.kt
 inlineClasses/inlineClassesCheckCastGeneric.kt
 inlineClasses/interfaceDelegation/kt38337.kt
 inlineClasses/interfaceDelegation/kt38337Generic.kt
-inlineClasses/interfaceDelegation/memberExtValDelegationWithInlineClassParameterTypes.kt
-inlineClasses/interfaceDelegation/memberExtValDelegationWithInlineClassParameterTypesGeneric.kt
-inlineClasses/interfaceDelegation/memberExtVarDelegationWithInlineClassParameterTypes.kt
-inlineClasses/interfaceDelegation/memberFunDelegationWithInlineClassParameterTypes.kt
-inlineClasses/interfaceDelegation/memberFunDelegationWithInlineClassParameterTypesGeneric.kt
 inlineClasses/interfaceMethodCalls/genericDefaultInterfaceExtensionFunCallGeneric.kt
 inlineClasses/iterateOverArrayOfInlineClassValues.kt
 inlineClasses/iterateOverArrayOfInlineClassValuesGeneric.kt
@@ -934,11 +917,9 @@ regressions/suspendStateMachineResumesLocalsAndFailure.kt
 regressions/unitLambdaLabeledReturn.kt
 regressions/unitValueMembers.kt
 regressions/unitValuesAndToString.kt
-regressions/unsignedArrayRendering.kt
 regressions/unsignedArrayStorage.kt
 regressions/unsignedValueBoxes.kt
 regressions/unsignedVarargReferenceInvoke.kt
-regressions/valueClassArrayToString.kt
 regressions/valueClassBoxDispatchAcrossSupportUnits.kt
 regressions/valueClassMemberCallBoundaries.kt
 regressions/valueClassNullableNestedToString.kt
@@ -1020,7 +1001,6 @@ unit/kt4265.kt
 unit/kt56723.kt
 unitConversion/unitConversionWithKotlinSam.kt
 unitConversion/unitConversionWithSamSubtype.kt
-unsignedTypes/boxedUnsignedEqualsZero.kt
 unsignedTypes/forEachIndexedInListOfUInts.kt
 unsignedTypes/forInUnsignedDownTo.kt
 unsignedTypes/forInUnsignedRangeLiteral.kt
@@ -1043,4 +1023,3 @@ when/kt5448.kt
 when/noElseCoerceToUnit.kt
 when/nullableWhen.kt
 when/stringOptimization/temporaryVarInWhenByStringIsDisposedProperly.kt
-when/whenSubjectVariable/ieee754EqualityWithSmartCast.kt

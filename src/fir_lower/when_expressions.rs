@@ -114,6 +114,7 @@ impl BodyLowering<'_> {
                             }),
                         };
                         if line != 0 {
+                            self.ir.set_source_line(read, line);
                             self.ir.set_source_line(subject, line);
                             self.ir.set_source_line(comparison, line);
                         }
