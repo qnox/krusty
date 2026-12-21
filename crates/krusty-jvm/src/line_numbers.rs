@@ -27,6 +27,11 @@
 //! the same offset included.
 
 mod intrinsic_calls;
+mod sites;
+
+pub(crate) use sites::{
+    visit_break_continue, visit_const, visit_try, visit_when, NodeLines, SiteMark,
+};
 
 pub(crate) use intrinsic_calls::{inversion_mask_line, states_line_before_operands};
 
