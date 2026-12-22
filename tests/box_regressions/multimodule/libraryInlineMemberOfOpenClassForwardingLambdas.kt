@@ -15,8 +15,7 @@ open class Channel {
         onBuffered: () -> R,
         onSuspend: (Int) -> R,
         onClosed: () -> R,
-        onNoWaiter: (Int, Int) -> R,
-        limit: Int = 3,
+        onNoWaiter: (Int, Int) -> R = { _, _ -> error("unexpected") },
     ): R {
         var index = value
         while (true) {
@@ -24,7 +23,7 @@ open class Channel {
                 0 -> return onBuffered()
                 1 -> return onSuspend(index)
                 2 -> return onClosed()
-                limit -> return onNoWaiter(index, value)
+                3 -> return onNoWaiter(index, value)
             }
             index++
         }
@@ -34,7 +33,7 @@ open class Channel {
         when (value) {
             0 -> onBuffered()
             1 -> onClosed()
-            else -> send(value, onBuffered, { _ -> Unit }, onClosed, { _, _ -> Unit })
+            else -> send(value, onBuffered, { _ -> Unit }, onClosed)
         }
     }
 }
