@@ -660,6 +660,7 @@ fn an_external_returning_a_function_authenticates_its_function_result() {
                 operation: IrJsExternalOperation::GlobalCall {
                     name: "hostFunctionResult".into()
                 },
+                package: vec!["fixture".to_owned(), "host".to_owned()],
                 parameters: vec![],
                 result: IrJsExternalType::Function {
                     nullable: false,
