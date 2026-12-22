@@ -147,6 +147,7 @@ impl<'a> BodyLowering<'a> {
                 "a closure's declaration disagrees with its function type",
             ));
         }
+        let proven_parameters = widened_parameters(function, declared, &signature.params);
         // A suspend lambda's invocation takes its continuation after its parameters; common CPS
         // lowering adds that parameter to the implementation it records as a suspend function.
         let arity = signature
@@ -188,6 +189,7 @@ impl<'a> BodyLowering<'a> {
             &header,
             statements,
             enclosing_returns,
+            proven_parameters,
         )?;
         self.ir.functions[implementation as usize].body = Some(body);
         Ok(self.ir.add_expr(IrExpr::Lambda {
@@ -378,6 +380,7 @@ impl<'a> BodyLowering<'a> {
         header: &FunctionHeader,
         statements: &[KlibIrStatement],
         enclosing_returns: Vec<(KlibIrSymbol, Ty)>,
+        proven_parameters: Vec<KlibIrSymbol>,
     ) -> Lowered<ExprId> {
         let inherited = self.inherited_null_proofs();
         let mut lowering = BodyLowering::new(
@@ -402,6 +405,7 @@ impl<'a> BodyLowering<'a> {
             })
             .cloned();
         lowering.enclosing_returns = enclosing_returns;
+        lowering.proven_parameters = proven_parameters;
         lowering.null_proven = inherited;
         lowering.object_members = self.object_members.clone();
         lowering.local_classes = self.local_classes.clone();
@@ -450,4 +454,23 @@ impl<'a> BodyLowering<'a> {
         }
         Ok(parameters)
     }
+}
+
+/// The parameters of the closure `function` that its function type states non-null although the
+/// closure declares them nullable: the function value is invoked only with the type's arguments.
+fn widened_parameters(
+    function: &KlibIrFunction,
+    declared: &[Ty],
+    expected: &[Ty],
+) -> Vec<KlibIrSymbol> {
+    if function.regular_parameters.len() != declared.len() || declared.len() != expected.len() {
+        return Vec::new();
+    }
+    function
+        .regular_parameters
+        .iter()
+        .zip(declared.iter().zip(expected))
+        .filter(|(_, (&declared, &expected))| declared != expected && declared.is_nullable())
+        .map(|(parameter, _)| parameter.base.symbol.clone())
+        .collect()
 }
