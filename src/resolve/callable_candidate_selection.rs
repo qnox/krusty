@@ -1734,13 +1734,56 @@ impl Checker<'_> {
         let selecting_extension = applicable
             .iter()
             .all(|(_, _, _, _, _, candidate, _, _)| candidate.is_extension());
-        let mut maximal = applicable
+        // A candidate with more exact argument fits ranks above another only where its declaration
+        // is also the more specific one. kotlinc compares declarations, never counts exact fits, so
+        // candidates whose declarations are incomparable (`f(Any, Int)` beside `f(String, Number)`)
+        // stay together for the specificity and ambiguity steps below.
+        let source = self.fed_source();
+        let in_scope = applicable
             .into_iter()
-            .filter(|(rank, _, _, missing_context, _, candidate, _, _)| {
-                rank.0 == best
-                    && (!has_context || !missing_context)
+            .filter(|(_, _, _, missing_context, _, candidate, _, _)| {
+                (!has_context || !missing_context)
                     && tower_receiver_rank(candidate) == nearest_receiver
             })
+            .collect::<Vec<_>>();
+        let mut maximal = Vec::new();
+        for (index, entry) in in_scope.iter().enumerate() {
+            let outranked = entry.0 .0 != best
+                && in_scope.iter().enumerate().any(|(other_index, other)| {
+                    if other_index == index || other.0 .0 <= entry.0 .0 {
+                        return false;
+                    }
+                    let mut pair = vec![other, entry];
+                    crate::symbol_resolver::retain_most_specific_declarations(
+                        &source,
+                        None,
+                        &mut pair,
+                        |(_, generic, _, _, _, candidate, _, parameters)| {
+                            let receiver = candidate
+                                .is_extension()
+                                .then(|| candidate.semantic_receiver())
+                                .flatten()
+                                .map(|receiver| {
+                                    crate::types::ty_subst(
+                                        receiver,
+                                        &crate::types::TyParamBindings::default(),
+                                    )
+                                });
+                            let member_owner = (candidate.kind == crate::libraries::FnKind::Member)
+                                .then_some(candidate.callable.owner);
+                            (receiver, parameters, *generic, member_owner)
+                        },
+                    );
+                    pair.len() == 1 && std::ptr::eq(pair[0], other)
+                });
+            if entry.0 .0 == best || !outranked {
+                maximal.push(index);
+            }
+        }
+        let mut maximal = in_scope
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, entry)| maximal.contains(&index).then_some(entry))
             .collect::<Vec<_>>();
         let declared_receiver = |candidate: &SelectedCallable| {
             candidate

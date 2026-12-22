@@ -2659,13 +2659,25 @@ fn return_shape_at_expected_owner(
 }
 
 /// Whether the declared result `declared` is, or is a subtype of, the classifier `expected` names.
-/// A result or expectation that is not a plain classifier (a type variable, a function type) is
-/// not decided here and reaches.
+/// A result that is not a plain classifier (a type variable) is not decided here and reaches.
 pub(crate) fn result_classifier_reaches(
     source: &dyn SymbolSource,
     declared: Ty,
     expected: Ty,
 ) -> bool {
+    // A plain class reaches a function type only through `kotlin.Function`, the supertype every
+    // function type has (`class Task : () -> Unit`): a `Sequence<T>` producer cannot become a
+    // `() -> T?` argument.
+    if let (TyKind::Obj(..), TyKind::Fun(_)) =
+        (declared.non_null().kind(), expected.non_null().kind())
+    {
+        return receiver_hierarchy(source, declared.non_null())
+            .into_iter()
+            .any(|(ty, _)| {
+                ty.obj_internal()
+                    .is_some_and(|owner| owner.matches("kotlin/Function"))
+            });
+    }
     return_shape_at_expected_owner(source, declared, expected).is_some()
 }
 
