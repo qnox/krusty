@@ -27,7 +27,10 @@ pub(super) fn source_owners(
         .filter_map(|(&declaration, &class)| {
             let header = index.declaration_header(declaration)?;
             if header.kind != crate::fir::DeclarationKind::Classifier
-                || !header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
+                || !(header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
+                    || header
+                        .flags
+                        .has(crate::fir::DeclarationFlags::ANONYMOUS_OBJECT))
             {
                 return None;
             }
@@ -79,6 +82,7 @@ pub(super) fn retire(
 fn candidates(ir: &IrFile, source_owners: &HashSet<ClassId>) -> Removed {
     let mut used = HashMap::<ClassId, HashSet<u32>>::default();
     let mut opaque = HashSet::default();
+    let mut property_names = HashMap::<crate::types::TypeName, HashSet<&str>>::default();
     // Include unattached templates/defaults as well as every nested/cross-class function. A
     // target's emitted-root inventory intentionally omits some of these deferred consumers.
     for expression in &ir.exprs {
@@ -88,10 +92,15 @@ fn candidates(ir: &IrFile, source_owners: &HashSet<ClassId>) -> Removed {
             | IrExpr::LateinitInitialized { class, index, .. } => {
                 used.entry(*class).or_default().insert(*index);
             }
-            IrExpr::EnclosingInstance { inner: owner, .. }
-            | IrExpr::PropertyRead { owner, .. }
-            | IrExpr::PropertyWrite { owner, .. } => {
+            IrExpr::EnclosingInstance { inner: owner, .. } => {
                 opaque.insert(*owner);
+            }
+            IrExpr::PropertyRead { owner, name, .. }
+            | IrExpr::PropertyWrite { owner, name, .. } => {
+                property_names
+                    .entry(*owner)
+                    .or_default()
+                    .insert(name.as_str());
             }
             _ => {}
         }
@@ -109,10 +118,17 @@ fn candidates(ir: &IrFile, source_owners: &HashSet<ClassId>) -> Removed {
             .take(class.constructor_prefix_count as usize)
         {
             let parameter = parameter as u32;
-            let Some(ClassCaptureIdentity::EnclosingClass(owner)) = argument.capture_identity
-            else {
+            let Some(identity) = argument.capture_identity else {
                 continue;
             };
+            let identity_valid = match identity {
+                ClassCaptureIdentity::EnclosingClass(owner) => enclosing_owner(ir, argument, owner),
+                ClassCaptureIdentity::Value { .. } | ClassCaptureIdentity::Receiver(_) => true,
+                ClassCaptureIdentity::DeclaredProperty { .. } => false,
+            };
+            if !identity_valid {
+                continue;
+            }
             let Some(field) = argument
                 .field_index
                 .filter(|&field| field < class.ctor_param_count)
@@ -123,9 +139,10 @@ fn candidates(ir: &IrFile, source_owners: &HashSet<ClassId>) -> Removed {
                 continue;
             };
             if argument.provenance != IrCtorParameterProvenance::Capture || !argument.is_field
-                || ir.class_capture_identities.get(&(id, parameter)) != Some(&ClassCaptureIdentity::EnclosingClass(owner))
+                || ir.class_capture_identities.get(&(id, parameter)) != Some(&identity)
                 || !storage.is_private() || !storage.is_final() || storage.ty != argument.ty
-                || !enclosing_owner(ir, argument, owner)
+                || class.field_annotations.iter().any(|annotation| annotation.field == storage.name)
+                || property_names.get(&class.fq_name).is_some_and(|names| names.contains(storage.name.as_str()))
                 || used.get(&id).is_some_and(|fields| fields.contains(&field))
                 || ir.shared_class_capture_fields.contains_key(&(id, field))
                 || class.ctor_args.iter().filter(|other| other.field_index == Some(field)).count() != 1
@@ -144,17 +161,37 @@ fn candidates(ir: &IrFile, source_owners: &HashSet<ClassId>) -> Removed {
 
 fn eligible_class(ir: &IrFile, id: ClassId, opaque: &HashSet<crate::types::TypeName>) -> bool {
     let class = &ir.classes[id as usize];
-    class.is_source_declared && class.is_local_class && !class.is_inner_class
-        && !class.is_compiler_generated && !class.is_script && !class.is_data
-        && !class.is_value && !class.is_full_value && !class.is_enum && !class.is_enum_entry
-        && !class.is_annotation && class.annotation_impl_of.is_none() && class.lambda.is_none()
-        && class.prop_ref.is_none() && class.func_ref.is_none() && class.sam_wrapper.is_none()
+    class.is_source_declared
+        && (class.is_local_class || class.is_anonymous_object)
+        && !class.is_inner_class
+        && !class.is_compiler_generated
+        && !class.is_script
+        && !class.is_data
+        && !class.is_value
+        && !class.is_full_value
+        && !class.is_enum
+        && !class.is_enum_entry
+        && !class.is_annotation
+        && class.annotation_impl_of.is_none()
+        && class.lambda.is_none()
+        && class.prop_ref.is_none()
+        && class.func_ref.is_none()
+        && class.sam_wrapper.is_none()
         && !ir.has_field_signatures(class.fq_name)
-        && class.field_annotations.is_empty() && !opaque.contains(&class.fq_name)
-        && ir.checked_classifier_classes.values().any(|&owner| owner == id)
+        && !opaque.contains(&class.fq_name)
+        && ir
+            .checked_classifier_classes
+            .values()
+            .any(|&owner| owner == id)
         // Legacy implicit parameter->field layouts have no authenticated physical coordinate.
-        && class.ctor_args.iter().all(|argument| !argument.is_field || argument.field_index.is_some())
-        && !ir.specialized_anonymous_classes.iter().any(|(&copy, source)| copy == id || source.source == id)
+        && class
+            .ctor_args
+            .iter()
+            .all(|argument| !argument.is_field || argument.field_index.is_some())
+        && !ir
+            .specialized_anonymous_classes
+            .iter()
+            .any(|(&copy, source)| copy == id || source.source == id)
 }
 
 fn enclosing_owner(ir: &IrFile, argument: &IrCtorArg, expected: crate::types::TypeName) -> bool {
@@ -280,17 +317,12 @@ fn apply(ir: &mut IrFile, plan: Plan) {
     ir.shared_class_capture_fields = std::mem::take(&mut ir.shared_class_capture_fields)
         .into_iter()
         .map(|((class, field), ty)| {
-            (
-                (
-                    class,
-                    if remaps.contains_key(&class) {
-                        remap(class, field).expect("preflighted shared field")
-                    } else {
-                        field
-                    },
-                ),
-                ty,
-            )
+            let field = if remaps.contains_key(&class) {
+                remap(class, field).expect("preflighted shared capture field")
+            } else {
+                field
+            };
+            ((class, field), ty)
         })
         .collect();
 }

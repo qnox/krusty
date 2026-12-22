@@ -1924,6 +1924,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                 header.linked_signature();
             let linked = LinkedCallee {
                 callee: Callee::External {
+                    delegated_forwarder: None,
                     target: emitted.target(),
                     default_provider: None,
                     params: params.to_vec(),
@@ -2165,6 +2166,7 @@ impl<'s> Linker<'_, 's> {
         let (params, ret, context_count, extension_receiver, receiver) = header.linked_signature();
         Ok(LinkedCallee {
             callee: Callee::External {
+                delegated_forwarder: None,
                 target,
                 default_provider: None,
                 params: params.to_vec(),
@@ -2421,6 +2423,7 @@ impl<'s> Linker<'_, 's> {
         };
         Ok(LinkedCallee {
             callee: Callee::External {
+                delegated_forwarder: None,
                 target: emitted.target(),
                 default_provider: None,
                 params: intrinsic.params().to_vec(),
