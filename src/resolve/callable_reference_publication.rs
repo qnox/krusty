@@ -179,7 +179,7 @@ impl Checker<'_> {
             (None, Some(_), Origin::Module { .. }) => {}
             (None, None, Origin::Library) if target.external_identity.is_some() => {}
             _ => {
-                self.diags.error(
+                self.diags.internal_error(
                     self.member_name_span(expression, name),
                     format!(
                         "cannot reference '{name}': the selected callable has no stable identity"
@@ -224,7 +224,7 @@ impl Checker<'_> {
             (None, Some(_), Origin::Module { .. }) => selected.default_values.clone(),
             (None, None, Origin::Library) if target.external_identity.is_some() => Vec::new(),
             _ => {
-                self.diags.error(
+                self.diags.internal_error(
                     self.member_name_span(expression, name),
                     format!(
                         "cannot reference '{name}': the selected callable has no stable identity"

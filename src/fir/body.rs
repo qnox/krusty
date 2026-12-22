@@ -45,7 +45,9 @@ pub use ranges::{
     FirRuntimeConstruction, FirRuntimeFunction,
 };
 mod indexed_iteration;
-pub use indexed_iteration::{FirBuiltinIterableKind, FirCharSequenceIndexing};
+pub use indexed_iteration::{
+    FirBuiltinIterableKind, FirCharSequenceIndexing, FirUnsignedArrayIndexing,
+};
 mod conversions;
 mod source_forms;
 mod with_index;
@@ -1084,12 +1086,12 @@ pub enum FirExprKind {
     SingletonValue {
         classifier: TypeName,
     },
-    /// Enum entry selected during resolution. The classifier and declaration-owned entry name are
-    /// the stable semantic identity; the ordinal remains useful to source-order analyses.
+    /// Enum entry selected during resolution; `self_receiver` keeps an enclosing-entry receiver.
     EnumEntry {
         classifier: TypeName,
         ordinal: u32,
         name: Box<str>,
+        self_receiver: Option<FirExprId>,
     },
     ClassifierPropertyRead {
         owner: TypeName,
