@@ -672,12 +672,7 @@ impl Realizer<'_> {
 
     /// A call of a member function resolution selected, on `receiver`.
     fn runtime_member_call(&mut self, function: &IrRuntimeFunction, receiver: ExprId) -> ExprId {
-        let call = member_call(self.ir, function, receiver);
-        if self.inlining == HeaderInlining::Kotlinc {
-            self.inlined_calls
-                .push((call, SyntheticOriginKind::InlinedConversion));
-        }
-        call
+        member_call(self.ir, function, receiver)
     }
 
     fn short_circuit(&mut self, kind: IrShortCircuitKind, lhs: ExprId, rhs: ExprId) -> ExprId {
