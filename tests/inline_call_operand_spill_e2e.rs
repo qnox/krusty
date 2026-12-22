@@ -119,7 +119,8 @@ const LAMBDA_ARGUMENT_BYTES: &str = "fun plus2(a: Int, b: Int): Int = a + b\n\
 
 /// The loop-bearing call is the receiver of another call, in an operand position after the
 /// receiver of an operator: the saved word is the operator's receiver.
-const LAMBDA_RECEIVER_BYTES: &str = "fun merged(m: Map<String, Any>, vararg pairs: Pair<String, Any?>): Map<String, Any> =\n\
+const LAMBDA_RECEIVER_BYTES: &str =
+    "fun merged(m: Map<String, Any>, vararg pairs: Pair<String, Any?>): Map<String, Any> =\n\
     \x20   m + pairs.mapNotNull { (k, v) -> v?.let { k to it } }.toMap()\n\
     \n\
     fun sizeAfter(a: Int, l: List<Int>): Int = a + l.map { it + 1 }.size\n";
