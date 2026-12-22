@@ -220,6 +220,22 @@ impl Scope {
                 class,
                 Some(ir.classes[class as usize].secondary_ctors[ordinal].source_order),
             ),
+            EmittedDeclaration::LocalDelegateAccessor { plan, setter } => {
+                let plan = &ir.local_delegate_plans[plan];
+                let accessor = if setter {
+                    plan.setter
+                        .as_ref()
+                        .expect("local delegate setter accessor")
+                } else {
+                    &plan.getter
+                };
+                Self {
+                    order: accessor.source_order,
+                    public: plan
+                        .inline_declaration
+                        .is_some_and(|inline| !inline.visibility.is_private()),
+                }
+            }
         }
     }
 
@@ -330,6 +346,7 @@ fn annotation_implementation(
         type_params: Vec::new(),
         captured_type_params: Vec::new(),
         supertypes: Vec::new(),
+        interfaces_before_superclass: 0,
         properties: Vec::new(),
         fields: members
             .iter()
@@ -433,6 +450,7 @@ mod tests {
                 members: vec![("value".into(), Ty::String)],
                 defaults: vec![None],
                 scopes: vec![None],
+                external: true,
             },
         );
 

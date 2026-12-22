@@ -76,6 +76,7 @@ pub(super) fn preflight(
     ir: &crate::ir::IrFile,
     invocation: ExprId,
     mut next_temporary: u32,
+    binds_continuation: bool,
 ) -> Option<u32> {
     let IrExpr::InvokeFunction {
         func, args, params, ..
@@ -135,6 +136,9 @@ pub(super) fn preflight(
         if !reuses_slot {
             next_temporary = next_temporary.checked_add(1)?;
         }
+    }
+    if binds_continuation && ir.suspend_funs.contains(&implementation) {
+        next_temporary = next_temporary.checked_add(1)?;
     }
     let formal_count = u32::try_from(parameter_types.len()).ok()?;
     let local_count = local_count(ir, inline_body, formal_count, next_temporary)?;

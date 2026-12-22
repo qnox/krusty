@@ -70,7 +70,7 @@ pub fn lower_and_realize_counted_loops_with_jvm_stdlib(
     lower_and_realize_counted_loops(source, stem, jvm_stdlib_platform(), policy)
 }
 
-fn jvm_stdlib_platform() -> Box<dyn crate::libraries::SemanticPlatform> {
+pub(crate) fn jvm_stdlib_platform() -> Box<dyn crate::libraries::SemanticPlatform> {
     let mut classpath = crate::toolchain::classpath_jars_for("// WITH_STDLIB");
     if let Some(jdk) = crate::toolchain::jdk_modules() {
         classpath.push(jdk);
@@ -199,6 +199,18 @@ fn lower_single_source_then(
 }
 
 pub fn lower_source_from_set(sources: &[(&str, &str)], active_source: usize) -> IrFile {
+    lower_source_from_set_with_inlining(
+        sources,
+        active_source,
+        crate::ir::SameModuleInlining::ExpandInIr,
+    )
+}
+
+pub fn lower_source_from_set_with_inlining(
+    sources: &[(&str, &str)],
+    active_source: usize,
+    inlining: crate::ir::SameModuleInlining,
+) -> IrFile {
     #[derive(Default)]
     struct DeferredBodies(Vec<(crate::fir::BodyOwnerId, FirBody)>);
 
@@ -242,6 +254,7 @@ pub fn lower_source_from_set(sources: &[(&str, &str)], active_source: usize) -> 
         .expect("checked local signatures");
     }
     let mut ir = IrFile::default();
+    ir.set_same_module_inlining(inlining);
     let mut sink = super::CommonIrBodySink::new(&index, source_id, &mut ir).unwrap();
     sink.accept_inline_bodies(&index, &inline_bodies).unwrap();
     sink.accept_default_arguments(&index, &inline_bodies, &mut default_arguments)

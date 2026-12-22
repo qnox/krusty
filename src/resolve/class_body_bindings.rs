@@ -145,7 +145,7 @@ impl Checker<'_> {
                 .class_storage
                 .is_some_and(|field| field != selected.sibling)
             {
-                self.diags.error(
+                self.diags.internal_error(
                     span,
                     "declared property storage has no enum-entry declaration role",
                 );
@@ -165,7 +165,7 @@ impl Checker<'_> {
                 )
                 .is_err()
             {
-                self.diags.error(
+                self.diags.internal_error(
                     span,
                     "declared enum-entry property has no selected receiver",
                 );
@@ -173,7 +173,7 @@ impl Checker<'_> {
             return;
         }
         if property.class_storage.is_some() {
-            self.diags.error(
+            self.diags.internal_error(
                 crate::diag::Span::new(0, 0),
                 "declared property storage has no enum-entry declaration role",
             );
@@ -306,12 +306,12 @@ impl Checker<'_> {
         let Some(owner) = self.body_class_storage_owner(declaration) else {
             if let Decl::Class(class) = self.file.decl(declaration) {
                 self.diags
-                    .error(class.span, "class storage has no checked classifier owner");
+                    .internal_error(class.span, "class storage has no checked classifier owner");
             }
             return;
         };
         let Some(identity) = capture.logical_identity(owner) else {
-            self.diags.error(
+            self.diags.internal_error(
                 crate::diag::Span::new(0, 0),
                 "class storage has no selected logical capture identity",
             );
@@ -341,7 +341,7 @@ impl Checker<'_> {
             if capture.enum_entry_storage.is_some() {
                 if !self.declare_captured_enum_property(scope, &capture) {
                     if let Decl::Class(class) = self.file.decl(declaration) {
-                        self.diags.error(
+                        self.diags.internal_error(
                             class.span,
                             "selected enum-entry property has no declaring receiver",
                         );
@@ -358,13 +358,15 @@ impl Checker<'_> {
             {
                 let Some(owner) = self.body_class_storage_owner(declaration) else {
                     if let Decl::Class(class) = self.file.decl(declaration) {
-                        self.diags
-                            .error(class.span, "class storage has no checked classifier owner");
+                        self.diags.internal_error(
+                            class.span,
+                            "class storage has no checked classifier owner",
+                        );
                     }
                     return;
                 };
                 let Some(identity) = capture.logical_identity(owner) else {
-                    self.diags.error(
+                    self.diags.internal_error(
                         crate::diag::Span::new(0, 0),
                         "class storage has no selected logical capture identity",
                     );

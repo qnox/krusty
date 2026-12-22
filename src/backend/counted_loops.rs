@@ -100,6 +100,7 @@ pub fn realize(
             variable,
             variable_name,
             destructuring_container,
+            variable_ty,
             counter,
             source,
             unsigned_compare,
@@ -111,6 +112,7 @@ pub fn realize(
             continue;
         };
         let first_generated = ir.exprs.len();
+        let inlined_call_start_line = ir.statement_line(expression as ExprId);
         let mut realizer = Realizer {
             next_slot: next_slot.unwrap_or_else(|| ir.next_value_slot()),
             ir: &mut *ir,
@@ -120,6 +122,7 @@ pub fn realize(
             until_steps,
             unsigned_compare,
             inlined_calls: Vec::new(),
+            inlined_call_start_line,
             represented: Vec::new(),
             derived_constants: Vec::new(),
         };
@@ -127,6 +130,7 @@ pub fn realize(
             variable,
             variable_name,
             destructuring_container,
+            variable_ty,
             counter,
             source,
             body,
@@ -137,7 +141,12 @@ pub fn realize(
         let inlined_calls = std::mem::take(&mut realizer.inlined_calls);
         let derived_constants = std::mem::take(&mut realizer.derived_constants);
         record_generated_origins(ir, expression as ExprId, first_generated, &inlined_calls);
-        record_generated_lines(ir, expression as ExprId, first_generated);
+        // Give every node the loop generated the loop's statement line, as kotlinc's
+        // `ForLoopsLowering` builds them at the loop's offsets: codegen marks each of them like any
+        // other expression, showing after the body or after an inlined call has reset the line.
+        if let Some(line) = inlined_call_start_line {
+            record_generated_line(ir, line, first_generated);
+        }
         keep_written_offsets(ir, &derived_constants);
         ir.exprs[expression] = replacement;
     }
@@ -237,6 +246,7 @@ fn realize_memberships(
                 _ => None,
             };
             let compare_to = ir.range_runtime.comparable_compare_to.clone();
+            let inlined_call_start_line = ir.source_line(expression as ExprId);
             let mut realizer = Realizer {
                 next_slot: next_slot.unwrap_or_else(|| ir.next_value_slot()),
                 ir: &mut *ir,
@@ -246,6 +256,7 @@ fn realize_memberships(
                 until_steps: UntilSteps::Built,
                 unsigned_compare,
                 inlined_calls: Vec::new(),
+                inlined_call_start_line,
                 represented: Vec::new(),
                 derived_constants: Vec::new(),
             };
@@ -291,7 +302,7 @@ fn finish_membership(
     expression: ExprId,
     contains: IrExpr,
     first_generated: usize,
-    inlined_calls: &[(ExprId, SyntheticOriginKind)],
+    inlined_calls: &[ExprId],
     derived_constants: &[DerivedConstant],
 ) {
     ir.exprs[expression as usize] = contains;
@@ -307,6 +318,7 @@ struct CountedLoop {
     variable: u32,
     variable_name: Option<Box<str>>,
     destructuring_container: bool,
+    variable_ty: Ty,
     counter: Ty,
     source: IrProgressionSource,
     body: ExprId,
@@ -344,7 +356,8 @@ struct Realizer<'a> {
     until_steps: UntilSteps,
     next_slot: u32,
     unsigned_compare: Option<IrRuntimeFunction>,
-    inlined_calls: Vec<(ExprId, SyntheticOriginKind)>,
+    inlined_calls: Vec<ExprId>,
+    inlined_call_start_line: Option<u32>,
     represented: Vec<ExprId>,
     /// Constants built from a written constant, which keep its source offsets.
     derived_constants: Vec<DerivedConstant>,
@@ -432,9 +445,23 @@ impl Realizer<'_> {
             named: false,
         });
         statements.push(declaration);
-        let read = self.add(IrExpr::GetValue(slot));
+        let read = self.add_checked(IrExpr::GetValue(slot), ty);
         self.keep_representation(operand.value, read);
         (Some(slot), read)
+    }
+
+    /// The type a temporary holds a loop bound in: its own operand type (`UByte`, `UShort`,
+    /// `Byte`, `Short`, `Int` for a `Long` progression), or the `Int` carrier a `Char` step last
+    /// already lives in.
+    fn bound_storage_type(&self, value: ExprId, fallback: Ty) -> Ty {
+        if fallback == Ty::Char && self.is_in_step_type(value) {
+            return Ty::Int;
+        }
+        self.ir
+            .checked_type(value)
+            .map(Ty::range_operand_bound)
+            .filter(|ty| ty.is_numeric_or_char() || ty.is_unsigned())
+            .unwrap_or(fallback)
     }
 
     /// The loop variable's declaration, carrying its source name when it is named.
@@ -458,25 +485,41 @@ impl Realizer<'_> {
         declaration
     }
 
-    /// A header operand read from a checked bound: a constant or a stable read of a local of the
-    /// operand's own type cannot change (a widened bound such as `0L..n` is a conversion).
+    /// A header operand read from a checked bound: a constant converts to `ty` at once; a non-constant
+    /// keeps its own operand type so any temporary declared by `StepHandler` holds the narrower bound
+    /// (`UByte`, `UShort`, `Byte`, `Short`, `Int` for `Long`) and widens only where consumed. A stable
+    /// read of a local cannot change while the loop runs.
     fn bound_operand(&mut self, bound: ExprId, ty: Ty) -> Operand {
-        let stable = constant_bound(self.ir, bound).is_some()
-            || (self.ir.binding_read_stability.get(&bound) == Some(&IrBindingStability::Stable)
-                && self.ir.logical_type(bound) == Some(ty)
-                && matches!(self.ir.expr(bound), IrExpr::GetValue(_)));
+        if constant_bound(self.ir, bound).is_some() {
+            return Operand::stable(self.range_bound(bound, ty));
+        }
+        let stable = self.ir.binding_read_stability.get(&bound)
+            == Some(&IrBindingStability::Stable)
+            && matches!(self.ir.expr(bound), IrExpr::GetValue(_));
         Operand {
-            value: self.range_bound(bound, ty),
+            value: bound,
+            can_change: !stable,
+        }
+    }
+
+    /// The step operand passed to `.step(...)`: always normalized to `step_ty`.
+    pub(super) fn step_operand(&mut self, step: ExprId, step_ty: Ty) -> Operand {
+        let stable = constant_bound(self.ir, step).is_some()
+            || (self.ir.binding_read_stability.get(&step) == Some(&IrBindingStability::Stable)
+                && self.ir.logical_type(step) == Some(step_ty)
+                && matches!(self.ir.expr(step), IrExpr::GetValue(_)));
+        Operand {
+            value: self.range_bound(step, step_ty),
             can_change: !stable,
         }
     }
 
     fn range_bound(&mut self, expression: ExprId, target: Ty) -> ExprId {
-        // A constant already of the target type needs no coercion (`ifeq` against `0u`).
+        // A constant already of the target type needs no conversion (`ifeq` against `0u`, and
+        // `element_value` must preserve identity on constants already converted by the header).
         if matches!(
-            (self.ir.expr(expression), target),
-            (IrExpr::Const(IrConst::UInt(_)), Ty::UInt)
-                | (IrExpr::Const(IrConst::ULong(_)), Ty::ULong)
+            self.ir.expr(expression),
+            IrExpr::Const(constant) if constant.checked_type() == target
         ) {
             return expression;
         }
@@ -501,6 +544,11 @@ impl Realizer<'_> {
                 }
             }
         }
+        if self.ir.checked_type(expression) == Some(target)
+            && !(target == Ty::Char && self.is_in_step_type(expression))
+        {
+            return expression;
+        }
         if self.inlining == HeaderInlining::Kotlinc {
             if let Some((widening, widened_ty)) =
                 unsigned_loop_bound_widening(self.ir, expression, target)
@@ -518,11 +566,10 @@ impl Realizer<'_> {
                 return coerced;
             }
         }
-        self.add(IrExpr::type_op(
-            IrTypeOp::ImplicitCoercion,
-            expression,
+        self.add_checked(
+            IrExpr::type_op(IrTypeOp::ImplicitCoercion, expression, target),
             target,
-        ))
+        )
     }
 
     pub(super) fn widen_unsigned_operand(
@@ -551,9 +598,18 @@ impl Realizer<'_> {
             return value;
         }
         let converted = self.add(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, ty));
-        self.inlined_calls
-            .push((converted, SyntheticOriginKind::InlinedCall));
+        self.inlined_call(converted);
         converted
+    }
+
+    /// Converts a stored bound value into the counter's type (widening narrower bounds first) and
+    /// then into its JVM signed representation when unsigned.
+    pub(super) fn bound_as_counter(&mut self, value: ExprId, ty: Ty) -> ExprId {
+        if ty == Ty::Char && self.is_in_step_type(value) {
+            return value;
+        }
+        let value = self.range_bound(value, ty);
+        self.element_representation(value, ty)
     }
 
     /// A `Char` bound the header holds as the `Int` it was computed in (`asElementType`): the
@@ -562,7 +618,7 @@ impl Realizer<'_> {
         if ty == Ty::Char && self.is_in_step_type(value) {
             self.range_bound(value, ty)
         } else {
-            self.element_representation(value, ty)
+            self.bound_as_counter(value, ty)
         }
     }
 
@@ -575,11 +631,14 @@ impl Realizer<'_> {
         self.represented.contains(&value)
     }
 
-    /// Mark `call` as one kotlinc inlines, where the target realizes those as such.
+    /// Mark `call` as one kotlinc inlines, where the target realizes those as such, recording
+    /// its construct's start line on creation.
     fn inlined_call(&mut self, call: ExprId) {
         if self.inlining == HeaderInlining::Kotlinc {
-            self.inlined_calls
-                .push((call, SyntheticOriginKind::InlinedCall));
+            if let Some(line) = self.inlined_call_start_line {
+                self.ir.set_start_line_if_absent(call, line);
+            }
+            self.inlined_calls.push(call);
         }
     }
 
@@ -597,6 +656,7 @@ impl Realizer<'_> {
         self.add_checked(
             IrExpr::Call {
                 callee: Box::new(Callee::External {
+                    delegated_forwarder: None,
                     target: function.function,
                     default_provider: None,
                     params: function.parameters.clone(),
@@ -613,12 +673,12 @@ impl Realizer<'_> {
         )
     }
 
-    /// A call of a member function resolution selected, on `receiver`. The JVM marks it as one
-    /// kotlinc inlines.
+    /// A call of a member function resolution selected, on `receiver`.
     fn runtime_member_call(&mut self, function: &IrRuntimeFunction, receiver: ExprId) -> ExprId {
         let call = self.add_checked(
             IrExpr::Call {
                 callee: Box::new(Callee::External {
+                    delegated_forwarder: None,
                     target: function.function,
                     default_provider: None,
                     params: function.parameters.clone(),
@@ -636,10 +696,6 @@ impl Realizer<'_> {
         // The declaration has no parameters of its own: a static realization prepends the receiver.
         self.ir.call_declared_params.insert(call, Box::new([]));
         self.ir.call_declared_ret.insert(call, function.result);
-        if self.inlining == HeaderInlining::Kotlinc {
-            self.inlined_calls
-                .push((call, SyntheticOriginKind::InlinedConversion));
-        }
         call
     }
 
@@ -804,34 +860,23 @@ fn record_generated_origins(
     ir: &mut IrFile,
     source: ExprId,
     first_generated: usize,
-    inlined_calls: &[(ExprId, SyntheticOriginKind)],
+    inlined_calls: &[ExprId],
 ) {
     let Some(origin) = ir.fir_origins.get(&source).copied() else {
         return;
     };
     let cause = origin.fir_origin();
     for raw in first_generated..ir.exprs.len() {
-        let kind = inlined_calls
-            .iter()
-            .find_map(|&(call, kind)| (call == raw as ExprId).then_some(kind))
-            .unwrap_or(SyntheticOriginKind::GeneratedControlFlow);
+        let kind = if inlined_calls.contains(&(raw as ExprId)) {
+            SyntheticOriginKind::InlinedCall
+        } else {
+            SyntheticOriginKind::GeneratedControlFlow
+        };
         ir.fir_origins.insert(
             raw as ExprId,
             crate::ir::IrNodeOrigin::Synthetic { cause, kind },
         );
     }
-}
-
-/// Give every node the loop generated the loop's source line, as kotlinc's `ForLoopsLowering`
-/// builds them at the loop's offsets: codegen marks each of them like any other expression, which
-/// shows wherever the line in effect is not already the loop's — after the body, and after an
-/// inlined call has reset it. A `for` loop is always a statement, so its line is the one its
-/// statement records.
-fn record_generated_lines(ir: &mut IrFile, source: ExprId, first_generated: usize) {
-    let Some(line) = ir.statement_line(source) else {
-        return;
-    };
-    record_generated_line(ir, line, first_generated);
 }
 
 /// Give every node generated from `first_generated` on the source `line` it was built at.
