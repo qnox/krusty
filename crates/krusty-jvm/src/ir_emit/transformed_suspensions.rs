@@ -364,7 +364,7 @@ impl Emitter<'_> {
             IrExpr::NotNullAssert { operand, check } => {
                 let (operand, check) = (*operand, check.clone());
                 self.emit_erased_suspension(operand, code);
-                self.emit_null_assertion_check(e, &check, code);
+                self.emit_null_assertion_check(e, operand, &check, code);
                 return;
             }
             IrExpr::TypeOp {

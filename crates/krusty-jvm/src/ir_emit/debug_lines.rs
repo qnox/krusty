@@ -46,6 +46,10 @@ pub(super) struct OperandLines {
     /// consumer marks its source line before unboxing (e.g., `&&`/`||`/`!` unboxing an inlined
     /// generic Boolean result before the jump).
     pub(super) pre_unbox_line: Option<(ExprId, ExprId, u32)>,
+    /// The platform-value check description of the last emitted property read, by that read: how
+    /// the read was physically realized, which only emission knows (see
+    /// [`Emitter::emit_null_assertion_check`]).
+    pub(super) property_read_check_name: Option<(ExprId, String)>,
 }
 
 fn first_block_expression(ir: &IrFile, block: ExprId) -> ExprId {

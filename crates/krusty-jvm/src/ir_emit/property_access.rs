@@ -529,6 +529,9 @@ impl Emitter<'_> {
                 if let Some(method) = exported {
                     code.invokestatic(method, 1, slot.words());
                 } else {
+                    if !is_static {
+                        self.record_property_read_check_name(operation.expression, name.clone());
+                    }
                     let fref = self.cw.fieldref(&owner, &name, &descriptor);
                     if is_static {
                         code.getstatic(fref, slot.words());
@@ -612,6 +615,7 @@ impl Emitter<'_> {
                 let m = self.cw.methodref(&owner, &name, &descriptor);
                 self.mark_dispatch_line(operation.expression, code);
                 code.invokestatic(m, arguments, words);
+                self.record_property_read_check_name(operation.expression, format!("{name}(...)"));
                 if words == 0 {
                     return;
                 }
