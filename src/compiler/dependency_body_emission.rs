@@ -1174,8 +1174,20 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             anchor.module_name,
             anchor.source.raw()
         );
+        let unit_ir = match unit.into_ir(bodies) {
+            Ok(ir) => ir,
+            Err(error) => {
+                diags.internal_error(
+                    Span::new(0, 0),
+                    format!(
+                        "internal error: a library class this KLIB support unit names cannot be authenticated: {error:?}"
+                    ),
+                );
+                return Vec::new();
+            }
+        };
         let mut support = CheckedIrFile {
-            ir: unit.into_ir(bodies),
+            ir: unit_ir,
             kind: CheckedIrUnitKind::DependencySupport,
             source: anchor.source,
             classifiers: CheckedBackendClassifiers::new(module_facts, platform),
