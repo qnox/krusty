@@ -506,6 +506,15 @@ pub trait SymbolSource {
         Vec::new()
     }
 
+    /// The serialized declarations the member `identity` overrides, linked as the program links
+    /// them. A provider without serialized bodies answers none.
+    fn klib_overridden_callables(
+        &self,
+        _identity: &crate::libraries::KlibDependencyCallable,
+    ) -> Vec<crate::libraries::KlibDependencyCallable> {
+        Vec::new()
+    }
+
     /// Whether this exact serialized declaration belongs to the compilation-selected platform
     /// stdlib. Dependency-body support may realize stdlib wrappers, but never re-emit an ordinary
     /// dependency module's source implementation merely because its body reaches an intrinsic.
@@ -780,6 +789,16 @@ impl SymbolSource for CompositeSource<'_> {
         self.children
             .iter()
             .flat_map(|child| child.runtime_export_roots())
+            .collect()
+    }
+
+    fn klib_overridden_callables(
+        &self,
+        identity: &crate::libraries::KlibDependencyCallable,
+    ) -> Vec<crate::libraries::KlibDependencyCallable> {
+        self.children
+            .iter()
+            .flat_map(|child| child.klib_overridden_callables(identity))
             .collect()
     }
 
@@ -1340,7 +1359,6 @@ mod tests {
                     );
                 }
                 Some(std::sync::Arc::new(LibraryType {
-                    c_struct_var_type: None,
                     klib_identity: None,
                     runtime_exception: None,
                     declaration_name: None,
@@ -1387,6 +1405,7 @@ mod tests {
                     annotation_targets: None,
                     mapped_collection: None,
                     mapped_builtin: false,
+                    is_external: false,
                     annotation_element_defaults: Vec::new(),
                     deprecation: None,
                 }))

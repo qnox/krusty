@@ -119,7 +119,8 @@ macro_rules! quirks {
             since: $since:expr,
             fixed_in: $fixed_in:expr,
             kind: $kind:ident,
-            platforms: [$($platform:ident),* $(,)?] $(,)?
+            platforms: [$($platform:ident),* $(,)?]
+            $(, corpus_cases: [$($case:literal),* $(,)?])? $(,)?
         }
     )*) => {
         /// One release-specific kotlinc behavior. See the module documentation.
@@ -152,6 +153,26 @@ macro_rules! quirks {
                 match self {
                     $(Quirk::$name => &[$(KotlincPlatform::$platform),*],)*
                 }
+            }
+
+            /// The upstream corpus cases (paths relative to `compiler/testData/codegen/box`) that
+            /// exist to exercise this quirk. kotlinc's own answer to such a case is the defect or
+            /// platform behavior, so a lane compiles it with the quirk fixed; the quirk's fixture
+            /// proves both the kotlinc behavior and krusty's fix.
+            pub const fn corpus_cases(self) -> &'static [&'static str] {
+                match self {
+                    $(Quirk::$name => &[$($($case),*)?],)*
+                }
+            }
+
+            /// The quirk that declares the corpus case at `path`, if any.
+            pub fn covering_corpus_case(path: &str) -> Option<Quirk> {
+                Self::ALL.iter().copied().find(|quirk| {
+                    quirk
+                        .corpus_cases()
+                        .iter()
+                        .any(|case| path.ends_with(&format!("/{case}")))
+                })
             }
 
             /// The quirk's name, as a fix argument names it.
@@ -978,6 +999,17 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
+    /// `val x: Int = f()!!` over `fun <T> f() = 1L as T` reads the erased result as the exact
+    /// wrapper on kotlinc-native (debug mode) and kotlinc-wasm, so the `Long` throws
+    /// `ClassCastException`. kotlinc on the JVM null-checks the object and reads it through
+    /// `Number.intValue`, which answers `1`. `-Xfix-kotlinc-defects` gives the JVM's answer.
+    GenericNumberAssertionChecksExactWrapper {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native, WasmJs, WasmWasi],
+        corpus_cases: ["casts/objectToPrimitiveWithAssertion.kt"],
+    }
     /// When a nullable primitive safe call passes its smart-cast value through an inline scope
     /// function whose result returns the receiver (`value?.also {}`), kotlinc-wasm unboxes and
     /// re-boxes the returned integer (`returned === original` is `false`). kotlinc on the JVM
@@ -1359,6 +1391,22 @@ impl QuirkFixes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quirk_declares_the_corpus_cases_that_exercise_it() {
+        assert_eq!(
+            Quirk::covering_corpus_case(
+                "/x/compiler/testData/codegen/box/casts/objectToPrimitiveWithAssertion.kt"
+            ),
+            Some(Quirk::GenericNumberAssertionChecksExactWrapper)
+        );
+        assert_eq!(
+            Quirk::covering_corpus_case(
+                "/x/codegen/box/casts/otherObjectToPrimitiveWithAssertion.kt"
+            ),
+            None
+        );
+    }
 
     #[test]
     fn each_registered_quirk_can_be_selected_and_removed_independently() {

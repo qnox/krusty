@@ -122,18 +122,30 @@ fn type_value(
                 .map_or_else(String::new, |name| name.render())
         ));
     };
-    Ok(
-        match classifiers
-            .classifier(companion)
-            .and_then(|fact| fact.c_struct_var_type)
-        {
-            Some(described) => TypeValue::StructType {
-                size: described.size(),
-                align: described.align(),
-            },
-            None => TypeValue::Companion(companion),
-        },
-    )
+    let var_type = crate::types::type_name("kotlinx/cinterop/internal/CStruct$VarType");
+    let annotations = classifiers
+        .classifier(companion)
+        .map(|fact| fact.annotations.clone())
+        .unwrap_or_default();
+    let mut described = annotations
+        .iter()
+        .filter(|annotation| annotation.annotation == var_type);
+    let Some(annotation) = described.next() else {
+        return Ok(TypeValue::Companion(companion));
+    };
+    match (described.next(), annotation.arguments.as_slice()) {
+        (
+            None,
+            [(size, crate::types::AnnotationValue::Long(size_value)), (align, crate::types::AnnotationValue::Int(align_value))],
+        ) if size == "size" && align == "align" => Ok(TypeValue::StructType {
+            size: *size_value,
+            align: *align_value,
+        }),
+        _ => Err(format!(
+            "the `@CStruct.VarType` of `{}` does not carry exactly a size and an alignment",
+            companion.render()
+        )),
+    }
 }
 
 /// The declarations the bound `typeOf` calls of `ir` need as roots of their unit.

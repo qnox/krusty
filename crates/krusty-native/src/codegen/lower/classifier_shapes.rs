@@ -561,7 +561,7 @@ pub(super) fn function_type_descriptor(
                 function_check_descriptor(TypeCheckRole::FunctionOfArity(physical))
             })
         }
-        ClassifierRole::MappedCollection(_) => None,
+        ClassifierRole::MappedCollection(_) | ClassifierRole::ExternalInterface => None,
     }
 }
 
@@ -622,9 +622,8 @@ fn runtime_interface_descriptors(
             Some(ClassifierRole::FunctionOfArity(arity)) => {
                 function_check_descriptor(TypeCheckRole::FunctionOfArity(arity))
             }
-            Some(ClassifierRole::SuspendFunctionOfArity(_)) | None => {
-                standard_interface_descriptor(internal)
-            }
+            Some(ClassifierRole::SuspendFunctionOfArity(_) | ClassifierRole::ExternalInterface)
+            | None => standard_interface_descriptor(internal),
         }
     }
 
@@ -817,8 +816,18 @@ impl<'a> FileLowering<'a> {
                 self.walkable_classes.insert(name, shape);
             }
         }
-        let mut record = |owner: &TypeName, overridden| {
+        let mut record = |owner: &TypeName, overridden: TypeName| {
             if self.walkable_classes.contains_key(owner) {
+                return;
+            }
+            // An abstract class is never an object of its own: the concrete class below it that
+            // answers the abstract members is the one the runtime walks, and it is judged by its
+            // own overrides.
+            if self
+                .ir
+                .class_id_by_name(*owner)
+                .is_some_and(|id| self.ir.classes[id as usize].is_abstract)
+            {
                 return;
             }
             self.unwalkable_collections
@@ -880,7 +889,6 @@ mod tests {
         role: Option<ClassifierRole>,
     ) -> Arc<krusty::backend::BackendClassifierFact> {
         Arc::new(krusty::backend::BackendClassifierFact {
-            c_struct_var_type: None,
             klib_identity: None,
             runtime_exception: None,
             declaration_name: None,

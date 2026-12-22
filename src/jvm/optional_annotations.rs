@@ -175,7 +175,6 @@ fn annotation_type(class: &OptionalAnnotationClass) -> LibraryType {
         });
     }
     LibraryType {
-        c_struct_var_type: None,
         klib_identity: None,
         runtime_exception: None,
         declaration_name: Some(class.declaration_name.clone()),
@@ -225,6 +224,7 @@ fn annotation_type(class: &OptionalAnnotationClass) -> LibraryType {
         annotation_targets: Some(crate::libraries::declared_targets(&declaration.annotations)),
         mapped_collection: None,
         mapped_builtin: false,
+        is_external: false,
         annotation_element_defaults: Vec::new(),
         deprecation: None,
     }

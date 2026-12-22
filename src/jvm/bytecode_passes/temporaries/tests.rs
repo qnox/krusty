@@ -140,6 +140,13 @@ impl Code {
         self
     }
 
+    /// The label in front of instruction `k` is one kotlinc's code generator placed that nothing
+    /// names, as the one after a variable's initializing store.
+    fn unnamed_label(mut self, k: usize) -> Code {
+        self.method.unnamed_labels.push(self.labels[k]);
+        self
+    }
+
     /// A named local in `slot` over instructions `[start, end)`.
     fn local(mut self, start: usize, end: usize, slot: u16) -> Code {
         self.method.local_variables.push(LocalVariable {
@@ -186,7 +193,7 @@ impl Code {
     /// The rewritten instructions, or `None` when the pass declined and left the body alone.
     fn run(mut self) -> Option<Vec<Insn>> {
         let before = self.method.clone();
-        let outcome = eliminate(&mut self.method, &BTreeSet::new(), false);
+        let outcome = eliminate(&mut self.method, &BTreeSet::new(), false, false);
         if outcome.is_none() {
             assert_eq!(
                 self.method, before,
@@ -198,13 +205,19 @@ impl Code {
 
     /// The instructions left, whether or not the pass itself changed anything.
     fn run_after_earlier_passes(mut self) -> Vec<Insn> {
-        eliminate(&mut self.method, &BTreeSet::new(), false);
+        eliminate(&mut self.method, &BTreeSet::new(), false, false);
         self.method.instructions().cloned().collect()
+    }
+
+    /// Run after a constant-condition analysis deleted the dead code after each return.
+    fn run_after_dead_code_removal(mut self) -> Option<Vec<Insn>> {
+        eliminate(&mut self.method, &BTreeSet::new(), false, true)
+            .map(|_| self.method.instructions().cloned().collect())
     }
 
     /// Run at the representation boundary after coroutine transformation.
     fn run_post_coroutine(mut self) -> Option<Vec<Insn>> {
-        eliminate(&mut self.method, &BTreeSet::new(), true)
+        eliminate(&mut self.method, &BTreeSet::new(), true, false)
             .map(|_| self.method.instructions().cloned().collect())
     }
 
@@ -212,7 +225,7 @@ impl Code {
     /// unreachable instructions.
     fn run_with_preserved_labels(mut self, at: &[usize]) -> Vec<Insn> {
         let labels = at.iter().map(|&index| self.labels[index]).collect();
-        eliminate(&mut self.method, &labels, false);
+        eliminate(&mut self.method, &labels, false, false);
         self.method.instructions().cloned().collect()
     }
 }
@@ -225,6 +238,27 @@ fn labelled_insn(insn: &I, labels: &[LabelId]) -> Insn {
             target: labels[*to],
         },
     }
+}
+
+#[test]
+fn a_return_before_the_null_target_keeps_kotlincs_dead_nop_as_its_fall_through() {
+    let insns = [aload(0), jump(IFNULL, 4), aload(0), op(ARETURN), op(RETURN)];
+    assert_eq!(Code::new(&insns).run(), None);
+}
+
+#[test]
+fn a_return_before_the_null_target_folds_once_the_dead_code_is_deleted() {
+    let insns = [aload(0), jump(IFNULL, 4), aload(0), op(ARETURN), op(RETURN)];
+    let code = Code::new(&insns);
+    let expected = code.insns(&[
+        aload(0),
+        op(DUP),
+        jump(IFNULL, 4),
+        op(ARETURN),
+        op(POP),
+        op(RETURN),
+    ]);
+    assert_eq!(code.run_after_dead_code_removal(), Some(expected));
 }
 
 #[test]
@@ -354,7 +388,7 @@ fn a_load_removed_with_a_null_check_does_not_keep_its_temporary_alive() {
 #[test]
 fn a_store_followed_by_its_only_load_leaves_the_value_on_the_stack() {
     let code = Code::new(&[aload(0), astore(1), aload(1), op(ARETURN)]);
-    let expected = code.insns(&[aload(0), op(NOP), op(NOP), op(ARETURN)]);
+    let expected = code.insns(&[aload(0), op(ARETURN)]);
     assert_eq!(code.run(), Some(expected));
 }
 
@@ -374,8 +408,6 @@ fn a_null_check_kotlinc_cannot_match_does_not_hold_back_the_temporaries() {
     ]);
     let expected = code.insns(&[
         aload(0),
-        op(NOP),
-        op(NOP),
         jump(IFNONNULL, 6),
         op(ICONST_0),
         op(IRETURN),
@@ -408,8 +440,6 @@ fn a_protected_start_past_a_removed_instruction_is_not_the_null_targets_own() {
     .handler(8, 10, 10);
     let expected = code.insns(&[
         aload(0),
-        op(NOP),
-        op(NOP),
         jump(IFNONNULL, 6),
         op(ICONST_0),
         op(IRETURN),
@@ -426,7 +456,7 @@ fn a_protected_start_past_a_removed_instruction_is_not_the_null_targets_own() {
 #[test]
 fn a_line_mark_between_store_and_load_does_not_intervene() {
     let code = Code::new(&[aload(0), astore(1), aload(1), op(ARETURN)]).line(2);
-    let expected = code.insns(&[aload(0), op(NOP), op(NOP), op(ARETURN)]);
+    let expected = code.insns(&[aload(0), op(ARETURN)]);
     assert_eq!(code.run(), Some(expected));
 }
 
@@ -435,7 +465,7 @@ fn another_locals_range_end_between_store_and_load_does_not_intervene() {
     // kotlinc's `isIntervening` counts a label only when control flow reaches it. A catch variable
     // ending between a `try` result's store and load leaves a label that nothing jumps to.
     let code = Code::new(&[op(ICONST_0), var(0x36, 1), var(0x15, 1), op(IRETURN)]).local(0, 2, 2);
-    let expected = code.insns(&[op(ICONST_0), op(NOP), op(NOP), op(IRETURN)]);
+    let expected = code.insns(&[op(ICONST_0), op(IRETURN)]);
     assert_eq!(code.run(), Some(expected));
 }
 
@@ -676,7 +706,7 @@ fn a_safe_call_exposed_by_nop_cleanup_is_rewritten_whole() {
 fn a_wide_temporary_keeps_its_two_word_value_on_the_stack() {
     // lconst_0; lstore_1; lload_1; lreturn
     let code = Code::new(&[op(LCONST_0), var(0x37, 1), var(0x16, 1), op(LRETURN)]);
-    let expected = code.insns(&[op(LCONST_0), op(NOP), op(NOP), op(LRETURN)]);
+    let expected = code.insns(&[op(LCONST_0), op(LRETURN)]);
     assert_eq!(code.run(), Some(expected));
 }
 
@@ -734,8 +764,6 @@ fn a_value_checked_non_null_stays_on_the_stack_for_its_target() {
     ]);
     let expected = code.insns(&[
         aload(0),
-        op(NOP),
-        op(NOP),
         op(DUP),
         jump(IFNONNULL, 6),
         op(POP),
@@ -780,8 +808,6 @@ fn a_post_coroutine_safe_call_folds_its_generated_receiver_across_the_selector_l
     .line(4);
     let expected = code.insns(&[
         aload(0),
-        op(NOP),
-        op(NOP),
         op(DUP),
         jump(IFNULL, 7),
         call("suspendCall"),
@@ -875,8 +901,6 @@ fn null_checks_sharing_a_target_all_keep_their_values() {
         op(DUP),
         jump(IFNULL, 10),
         call("next"),
-        op(NOP),
-        op(NOP),
         op(DUP),
         jump(IFNULL, 10),
         call("name"),
@@ -940,8 +964,6 @@ fn an_unused_preserved_label_does_not_keep_the_safe_call_temporary() {
         op(ICONST_0),
         jump(IFEQ, 2),
         aload(0),
-        op(NOP),
-        op(NOP),
         op(DUP),
         jump(IFNULL, 9),
         op(ATHROW),
@@ -964,8 +986,6 @@ fn an_athrow_without_an_int_jump_still_keeps_the_value_on_the_stack() {
     ]);
     let expected = code.insns(&[
         aload(0),
-        op(NOP),
-        op(NOP),
         op(DUP),
         jump(IFNULL, 6),
         op(ATHROW),
@@ -990,8 +1010,6 @@ fn an_int_jump_without_an_int_constant_still_folds_the_throwing_safe_call() {
     let expected = code.insns(&[
         aload(0),
         jump(IFEQ, 2),
-        op(NOP),
-        op(NOP),
         op(DUP),
         jump(IFNULL, 7),
         op(ATHROW),
@@ -1021,8 +1039,6 @@ fn a_live_continuation_still_folds_when_the_method_has_an_int_jump() {
         op(ICONST_0),
         jump(IFEQ, 2),
         aload(0),
-        op(NOP),
-        op(NOP),
         op(DUP),
         jump(IFNULL, 9),
         call("touch"),
@@ -1131,7 +1147,7 @@ fn statement_safe_call(line: bool) -> StatementSafeCall {
             *target = if *op == IFNULL { null_target } else { join };
         }
     }
-    let outcome = eliminate(&mut code.method, &BTreeSet::new(), false);
+    let outcome = eliminate(&mut code.method, &BTreeSet::new(), false, false);
     StatementSafeCall {
         method: code.method,
         labels: [code.labels[7], null_target, join],
@@ -1166,8 +1182,6 @@ fn a_label_standing_after_the_null_target_lands_after_its_pop() {
         folded.method.instructions().cloned().collect::<Vec<_>>(),
         vec![
             Insn::Var { op: 0x19, slot: 0 },
-            Insn::Op(NOP),
-            Insn::Op(NOP),
             Insn::Op(DUP),
             Insn::Jump {
                 op: IFNULL,
@@ -1275,7 +1289,7 @@ fn a_line_at_a_label_adjacent_to_the_null_target_describes_its_pop() {
             *target = null_target;
         }
     }
-    let outcome = eliminate(&mut code.method, &BTreeSet::new(), false);
+    let outcome = eliminate(&mut code.method, &BTreeSet::new(), false, false);
     assert_eq!(
         outcome,
         Some(Elimination {
@@ -1338,7 +1352,7 @@ fn a_line_after_a_loop_exit_marker_follows_the_pop_at_the_exit() {
         }
     }
     code.method.marker_ends.push(marked);
-    eliminate(&mut code.method, &BTreeSet::new(), false).expect("the fold applies");
+    eliminate(&mut code.method, &BTreeSet::new(), false, false).expect("the fold applies");
     let pop = code
         .method
         .nodes
@@ -1386,7 +1400,7 @@ fn a_line_at_a_reached_label_after_the_null_target_stays_after_its_pop() {
             *target = null_target;
         }
     }
-    let outcome = eliminate(&mut code.method, &BTreeSet::new(), false);
+    let outcome = eliminate(&mut code.method, &BTreeSet::new(), false, false);
     let pinned = outcome.expect("folds").pinned;
     let goto = code
         .method
@@ -1445,13 +1459,92 @@ fn single_load_across_local_end_folds_only_without_dead_arrival() {
     let folded = base()
         .run()
         .expect("no arrival blocks the single-load fold");
-    assert_eq!(
-        folded,
-        base().insns(&[call("g"), op(NOP), op(NOP), op(ARETURN)])
-    );
+    assert_eq!(folded, base().insns(&[call("g"), op(ARETURN)]));
 
     let mut with_dead_arrival = base();
     let end_label = with_dead_arrival.labels[2];
     with_dead_arrival.method.dead_arrival_labels.push(end_label);
     assert_eq!(with_dead_arrival.run(), None);
+}
+
+/// `lstore 2; nop; lload 2` with the `nop` on a line of its own, as kotlinc's `when` subject: the
+/// temporary is deleted with its load, and the first sweep keeps the `nop` the label its store
+/// leaves shields, so the line keeps an instruction.
+#[test]
+fn a_nop_after_an_eliminated_temporary_store_survives_for_its_line() {
+    let ladd = 0x61;
+    let lload = |slot| var(0x16, slot);
+    let lstore = |slot| var(0x37, slot);
+    let code = Code::new(&[
+        op(LCONST_0),
+        op(LCONST_0),
+        op(ladd),
+        lstore(2),
+        op(NOP),
+        lload(2),
+        op(LCONST_0),
+        op(LRETURN),
+    ])
+    .line(0)
+    .line(3)
+    .line(5)
+    .unnamed_label(4);
+    let expected = code.insns(&[
+        op(LCONST_0),
+        op(LCONST_0),
+        op(ladd),
+        op(NOP),
+        op(LCONST_0),
+        op(LRETURN),
+    ]);
+    assert_eq!(code.run(), Some(expected));
+}
+
+/// kotlinc's first sweep matches raw neighbours: with no label between them, the `nop` after an
+/// instruction that does something goes, however its lines fall.
+#[test]
+fn a_nop_next_to_a_store_with_no_label_between_goes_with_the_temporary() {
+    let ladd = 0x61;
+    let lload = |slot| var(0x16, slot);
+    let lstore = |slot| var(0x37, slot);
+    let code = Code::new(&[
+        op(LCONST_0),
+        op(LCONST_0),
+        op(ladd),
+        lstore(2),
+        op(NOP),
+        lload(2),
+        op(LCONST_0),
+        op(LRETURN),
+    ])
+    .line(0)
+    .line(3)
+    .line(5);
+    let expected = code.insns(&[
+        op(LCONST_0),
+        op(LCONST_0),
+        op(ladd),
+        op(LCONST_0),
+        op(LRETURN),
+    ]);
+    assert_eq!(code.run(), Some(expected));
+}
+
+#[test]
+fn a_nop_after_a_retained_temporary_store_is_still_removed() {
+    let lload = |slot| var(0x16, slot);
+    let lstore = |slot| var(0x37, slot);
+    let code = Code::new(&[
+        op(LCONST_0),
+        lstore(2),
+        op(NOP),
+        lload(2),
+        lload(2),
+        op(LRETURN),
+    ])
+    .line(0)
+    .line(1)
+    .line(3);
+    let expected = code.insns(&[op(LCONST_0), lstore(2), lload(2), lload(2), op(LRETURN)]);
+    assert_eq!(code.run(), Some(expected));
 }

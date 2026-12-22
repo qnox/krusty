@@ -42,47 +42,6 @@ struct TypeOperation<'a> {
     internal: &'a str,
 }
 impl Emitter<'_> {
-    /// An unbounded parameter's safe cast only tests the nullness of its erased Object operand.
-    /// kotlinc retains the original stack value at the join, replacing a null with its constant.
-    pub(super) fn emit_erased_any_safe_cast(
-        &mut self,
-        expression: ExprId,
-        branches: &[(Option<ExprId>, ExprId)],
-        code: &mut CodeBuilder,
-    ) -> bool {
-        if !self.ir.whens.safe_casts.contains_key(&expression) {
-            return false;
-        }
-        let [(Some(guard), _), (None, _)] = branches else {
-            return false;
-        };
-        let IrExpr::TypeOp {
-            op: IrTypeOp::InstanceOf,
-            arg,
-            erased: Some(erased),
-            ..
-        } = self.ir.expr(*guard)
-        else {
-            return false;
-        };
-        let object = krusty::types::wk::java_object();
-        if erased.non_null().obj_internal() != Some(krusty::types::wk::any())
-            || self.value_ty(*arg).non_null().obj_internal() != Some(object)
-            || self.when_value_ty(expression).non_null().obj_internal() != Some(object)
-        {
-            return false;
-        }
-        self.mark_line_before_operands(expression, code);
-        self.emit_value(*arg, code);
-        let present = code.new_label();
-        code.dup();
-        code.ifnonnull(present);
-        code.pop();
-        code.aconst_null();
-        self.bind(present, code);
-        true
-    }
-
     pub(super) fn emit_type_operation(
         &mut self,
         expression: ExprId,
@@ -282,13 +241,16 @@ impl Emitter<'_> {
                 // and casts to `java/lang/Object` from narrower types, matching kotlinc. Compiler-
                 // inserted narrowings (`!written_casts.contains(&expression)`, e.g. `as?` after
                 // `is` or smart casts) skip `checkcast` when the operand already has the target
-                // class.
+                // class or when the target is `java/lang/Object` (except an inlined type-parameter
+                // local whose slot may hold a boxed scalar).
                 let redundant = if self.ir.written_casts.contains(&expression)
                     || (internal == "java/lang/Object"
                         && semantic_arg.non_null().is_ty_param()
                         && matches!(self.ir.expr(self.slot_operand(arg)), IrExpr::GetValue(_)))
                 {
                     false
+                } else if internal == "java/lang/Object" {
+                    true
                 } else if physical_arg.is_jvm_scalar() {
                     semantic_arg.non_null().boxed_ref().is_some_and(|source| {
                         krusty::jvm::names::instanceof_internal_name(source) == internal
@@ -312,6 +274,16 @@ impl Emitter<'_> {
                 if distributed_to
                     .is_none_or(|(conditional, _)| self.branch_casts.remove(&conditional).is_some())
                 {
+                    if let Some((target_expr, line_owner, line)) = self.operand_lines.pre_unbox_line
+                    {
+                        if target_expr == expression
+                            && physical_arg.is_reference()
+                            && ir_ty_to_jvm(&stored_value_ty(type_operand)).is_jvm_scalar()
+                        {
+                            self.operand_lines.pre_unbox_line = None;
+                            self.mark_expression_line(line_owner, line, code);
+                        }
+                    }
                     self.emit_implicit_coercion(arg, type_operand, physical_arg, code);
                 }
             }

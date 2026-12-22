@@ -290,17 +290,18 @@ pub(crate) fn classifier_shape(
         enum_entries: class.enum_entries.clone(),
         enum_entries_accessor: None,
         named_parameter_lists: Vec::new(),
-        // KLIB annotation values are not yet fully decoded into the common typed application
-        // contract. Publishing the identity with fabricated empty arguments is semantically false;
-        // retention/target policy below continues to consume its narrow decoded enum facts.
-        annotations: Vec::new(),
-        c_struct_var_type: declared_c_struct_var_type(&class.annotations),
+        annotations: class
+            .annotations
+            .iter()
+            .map(crate::metadata::semantic::AnnotationApplication::to_resolved)
+            .collect(),
         retention: (kind == TypeKind::Annotation)
             .then(|| declared_retention(&class.annotations).to_string()),
         annotation_targets: (kind == TypeKind::Annotation)
             .then(|| declared_targets(&class.annotations)),
         mapped_collection: None,
         mapped_builtin: false,
+        is_external: false,
         annotation_element_defaults: Vec::new(),
         deprecation: None,
     })
@@ -439,31 +440,6 @@ pub(crate) fn enum_entries_getter(owner: TypeName, name: &str) -> LibraryMember 
     getter.owner = Some(owner);
     getter.semantic_role = Some(crate::types::SemanticCallRole::KotlinEnumEntries);
     getter
-}
-
-/// The size and alignment of the class's qualified `@CStruct.VarType`, when it carries exactly
-/// one with exactly those two arguments.
-fn declared_c_struct_var_type(
-    annotations: &[AnnotationApplication],
-) -> Option<crate::libraries::CStructVarType> {
-    let identity = type_name("kotlinx/cinterop/internal/CStruct$VarType");
-    let mut applications = annotations
-        .iter()
-        .filter(|annotation| annotation.identity == identity);
-    let application = applications
-        .next()
-        .filter(|_| applications.next().is_none())?;
-    match application.arguments.as_slice() {
-        [(size, AnnotationArgument::Value(crate::types::AnnotationValue::Long(size_value))), (align, AnnotationArgument::Value(crate::types::AnnotationValue::Int(align_value)))]
-            if size == "size" && align == "align" =>
-        {
-            Some(crate::libraries::CStructVarType::new(
-                *size_value,
-                *align_value,
-            ))
-        }
-        _ => None,
-    }
 }
 
 /// The class's `@kotlin.annotation.Retention`, as the common model's retention name. Kotlin's

@@ -109,7 +109,7 @@ impl CheckedModule {
                 &super::backend_handoff::source_read_objects(&file.ir),
             ) {
                 diags.set_file(file.raw_source as u32);
-                diags.error(Span::new(0, 0), format!("internal error: {error}"));
+                diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
                 return;
             }
             if let Err(identity) = super::builtin_implementations::record_checked(
@@ -118,7 +118,7 @@ impl CheckedModule {
                 represented,
             ) {
                 diags.set_file(file.raw_source as u32);
-                diags.error(
+                diags.internal_error(
                     Span::new(0, 0),
                     format!(
                         "internal error: transformed IR has no builtin implementation facts for external member {identity:?}"
@@ -343,7 +343,7 @@ pub(super) fn emit_program<B: Backend>(
                 &file.callables,
                 &|classifier| backend.represents_dependency_classifier(classifier),
             ) {
-                diags.error(Span::new(0, 0), format!("internal error: {error}"));
+                diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
                 return;
             }
             checked.push((retained.raw_source, state, file));
@@ -404,7 +404,7 @@ pub(super) fn emit_program<B: Backend>(
         let mut realizations = Vec::new();
         for root in last.symbols.runtime_export_roots() {
             let Some((_, realization)) = platform.external_callable_by_dependency(root) else {
-                diags.error(
+                diags.internal_error(
                     Span::new(0, 0),
                     format!(
                         "internal error: the provider cannot realize the runtime export {root:?}"
@@ -457,7 +457,7 @@ pub(super) fn emit_program<B: Backend>(
         let initializer_requests = match crate::backend::initializer_declarations(&file) {
             Ok(requests) => requests,
             Err(reason) => {
-                diags.error(Span::new(0, 0), format!("internal error: {reason}"));
+                diags.internal_error(Span::new(0, 0), format!("internal error: {reason}"));
                 return;
             }
         };

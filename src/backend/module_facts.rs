@@ -149,9 +149,6 @@ pub struct BackendClassifierFact {
     /// answer for itself — whether ANOTHER file of this module carries an annotation whose generated
     /// declarations this file's emission must name.
     pub annotations: Box<[crate::types::ResolvedAnnotation]>,
-    /// The size and alignment of an interop struct's generated companion, as its provider
-    /// authenticated them from `@CStruct.VarType`.
-    pub c_struct_var_type: Option<crate::libraries::CStructVarType>,
     /// Number of leading semantic type parameters declared by this classifier itself. Remaining
     /// parameters are lexical captures used by common checking, not parameters of its backend
     /// declaration.
@@ -279,7 +276,6 @@ impl BackendClassifierFact {
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
             annotations: shape.annotations.clone().into_boxed_slice(),
-            c_struct_var_type: shape.c_struct_var_type,
             own_type_parameter_count: shape.own_type_parameter_count,
             type_param_variances: shape.type_param_variances().to_vec().into_boxed_slice(),
             value_underlying: shape.value_underlying,
@@ -610,7 +606,6 @@ impl BackendModuleFacts {
             let creator_field_type = source_creator_field_type(index, declaration);
             let qualified_name = index.source_qualified_classifier_name(declaration);
             let fact = BackendClassifierFact {
-                c_struct_var_type: None,
                 klib_identity: None,
                 runtime_exception: None,
                 declaration_name: classifier.declaration_name.clone(),
@@ -631,8 +626,10 @@ impl BackendModuleFacts {
                 type_param_variances,
                 value_underlying,
                 value_declaration,
-                // A source declaration is neither a mapped collection builtin nor a `FunctionN`.
-                role: None,
+                // A source declaration is neither a mapped collection builtin nor a `FunctionN`;
+                // only an `external` interface plays a role in a cast.
+                role: (is_interface && flags.has(crate::fir::DeclarationFlags::EXTERNAL))
+                    .then_some(crate::types::ClassifierRole::ExternalInterface),
                 companion: companion.clone(),
                 enum_entries_accessor: (kind == crate::libraries::TypeKind::Enum).then(|| {
                     EnumEntriesAccessor::from_member(
@@ -943,6 +940,25 @@ impl BackendModuleFacts {
         classifier: TypeName,
     ) -> Option<&[crate::fir::ResolvedInheritedDefault]> {
         self.inherited_defaults.get(&classifier).map(Box::as_ref)
+    }
+
+    #[cfg(test)]
+    pub(super) fn publish_test_source_class_members(
+        &mut self,
+        classifier: TypeName,
+        members: super::source_class_members::SourceClassMembers,
+    ) {
+        self.source_class_members.insert(classifier, members);
+    }
+
+    #[cfg(test)]
+    pub(super) fn publish_test_inherited_defaults(
+        &mut self,
+        classifier: TypeName,
+        defaults: Vec<crate::fir::ResolvedInheritedDefault>,
+    ) {
+        self.inherited_defaults
+            .insert(classifier, defaults.into_boxed_slice());
     }
 
     /// Each instantiable source class of the module, whichever file declares it, that can be an

@@ -19,7 +19,6 @@ fn hierarchy(edges: &[(&str, &[&str])]) -> Facts {
         facts.0.insert(
             type_name(name),
             Arc::new(BackendClassifierFact {
-                c_struct_var_type: None,
                 klib_identity: None,
                 runtime_exception: None,
                 declaration_name: None,

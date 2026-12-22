@@ -12,18 +12,24 @@
 
 use super::{candidate_display, function_type_ref_shape, Checker, ExprId};
 use crate::ast::TypeRef;
-use crate::diag::Span;
+use crate::diag::{names, NamedMessage, Span};
 use crate::spelling::Spelled;
 use crate::symbol_source::SymbolSource as _;
 use crate::types::{Ty, TyKind, TypeName};
 
 /// kotlinc's message for an application of a declaration with `expected` type parameters whose
 /// header renders as `declaration`: `one type argument expected for 'class Box<T> : Any'.`
-pub(super) fn wrong_type_argument_count_message(expected: usize, declaration: &str) -> String {
-    format!(
-        "{} for '{declaration}'.",
-        candidate_display::type_argument_count_wording(expected)
-    )
+pub(super) fn wrong_type_argument_count_message(
+    expected: usize,
+    declaration: &str,
+) -> NamedMessage {
+    NamedMessage {
+        name: names::WRONG_NUMBER_OF_TYPE_ARGUMENTS,
+        message: format!(
+            "{} for '{declaration}'.",
+            candidate_display::type_argument_count_wording(expected)
+        ),
+    }
 }
 
 impl Checker<'_> {
@@ -69,7 +75,7 @@ impl Checker<'_> {
         declaration: &str,
     ) {
         let callee = self.call_callee_name_span(call);
-        self.diags.error(
+        self.diags.report_error(
             Span::new(callee.hi, callee.hi.saturating_add(1)),
             wrong_type_argument_count_message(expected, declaration),
         );
@@ -81,12 +87,13 @@ impl Checker<'_> {
 pub(super) fn report_wrong_type_argument_count(
     diags: &mut crate::diag::DiagSink,
     span: Span,
-    message: String,
+    report: NamedMessage,
 ) {
-    diags.error_with_identity(
+    diags.error_with(
         span,
-        crate::diag::DiagnosticIdentity::TypeArgumentCount { reference: span },
-        message,
+        Some(report.name),
+        Some(crate::diag::DiagnosticIdentity::TypeArgumentCount { reference: span }),
+        report.message,
     );
 }
 
@@ -98,7 +105,7 @@ pub(super) fn alias_arity_report(
     identity: TypeName,
     formals: &[String],
     expansion: Ty,
-) -> (Span, crate::diag::DiagnosticIdentity, String) {
+) -> (Span, crate::diag::DiagnosticIdentity, NamedMessage) {
     let span = headers
         .type_argument_list(source, reference.span)
         .unwrap_or(reference.span);
