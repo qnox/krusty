@@ -149,6 +149,7 @@ mod tests {
         semantic_type_parameter_count: usize,
     ) -> std::sync::Arc<crate::backend::BackendClassifierFact> {
         std::sync::Arc::new(crate::backend::BackendClassifierFact {
+            c_struct_var_type: None,
             klib_identity: None,
             runtime_exception: None,
             declaration_name: None,

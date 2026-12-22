@@ -175,6 +175,7 @@ fn annotation_type(class: &OptionalAnnotationClass) -> LibraryType {
         });
     }
     LibraryType {
+        c_struct_var_type: None,
         klib_identity: None,
         runtime_exception: None,
         declaration_name: Some(class.declaration_name.clone()),

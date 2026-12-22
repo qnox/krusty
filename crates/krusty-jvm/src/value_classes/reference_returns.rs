@@ -201,6 +201,7 @@ mod tests {
 
     fn fact(supertypes: &[TypeName]) -> Arc<BackendClassifierFact> {
         Arc::new(BackendClassifierFact {
+            c_struct_var_type: None,
             klib_identity: None,
             runtime_exception: None,
             declaration_name: None,

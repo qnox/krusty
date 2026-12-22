@@ -72,9 +72,9 @@ pub use call_arg_mapping_failure::{CallArgMappingError, CallArgMappingFailure};
 pub(crate) use call_realization::KlibBodyCallableShape;
 pub use call_realization::KlibBodyCompanionReceiver;
 pub use call_realization::{
-    CFunctionAbi, CStructMember, DefaultCallRealization, DirectCFunction, ExternalCallableKind,
-    ExternalCallableRealization, ExternalPropertyRealization, KlibBodyCallable,
-    KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
+    CFunctionAbi, CStructMember, CStructVarType, DefaultCallRealization, DirectCFunction,
+    ExternalCallableKind, ExternalCallableRealization, ExternalPropertyRealization,
+    KlibBodyCallable, KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,
 };
 pub use call_sig::{map_call_sig_args, required_arity, COMPOSABLE_ANNOTATION};
@@ -2073,6 +2073,9 @@ pub struct LibraryType {
     /// Resolved annotations applied to this classifier. Providers normalize classfile or source
     /// representations into this common semantic shape at their boundary.
     pub annotations: Vec<crate::types::ResolvedAnnotation>,
+    /// The size and alignment of a Native interop struct's generated companion, authenticated
+    /// from its qualified `@CStruct.VarType` by the provider that decoded it.
+    pub c_struct_var_type: Option<CStructVarType>,
     /// For a classpath annotation type: the `java.lang.annotation.RetentionPolicy` constant name of its
     /// `@Retention` (`"RUNTIME"` / `"CLASS"` / `"SOURCE"`), or `None` if absent. Drives whether a use of
     /// the annotation is emitted `RuntimeVisibleAnnotations` (RUNTIME) / `RuntimeInvisibleAnnotations`
@@ -2183,6 +2186,7 @@ impl LibraryType {
     /// query whose answer could disagree with the record.
     pub fn declaration_header() -> Self {
         Self {
+            c_struct_var_type: None,
             klib_identity: None,
             runtime_exception: None,
             declaration_name: None,
@@ -2544,6 +2548,7 @@ mod tests {
 
     fn ty_with<F: FnOnce(&mut super::LibraryType)>(f: F) -> super::LibraryType {
         let mut t = super::LibraryType {
+            c_struct_var_type: None,
             klib_identity: None,
             runtime_exception: None,
             declaration_name: None,

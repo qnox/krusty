@@ -52,6 +52,29 @@ impl CStructMember {
     }
 }
 
+/// The size and alignment a Native interop library publishes for a C struct variable's companion,
+/// its qualified `@CStruct.VarType`. The generated companion has no body: Kotlin/Native builds it
+/// at link time as `CStructVar.Type(size, align)`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CStructVarType {
+    size: i64,
+    align: i32,
+}
+
+impl CStructVarType {
+    pub(crate) fn new(size: i64, align: i32) -> Self {
+        Self { size, align }
+    }
+
+    pub fn size(&self) -> i64 {
+        self.size
+    }
+
+    pub fn align(&self) -> i32 {
+        self.align
+    }
+}
+
 /// Which side of the Native boundary defines the C function, and so what may cross it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CFunctionAbi {
