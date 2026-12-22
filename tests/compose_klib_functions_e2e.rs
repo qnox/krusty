@@ -222,6 +222,21 @@ class Box {
 }
 ";
 
+const GENERIC_MEMBER: &str = "package lib
+
+import androidx.compose.runtime.Composable
+
+interface Renderer<T> {
+    @Composable
+    fun render(value: T)
+}
+
+class StringRenderer : Renderer<String> {
+    @Composable
+    override fun render(value: String) {}
+}
+";
+
 const LITERAL_DOLLAR_MEMBER: &str = "package lib
 
 import androidx.compose.runtime.Composable
@@ -290,6 +305,11 @@ fn a_composable_member_of_a_class_named_with_a_dollar_keeps_the_class_name() {
         ]
     );
     std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
+#[test]
+fn a_composable_interface_member_and_its_override_are_declared_as_kotlinc_declares_it() {
+    assert_kotlinc_declarations(GENERIC_MEMBER, "compose-klib-generic-member");
 }
 
 #[test]
