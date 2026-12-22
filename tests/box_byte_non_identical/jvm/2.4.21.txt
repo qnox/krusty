@@ -359,7 +359,6 @@ coroutines/createCoroutinesOnManualInstances.kt
 coroutines/crossInlineWithCapturedOuterReceiver.kt
 coroutines/defaultParameterLambdaInSuspend.kt
 coroutines/delegatedSuspendMember.kt
-coroutines/deserializedSuspendFunctionProperty.kt
 coroutines/dispatchResume.kt
 coroutines/doubleColonExpressionsGenerationInBuilderInference.kt
 coroutines/emptyClosure.kt

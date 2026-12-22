@@ -382,7 +382,6 @@ coroutines/deepRecursiveFunction.kt
 coroutines/defaultParameterLambdaInSuspend.kt
 coroutines/defaultSuspendLambdaWithCallSiteInAnotherFile.kt
 coroutines/delegatedSuspendMember.kt
-coroutines/deserializedSuspendFunctionProperty.kt
 coroutines/dispatchResume.kt
 coroutines/doubleColonExpressionsGenerationInBuilderInference.kt
 coroutines/emptyClosure.kt
