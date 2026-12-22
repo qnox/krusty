@@ -263,6 +263,37 @@ pub struct IrConstructorCapture {
     /// The parameter was added when an inline lambda's capture was lifted onto this class. kotlinc
     /// stores it and names the field, and leaves it out of the constructor's local-variable table.
     pub inlined: bool,
+    /// Whether this captured variable is held in a mutable shared cell (`Ref$*Ref` on the JVM)
+    /// rather than passed by value, including when the cell stays fieldless in constructor code.
+    pub shared_cell: bool,
+}
+
+impl IrFile {
+    /// The element type of the shared mutable-local cell that parameter `parameter` of `class`'s
+    /// constructor receives, or `None` when it receives a plain value. A cell either fills a
+    /// capture field (recorded in `shared_class_capture_fields`) or is a compiler-supplied prefix
+    /// parameter the constructor only forwards, which its [`IrConstructorCapture`] marks
+    /// `shared_cell`. Every target and lowering reads this one rule; none re-derives it.
+    pub fn constructor_shared_cell_element(&self, class: ClassId, parameter: usize) -> Option<Ty> {
+        let declaration = &self.classes[class as usize];
+        let argument = declaration.ctor_args.get(parameter)?;
+        argument
+            .field_index
+            .and_then(|field| {
+                self.shared_class_capture_fields
+                    .get(&(class, field))
+                    .copied()
+            })
+            .or_else(|| {
+                (parameter < declaration.constructor_prefix_count as usize
+                    && argument.provenance == super::IrCtorParameterProvenance::Capture
+                    && argument
+                        .capture
+                        .as_ref()
+                        .is_some_and(|capture| capture.shared_cell))
+                .then_some(argument.ty)
+            })
+    }
 }
 
 /// What a captured receiver was in source. kotlinc's LocalDeclarationsLowering names each kind's
@@ -310,6 +341,16 @@ impl IrFile {
                 .is_none(),
             "a generated secondary-constructor role has one exact declaration"
         );
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn record_generated_secondary_constructor_for_test(
+        &mut self,
+        class: ClassId,
+        role: IrSecondaryConstructorRole,
+        ordinal: u32,
+    ) {
+        self.record_generated_secondary_constructor(class, role, ordinal);
     }
 
     pub(crate) fn generated_secondary_constructor(

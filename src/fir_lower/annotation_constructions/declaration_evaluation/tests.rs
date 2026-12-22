@@ -20,6 +20,7 @@ fn reversed_members() -> (IrFile, Fixture) {
         ir.add_expr(IrExpr::EnumEntry {
             classifier: choice,
             name: name.into(),
+            self_receiver: None,
         })
     });
     ir.set_source_line(values[0], 20);
@@ -62,6 +63,7 @@ fn reversed_members() -> (IrFile, Fixture) {
             defaults: vec![None, None],
             arguments: AnnotationArgumentProvenance::from_selected(2, &[1, 0], &[]).unwrap(),
             scopes: vec![None],
+            external: false,
         },
     );
     let root = ir.add_expr(IrExpr::Block {
