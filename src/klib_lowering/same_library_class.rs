@@ -1036,7 +1036,8 @@ fn published_interface_has_members(
 
 /// Whether the interface `module` declares at `signature` has a member, its own or one it inherits
 /// from a supertype interface (local or published). A supertype whose declaration is unavailable is
-/// assumed to have members; `kotlin/Any` is ignored.
+/// assumed to have members; `kotlin/Any` is ignored; an invalid public classifier identity declines
+/// instead of falling back.
 fn local_interface_has_members(
     bodies: &KlibDeclarationBodies,
     declarations: &dyn crate::symbol_source::SymbolSource,
@@ -1044,34 +1045,37 @@ fn local_interface_has_members(
     signature: &KlibIrSignature,
     visited: &mut Vec<KlibIrSignature>,
     published_visited: &mut Vec<TypeName>,
-) -> bool {
-    if let KlibIrSignature::Public(public) = signature {
-        if super::klib_types::classifier_name(public).ok() == Some(crate::types::wk::any()) {
-            return false;
+) -> Result<bool, KlibBodyDeclineReason> {
+    let public_name = match signature {
+        KlibIrSignature::Public(public) => {
+            let name = super::klib_types::classifier_name(public)?;
+            if name == crate::types::wk::any() {
+                return Ok(false);
+            }
+            Some(name)
         }
-    }
+        _ => None,
+    };
     let Some((arena, class)) = bodies.module_local_class(module, signature) else {
-        let KlibIrSignature::Public(public) = signature else {
-            return true;
-        };
-        let Ok(name) = super::klib_types::classifier_name(public) else {
-            return true;
-        };
-        return published_interface_has_members(declarations, name, published_visited);
+        return Ok(match public_name {
+            Some(name) => published_interface_has_members(declarations, name, published_visited),
+            None => true,
+        });
     };
     if visited.contains(signature) {
-        return false;
+        return Ok(false);
     }
     visited.push(signature.clone());
-    class.members.iter().any(|member| {
+    if class.members.iter().any(|member| {
         matches!(
             member,
             KlibIrMember::Function(_) | KlibIrMember::Property(_) | KlibIrMember::Field(_)
         )
-    }) || class
-        .supertypes
-        .iter()
-        .any(|&supertype| match arena.ty(supertype) {
+    }) {
+        return Ok(true);
+    }
+    for &supertype in &class.supertypes {
+        let has_members = match arena.ty(supertype) {
             KlibIrType::Simple { classifier, .. } => local_interface_has_members(
                 bodies,
                 declarations,
@@ -1079,9 +1083,14 @@ fn local_interface_has_members(
                 &classifier.signature,
                 visited,
                 published_visited,
-            ),
+            )?,
             _ => true,
-        })
+        };
+        if has_members {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn prepare_interface<'a>(
@@ -1124,7 +1133,7 @@ fn prepare_interface<'a>(
             parent,
             &mut Vec::new(),
             &mut Vec::new(),
-        );
+        )?;
         if declares_members {
             return Err(unsupported(
                 "a non-public interface extending a non-public interface that declares members",
@@ -2833,6 +2842,8 @@ mod tests {
             "EmptyMissing",
             public_symbol(&["fixture"], "MissingPublic"),
         );
+        let (sig_invalid, tree_invalid) =
+            empty_local_interface(6, "EmptyInvalid", public_symbol(&["fixture"], "Bad/Name"));
 
         let trees = KlibIrModuleTrees::from_trees(vec![
             tree_any,
@@ -2840,6 +2851,7 @@ mod tests {
             tree_public_transitive,
             tree_public_marker,
             tree_missing,
+            tree_invalid,
         ])
         .expect("distinct local interface signatures");
         let bodies = KlibDeclarationBodies::from_body_libraries(vec![KlibBodyLibrary::new(
@@ -2864,10 +2876,16 @@ mod tests {
                 &mut Vec::new(),
             )
         };
-        assert!(!has_members(&sig_any));
-        assert!(has_members(&sig_public_members));
-        assert!(has_members(&sig_public_transitive));
-        assert!(!has_members(&sig_public_marker));
-        assert!(has_members(&sig_missing));
+        assert_eq!(has_members(&sig_any), Ok(false));
+        assert_eq!(has_members(&sig_public_members), Ok(true));
+        assert_eq!(has_members(&sig_public_transitive), Ok(true));
+        assert_eq!(has_members(&sig_public_marker), Ok(false));
+        assert_eq!(has_members(&sig_missing), Ok(true));
+        assert_eq!(
+            has_members(&sig_invalid),
+            Err(KlibBodyDeclineReason::UnsupportedType(
+                "a class with an invalid identity path",
+            )),
+        );
     }
 }
