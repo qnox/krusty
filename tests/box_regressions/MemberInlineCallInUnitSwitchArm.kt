@@ -1,12 +1,15 @@
 // A member inline call whose generic result is `Unit`, in an arm of a statement `when` that
-// dispatches through a switch: kotlinc discards the erased result where the call produces it and
-// casts nothing to `Unit` in front of the joined value's `pop`.
+// dispatches through a switch: kotlinc discards the erased result where the inlined body produces
+// it and casts nothing to `Unit` in front of the joined value's `pop`. A call that leaves a
+// defaulted argument out goes through the `$default` stub, whose erased result is cast to `Unit`.
 
 class Channel {
     var log = ""
 
     inline fun <R> send(first: () -> R, second: () -> R, useFirst: Boolean): R =
         if (useFirst) first() else second()
+
+    inline fun <R> sendOrFail(first: () -> R, second: () -> R = { error("unexpected") }): R = first()
 
     inline fun <R> retry(value: Int, onFirst: () -> R, onSecond: () -> R): R {
         var index = value
@@ -27,6 +30,14 @@ class Channel {
         }
     }
 
+    fun dispatchLeavingDefault(value: Int, onFirst: () -> Unit, onSecond: () -> Unit) {
+        when (value) {
+            0 -> onFirst()
+            1 -> onSecond()
+            else -> sendOrFail(onFirst)
+        }
+    }
+
     fun dispatchRetrying(value: Int, onFirst: () -> Unit, onSecond: () -> Unit) {
         when (value) {
             0 -> onFirst()
@@ -44,8 +55,9 @@ fun box(): String {
     channel.dispatch(1, first, second)
     channel.dispatch(2, first, second)
     channel.dispatch(3, first, second)
+    channel.dispatchLeavingDefault(2, first, second)
     channel.dispatchRetrying(2, first, second)
     channel.dispatchRetrying(3, first, second)
-    if (channel.log != "first;second;first;second;first;second;") return "FAIL: ${channel.log}"
+    if (channel.log != "first;second;first;second;first;first;second;") return "FAIL: ${channel.log}"
     return "OK"
 }

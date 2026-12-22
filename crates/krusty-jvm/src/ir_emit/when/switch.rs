@@ -450,9 +450,19 @@ impl Emitter<'_> {
             })
             .flatten()
         {
+            if self.ir.calls_default_stub(operand) {
+                // The stub's erased result is narrowed to `Unit` in front of the join's `pop`.
+                self.emit_value(operand, code);
+                let completes = !self.diverges(operand);
+                if completes {
+                    let unit = self.cw.class_ref("kotlin/Unit");
+                    code.checkcast(unit);
+                }
+                return completes;
+            }
             // A joined `Unit` that is only popped is not read, so the coercion of an erased generic
-            // result to `Unit` casts nothing: kotlinc discards the result where it is produced and
-            // materializes the join's `Unit`.
+            // result to `Unit` casts nothing: kotlinc discards the result where an inlined body
+            // produces it and materializes the join's `Unit`.
             self.emit(operand, code);
             let completes = !self.discarding_diverges(operand);
             if completes {
@@ -489,7 +499,7 @@ impl Emitter<'_> {
                 arg,
                 type_operand: Ty::Unit,
                 ..
-            } => Some(*arg),
+            } if self.ir.compiled_inline_call(*arg).is_some() => Some(*arg),
             _ => None,
         }
     }
