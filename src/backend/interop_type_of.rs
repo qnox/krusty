@@ -80,12 +80,33 @@ fn type_of_calls(ir: &IrFile, provider: &dyn SemanticPlatform) -> Vec<TypeOfCall
     calls
 }
 
-fn companion_of(
+const STRUCT_TYPE: &str = "kotlinx/cinterop/CStructVar$Type";
+
+/// What reading `typeOf<T>()` yields: the companion object of a class whose body the library
+/// declares, or the value its provider's `@CStruct.VarType` describes for an interop struct, whose
+/// generated companion has no body. Kotlin/Native builds that companion at link time as
+/// `CStructVar.Type(size, align)`; this is the same construction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TypeValue {
+    Companion(TypeName),
+    StructType { size: i64, align: i32 },
+}
+
+/// A declaration a bound `typeOf` makes a dependency root of its unit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BoundRoot {
+    /// A companion object the call reads.
+    Object(TypeName),
+    /// The class whose primary constructor the call invokes.
+    Constructor(TypeName),
+}
+
+fn type_value(
     classifiers: &dyn BackendClassifierSource,
     argument: crate::types::Ty,
-) -> Result<TypeName, String> {
+) -> Result<TypeValue, String> {
     let class = argument.non_null();
-    class
+    let Some(companion) = class
         .obj_internal()
         .and_then(|name| classifiers.classifier(name))
         .and_then(|fact| {
@@ -93,45 +114,92 @@ fn companion_of(
                 .as_ref()
                 .map(|(_field, companion)| *companion)
         })
-        .ok_or_else(|| {
-            format!(
-                "`typeOf<{}>()` has no companion object to read as its `CVariable.Type`",
-                class
-                    .obj_internal()
-                    .map_or_else(String::new, |name| name.render())
-            )
-        })
+    else {
+        return Err(format!(
+            "`typeOf<{}>()` has no companion object to read as its `CVariable.Type`",
+            class
+                .obj_internal()
+                .map_or_else(String::new, |name| name.render())
+        ));
+    };
+    Ok(
+        match classifiers
+            .classifier(companion)
+            .and_then(|fact| fact.c_struct_var_type)
+        {
+            Some(described) => TypeValue::StructType {
+                size: described.size(),
+                align: described.align(),
+            },
+            None => TypeValue::Companion(companion),
+        },
+    )
 }
 
-/// The companion objects the bound `typeOf` calls of `ir` read.
-pub fn companions(
+/// The declarations the bound `typeOf` calls of `ir` need as roots of their unit.
+pub fn bound_roots(
     ir: &IrFile,
     provider: &dyn SemanticPlatform,
     classifiers: &dyn BackendClassifierSource,
-) -> Vec<TypeName> {
-    let mut companions = Vec::new();
+) -> Vec<BoundRoot> {
+    let mut roots = Vec::new();
     for call in type_of_calls(ir, provider) {
-        if let Ok(companion) = companion_of(classifiers, call.argument) {
-            if !companions.contains(&companion) {
-                companions.push(companion);
+        let root = match type_value(classifiers, call.argument) {
+            Ok(TypeValue::Companion(companion)) => BoundRoot::Object(companion),
+            Ok(TypeValue::StructType { .. }) => {
+                BoundRoot::Constructor(crate::types::type_name(STRUCT_TYPE))
             }
+            Err(_) => continue,
+        };
+        if !roots.contains(&root) {
+            roots.push(root);
         }
     }
-    companions
+    roots
 }
 
-/// Replace each call of `typeOf` whose type argument is a class with a companion object by that
-/// companion. A class without one is a diagnostic: the stdlib body only throws.
+/// Replace each call of `typeOf` whose type argument is a class with a companion object by what
+/// it reads. A class without a companion is a diagnostic: the stdlib body only throws.
 pub fn realize(
     ir: &mut IrFile,
     provider: &dyn SemanticPlatform,
     classifiers: &dyn BackendClassifierSource,
 ) -> Result<(), String> {
     for call in type_of_calls(ir, provider) {
-        let companion = companion_of(classifiers, call.argument)?;
-        ir.exprs[call.expression as usize] = IrExpr::SingletonValue {
-            classifier: companion,
-        };
+        match type_value(classifiers, call.argument)? {
+            TypeValue::Companion(companion) => {
+                ir.exprs[call.expression as usize] = IrExpr::SingletonValue {
+                    classifier: companion,
+                };
+            }
+            TypeValue::StructType { size, align } => {
+                let class = crate::types::type_name(STRUCT_TYPE);
+                let constructor = provider
+                    .klib_body_class_contract(class)
+                    .and_then(|contract| contract.primary_constructor_dependency())
+                    .and_then(|identity| provider.external_callable_by_dependency(&identity))
+                    .map(|(target, _realization)| target)
+                    .ok_or_else(|| {
+                        "the library declares no `CStructVar.Type` to build an interop struct's type"
+                            .to_owned()
+                    })?;
+                let size = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Long(size)));
+                ir.set_logical_type(size, crate::types::Ty::Long);
+                let align = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Int(align)));
+                ir.set_logical_type(align, crate::types::Ty::Int);
+                let parameters = vec![crate::types::Ty::Long, crate::types::Ty::Int];
+                ir.exprs[call.expression as usize] = IrExpr::New {
+                    internal: class,
+                    args: vec![size, align],
+                    ctor_params: Some(parameters.clone()),
+                    declared_params: Some(parameters.into_boxed_slice()),
+                    ctor_desc: None,
+                    external_target: Some(constructor),
+                    defaults: Box::new([]),
+                    default_prefix_count: 0,
+                };
+            }
+        }
         ir.set_logical_type(call.expression, call.ret);
     }
     Ok(())

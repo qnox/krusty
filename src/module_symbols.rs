@@ -471,6 +471,7 @@ impl<'a> ModuleSymbols<'a> {
         .into_iter()
         .collect();
         let mut shape = LibraryType {
+            c_struct_var_type: None,
             klib_identity: None,
             runtime_exception: None,
             declaration_name: c.declaration_name.clone(),

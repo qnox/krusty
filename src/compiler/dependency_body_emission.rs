@@ -160,7 +160,7 @@ pub(super) struct DependencyRoots<'a, 'ir> {
     pub(super) runtime: &'a [&'a crate::libraries::ExternalCallableRealization],
     /// Objects a body of an earlier attempt at these roots reads once its type arguments are
     /// bound, which no serialized body names: the companions `typeOf<T>()` reads.
-    pub(super) bound_objects: &'a [crate::types::TypeName],
+    pub(super) bound_objects: &'a [crate::backend::interop_type_of::BoundRoot],
 }
 
 /// Emit source-selected roots, or additional exact bodies requested by the target runtime.
@@ -478,7 +478,10 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             }
         }
     }
-    for &classifier in bound_objects {
+    for classifier in bound_objects.iter().filter_map(|root| match root {
+        crate::backend::interop_type_of::BoundRoot::Object(classifier) => Some(*classifier),
+        crate::backend::interop_type_of::BoundRoot::Constructor(_) => None,
+    }) {
         if let Some(class) = platform
             .klib_body_class_contract(classifier)
             .filter(|class| class.declares_instances() && class.emits_members())
@@ -538,6 +541,29 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 .any(|known| known.identity() == root.identity())
             {
                 ordinary.push(root);
+            }
+        }
+    }
+    let bound_constructors: Vec<_> = bound_objects
+        .iter()
+        .filter_map(|root| match root {
+            crate::backend::interop_type_of::BoundRoot::Constructor(class) => Some(*class),
+            crate::backend::interop_type_of::BoundRoot::Object(_) => None,
+        })
+        .filter_map(|class| {
+            platform
+                .klib_body_class_contract(class)
+                .and_then(|contract| contract.primary_constructor_dependency())
+                .and_then(|identity| platform.external_callable_by_dependency(&identity))
+        })
+        .collect();
+    for (_, realization) in &bound_constructors {
+        if let Some(constructor) = realization.klib_body_callable() {
+            if !ordinary
+                .iter()
+                .any(|known| known.identity() == constructor.identity())
+            {
+                ordinary.push(constructor);
             }
         }
     }
@@ -761,19 +787,25 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         // would close the companion later, in a nested unit lowered before the unit that owns
         // its superclasses. Close over it with the roots, in the unit that reads it.
         if !requires_intrinsic_link {
-            let unread = crate::backend::interop_type_of::companions(
+            let unread = crate::backend::interop_type_of::bound_roots(
                 unit.ir(),
                 platform,
                 &getter_classifiers,
             )
             .into_iter()
-            .filter(|companion| {
-                !bound_objects.contains(companion)
-                    && !root_objects
-                        .iter()
-                        .any(|object| object.classifier == *companion)
-                    && !support_state.materialized_classes.contains_key(companion)
-                    && !support_state.materializing_classes.contains_key(companion)
+            .filter(|root| match root {
+                crate::backend::interop_type_of::BoundRoot::Object(companion) => {
+                    !bound_objects.contains(root)
+                        && !root_objects
+                            .iter()
+                            .any(|object| object.classifier == *companion)
+                        && !support_state.materialized_classes.contains_key(companion)
+                        && !support_state.materializing_classes.contains_key(companion)
+                }
+                crate::backend::interop_type_of::BoundRoot::Constructor(class) => {
+                    !bound_objects.contains(root)
+                        && !bound_constructor_is_emitted(platform, support_state, *class)
+                }
             })
             .collect::<Vec<_>>();
             if !unread.is_empty() {
@@ -2035,6 +2067,21 @@ fn links_emitted_support(
         };
         emitted.values().any(|emitted| emitted.target() == *target)
     })
+}
+
+/// Whether an earlier unit, or an enclosing one, already emits the primary constructor of `class`.
+fn bound_constructor_is_emitted(
+    platform: &dyn crate::libraries::SemanticPlatform,
+    support_state: &DependencySupportState,
+    class: crate::types::TypeName,
+) -> bool {
+    platform
+        .klib_body_class_contract(class)
+        .and_then(|contract| contract.primary_constructor_dependency())
+        .is_some_and(|identity| {
+            support_state.emitted.contains_key(&identity)
+                || support_state.in_progress.contains_key(&identity)
+        })
 }
 
 #[cfg(test)]
