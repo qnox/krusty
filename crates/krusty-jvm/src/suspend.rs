@@ -49,7 +49,9 @@ use finally_linearization::{
 };
 mod emission_facts;
 pub(crate) use emission_facts::SuspendLoweringFacts;
-pub use emission_facts::{ContinuationMetadata, ContinuationMetadataMap};
+pub use emission_facts::{
+    ContinuationEnclosingMethod, ContinuationMetadata, ContinuationMetadataMap,
+};
 pub(crate) use emission_facts::{
     IntrinsicProbeContinuations, ProbedContinuation, SuspendedResultReturn, SuspendedResultReturns,
 };
@@ -1333,12 +1335,11 @@ fn build_state_machine(
             c: cont_owner.replace('/', "."),
             v: 2,
             enclosing_class: cont_owner.clone(),
-            enclosing_method: fname.clone(),
+            enclosing_method: ContinuationEnclosingMethod::Function(fid),
             enclosing_descriptor: krusty::jvm::method_descriptors::ir_method_desc(
                 &physical_parameters(ir, fid, &ir.functions[fid as usize].params),
                 &ir.functions[fid as usize].ret,
             ),
-            enclosing_function: Some(fid),
         };
         continuation_metadata.insert(krusty::types::type_name(&cont_internal), metadata);
     }

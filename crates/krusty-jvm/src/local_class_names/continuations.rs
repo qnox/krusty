@@ -44,10 +44,11 @@ pub(crate) fn continuation_source_name(ir: &IrFile, fid: u32) -> &str {
     if let Some((_, site)) = ir.lifted_functions.get(&fid) {
         // A local function's continuation is named after the method it is lifted into
         // (`outer$step`), which lifting has numbered but not yet applied to the function.
-        let local = site.path.last().is_some_and(|step| {
-            step.kind == krusty::lifting_provenance::LiftingCallableKind::LocalFunction
-        });
-        if let Some(lifted) = ir.lifted_names.get(&fid).filter(|_| local) {
+        if let Some(lifted) = ir
+            .lifted_names
+            .get(&fid)
+            .filter(|_| site.is_local_function())
+        {
             return lifted;
         }
     }

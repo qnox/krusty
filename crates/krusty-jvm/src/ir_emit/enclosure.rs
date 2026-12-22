@@ -170,22 +170,16 @@ pub(super) fn write_continuation_enclosure(
     metadata: Option<&crate::suspend::ContinuationMetadata>,
 ) {
     let Some(metadata) = metadata else { return };
-    // A local function is lifted into its method after the continuation was described, so the
-    // method that encloses the continuation is named as lifting finally named it.
-    let lifted = metadata
-        .enclosing_function
-        .filter(|function| ir.lifted_names.contains_key(function))
-        .map(|function| ir.functions[function as usize].name.as_str());
     writer.set_enclosure(
         &metadata.enclosing_class,
         Some((
-            lifted.unwrap_or(&metadata.enclosing_method),
+            metadata.enclosing_method(ir),
             &metadata.enclosing_descriptor,
         )),
     );
     // Inlining copies a continuation of an inline function and maps its lines through this class.
     if metadata
-        .enclosing_function
+        .enclosing_function()
         .is_some_and(|function| ir.inline_fns.contains(&function))
     {
         start_inline_class_source_map(ir, override_results, class, None, facade, writer);
@@ -712,5 +706,37 @@ mod tests {
                 Some(("<init>".to_string(), "(Ljava/lang/Object;)V".to_string())),
             ))
         );
+    }
+
+    #[test]
+    fn continuation_enclosing_method_tracks_renamed_ir_function() {
+        let mut ir = IrFile::default();
+        let fid = ir.add_fun(IrFunction {
+            name: "step".to_string(),
+            params: Vec::new(),
+            ret: Ty::obj("java/lang/Object"),
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        let mut metadata = crate::suspend::ContinuationMetadata {
+            enclosing_class: "sample/TestKt".to_string(),
+            enclosing_method: crate::suspend::ContinuationEnclosingMethod::Function(fid),
+            enclosing_descriptor: "(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;"
+                .to_string(),
+            ..crate::suspend::ContinuationMetadata::default()
+        };
+        assert_eq!(metadata.enclosing_method(&ir), "step");
+        assert_eq!(metadata.enclosing_function(), Some(fid));
+
+        // Lifting or multifile suffixing renames the IR function after coroutine metadata ran.
+        ir.functions[fid as usize].name = "outer$step".to_string();
+        assert_eq!(metadata.enclosing_method(&ir), "outer$step");
+
+        metadata.enclosing_method =
+            crate::suspend::ContinuationEnclosingMethod::Named("run$suspendImpl".to_string());
+        assert_eq!(metadata.enclosing_method(&ir), "run$suspendImpl");
+        assert_eq!(metadata.enclosing_function(), None);
     }
 }

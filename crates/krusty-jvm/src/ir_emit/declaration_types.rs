@@ -34,15 +34,30 @@ pub(super) fn jvm_function_params(ir: &IrFile, function: krusty::ir::FunId) -> V
 /// shared mutable capture typed as its cell. kotlinc types an object cell `Ref.ObjectRef<T>`, so a
 /// lifted function that takes one signs `(Lkotlin/jvm/internal/Ref$ObjectRef<Ljava/lang/String;>;)V`.
 pub(super) fn signature_function_params(ir: &IrFile, function: krusty::ir::FunId) -> Vec<Ty> {
-    let declared = &ir.functions[function as usize].params;
-    (0..declared.len())
-        .map(|parameter| {
-            let ordinal = u32::try_from(parameter).expect("too many JVM function parameters");
-            ir.shared_capture_parameters
-                .get(&(function, ordinal))
-                .map_or(declared[parameter], crate::shared_captures::holder_ty)
-        })
-        .collect()
+    shared_capture_cells(ir, function, &ir.functions[function as usize].params).into_owned()
+}
+
+/// `parameters` with each shared mutable capture of `function` typed as its cell, as the JVM
+/// descriptor declares it.
+pub(super) fn shared_capture_cells<'a>(
+    ir: &IrFile,
+    function: krusty::ir::FunId,
+    parameters: &'a [Ty],
+) -> std::borrow::Cow<'a, [Ty]> {
+    let cell = |ordinal: usize| {
+        let ordinal = u32::try_from(ordinal).expect("too many JVM function parameters");
+        ir.shared_capture_parameters.get(&(function, ordinal))
+    };
+    if !(0..parameters.len()).any(|ordinal| cell(ordinal).is_some()) {
+        return std::borrow::Cow::Borrowed(parameters);
+    }
+    std::borrow::Cow::Owned(
+        parameters
+            .iter()
+            .enumerate()
+            .map(|(ordinal, ty)| cell(ordinal).map_or(*ty, crate::shared_captures::holder_ty))
+            .collect(),
+    )
 }
 
 /// The JVM descriptor a common-IR function is declared with: its result is the wrapper where
