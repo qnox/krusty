@@ -1774,10 +1774,10 @@ impl<'s> CallLinker for Linker<'_, 's> {
         let KlibCalleeOrigin::Exact(identity) = self.file_local_origin(file, slot) else {
             return Ok(None);
         };
-        let Some(name) = self
-            .sources
-            .bodies
-            .top_level_property_name(&identity.module, property)
+        let Some(name) =
+            self.sources
+                .bodies
+                .top_level_property_name(&identity.module, property, getter)
         else {
             return Ok(None);
         };
