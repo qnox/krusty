@@ -270,11 +270,9 @@ impl Emitter<'_> {
     }
 
     pub(in super::super) fn erases_copied_frame_result(&self, block: u32) -> bool {
-        self.ir.is_inline_suspend_result_frame(block)
-            || self
-                .ir
-                .inline_declared_type(block)
-                .is_some_and(|declared| jvm_is_erased_top(ir_ty_to_jvm(&declared)))
+        self.ir
+            .inline_declared_type(block)
+            .is_some_and(|declared| jvm_is_erased_top(ir_ty_to_jvm(&declared)))
     }
 
     pub(super) fn emit_copied_frame_result_before_adaptation(
