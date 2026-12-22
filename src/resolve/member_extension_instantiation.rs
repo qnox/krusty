@@ -485,8 +485,14 @@ pub(super) fn instantiate_member_extension_with(
         ret,
         call_sig,
         physical_vararg_index: full_call_sig.vararg_index,
-        score,
-        result_preference,
+        ranked: RankedMemberExtension {
+            score,
+            preference: result_preference,
+            declaration: DeclarationShape {
+                params: declared_params.into(),
+                generic: generic.is_some(),
+            },
+        },
         argument_parameters,
         type_arguments,
         bindings,
@@ -510,8 +516,7 @@ pub(super) struct InstantiatedMemberExtension {
     pub(super) ret: Ty,
     pub(super) call_sig: crate::libraries::CallSig,
     pub(super) physical_vararg_index: Option<usize>,
-    pub(super) score: (usize, std::cmp::Reverse<usize>, bool),
-    pub(super) result_preference: ResultPreference,
+    pub(super) ranked: RankedMemberExtension,
     pub(super) argument_parameters: Vec<(usize, usize)>,
     /// Solved method type arguments in formal order. Published on the call when every formal
     /// has one, matching an ordinary extension call.
@@ -560,4 +565,20 @@ impl ResultPreference {
             |candidate| preference(candidate).discards_reference_result,
         );
     }
+}
+
+/// The declaration side of a member extension's overload ranking: its declared parameters and
+/// whether it has type variables of its own, as declaration specificity compares them.
+#[derive(Clone, Debug)]
+pub(super) struct DeclarationShape {
+    pub(super) params: Box<[Ty]>,
+    pub(super) generic: bool,
+}
+
+/// Everything overload selection ranks a member extension by.
+#[derive(Clone, Debug)]
+pub(super) struct RankedMemberExtension {
+    pub(super) score: (usize, std::cmp::Reverse<usize>, bool),
+    pub(super) preference: ResultPreference,
+    pub(super) declaration: DeclarationShape,
 }
