@@ -884,7 +884,6 @@ regressions/kt47279.kt
 regressions/libraryClassInheritedDefaults.kt
 regressions/libraryObjectValues.kt
 regressions/librarySamLambdaComparator.kt
-regressions/lineBreakWhereKotlinIgnoresIt.kt
 regressions/localInnerSuperclassProjection.kt
 regressions/loneCarriageReturnLineBreaks.kt
 regressions/memberLocalFunctions.kt
@@ -903,7 +902,6 @@ regressions/multimodule/multimoduleReifiedCallableOrigins.kt
 regressions/multimodule/sourceLibraryClassIdentity.kt
 regressions/multimodule/sourceLibraryClassLayout.kt
 regressions/multimodule/valueClassBoxedInAnotherModule.kt
-regressions/namedInterfaceDelegateOrder.kt
 regressions/nestedGenericCallTakesOutermostParameter.kt
 regressions/nestedSpreadArrayFactories.kt
 regressions/nonNullIntersectionPublishesAny.kt

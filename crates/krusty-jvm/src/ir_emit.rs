@@ -2178,13 +2178,8 @@ fn emit_class(
             // A named object's remaining initializers run in `<clinit>`; only its delegates are
             // stored here, as per-instance fields.
             let initializer = c.init_body.filter(|_| !static_storage(ir, c));
-            let mut initializer_rest = c
-                .init_body
-                .map(|body| e.emit_interface_delegation_initializers(class_id, body, &mut ctor))
-                .unwrap_or_default();
-            if static_storage(ir, c) {
-                initializer_rest.clear();
-            }
+            let initializer_rest =
+                e.emit_interface_delegation_initializers(class_id, &mut ctor, &mut ctor_lines);
             // Store this class's own primary-constructor parameter fields: each `val`/`var` param's arg is
             // stored to its field (the property fields are `fields[0..]` in declaration order among params);
             // a plain param is skipped (it stays a local for the initializer body). `is_field` flags come
