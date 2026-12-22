@@ -1120,11 +1120,7 @@ impl BodyLowering<'_> {
                 .map(|slot| (slot, receiver)),
             // A member call leaving arguments to their defaults is a method call whatever the
             // member's modality, as a source call of one is: its entry decides how it dispatches.
-            // An inline member has no entry: the call expands its body, defaults included, and
-            // dispatches through no slot, as `overridable_method` decides for a call without any.
-            (Callee::LocalWithDefaults { function, .. }, Some(receiver))
-                if !self.ir.inline_only_fns.contains(function) =>
-            {
+            (Callee::LocalWithDefaults { function, .. }, Some(receiver)) => {
                 self.ir.method_slot(*function).map(|slot| (slot, receiver))
             }
             _ => None,
