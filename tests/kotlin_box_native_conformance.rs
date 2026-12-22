@@ -2907,3 +2907,14 @@ fn native_official_dependency_references_a_suspend_function_runs() {
         "DependencyReferencesASuspendFunction",
     );
 }
+
+/// A library body reads a file-private property that is delegated.
+#[test]
+fn native_official_dependency_reads_a_file_private_delegated_property() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyReadsAFilePrivateDelegatedProperty.kt"
+        ),
+        "DependencyBodyReadsAFilePrivateDelegatedProperty",
+    );
+}

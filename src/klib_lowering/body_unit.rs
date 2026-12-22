@@ -1757,7 +1757,42 @@ impl<'s> CallLinker for Linker<'_, 's> {
         Ok(Some(EmittedProperty {
             name: name.as_str().into(),
             getter,
-            owner,
+            owner: Some(owner),
+            ret: linked.ret,
+        }))
+    }
+
+    fn link_file_private_property(
+        &mut self,
+        ir: &mut IrFile,
+        getter: &KlibIrSignature,
+        property: &KlibIrSymbol,
+    ) -> Result<Option<EmittedProperty>, KlibBodyDeclineReason> {
+        let &KlibIrSignature::FileLocal { file, slot } = getter else {
+            return Ok(None);
+        };
+        let KlibCalleeOrigin::Exact(identity) = self.file_local_origin(file, slot) else {
+            return Ok(None);
+        };
+        let Some(name) = self
+            .sources
+            .bodies
+            .top_level_property_name(&identity.module, property)
+        else {
+            return Ok(None);
+        };
+        let name = Box::<str>::from(name);
+        let linked = self.link_local_function(ir, getter)?;
+        let Callee::Local(getter) = linked.callee else {
+            return Ok(None);
+        };
+        if linked.receiver.is_some() || !linked.params.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(EmittedProperty {
+            name,
+            getter,
+            owner: None,
             ret: linked.ret,
         }))
     }

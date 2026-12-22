@@ -1195,6 +1195,26 @@ impl KlibDeclarationBodies {
         Ok(found)
     }
 
+    /// The declared spelling of the top-level property `property` of `module`, which a reference
+    /// to a property private to its file names by its own symbol: no public signature records it.
+    pub(crate) fn top_level_property_name(
+        &self,
+        module: &str,
+        property: &KlibIrSymbol,
+    ) -> Option<&str> {
+        let library = *self.modules.get(module)?;
+        let mut named = None;
+        for (_, tree) in self.libraries[library].property_trees(|fact| fact.symbol == *property) {
+            let KlibIrMember::Property(declared) = &tree.declaration else {
+                continue;
+            };
+            if named.replace(declared.name.as_str()).is_some() {
+                return None;
+            }
+        }
+        named
+    }
+
     /// Whether initializing the serialized file `file` of `module` runs no code: every top-level
     /// backing field of that file is initialized with a constant or not at all. A top-level
     /// backing field whose identity names no file leaves every file's initialization unproven.
