@@ -296,6 +296,7 @@ impl Emitter<'_> {
                 _ => false,
             },
             explicit_end: None,
+            lambda_outermost: false,
             finally: super::try_emission::FinallyLocalState::new(&self.return_finalizers),
         };
         // kotlinc lists an inline frame's marker ahead of the locals binding that frame's operands,

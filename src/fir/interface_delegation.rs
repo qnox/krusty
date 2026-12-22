@@ -33,6 +33,9 @@ pub enum ResolvedInterfaceDelegateSource {
 pub struct ResolvedInterfaceDelegation {
     pub interface: ResolvedTy,
     pub source: ResolvedInterfaceDelegateSource,
+    /// 1-based source line of the delegate expression after `by`. The delegate field's store is
+    /// positioned there, as kotlinc positions it at the delegate expression.
+    pub delegate_line: Option<u32>,
     /// The compiled fragment whose actual interface surface generated these forwarders.
     pub(crate) actual_surface_source: Option<u32>,
     /// Exact forwarding declaration order selected in Pass 1. Function/property interleaving is a
@@ -43,6 +46,21 @@ pub struct ResolvedInterfaceDelegation {
     /// still treats each declaration as implemented. The unresolved type is already reported on
     /// the member, so a concrete subclass is not also told that it fails to implement it.
     pub error_signature_declarations: Box<[DeclarationId]>,
+}
+
+/// Stable identity of one generated interface-delegation forwarder on a classifier.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct ResolvedDelegatedMemberId {
+    pub classifier: DeclarationId,
+    pub delegation: u32,
+    pub member: u32,
+}
+
+/// Stable property lookup key across source-module and external dependency properties.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DelegatedPropertyLookup {
+    Module(PropertyId),
+    External(super::ExternalPropertyId),
 }
 
 /// Stable identity of one already-selected delegated accessor/function invocation.
@@ -179,6 +197,7 @@ pub struct ResolvedDelegatedProperty {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedDelegatedPropertyDeclaration {
     pub target: ResolvedPropertyOverrideTarget,
+    pub external_property: Option<super::ExternalPropertyId>,
     pub owner: TypeName,
     /// Unsubstituted declared type, the one the overridden accessors are erased from.
     pub ty: ResolvedTy,
@@ -364,5 +383,159 @@ impl super::FirBody {
 
     pub(crate) fn interface_delegate_calls(&self) -> &[FirInterfaceDelegateCalls] {
         &self.interface_delegate_calls
+    }
+}
+
+impl super::ResolvedModuleIndex {
+    pub fn delegated_function(
+        &self,
+        id: ResolvedDelegatedMemberId,
+    ) -> Option<&ResolvedDelegatedFunction> {
+        let member = self
+            .classifier_header(id.classifier)?
+            .interface_delegations
+            .get(id.delegation as usize)?
+            .members
+            .get(id.member as usize)?;
+        match member {
+            ResolvedDelegatedMember::Function(function) => Some(function),
+            ResolvedDelegatedMember::Property(_) => None,
+        }
+    }
+
+    pub fn delegated_property(
+        &self,
+        id: ResolvedDelegatedMemberId,
+    ) -> Option<&ResolvedDelegatedProperty> {
+        let member = self
+            .classifier_header(id.classifier)?
+            .interface_delegations
+            .get(id.delegation as usize)?
+            .members
+            .get(id.member as usize)?;
+        match member {
+            ResolvedDelegatedMember::Property(property) => Some(property),
+            ResolvedDelegatedMember::Function(_) => None,
+        }
+    }
+
+    /// Select the concrete interface-delegation function forwarder on `receiver` or its module
+    /// superclasses that implements `target`, stopping if a closer override is present or the
+    /// forwarder uses a type-safe collection barrier / renamed Java builtin slot.
+    pub fn delegated_function_for_receiver(
+        &self,
+        receiver: TypeName,
+        target: ResolvedFunctionOverrideTarget,
+    ) -> Option<ResolvedDelegatedMemberId> {
+        let start = self.classifier_declaration(receiver)?;
+        for class in std::iter::once(receiver)
+            .chain(self.superclass_chain(start).into_iter().flatten().copied())
+        {
+            let class_decl = self.classifier_declaration(class)?;
+            if self
+                .function_overrides(class_decl)
+                .iter()
+                .any(|edge| edge.overridden == target)
+            {
+                return None;
+            }
+            let header = self.classifier_header(class_decl)?;
+            for (delegation_idx, delegation) in header.interface_delegations.iter().enumerate() {
+                for (member_idx, member) in delegation.members.iter().enumerate() {
+                    let ResolvedDelegatedMember::Function(function) = member else {
+                        continue;
+                    };
+                    if !function.overridden.iter().any(|edge| edge.target == target) {
+                        continue;
+                    }
+                    if function
+                        .overridden
+                        .iter()
+                        .any(|edge| edge.collection_barrier.is_some())
+                        || function.overridden.first().is_some_and(|edge| {
+                            edge.platform.name.as_ref() != function.name.as_ref()
+                        })
+                    {
+                        return None;
+                    }
+                    return Some(ResolvedDelegatedMemberId {
+                        classifier: class_decl,
+                        delegation: u32::try_from(delegation_idx).ok()?,
+                        member: u32::try_from(member_idx).ok()?,
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    /// Select the concrete interface-delegation property forwarder on `receiver` or its module
+    /// superclasses that implements `target`, stopping if a closer override is present or the
+    /// forwarder uses a renamed Java builtin accessor slot.
+    pub fn delegated_property_for_receiver(
+        &self,
+        receiver: TypeName,
+        target: DelegatedPropertyLookup,
+        write: bool,
+    ) -> Option<ResolvedDelegatedMemberId> {
+        let start = self.classifier_declaration(receiver)?;
+        for class in std::iter::once(receiver)
+            .chain(self.superclass_chain(start).into_iter().flatten().copied())
+        {
+            let class_decl = self.classifier_declaration(class)?;
+            if self
+                .property_overrides(class_decl)
+                .iter()
+                .any(|edge| match target {
+                    DelegatedPropertyLookup::Module(id) => {
+                        edge.overridden == ResolvedPropertyOverrideTarget::Module(id)
+                    }
+                    DelegatedPropertyLookup::External(id) => {
+                        edge.overridden_external_property == Some(id)
+                    }
+                })
+            {
+                return None;
+            }
+            let header = self.classifier_header(class_decl)?;
+            for (delegation_idx, delegation) in header.interface_delegations.iter().enumerate() {
+                for (member_idx, member) in delegation.members.iter().enumerate() {
+                    let ResolvedDelegatedMember::Property(property) = member else {
+                        continue;
+                    };
+                    if !property.overridden.iter().any(|edge| match target {
+                        DelegatedPropertyLookup::Module(id) => {
+                            edge.target == ResolvedPropertyOverrideTarget::Module(id)
+                        }
+                        DelegatedPropertyLookup::External(id) => edge.external_property == Some(id),
+                    }) {
+                        continue;
+                    }
+                    if write && property.setter.is_none() {
+                        return None;
+                    }
+                    if let Some(overridden) = property.overridden.first() {
+                        if write {
+                            if overridden.setter_platform.as_ref().is_some_and(|platform| {
+                                platform.name.as_ref()
+                                    != crate::names::property_setter_name(&property.name)
+                            }) {
+                                return None;
+                            }
+                        } else if overridden.getter_platform.name.as_ref()
+                            != crate::names::property_getter_name(&property.name)
+                        {
+                            return None;
+                        }
+                    }
+                    return Some(ResolvedDelegatedMemberId {
+                        classifier: class_decl,
+                        delegation: u32::try_from(delegation_idx).ok()?,
+                        member: u32::try_from(member_idx).ok()?,
+                    });
+                }
+            }
+        }
+        None
     }
 }

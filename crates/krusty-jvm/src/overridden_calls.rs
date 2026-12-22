@@ -94,41 +94,6 @@ fn function_candidates(
     candidates
 }
 
-/// The signature the receiver class gives a member it forwards to an interface delegate. The
-/// forwarder is the class's own declaration of the member, with the type arguments its supertype
-/// applies (`get(int): String` for `List<String> by delegate`), so kotlinc calls it rather than the
-/// erased declaration the call selected.
-pub(crate) fn delegated_forwarder_realization(
-    ir: &IrFile,
-    override_results: &crate::override_results::OverrideResults,
-    receiver: TypeName,
-    target: ResolvedFunctionOverrideTarget,
-) -> Option<OverriddenCallRealization> {
-    std::iter::once(receiver)
-        .chain(ir.superclass_chain(receiver).iter().copied())
-        .find_map(|class| {
-            ir.function_overrides.get(&class)?.iter().find(|edge| {
-                edge.overridden == target
-                    && !edge.suspend
-                    // A type-safe collection member's forwarder takes the erased checked parameter,
-                    // which its own signature policy realizes.
-                    && edge.collection_barrier.is_none()
-                    && edge.implementation_function.is_some_and(|function| {
-                        !ir.value_class_mangle_suffixes.contains_key(&function)
-                    })
-            })
-        })
-        .and_then(|edge| {
-            let function = edge.implementation_function?;
-            Some(OverriddenCallRealization {
-                kind: OverriddenCallKind::DelegatedForwarder,
-                declaration_owner: edge.overridden_owner,
-                physical_name: edge.name.clone(),
-                descriptor: crate::ir_emit::function_descriptor(ir, override_results, function),
-            })
-        })
-}
-
 fn property_getter_candidates(
     ir: &IrFile,
     callables: &CheckedBackendCallables,
@@ -256,6 +221,9 @@ fn virtual_target_declared_owner(
             .referenced_module_properties
             .get(property)
             .and_then(|decl| decl.owner),
+        IrVirtualTarget::DelegatedFunction { .. }
+        | IrVirtualTarget::DelegatedPropertyGetter { .. }
+        | IrVirtualTarget::DelegatedPropertySetter { .. } => None,
     }
 }
 
@@ -906,19 +874,17 @@ pub(super) fn realize(
                     Some(IrVirtualTarget::Function(target))
                         if !function_is_value_class_mangled(ir, callables, *target) =>
                     {
-                        let delegated = delegated_forwarder_realization(
-                            ir,
-                            override_results,
-                            dispatch_owner,
-                            *target,
-                        )
-                        .is_some();
                         (
                             function_candidates(ir, callables, *target),
-                            (!delegated).then_some(TargetOverrideKind::Function(*target)),
+                            Some(TargetOverrideKind::Function(*target)),
                         )
                     }
-                    Some(IrVirtualTarget::Function(_)) => (Vec::new(), None),
+                    Some(
+                        IrVirtualTarget::Function(_)
+                        | IrVirtualTarget::DelegatedFunction { .. }
+                        | IrVirtualTarget::DelegatedPropertyGetter { .. }
+                        | IrVirtualTarget::DelegatedPropertySetter { .. },
+                    ) => (Vec::new(), None),
                     Some(IrVirtualTarget::PropertyGetter(target)) => (
                         property_getter_candidates(ir, callables, *target),
                         Some(TargetOverrideKind::PropertyGetter(*target)),
@@ -959,13 +925,7 @@ pub(super) fn realize(
                 )?
                 .0;
                 let override_target = ResolvedFunctionOverrideTarget::Module(*target);
-                let mut candidates = function_candidates(ir, callables, override_target);
-                candidates.extend(delegated_forwarder_realization(
-                    ir,
-                    override_results,
-                    owner,
-                    override_target,
-                ));
+                let candidates = function_candidates(ir, callables, override_target);
                 let fake_override = (!ir.method_visibility(*function).is_private())
                     .then_some(TargetOverrideKind::Function(override_target));
                 (id, owner, Some(declared_owner), candidates, fake_override)

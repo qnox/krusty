@@ -290,6 +290,7 @@ impl BodyFirChecker<'_> {
                                 extension_receiver: None,
                                 context_arguments: Box::new([]),
                                 substitutions: Box::new([]),
+                                delegated_forwarder: None,
                             },
                         })
                     }
@@ -846,6 +847,7 @@ impl BodyFirChecker<'_> {
                 extension_parameter,
             )?,
             substitutions,
+            delegated_forwarder: None,
         }))
     }
 }
