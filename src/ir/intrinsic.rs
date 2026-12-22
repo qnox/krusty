@@ -50,14 +50,6 @@ pub enum IrIntrinsic {
     EnumEntries {
         classifier: Ty,
     },
-    /// `kotlinx.cinterop.typeOf<T>()`, which kotlinc's interop lowering replaces with the
-    /// companion object of `T` (its `CVariable.Type`). `classifier` may remain a declaration-owned
-    /// reified type parameter in an emitted inline template; call-site inline specialization turns
-    /// it into the exact class, and the common preparation then replaces the call with that
-    /// class's companion singleton.
-    InteropTypeOf {
-        classifier: Ty,
-    },
     /// Kotlin's compiler-supplied `typeOf<T>()`. `ty` is the complete selected type argument,
     /// including nullability, arguments, and projections. It may name a declaration-owned reified
     /// type parameter in an emitted inline template, which the target realizes as its reified

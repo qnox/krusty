@@ -705,30 +705,6 @@ impl CallLinker for TemplateCalls<'_, '_> {
         super::continuation_intrinsics::authenticate(callable)
     }
 
-    fn cvariable_type_of(
-        &self,
-        signature: &KlibDeclarationSignature,
-    ) -> Result<bool, KlibBodyDeclineReason> {
-        let KlibDeclarationSignature::Public(_) = signature else {
-            return Ok(false);
-        };
-        let binding = match self.callees.references.get(self.module, signature) {
-            KlibReferenceOrigin::Exact(binding) => binding,
-            KlibReferenceOrigin::Ambiguous | KlibReferenceOrigin::Missing => return Ok(false),
-        };
-        let Some((_target, realization)) = self
-            .callees
-            .source
-            .external_callable_by_dependency(&binding.declaration)
-        else {
-            return Ok(false);
-        };
-        Ok(realization
-            .klib_body_callable()
-            .and_then(|callable| callable.declared_signature())
-            .is_some_and(crate::libraries::DependencyCallableSignature::is_cvariable_type_of))
-    }
-
     fn unintercepted_suspension(
         &self,
         signature: &KlibDeclarationSignature,

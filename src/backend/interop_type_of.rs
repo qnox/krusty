@@ -1,18 +1,26 @@
-//! `kotlinx.cinterop.typeOf<T>()` once inline specialization has named `T`.
+//! `kotlinx.cinterop.typeOf<T>()` on a target whose runtime reads it as the companion of `T`.
 //!
-//! kotlinc's interop lowering replaces the call with the companion object of `T`, which is the
-//! `CVariable.Type` that `sizeOf<T>()`, `alignOf<T>()` and `alloc<T>()` read. This pass does the
-//! same for every emitted use, in place, so the companion is an ordinary singleton read that the
-//! dependency inventory roots like any other object a body reads. A use whose type argument is
-//! still a reified parameter of an inline template stays, for the call site's specialization.
+//! The call stays an ordinary dependency call through checking, lowering and inline
+//! specialization, which binds its type argument like any other call's. kotlinc's interop
+//! lowering replaces it with the companion object of `T`, the `CVariable.Type` that
+//! `sizeOf<T>()`, `alignOf<T>()` and `alloc<T>()` read. A target that asks for this
+//! ([`super::CommonIrPreparation::interop_type_of`]) replaces each emitted call of that exact
+//! declaration in place, so the dependency inventory roots the companion like any other object a
+//! body reads. A use whose type argument is still a reified parameter of an inline template stays
+//! for its call site's specialization.
 
 use super::BackendClassifierSource;
 use crate::fx_hash::HashSet;
-use crate::ir::{Callee, IrExpr, IrFile, IrIntrinsic};
-use crate::types::TypeName;
+use crate::ir::{Callee, IrExpr, IrFile};
+use crate::libraries::SemanticPlatform;
 
-/// Replace each `typeOf<T>()` whose `T` is a class with a companion object by that companion.
-pub fn realize(ir: &mut IrFile, classifiers: &dyn BackendClassifierSource) -> Result<(), String> {
+/// Replace each call of `typeOf` whose type argument is a class with a companion object by that
+/// companion. A class without one is a diagnostic: the stdlib body only throws.
+pub fn realize(
+    ir: &mut IrFile,
+    provider: &dyn SemanticPlatform,
+    classifiers: &dyn BackendClassifierSource,
+) -> Result<(), String> {
     let mut seen = HashSet::default();
     let mut roots = crate::ir::emitted_body_roots(ir);
     roots.extend(super::enums::emitted_use_roots(ir));
@@ -24,21 +32,55 @@ pub fn realize(ir: &mut IrFile, classifiers: &dyn BackendClassifierSource) -> Re
             let IrExpr::Call { callee, .. } = ir.expr(expression) else {
                 continue;
             };
-            let Callee::Intrinsic {
-                operation: IrIntrinsic::InteropTypeOf { classifier },
+            let Callee::External {
+                target,
+                substitutions,
                 ret,
+                ..
             } = &**callee
             else {
                 continue;
             };
-            let (ret, classifier) = (*ret, *classifier);
-            let class = classifier.non_null();
+            let [substitution] = substitutions.as_slice() else {
+                continue;
+            };
+            if !provider
+                .external_callable(*target)
+                .is_some_and(|realization| {
+                    realization.declaration_owner.is_some_and(|owner| {
+                        super::DependencyCallableSignature {
+                            owner,
+                            name: &realization.callable.name,
+                            kind: realization.kind,
+                            parameters: &realization.callable.params,
+                            result: realization.callable.ret,
+                            declaration: realization.declaration_signature.as_ref(),
+                        }
+                        .is_cvariable_type_of()
+                    })
+                })
+            {
+                continue;
+            }
+            let (ret, argument) = (*ret, substitution.value);
+            let class = argument.non_null();
             if class.is_ty_param() {
                 continue;
             }
-            let Some(companion) = companion_of(classifiers, class) else {
+            let Some(companion) = class
+                .obj_internal()
+                .and_then(|name| classifiers.classifier(name))
+                .and_then(|fact| {
+                    fact.companion
+                        .as_ref()
+                        .map(|(_field, companion)| *companion)
+                })
+            else {
                 return Err(format!(
-                    "`typeOf<{class:?}>()` has no companion object to read as its `CVariable.Type`"
+                    "`typeOf<{}>()` has no companion object to read as its `CVariable.Type`",
+                    class
+                        .obj_internal()
+                        .map_or_else(String::new, |name| name.render())
                 ));
             };
             ir.exprs[expression as usize] = IrExpr::SingletonValue {
@@ -48,19 +90,4 @@ pub fn realize(ir: &mut IrFile, classifiers: &dyn BackendClassifierSource) -> Re
         }
     }
     Ok(())
-}
-
-/// The companion object of the class `classifier` names, when it is one.
-fn companion_of(
-    classifiers: &dyn BackendClassifierSource,
-    classifier: crate::types::Ty,
-) -> Option<TypeName> {
-    let class = classifier.non_null();
-    if class.is_ty_param() {
-        return None;
-    }
-    let fact = classifiers.classifier(class.obj_internal()?)?;
-    fact.companion
-        .as_ref()
-        .map(|(_field, companion)| *companion)
 }

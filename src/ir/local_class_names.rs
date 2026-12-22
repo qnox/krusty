@@ -637,7 +637,6 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
                 super::IrIntrinsic::EnumValueOf { classifier }
                 | super::IrIntrinsic::EnumValues { classifier }
                 | super::IrIntrinsic::EnumEntries { classifier }
-                | super::IrIntrinsic::InteropTypeOf { classifier }
                 | super::IrIntrinsic::PrimitiveCompare {
                     operand: classifier,
                     ..

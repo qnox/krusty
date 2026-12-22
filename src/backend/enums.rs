@@ -61,7 +61,7 @@ mod initializer;
 mod tests;
 mod uses;
 
-pub(in crate::backend) use uses::emitted_use_roots;
+pub(super) use uses::emitted_use_roots;
 
 use crate::fx_hash::HashMap;
 use crate::ir::{Callee, ClassId, FunId, IrClass, IrExpr, IrFile};
