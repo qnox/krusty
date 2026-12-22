@@ -38,6 +38,12 @@ impl BodyLowering<'_> {
                 return self.emitted_property_reference(&emitted, &bound, ty);
             }
         }
+        if let Some(emitted) = self.object_property(&accessors.getter.signature) {
+            if accessors.setter.is_some() {
+                return unsupported("a reference to a mutable property of an emitted class");
+            }
+            return self.emitted_property_reference(&emitted, &bound, ty);
+        }
         if let (KlibIrSignature::FileLocal { .. }, Some(property)) =
             (&accessors.getter.signature, reflected_property(reference))
         {
@@ -48,12 +54,6 @@ impl BodyLowering<'_> {
             )?;
             if accessors.setter.is_some() {
                 return unsupported("a reference to a mutable property private to its file");
-            }
-            return self.emitted_property_reference(&emitted, &bound, ty);
-        }
-        if let Some(emitted) = self.object_property(&accessors.getter.signature) {
-            if accessors.setter.is_some() {
-                return unsupported("a reference to a mutable property of an emitted class");
             }
             return self.emitted_property_reference(&emitted, &bound, ty);
         }
