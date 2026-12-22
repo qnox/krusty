@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::reference_invocation_support::run_reference;
+use crate::reference_invocation_support::{library_identities, run_reference};
 use crate::reference_recording_support::recorded;
 
 const STDOUT: &str = "@stdout";
@@ -33,6 +33,20 @@ pub fn run_wasm_reference_program_with(
     paths: &[PathBuf],
     args: &[String],
 ) -> Option<Result<String, String>> {
+    run_wasm_reference_program_against(target, work, paths, args, &[])
+}
+
+/// [`run_wasm_reference_program_with`] for a program that also reads the unpacked KLIB
+/// directories `libraries`, such as one krusty wrote: the reference compiler compiles `paths`
+/// against them and the program links them. The recording keys on a digest of every file each
+/// library holds, never on where it sits.
+pub fn run_wasm_reference_program_against(
+    target: CompilationTarget,
+    work: &Path,
+    paths: &[PathBuf],
+    args: &[String],
+    libraries: &[&Path],
+) -> Option<Result<String, String>> {
     // The program and its run are recorded under the exact compiler identity like the KLIB they
     // link: a later run with the same sources and arguments replays the answer instead of starting
     // the reference compiler's JVM and Node.js again. A failure is recorded only when it is the
@@ -50,13 +64,19 @@ pub fn run_wasm_reference_program_with(
             )
         })
         .collect::<Vec<_>>();
+    let identities = library_identities(libraries);
     let sources = sources
         .iter()
         .map(|(name, text)| (name.as_str(), text.as_str()))
+        .chain(
+            identities
+                .iter()
+                .map(|(name, digest)| (name.as_str(), digest.as_str())),
+        )
         .collect::<Vec<_>>();
     let unrecorded = RefCell::new(None);
     let files = recorded(target, "wasm-program", &sources, args, |_| {
-        let outcome = run_live(target, work, paths, args)?;
+        let outcome = run_live(target, work, paths, args, libraries)?;
         let recordable = match &outcome {
             Ok(_) => true,
             Err(error) => {
@@ -95,6 +115,7 @@ fn run_live(
     work: &Path,
     paths: &[PathBuf],
     args: &[String],
+    extra_libraries: &[&Path],
 ) -> Option<Result<String, String>> {
     let flag = match target {
         CompilationTarget::WasmJs => "-Xwasm-target=wasm-js",
@@ -103,7 +124,8 @@ fn run_live(
     };
     // The directives are part of the recorded sources, so the recording key leaves out the
     // host-specific paths of the plugin and the runtime KLIBs they select.
-    let (plugin_arguments, libraries) = directive_dependencies(target, paths);
+    let (plugin_arguments, mut libraries) = directive_dependencies(target, paths);
+    libraries.extend(extra_libraries.iter().map(|library| library.to_path_buf()));
     let mut library_arguments = args.to_vec();
     library_arguments.extend(plugin_arguments);
     if !libraries.is_empty() {

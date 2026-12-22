@@ -208,6 +208,7 @@ pub(super) fn checked_ir_file<'a>(
         program_module_name: module.module_name,
         stems: module.stems,
         origins: module.origins,
+        plugins_realized: false,
     })
 }
 
@@ -294,13 +295,7 @@ pub(super) fn prepare_common_ir(
     }
     // The plugins realize what they declared at the handoff before any other preparation reads
     // it. A KLIB target names no JVM type descriptor for them.
-    crate::plugins::complete_enabled(
-        &mut file.ir,
-        file.native_plugins,
-        file.module_name,
-        |_| None,
-        &file.classifiers,
-    );
+    file.realize_plugins();
     crate::backend::source_atomic_fields::realize_source_atomic_fields(&mut file.ir, provider)
         .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     if preparation.property_reference_values {

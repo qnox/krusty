@@ -20,7 +20,7 @@ use std::process::Command;
 
 use krusty::compilation_target::CompilationTarget;
 
-use crate::reference_invocation_support::collect_files;
+use crate::reference_invocation_support::{collect_files, library_identities};
 use crate::reference_recording_support::{
     kotlin_native_program_arguments, kotlin_native_root, recorded, run_program_bounded,
 };
@@ -43,6 +43,17 @@ pub fn kotlinc_native_friend_program_against(
     friends: &[usize],
     main: &str,
 ) -> String {
+    kotlinc_native_program_with_options(libraries, friends, &[], main)
+}
+
+/// [`kotlinc_native_friend_program_against`] compiled with the extra compiler `options`, such as
+/// a compiler plugin and the runtime libraries its program links.
+pub fn kotlinc_native_program_with_options(
+    libraries: &[&Path],
+    friends: &[usize],
+    options: &[String],
+    main: &str,
+) -> String {
     let root = provisioned_root();
     let identities = library_identities(libraries);
     let mut sources = vec![("Main.kt", main)];
@@ -54,6 +65,7 @@ pub fn kotlinc_native_friend_program_against(
     let friend_keys = friends
         .iter()
         .map(|index| format!("-friend-modules library-{index}"))
+        .chain(options.iter().cloned())
         .collect::<Vec<_>>();
     let files = recorded(
         CompilationTarget::Native,
@@ -75,6 +87,7 @@ pub fn kotlinc_native_friend_program_against(
                         .expect("join the friend module paths"),
                 );
             }
+            arguments.extend(options.iter().map(OsString::from));
             arguments.extend(["-p", "program", "-o"].map(OsString::from));
             arguments.push(work.join("consumer").into());
             arguments.push(main_path.into());
@@ -345,39 +358,6 @@ pub fn klib_tool_output(command: &str, library: &Path) -> String {
 
 fn provisioned_root() -> PathBuf {
     kotlin_native_root().expect("the KLIB consumer oracle needs the Kotlin/Native distribution")
-}
-
-/// One recording source per library: its position and a digest of every file it holds, by
-/// relative path, or of its bytes when it is a packed `.klib`. The scratch directory a library
-/// sits in is not part of its identity.
-fn library_identities(libraries: &[&Path]) -> Vec<(String, String)> {
-    libraries
-        .iter()
-        .enumerate()
-        .map(|(index, library)| {
-            let mut files = BTreeMap::new();
-            if library.is_file() {
-                files.insert(
-                    String::new(),
-                    std::fs::read(library)
-                        .unwrap_or_else(|error| panic!("read {}: {error}", library.display())),
-                );
-            } else {
-                collect_files(library, library, &mut files);
-            }
-            assert!(
-                !files.is_empty(),
-                "{} holds no KLIB entries",
-                library.display()
-            );
-            let parts = files
-                .iter()
-                .flat_map(|(name, bytes)| [name.as_bytes(), bytes.as_slice()])
-                .collect::<Vec<_>>();
-            let digest = crate::common::byte_dump::fingerprint_parts(&parts);
-            (format!("library-{index}"), format!("{digest:032x}"))
-        })
-        .collect()
 }
 
 fn text(files: &BTreeMap<String, Vec<u8>>, name: &str) -> String {
