@@ -151,6 +151,26 @@ impl Checker<'_> {
             && self.semantic_sam_signature(target.non_null()).is_none()
     }
 
+    /// Whether a lambda literal's own syntax fixes its function shape: it writes every parameter
+    /// type, so its natural function type is evidence for the callee's variables before
+    /// selection. Not so for an anonymous function, which kotlinc checks against the expected
+    /// function type, nor when the parameter's shape carries a receiver or context parameters that
+    /// written value-parameter types do not supply; the lambda then stays postponed for the
+    /// selected parameter. `expected` is the parameter's function shape, when it has one.
+    pub(super) fn lambda_syntax_fixes_function_shape(
+        &self,
+        argument: ExprId,
+        expected: Option<Ty>,
+    ) -> bool {
+        matches!(self.file.expr(argument), Expr::Lambda { .. })
+            && !self.file.anon_fun_lambdas.contains(&argument.0)
+            && !self.lambda_parameters_are_contextual(argument)
+            && !expected.is_some_and(|shape| {
+                matches!(shape.kind(), TyKind::Fun(function)
+                    if function.has_receiver || function.context_count > 0)
+            })
+    }
+
     /// Whether a lambda argument of `call` is inlined by an inline-only overload of its
     /// top-level family: the shared argument mapper admits the call's arguments against that
     /// overload's parameters, and one of them is function-shaped. An unrelated inline-only overload
