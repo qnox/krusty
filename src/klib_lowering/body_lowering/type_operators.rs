@@ -290,7 +290,6 @@ impl BodyLowering<'_> {
         expected: Ty,
     ) -> Lowered<ExprId> {
         if !self.reads_foreign_type_parameter(id)
-            && !self.nullable_read_of_expected(value, expected)
             && !self.function_class_used_as_function_type(value, expected)
         {
             return Err(KlibBodyDeclineReason::ImplicitConversion);
@@ -299,22 +298,13 @@ impl BodyLowering<'_> {
     }
 
     /// Whether `value` is an instance of a function class used as the function type `expected`
-    /// of the same arity, such as a class implementing `Function2<A, B, Any?>` used as
+    /// of the same arity and suspendness, such as a class implementing `Function2<A, B, Any?>` used as
     /// `(A, B) -> Unit`. A producer plugin that builds the function through a call serializes the
     /// use without its cast, and the result type argument the class applies differs from the one
     /// the use states, which no runtime carrier tells apart.
     fn function_class_used_as_function_type(&self, value: ExprId, expected: Ty) -> bool {
-        matches!(expected.non_null().kind(), TyKind::Fun(signature) if !signature.suspend)
+        matches!(expected.non_null().kind(), TyKind::Fun(_))
             && self.is_supertype_of(Self::star_projected(expected), self.lowered_type(value))
-    }
-
-    /// Whether `value`, the read of `id`, is the nullable `expected?` used where `expected` is
-    /// wanted. A producer plugin that rewrites a declaration's body (Compose reassigns its
-    /// `$composer` parameter from `startRestartGroup`) serializes the use without the cast its
-    /// flow typing proved; kotlinc-native adapts the use, so it reads as a smart cast to `expected`.
-    fn nullable_read_of_expected(&self, value: ExprId, expected: Ty) -> bool {
-        let actual = self.lowered_type(value);
-        actual.is_nullable() && !expected.is_nullable() && actual.non_null() == expected
     }
 
     /// Whether the KLIB type of `id` is another declaration's type parameter, which this body
@@ -406,13 +396,10 @@ impl BodyLowering<'_> {
     /// `ty`'s classifier with every type argument a star projection.
     fn star_projected(ty: Ty) -> Ty {
         let any = Ty::nullable(Ty::obj("kotlin/Any"));
-        if let TyKind::Fun(signature) = ty.non_null().kind() {
-            // A function type is its `kotlin.FunctionN` class: one argument per parameter and the result.
-            let arity = signature.params.len();
-            let stars = vec![Ty::star_projection(any); arity + 1];
-            return Ty::obj_args(&format!("kotlin/Function{arity}"), &stars);
-        }
-        let TyKind::Obj(name, arguments) = ty.non_null().kind() else {
+        // A function type stands for the function classifier it is an instance of.
+        let classifier =
+            crate::libraries::function_classifiers::supertype_classifier(ty.non_null());
+        let TyKind::Obj(name, arguments) = classifier.kind() else {
             return ty;
         };
         let stars = arguments
