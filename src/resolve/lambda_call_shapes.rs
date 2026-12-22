@@ -464,12 +464,8 @@ impl Checker<'_> {
             // bindings remain authoritative and final applicability checks their compatibility.
             // A variable only this bound solved stays open to the lambdas that produce it: the
             // expected type is an upper constraint on it, not its value.
-            for (formal, actual) in inferred {
-                if let std::collections::hash_map::Entry::Vacant(entry) = binds.entry(formal) {
-                    bounded_formals.push(*entry.key());
-                    entry.insert(actual);
-                }
-            }
+            bounded_formals =
+                super::lambda_returns::merge_expected_result_bindings(&mut binds, None, inferred);
         }
         let is_packed = |index: usize, parameter| {
             is_packed_vararg_argument(
