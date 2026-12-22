@@ -565,18 +565,17 @@ impl Emitter<'_> {
             self.diverges(body)
         } else {
             let source =
-                if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty)) {
-                    self.emit_coerced_shared_cell_reference(body, result_ty, code)
+                if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty))
+                    && matches!(
+                        self.erased_reference_result(body),
+                        Some(super::operand_representation::ErasedResult::SharedCell { .. })
+                    )
+                {
+                    self.emit_consumed_operand(body, code)
                 } else {
-                    None
-                };
-            let source = match source {
-                Some(source) => source,
-                None => {
                     self.emit_value(body, code);
                     self.value_ty(body)
-                }
-            };
+                };
             self.adapt_physical_operand_for(body, source, result_ty, code);
             self.cast_reified_branch(body, result_ty, code);
             let diverges = self.diverges(body);

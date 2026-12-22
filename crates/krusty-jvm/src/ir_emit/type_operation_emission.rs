@@ -622,29 +622,6 @@ impl Emitter<'_> {
         }
     }
 
-    /// Read a reference-typed shared cell at its erased `Object` holder slot so coercions and
-    /// erased-top `when` arms avoid a redundant intermediate cast to the cell element's type.
-    pub(super) fn emit_coerced_shared_cell_reference(
-        &mut self,
-        operand: ExprId,
-        target: Ty,
-        code: &mut CodeBuilder,
-    ) -> Option<Ty> {
-        let jvm_target = ir_ty_to_jvm(&stored_value_ty(target));
-        let IrExpr::RefGet { holder, elem } = *self.ir.expr(operand) else {
-            return None;
-        };
-        if !jvm_target.is_reference()
-            || !ir_ty_to_jvm(&elem).is_reference()
-            || self.is_carried_value(elem)
-            || self.is_carried_value(target)
-            || crate::annotation_kclass::is_kclass_storage_read(target, elem)
-        {
-            return None;
-        }
-        Some(self.emit_shared_cell_read(holder, elem, false, code))
-    }
-
     /// Emit an implicit coercion's producer exactly as ordinary type-operation emission does, but
     /// leave its consumer-side adaptation pending. Copied inline-result boundaries use the
     /// returned physical type to finish that adaptation after their debug locals have closed.
@@ -748,11 +725,6 @@ impl Emitter<'_> {
                         }
                         if let Some(wrapper) = self.emit_retained_array_element(arg, code) {
                             return (wrapper, wrapper);
-                        }
-                        if let Some(slot) =
-                            self.emit_coerced_shared_cell_reference(arg, type_operand, code)
-                        {
-                            return (slot, slot);
                         }
                         self.emit_type_op_operand(arg, code)
                     }

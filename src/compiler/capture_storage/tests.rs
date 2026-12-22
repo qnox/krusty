@@ -818,7 +818,7 @@ fn constructor_prefix_lambda_forwarding_shared_capture_retains_shared_parameter_
     let inner = ir
         .classes
         .iter()
-        .find(|class| class.is_local_class)
+        .find(|class| class.is_local_class && !class.is_anonymous_object)
         .expect("Inner local class");
     let inner_fq = inner.fq_name_id();
     let lambda_body = ir.functions[*impl_fn as usize]
