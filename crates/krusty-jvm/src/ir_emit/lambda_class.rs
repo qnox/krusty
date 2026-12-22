@@ -90,7 +90,7 @@ pub(super) fn emit_lambda_class(
             .ty_at(&lambda.function_type, Wildcards::Supertype)
             .map(|function| format!("L{superclass};{function}")),
     };
-    let mut cw = new_writer_generic(&class, signature.as_deref(), superclass, opts);
+    let mut cw = new_registered_writer_generic(env, &class, signature.as_deref(), superclass, opts);
     if let Some(signature) = &signature {
         cw.set_signature(signature);
     }
@@ -116,14 +116,9 @@ pub(super) fn emit_lambda_class(
         }
         (enclosure, _) => enclosure,
     };
-    let enclosure = enclosure.map(|(owner, method)| {
-        let method = lambda
-            .default_stub_owner
-            .map(|function| super::method_defaults::default_stub_method(ir, function, &owner))
-            .or(method);
-        (owner, method)
-    });
-    super::enclosure::enclose_class_in(env, enclosure, &mut cw);
+    if let Some((owner, method)) = enclosure {
+        super::enclosure::write_enclosure(&mut cw, &owner, method.as_ref());
+    }
     let origin = lambda.inline_origin.then(|| {
         super::enclosure::start_inline_class_source_map(
             ir,

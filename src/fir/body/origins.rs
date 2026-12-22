@@ -154,6 +154,51 @@ impl OriginStore {
     }
 }
 
+/// Body-local synthetic origin roles checked by FIR lowering without consulting the module origin
+/// table.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct BodySyntheticOrigins {
+    inlined_call_conversions: crate::fx_hash::HashSet<OriginId>,
+    plugin_operands: crate::fx_hash::HashSet<OriginId>,
+}
+
+impl BodySyntheticOrigins {
+    pub(super) fn record_inlined_call_conversion(&mut self, origin: OriginId) {
+        self.inlined_call_conversions.insert(origin);
+    }
+
+    pub(super) fn is_inlined_call_conversion(&self, origin: OriginId) -> bool {
+        self.inlined_call_conversions.contains(&origin)
+    }
+
+    pub(super) fn record_plugin_operand(&mut self, origin: OriginId) {
+        self.plugin_operands.insert(origin);
+    }
+
+    pub(super) fn is_plugin_operand(&self, origin: OriginId) -> bool {
+        self.plugin_operands.contains(&origin)
+    }
+}
+
+impl super::FirBody {
+    pub(crate) fn record_inlined_call_conversion(&mut self, origin: OriginId) {
+        self.synthetic_origins
+            .record_inlined_call_conversion(origin);
+    }
+
+    pub(crate) fn is_inlined_call_conversion(&self, origin: OriginId) -> bool {
+        self.synthetic_origins.is_inlined_call_conversion(origin)
+    }
+
+    pub(crate) fn record_plugin_operand_origin(&mut self, origin: OriginId) {
+        self.synthetic_origins.record_plugin_operand(origin);
+    }
+
+    pub(crate) fn is_plugin_operand_origin(&self, origin: OriginId) -> bool {
+        self.synthetic_origins.is_plugin_operand(origin)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

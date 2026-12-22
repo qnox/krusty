@@ -45,9 +45,7 @@ pub use ranges::{
     FirRuntimeConstruction, FirRuntimeFunction,
 };
 mod indexed_iteration;
-pub use indexed_iteration::{
-    FirBuiltinIterableKind, FirCharSequenceIndexing, FirUnsignedArrayIndexing,
-};
+pub use indexed_iteration::{FirBuiltinIterableKind, FirIndexedMembers};
 mod conversions;
 mod source_forms;
 mod with_index;
@@ -1746,9 +1744,8 @@ pub struct FirBody {
     /// extension receiver, as they are written, although they are passed before it. kotlinc does so
     /// since 2.5; earlier releases evaluate a call's operands in the order they are passed.
     receiver_ordered_context_arguments: HashSet<FirExprId>,
-    /// Conversion origins that realize, in place, a call of an inline function kotlinc inlines
-    /// (`Char.code`'s getter): the conversion is the end of an inlined call.
-    inlined_call_conversions: HashSet<OriginId>,
+    /// Synthetic origin roles carried across lowering without consulting the module origin store.
+    synthetic_origins: origins::BodySyntheticOrigins,
     /// This callable's own lifting site, for a lambda or local function body.
     lifting_site: Option<FirLiftingSite>,
     /// A local function's declaration span, for a target diagnostic about its realization.
@@ -1834,7 +1831,7 @@ impl FirBody {
             postfix_updates: HashSet::default(),
             implicit_context_arguments: HashSet::default(),
             receiver_ordered_context_arguments: HashSet::default(),
-            inlined_call_conversions: HashSet::default(),
+            synthetic_origins: origins::BodySyntheticOrigins::default(),
             lifting_site: None,
             declaration_span: None,
             bodiless_lifting_sites: Vec::new(),
@@ -2574,14 +2571,6 @@ impl FirBody {
 
     pub(crate) fn is_receiver_ordered_context_argument(&self, value: FirExprId) -> bool {
         self.receiver_ordered_context_arguments.contains(&value)
-    }
-
-    pub(crate) fn record_inlined_call_conversion(&mut self, origin: OriginId) {
-        self.inlined_call_conversions.insert(origin);
-    }
-
-    pub(crate) fn is_inlined_call_conversion(&self, origin: OriginId) -> bool {
-        self.inlined_call_conversions.contains(&origin)
     }
 
     pub(crate) fn set_generated_class_provenance(

@@ -3,7 +3,7 @@
 //! change length while the loop runs, and reads each element with the selected
 //! `CharSequence.get`.
 
-use crate::fir::{FirCallTarget, FirCharSequenceIndexing, FirPropertyTarget};
+use crate::fir::{FirCallTarget, FirIndexedMembers, FirPropertyTarget};
 use crate::ir::{ExprId, IrBinOp, IrCheckedArgument, IrExpr, IrTypeOp};
 use crate::types::Ty;
 
@@ -15,19 +15,19 @@ impl BodyLowering<'_> {
     /// counter in `index`.
     pub(super) fn char_sequence_indexing(
         &mut self,
-        indexing: &FirCharSequenceIndexing,
+        indexing: &FirIndexedMembers,
         receiver: ExprId,
         receiver_ty: Ty,
         index: u32,
     ) -> Result<(ExprId, ExprId), FirLoweringFailure> {
         let length_receiver =
-            self.indexed_member_receiver(&indexing.length, receiver, receiver_ty)?;
-        let length = self.member_property_read_on(&indexing.length, length_receiver)?;
+            self.indexed_member_receiver(&indexing.size, receiver, receiver_ty)?;
+        let length = self.member_property_read_on(&indexing.size, length_receiver)?;
         let index_read = self.ir.add_expr(IrExpr::GetValue(index));
         let condition = self
             .ir
             .add_expr(IrExpr::primitive_bin_op(IrBinOp::Lt, index_read, length));
-        let get_receiver = self.indexed_member_receiver(&indexing.length, receiver, receiver_ty)?;
+        let get_receiver = self.indexed_member_receiver(&indexing.size, receiver, receiver_ty)?;
         let element = self.indexed_member_get(&indexing.get, get_receiver, index)?;
         Ok((condition, element))
     }

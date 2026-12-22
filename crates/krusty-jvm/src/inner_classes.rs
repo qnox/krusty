@@ -18,6 +18,9 @@ pub(super) struct InnerClasses {
     paths: DeclarationPaths,
     /// The class each class declared in executable code is declared in, by internal name.
     declaring: Rc<HashMap<String, String>>,
+    /// Declared classes (such as continuations) that need declaring-class order when referenced
+    /// without being retained unconditionally by their declaring class when elided.
+    reference_only_declared: Rc<HashSet<String>>,
     /// Source declaration visitation order, independent of emitted constructor evaluation.
     source_orders: Rc<HashMap<String, u32>>,
     /// Specialized lambdas regenerated at a call site. kotlinc's inliner copies the
@@ -255,22 +258,64 @@ impl InnerClasses {
                 .entry(class.fq_name())
                 .or_insert_with(|| format!("{}.{member}", facade.replace('/', ".")));
         }
-        // kotlinc's `ClassCodegen` generates a class declared in executable code from the class
-        // whose code declares it, and lists it there: the class its `EnclosingMethod` names.
-        let declaring = ir
-            .classes
-            .iter()
-            .filter(|class| {
-                class
-                    .enclosure
-                    .is_some_and(|scope| !foreign_scope(ir, scope))
-            })
-            .filter_map(|class| {
-                let (owner, _) =
-                    crate::ir_emit::class_enclosure(ir, override_results, class, facade)?;
-                Some((class.fq_name(), owner))
-            })
-            .collect();
+        // A class declared in an interface member's default argument names the interface's
+        // `$DefaultImpls` holder as its enclosing class when the member's `$default` stub is
+        // the holder's static, so the holder is one of the nested classes the class mentions.
+        for class in &ir.classes {
+            let Some(krusty::ir::IrEnclosure::DefaultFunction(function)) = class.enclosure else {
+                continue;
+            };
+            let Some(interface) = ir
+                .classes
+                .iter()
+                .find(|owner| owner.methods.contains(&function))
+                .filter(|owner| {
+                    override_results
+                        .default_stub_holders
+                        .holds_stubs_of(owner.fq_name_id())
+                })
+            else {
+                continue;
+            };
+            let holder = format!("{}$DefaultImpls", interface.fq_name_id().render());
+            if specs
+                .iter()
+                .any(|spec: &InnerClassSpec| spec.inner == holder)
+            {
+                continue;
+            }
+            specs.push(InnerClassSpec {
+                inner: holder,
+                outer: Some(interface.fq_name_id().render()),
+                name: Some("DefaultImpls".to_string()),
+                access: 0x0019,
+            });
+        }
+        // kotlinc's `ClassCodegen` generates a class declared in executable code (including a
+        // function's `ContinuationImpl`) from the class whose code declares it, and lists it there:
+        // the class its `EnclosingMethod` names.
+        let mut declaring = HashMap::default();
+        let mut reference_only_declared = HashSet::default();
+        for (class_id, class) in ir.classes.iter().enumerate() {
+            let class_id = u32::try_from(class_id).expect("too many classes for a packed class id");
+            let Some(scope) = class_declaration_scope(ir, class_id, class) else {
+                continue;
+            };
+            if declared_by_another_file(ir, class) || foreign_scope(ir, scope) {
+                continue;
+            }
+            if let Some((owner, _)) =
+                crate::ir_emit::scope_enclosure(ir, override_results, scope, facade)
+            {
+                let fq_name = class.fq_name();
+                if class.enclosure.is_none()
+                    && ir.jvm_continuation_functions.contains_key(&class_id)
+                {
+                    reference_only_declared.insert(fq_name.clone());
+                }
+                declaring.insert(fq_name, owner);
+            }
+        }
         let source_orders = ir
             .classes
             .iter()
@@ -284,6 +329,7 @@ impl InnerClasses {
             specs: specs.into_iter().map(Rc::new).collect(),
             paths: Rc::new(paths),
             declaring: Rc::new(declaring),
+            reference_only_declared: Rc::new(reference_only_declared),
             source_orders: Rc::new(source_orders),
             call_sites: Rc::new(call_site_regenerated_lambdas(ir)),
             copied_inline_holders: Rc::new(copied_inline_capture_holders(ir, facade, lambda_modes)),
@@ -301,6 +347,7 @@ impl InnerClasses {
         writer.add_inner_classes(&self.specs);
         writer.set_declaration_paths(self.paths.clone());
         writer.set_declaring_classes(self.declaring.clone());
+        writer.set_reference_only_declared(self.reference_only_declared.clone());
         writer.set_declaration_source_orders(self.source_orders.clone());
         writer.set_call_site_classes(self.call_sites.clone());
         writer.set_copied_inline_capture_holders(
@@ -582,7 +629,9 @@ fn enclosing_function(
 ) -> Option<krusty::ir::FunId> {
     use krusty::ir::IrEnclosure;
     let function = match scope {
-        IrEnclosure::Function(function) if !declares(function) => {
+        IrEnclosure::Function(function) | IrEnclosure::DefaultFunction(function)
+            if !declares(function) =>
+        {
             // A method of a local, anonymous or lambda class is code of the scope its class is
             // declared in.
             let class = ir
@@ -591,13 +640,16 @@ fn enclosing_function(
                 .find(|class| class.methods.contains(&function))?;
             return enclosing_function(ir, class.enclosure?, declares);
         }
-        IrEnclosure::Function(function) | IrEnclosure::VersionWrapper { function, .. } => function,
+        IrEnclosure::Function(function)
+        | IrEnclosure::DefaultFunction(function)
+        | IrEnclosure::VersionWrapper { function, .. } => function,
         IrEnclosure::Lambda(function) => {
             return enclosing_function(ir, *ir.lambda_enclosures.get(&function)?, declares);
         }
         IrEnclosure::ClassInitializer(class)
         | IrEnclosure::Classifier(class)
-        | IrEnclosure::Constructor { class, .. } => {
+        | IrEnclosure::Constructor { class, .. }
+        | IrEnclosure::DefaultConstructor { class, .. } => {
             return enclosing_function(ir, ir.classes[class as usize].enclosure?, declares);
         }
         IrEnclosure::PropertyAccessor { property, setter } => {
@@ -757,6 +809,7 @@ fn enclosure_reaches_inline(ir: &IrFile, start: Option<krusty::ir::IrEnclosure>)
         };
         match scope {
             krusty::ir::IrEnclosure::Function(function)
+            | krusty::ir::IrEnclosure::DefaultFunction(function)
             | krusty::ir::IrEnclosure::VersionWrapper { function, .. }
             | krusty::ir::IrEnclosure::Lambda(function) => {
                 if !functions.insert(function) {
@@ -783,6 +836,7 @@ fn enclosure_reaches_inline(ir: &IrFile, start: Option<krusty::ir::IrEnclosure>)
                 pending.push(Some(krusty::ir::IrEnclosure::Function(function)));
             }
             krusty::ir::IrEnclosure::Constructor { class, .. }
+            | krusty::ir::IrEnclosure::DefaultConstructor { class, .. }
             | krusty::ir::IrEnclosure::ClassInitializer(class)
             | krusty::ir::IrEnclosure::Classifier(class) => {
                 if classes.insert(class) {
@@ -921,7 +975,6 @@ mod tests {
             inline_origin: false,
             requires_reification: false,
             extension_receiver_label: None,
-            default_stub_owner: None,
             invoke: implementation,
             function_type: Ty::fun(Vec::new(), Ty::Unit),
             raw_supertype: false,
