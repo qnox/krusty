@@ -204,7 +204,9 @@ use class_pool_seed::{
     seed_enum_constructor_locals, seed_plain_constructor_locals, seed_plain_constructor_tail,
     seed_value_class_method_locals, seed_value_ctor_after_members, PlainClassPoolSeed,
 };
-pub(super) use enclosure::{class_enclosure, property_accessor_function};
+pub(super) use enclosure::{
+    class_enclosure, property_accessor_function, scope_enclosure, RealizedEnclosure,
+};
 use primary_constructor_parameters::{
     primary_ctor_parameter_fields, primary_ctor_source_parameters,
 };
@@ -1714,7 +1716,6 @@ fn start_regenerated_anonymous_source_map(
 fn retain_declaration_enclosure(
     ir: &IrFile,
     class_id: ClassId,
-    facade: &str,
     env: &EmitEnv,
     writer: &mut krusty::jvm::classfile::ClassWriter,
 ) {
@@ -1724,13 +1725,11 @@ fn retain_declaration_enclosure(
     let Some(source) = ir.classes.get(specialization.source as usize) else {
         return;
     };
-    let Some((owner, method)) =
-        enclosure::class_enclosure(ir, env.override_results, source, facade)
-    else {
+    let Some((owner, method)) = env.inner_classes.enclosure_of(source) else {
         return;
     };
     if let Some((name, descriptor)) = method {
-        writer.retain_replaced_enclosing_method(&owner, &name, &descriptor);
+        writer.retain_replaced_enclosing_method(owner, name, descriptor);
     }
 }
 
@@ -1787,7 +1786,7 @@ fn emit_class(
     // A LOCAL or ANONYMOUS class carries kotlinc's `EnclosingMethod` attribute: without it
     // reflection reads the class as top-level and `simpleName` reports the whole `owner$Local` name.
     // Lowering records the exact semantic scope; the backend realizes its owner and descriptor.
-    enclosure::enclose_class(ir, env, c, facade, &mut cw);
+    enclosure::enclose_class(env, c, &mut cw);
     if ir.specialized_anonymous_classes.contains_key(&class_id) {
         start_regenerated_anonymous_source_map(ir, class_id, &mut cw);
     } else {
@@ -1818,7 +1817,7 @@ fn emit_class(
     // ahead of the pool seeding below.
     supertype_markers::add_interfaces(&mut cw, ir, c);
     if ir.specialized_anonymous_classes.contains_key(&class_id) {
-        retain_declaration_enclosure(ir, class_id, facade, env, &mut cw);
+        retain_declaration_enclosure(ir, class_id, env, &mut cw);
     }
     // Seed the constant pool in kotlinc's interning order for a plain property class that will carry a
     // computed `@Metadata` + debug tables — so the emitted class is byte-identical, not just
@@ -2178,13 +2177,8 @@ fn emit_class(
             // A named object's remaining initializers run in `<clinit>`; only its delegates are
             // stored here, as per-instance fields.
             let initializer = c.init_body.filter(|_| !static_storage(ir, c));
-            let mut initializer_rest = c
-                .init_body
-                .map(|body| e.emit_interface_delegation_initializers(class_id, body, &mut ctor))
-                .unwrap_or_default();
-            if static_storage(ir, c) {
-                initializer_rest.clear();
-            }
+            let initializer_rest =
+                e.emit_interface_delegation_initializers(class_id, &mut ctor, &mut ctor_lines);
             // Store this class's own primary-constructor parameter fields: each `val`/`var` param's arg is
             // stored to its field (the property fields are `fields[0..]` in declaration order among params);
             // a plain param is skipped (it stays a local for the initializer body). `is_field` flags come

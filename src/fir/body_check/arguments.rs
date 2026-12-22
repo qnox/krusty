@@ -1283,6 +1283,13 @@ impl BodyFirChecker<'_> {
             Expr::Member { name, .. } | Expr::Name(name) => Some(name.clone()),
             _ => None,
         };
+        if let Some(target) = self.info.resolved_super_call(source) {
+            let producer = target.property_producer?;
+            let property = spelled.as_deref()?;
+            return Some(
+                property_platform_check_name(property, Some(&target.name), producer).into(),
+            );
+        }
         let message = match self.info.expr_lowers.get(&source)? {
             ExprLowering::MemberPropertyRead {
                 name,
