@@ -397,6 +397,9 @@ fn macro_values(target: NativeTarget, source: &str) -> Vec<String> {
                 }
                 MacroValue::String(text) => format!("{text:?}"),
                 MacroValue::Expression(ty) => format!("expression: {}", declarations.spell(*ty)),
+                MacroValue::Dereference { function, ty } => {
+                    format!("dereference {function}(): {}", declarations.spell(*ty))
+                }
             };
             format!("{} = {value}", constant.name)
         })
@@ -439,6 +442,32 @@ fn macros_read_as_typed_c_expressions_after_the_whole_unit() {
             "TEXT = \"abA\"",
             "READ = expression: int",
             "FIRST = expression: const char *",
+        ]
+    );
+}
+
+#[test]
+fn a_macro_dereferencing_a_call_of_no_parameters_records_the_function() {
+    let source = "extern int *where (void);\n\
+                  extern int *with_argument (int);\n\
+                  extern int number (void);\n\
+                  extern long *variadic_where (void *, ...);\n\
+                  #define PLAIN (*where ())\n\
+                  #define BARE *where ()\n\
+                  #define NESTED ((*where ()))\n\
+                  #define ARGUMENT (*with_argument (1))\n\
+                  #define NOT_A_POINTER (*number ())\n\
+                  #define SUM (*where () + 1)\n\
+                  #define TWICE (*where () + *where ())\n";
+    assert_eq!(
+        macro_values(X86_64, source),
+        [
+            "PLAIN = dereference where(): int",
+            "BARE = dereference where(): int",
+            "NESTED = dereference where(): int",
+            "ARGUMENT = expression: int",
+            "SUM = expression: int",
+            "TWICE = expression: int",
         ]
     );
 }
