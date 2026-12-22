@@ -44,7 +44,7 @@ mod override_bridges;
 mod root_any;
 mod unrealized_members;
 
-pub(super) use unrealized_members::holds_unprinted_values;
+pub(super) use unrealized_members::UnprintedValues;
 
 #[cfg(test)]
 mod tests;
@@ -107,7 +107,9 @@ impl Body<'_> {
             return Ok(());
         }
         let name = field.name.clone();
-        let Some(reference @ ValType::Ref { .. }) = carrier(field.ty)? else {
+        let reference @ ValType::Ref { .. } =
+            super::super::classes::field_carrier(self.module, self.ir, class, index)?
+        else {
             return Err("a `lateinit` read without a reference carrier".to_string());
         };
         self.guard_lateinit(reference, &name)
@@ -174,7 +176,7 @@ impl Body<'_> {
             Some(element) => self.shared_field_value(value, element)?,
             None => {
                 let ty = self.ir.classes[class as usize].fields[index as usize].ty;
-                self.value(value, ty)?;
+                self.argument(value, ty)?;
             }
         }
         let field = self.file_classes()?.field(class, index);
@@ -712,28 +714,6 @@ impl Body<'_> {
             .map(Some)
     }
 
-    fn interface_property_signature(
-        &self,
-        property: PropertyId,
-    ) -> Result<(&[Ty], Ty), Unsupported> {
-        match self.ir.local_property_layouts.get(&property) {
-            Some(IrLocalPropertyLayout::Member {
-                ty,
-                context_parameters,
-                ..
-            }) => Ok((context_parameters.as_slice(), *ty)),
-            Some(_) => Err("an interface property with an unrecognized layout".to_string()),
-            None => {
-                let reference = self
-                    .ir
-                    .referenced_module_properties
-                    .get(&property)
-                    .ok_or("an interface property of another file with no module record")?;
-                Ok((reference.context_parameters.as_slice(), reference.ty))
-            }
-        }
-    }
-
     /// The call through the getter, or with `setter` the setter, of `property`, when it is a
     /// property of this module's interfaces.
     fn interface_accessor(
@@ -749,21 +729,11 @@ impl Body<'_> {
         let Some(number) = self.numbers.number(key) else {
             return Ok(None);
         };
-        match self.ir.local_property_layouts.get(&property) {
-            Some(IrLocalPropertyLayout::MemberExtension { .. }) => return Ok(None),
-            Some(_) => {}
-            None if self
-                .ir
-                .referenced_module_properties
-                .get(&property)
-                .is_some_and(|reference| reference.extension_receiver.is_some()) =>
-            {
-                return Ok(None);
-            }
-            None => {}
-        }
-        let (context, ty) = self.interface_property_signature(property)?;
-        let (params, result) = operand_accessor_types(context.iter().copied(), ty, setter);
+        let (operands, ty) = self
+            .numbers
+            .property_carriers(key)
+            .ok_or("an interface property with no carriers")?;
+        let (params, result) = operand_accessor_types(operands.iter().copied(), ty, setter);
         self.numbered_member(number, params, result).map(Some)
     }
 
@@ -989,22 +959,38 @@ impl Body<'_> {
                 ..
             } => {
                 let call = match target {
-                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable)) => {
+                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable))
+                    | IrVirtualTarget::DelegatedFunction {
+                        overridden: ResolvedFunctionOverrideTarget::Module(callable),
+                        ..
+                    } => {
                         if let Some(slot) = self.numbers.fixed_slot(*callable) {
                             return self.any_member_call(slot, *callable, receiver, args);
                         }
                         self.interface_function(*callable)?
                     }
-                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::External(target)) => {
+                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::External(target))
+                    | IrVirtualTarget::DelegatedFunction {
+                        overridden: ResolvedFunctionOverrideTarget::External(target),
+                        ..
+                    } => {
                         let params = params.as_ref().map(|(params, _)| &params[..]);
                         self.dependency_interface_function(*target, params)?
                     }
                     IrVirtualTarget::PropertyGetter(ResolvedPropertyOverrideTarget::Module(
                         property,
-                    )) => self.interface_accessor(*property, false)?,
+                    ))
+                    | IrVirtualTarget::DelegatedPropertyGetter {
+                        overridden: ResolvedPropertyOverrideTarget::Module(property),
+                        ..
+                    } => self.interface_accessor(*property, false)?,
                     IrVirtualTarget::PropertySetter(ResolvedPropertyOverrideTarget::Module(
                         property,
-                    )) => self.interface_accessor(*property, true)?,
+                    ))
+                    | IrVirtualTarget::DelegatedPropertySetter {
+                        overridden: ResolvedPropertyOverrideTarget::Module(property),
+                        ..
+                    } => self.interface_accessor(*property, true)?,
                     _ => None,
                 };
                 if let Some(call) = call {
@@ -1012,7 +998,11 @@ impl Body<'_> {
                 }
                 if let (
                     None,
-                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable)),
+                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable))
+                    | IrVirtualTarget::DelegatedFunction {
+                        overridden: ResolvedFunctionOverrideTarget::Module(callable),
+                        ..
+                    },
                     Some((params, _)),
                 ) = (self.ir.class_id_by_name(*owner), target, params)
                 {
@@ -1025,7 +1015,11 @@ impl Body<'_> {
                     .and(self.ir.class_id_by_name(*owner))
                     .ok_or("a call to a library member")?;
                 match target {
-                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable)) => {
+                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable))
+                    | IrVirtualTarget::DelegatedFunction {
+                        overridden: ResolvedFunctionOverrideTarget::Module(callable),
+                        ..
+                    } => {
                         let function = *self
                             .ir
                             .checked_callable_functions
@@ -1035,7 +1029,11 @@ impl Body<'_> {
                     }
                     IrVirtualTarget::PropertyGetter(ResolvedPropertyOverrideTarget::Module(
                         property,
-                    )) => match self.ir.local_property_layouts.get(property) {
+                    ))
+                    | IrVirtualTarget::DelegatedPropertyGetter {
+                        overridden: ResolvedPropertyOverrideTarget::Module(property),
+                        ..
+                    } => match self.ir.local_property_layouts.get(property) {
                         Some(IrLocalPropertyLayout::MemberExtension { .. }) => self
                             .dispatch_member_extension_property(
                                 class, *property, false, receiver, args,
@@ -1051,7 +1049,11 @@ impl Body<'_> {
                     },
                     IrVirtualTarget::PropertySetter(ResolvedPropertyOverrideTarget::Module(
                         property,
-                    )) => match self.ir.local_property_layouts.get(property) {
+                    ))
+                    | IrVirtualTarget::DelegatedPropertySetter {
+                        overridden: ResolvedPropertyOverrideTarget::Module(property),
+                        ..
+                    } => match self.ir.local_property_layouts.get(property) {
                         Some(IrLocalPropertyLayout::MemberExtension { .. }) => self
                             .dispatch_member_extension_property(
                                 class, *property, true, receiver, args,
@@ -1192,12 +1194,18 @@ impl Body<'_> {
                 (Some(getter), _) => self.direct_member_call(getter, receiver, &[]),
                 (None, Some(field)) => {
                     self.guarded_field_read(receiver, class, field)?;
-                    match property.storage_ty {
-                        Some(storage) if storage != property.ty => {
-                            self.coerce_emitted_value(storage, property.ty)
-                        }
-                        _ => Ok(()),
+                    let raw = property
+                        .storage_ty
+                        .unwrap_or(self.ir.classes[class as usize].fields[field as usize].ty);
+                    let stored = if raw == Ty::Unit {
+                        Ty::nullable(Ty::Unit)
+                    } else {
+                        raw
+                    };
+                    if stored != property.ty {
+                        self.coerce_emitted_value(stored, property.ty)?;
                     }
+                    Ok(())
                 }
                 (None, None) => Err(missing()),
             },
@@ -1359,7 +1367,10 @@ impl Body<'_> {
             .transpose()?
             .and_then(|(receiver_id, call)| call.map(|call| (receiver_id, call)))
         {
-            let (_, ty) = self.interface_property_signature(target)?;
+            let (_, ty) = self
+                .numbers
+                .property_carriers(PlanKey::Getter(target))
+                .ok_or("an interface property with no carriers")?;
             self.interface_call(call, receiver_id, &[])?;
             ty
         } else if let Some(entry) = (!self.ir.local_property_layouts.contains_key(&target))
@@ -1387,14 +1398,20 @@ impl Body<'_> {
                 }
                 Some(MemberPropertyAccess::Field(field)) => {
                     self.guarded_field_read(receiver, class, field)?;
-                    // The field keeps its storage type. Callers of the read see the public type:
-                    // the checker lowers a read of the field itself as a field access, so a property
-                    // read that remains is the default getter.
-                    if let Some(storage) = property
+                    // The field keeps its storage type (and stores `Unit` fields as a reference).
+                    // Callers of the read see the public type: the checker lowers a read of the
+                    // field itself as a field access, so a property read that remains is the
+                    // default getter.
+                    let raw = property
                         .storage_ty
-                        .filter(|&storage| storage != property.ty)
-                    {
-                        self.coerce_emitted_value(storage, property.ty)?;
+                        .unwrap_or(self.ir.classes[class as usize].fields[field as usize].ty);
+                    let stored = if raw == Ty::Unit {
+                        Ty::nullable(Ty::Unit)
+                    } else {
+                        raw
+                    };
+                    if stored != property.ty {
+                        self.coerce_emitted_value(stored, property.ty)?;
                     }
                 }
                 None => {
@@ -1745,7 +1762,10 @@ impl Body<'_> {
         matches!(carrier(tested), Ok(Some(ValType::Ref { .. })))
             && tested != Ty::Unit
             && self.classifiers.classifier(name).is_none_or(|fact| {
-                fact.value_declaration.is_none() && fact.value_underlying.is_none()
+                fact.value_declaration.is_none()
+                    && fact.value_underlying.is_none()
+                    // The host owns an external interface's values: `as` leaves them unchecked.
+                    && fact.role != Some(krusty::types::ClassifierRole::ExternalInterface)
             })
     }
 
@@ -1799,15 +1819,11 @@ impl Body<'_> {
     /// `is`, `!is` and `as?`.
     pub(super) fn type_test(
         &mut self,
-        operation: u32,
         op: IrTypeOp,
         arg: u32,
         target: Ty,
     ) -> Result<(), Unsupported> {
-        if self
-            .ir
-            .is_reified_template_operation(self.scope, operation, target)
-        {
+        if self.ir.is_reified_template_operation(self.scope, target) {
             // Only a reified declaration's own template tests its unsubstituted parameter; every
             // executed expansion tests the call's type argument instead. The template keeps the
             // operand's effects and then traps, as the declaration's own unlowerable body does.
@@ -2048,6 +2064,7 @@ pub(super) fn define_class_functions(
                 ordinal: 0,
             };
             body.enter_constructor(id)?;
+            body.shared_cell_constructor_parameters(id, parameters.len() - 1)?;
             body.primary_constructor(id)?;
             let lowered = body.finish();
             let carriers = constructor_carriers(module, ir, id, &parameters)?;
@@ -2073,6 +2090,7 @@ pub(super) fn define_class_functions(
                 ordinal: ordinal as u32 + 1,
             };
             body.enter_constructor(id)?;
+            body.shared_cell_constructor_parameters(id, parameters.len() - 1)?;
             body.secondary_constructor(id, ordinal)?;
             let lowered = body.finish();
             let carriers = constructor_carriers(module, ir, id, &parameters)?;
@@ -2172,6 +2190,9 @@ pub(super) fn define_class_functions(
             code.local_get(1).struct_set(structure, index);
         } else {
             code.struct_get(structure, index);
+            if super::super::classes::is_unit_field(context.ir, class, field) {
+                code.drop_();
+            }
         }
         module.define(
             function,
@@ -2325,7 +2346,15 @@ fn emit_module_property_getter(
         .ref_cast(false, HeapType::Concrete(structure))
         .struct_get(structure, classes.field(class, field));
     let Some(storage) = storage else {
+        if public_ty == Ty::Unit {
+            code.drop_();
+        }
         return Ok(Vec::new());
+    };
+    let stored = if storage == Ty::Unit {
+        Ty::nullable(Ty::Unit)
+    } else {
+        storage
     };
     // The field load leaves the storage carrier. The entry answers the public type.
     let receiver = Ty::obj_name(context.ir.classes[class as usize].fq_name);
@@ -2335,7 +2364,7 @@ fn emit_module_property_getter(
         runtime,
         &[receiver],
         code,
-        storage,
+        stored,
         public_ty,
     )
 }

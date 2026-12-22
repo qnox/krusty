@@ -41,20 +41,16 @@ impl<'s> Linker<'_, 's> {
                         signature,
                         classifier,
                     } => {
-                        // The library superclass is extended only where this unit materializes it.
+                        // The superclass delegation must link to a constructor of the named library classifier,
+                        // which may be realized outside this unit.
                         let linked = self.link_constructor(
                             ir,
                             signature,
                             super::ConstructorRole::Delegation,
                         )?;
-                        if linked.declaration.classifier != classifier
-                            || !self
-                                .classes
-                                .values()
-                                .any(|class| ir.classes[*class as usize].fq_name_id() == classifier)
-                        {
+                        if linked.declaration.classifier != classifier {
                             return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                                "a superclass this unit does not materialize",
+                                "a superclass delegation links to a constructor of another classifier",
                             ));
                         }
                         (linked.declaration, linked.materialized)
@@ -476,6 +472,9 @@ impl<'s> Linker<'_, 's> {
         ir: &mut IrFile,
         prepared: Box<super::super::same_library_class::PreparedLocalInterface<'s>>,
     ) -> Result<(), KlibBodyDeclineReason> {
+        for interface in &prepared.local_interfaces {
+            self.install_local_interface(ir, interface)?;
+        }
         if ir.class_id_by_name(prepared.classifier).is_some() {
             return Err(KlibBodyDeclineReason::SignatureMismatch(
                 "different dependency identities claim the same materialized classifier".to_owned(),

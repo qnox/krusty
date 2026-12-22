@@ -112,6 +112,18 @@ pub struct Actualization {
     pub pairs: Vec<ActualizedDeclarationPair>,
     pub(crate) alias_callables:
         crate::fx_hash::HashMap<DeclarationId, crate::source::ActualizedAliasCallable>,
+    /// What the matching found wrong, read by every diagnostic about an expect/actual pair.
+    pub mismatches: ExpectActualMismatches,
+    /// Classifier pairs that disagree only in their number of type parameters. They are not
+    /// actualized, yet the reference compiler still treats the two as a pair — it names no
+    /// redeclaration and reports the incompatibility on the implementation.
+    pub incompatible_classifiers: Vec<ActualizedDeclarationPair>,
+}
+
+/// Every disagreement between an `expect` and the implementation written for it that matching
+/// found, kept together so each diagnostic reads one result.
+#[derive(Clone, Debug, Default)]
+pub struct ExpectActualMismatches {
     /// Top-level implementations that did NOT write `actual`.
     ///
     /// A declaration sharing an `expect`'s package, kind, name, receiver and arity is the
@@ -148,11 +160,7 @@ pub struct Actualization {
     /// declarations it was compared with and why each was rejected. The reference compiler lists
     /// them beneath the implementation's own error.
     pub incompatible_actuals: Vec<IncompatibleActual>,
-    /// Classifier pairs that disagree only in their number of type parameters. They are not
-    /// actualized, yet the reference compiler still treats the two as a pair — it names no
-    /// redeclaration and reports the incompatibility on the implementation.
-    pub incompatible_classifiers: Vec<ActualizedDeclarationPair>,
-    /// The header of each `expect` in [`Self::incompatible_classifiers`], rendered from resolved
+    /// The header of each `expect` in [`Actualization::incompatible_classifiers`], rendered from resolved
     /// identities. Absent when a written type could not be read back.
     pub expect_classifier_headers: crate::fx_hash::HashMap<DeclarationId, RenderedClassifierHeader>,
 }
@@ -1954,13 +1962,15 @@ pub fn actualization(
         lexical_classifiers,
         pairs,
         alias_callables,
-        unmarked,
-        unactualized_members,
-        incompatible_members,
-        incompatible_actuals,
         incompatible_classifiers,
-        expect_classifier_headers,
-        incompatible,
+        mismatches: ExpectActualMismatches {
+            unmarked,
+            incompatible,
+            unactualized_members,
+            incompatible_members,
+            incompatible_actuals,
+            expect_classifier_headers,
+        },
     }
 }
 
@@ -2336,9 +2346,9 @@ mod tests {
         );
         let matched = actualization(&headers, &bindings);
         assert!(
-            matched.unactualized_members.is_empty(),
+            matched.mismatches.unactualized_members.is_empty(),
             "generated members are not missing expect members: {:?}",
-            matched.unactualized_members
+            matched.mismatches.unactualized_members
         );
         assert!(matched.pairs.iter().any(|pair| {
             pair.expect == expect_to_string.id && pair.actual == actual_to_string.id
@@ -2478,6 +2488,7 @@ mod tests {
             ),
         );
         actualization(&headers, &bindings)
+            .mismatches
             .unactualized_members
             .iter()
             .map(|owed| owed.expected.len())

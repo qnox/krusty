@@ -61,6 +61,12 @@ impl BodyLowering<'_> {
                 return self.emitted_property_reference(&emitted, setter, &bound, ty);
             }
         }
+        if let Some(emitted) = self.object_property(&accessors.getter.signature) {
+            if accessors.setter.is_some() {
+                return unsupported("a reference to a mutable property of an emitted class");
+            }
+            return self.emitted_property_reference(&emitted, &bound, ty);
+        }
         let getter = self.reflected_accessor(accessors.getter, false)?;
         let setter = accessors
             .setter
@@ -219,19 +225,21 @@ impl BodyLowering<'_> {
             .iter()
             .map(|parameter| resolved(*parameter))
             .collect::<Lowered<Vec<_>>>()?;
+        let receiver = linked
+            .receiver
+            .or_else(|| {
+                linked
+                    .extension_receiver
+                    .then(|| linked.params.first().copied())
+                    .flatten()
+            })
+            .map(resolved)
+            .transpose()?;
         let target = FirPropertyTarget::External {
+            dispatch_type: receiver,
             property: linked.property,
             // The receiver a reference binds or leaves to `get`: the class's, or the extension's.
-            receiver: linked
-                .receiver
-                .or_else(|| {
-                    linked
-                        .extension_receiver
-                        .then(|| linked.params.first().copied())
-                        .flatten()
-                })
-                .map(resolved)
-                .transpose()?,
+            receiver,
             parameters: parameters.into_boxed_slice(),
             result: resolved(linked.ret)?,
             extension_receiver_parameter: None,

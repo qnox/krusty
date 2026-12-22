@@ -15,7 +15,9 @@ use krusty::source::SourceInput;
 use krusty_native::{Arch, CraneliftBackend, Entry, NativeTarget};
 
 use super::common;
-use super::interop::{c_compiler, c_object, fixture, Scratch, SUM_IMPLEMENTATION};
+use super::interop::{
+    c_compiler, c_object, fixture, Scratch, POINTER_IMPLEMENTATION, SUM_IMPLEMENTATION,
+};
 use krusty::features::Session;
 
 const SUM_PRODUCER: &str = "\
@@ -474,6 +476,72 @@ fn a_source_call_passes_a_carried_class_to_a_type_parameter_bounded_by_its_ances
     );
 }
 
+const POINTED_PROPERTY_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.LongVar
+import kotlinx.cinterop.pointed
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.toCPointer
+import kotlinx.cinterop.toLong
+
+fun box(): String {
+    val raw = 4096L.toCPointer<LongVar>()!!
+    val pointed = raw.pointed
+    val address = pointed.ptr.toLong()
+    return if (address == 4096L) \"OK\" else \"wrong address: $address\"
+}
+";
+
+#[test]
+fn a_source_read_of_an_inline_library_property_expands_its_getter() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let objects = compile_consumer(target, &[stdlib], POINTED_PROPERTY_CONSUMER)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`CPointer<T>.pointed` reads the pointee at the pointer's address"
+    );
+}
+
+const ADDRESS_EQUALITY_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.LongVar
+import kotlinx.cinterop.interpretPointed
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.toCPointer
+
+fun box(): String {
+    val first = 4096L.toCPointer<LongVar>()!!
+    val same = 4096L.toCPointer<LongVar>()!!
+    val other = 8192L.toCPointer<LongVar>()!!
+    if (first != same) return \"equal pointers differ\"
+    if (first == other) return \"different pointers are equal\"
+    if (interpretPointed<LongVar>(first.rawValue).ptr != same) return \"the address of a pointee differs\"
+    return \"OK\"
+}
+";
+
+#[test]
+fn a_source_comparison_of_pointers_compares_their_addresses() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let objects = compile_consumer(target, &[stdlib], ADDRESS_EQUALITY_CONSUMER)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`==` of two pointers is the comparison of the addresses they carry"
+    );
+}
+
 #[test]
 fn an_official_library_body_reads_and_writes_the_fields_of_an_interop_struct() {
     let Some(target) = host() else { return };
@@ -597,5 +665,202 @@ fn an_official_library_body_carries_an_interop_struct_through_a_type_parameter()
         run_static(target, &scratch.0, &objects),
         format!("{}OK", krusty_native::BOX_RESULT_FRAME),
         "a struct held at a type parameter keeps its address and its class"
+    );
+}
+
+const POINTER_EQUALITY_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import fixture.structs.krusty_fixture_record
+import fixture.structs.krusty_record
+import kotlinx.cinterop.pointed
+import kotlinx.cinterop.ptr
+
+fun samePointer(): Boolean {
+    val held: List<krusty_record> = listOf(krusty_fixture_record()!!.pointed)
+    val first = held[0].ptr
+    val second = krusty_fixture_record()!!.pointed.ptr
+    return first == second
+}
+";
+
+const POINTER_EQUALITY_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+
+import fixture.structs.krusty_fixture_record
+import fixture.structs.krusty_record
+import kotlinx.cinterop.CPointer
+import lib.samePointer
+
+data class Holder(val pointer: CPointer<krusty_record>)
+
+fun box(): String {
+    if (!samePointer()) return \"different pointers\"
+    val first = Holder(krusty_fixture_record()!!)
+    val second = Holder(krusty_fixture_record()!!)
+    if (first != second) return \"data class compares pointer fields by box\"
+    return if (first.hashCode() == second.hashCode()) \"OK\" else \"different hashes\"
+}
+";
+
+#[test]
+fn an_official_library_body_compares_two_pointers_to_one_interop_struct() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/native_cinterop/struct_fields.klib");
+    let Some(library) = official_library(
+        &scratch.0,
+        POINTER_EQUALITY_PRODUCER,
+        &["-l".to_owned(), structs.display().to_string()],
+    ) else {
+        return require("the Kotlin/Native distribution");
+    };
+    let mut objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(structs),
+            KlibLibraryInput::dependency(library),
+        ],
+        POINTER_EQUALITY_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    objects.push(c_object(
+        &c_compiler().expect("a host C compiler"),
+        &scratch.0,
+        RECORD_IMPLEMENTATION,
+    ));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "two pointers to one struct compare equal by address"
+    );
+}
+
+const ADDRESS_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import fixture.structs.krusty_fixture_record
+import kotlinx.cinterop.NativePtr
+import kotlinx.cinterop.pointed
+import kotlinx.cinterop.rawPtr
+
+fun sameAddress(): Boolean =
+    krusty_fixture_record()!!.pointed.rawPtr == krusty_fixture_record()!!.pointed.rawPtr
+
+fun addressIsSet(): Boolean = krusty_fixture_record()!!.pointed.rawPtr != NativePtr.NULL
+";
+
+const ADDRESS_CONSUMER: &str = "\
+import lib.addressIsSet
+import lib.sameAddress
+
+fun box(): String {
+    if (!addressIsSet()) return \"null address\"
+    return if (sameAddress()) \"OK\" else \"different addresses\"
+}
+";
+
+#[test]
+fn an_official_library_body_reads_the_address_of_an_interop_struct() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/native_cinterop/struct_fields.klib");
+    let Some(library) = official_library(
+        &scratch.0,
+        ADDRESS_PRODUCER,
+        &["-l".to_owned(), structs.display().to_string()],
+    ) else {
+        return require("the Kotlin/Native distribution");
+    };
+    let mut objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(structs),
+            KlibLibraryInput::dependency(library),
+        ],
+        ADDRESS_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    objects.push(c_object(
+        &c_compiler().expect("a host C compiler"),
+        &scratch.0,
+        RECORD_IMPLEMENTATION,
+    ));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "a library body reads the address of a C record through the inherited rawPtr accessor"
+    );
+}
+
+const POINTER_ARGUMENT_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import fixture.directc.krusty_fixture_pointer
+import kotlinx.cinterop.CPointed
+import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.pointed
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.rawValue
+
+@Suppress(\"UNCHECKED_CAST\")
+fun viaPointed(): Long {
+    val base = krusty_fixture_pointer(null)!! as CPointer<CPointed>
+    return krusty_fixture_pointer(base.pointed.ptr)!!.rawValue.toLong()
+}
+";
+
+const POINTER_ARGUMENT_CONSUMER: &str = "\
+import lib.viaPointed
+
+fun box(): String = if (viaPointed() == 4097L) \"OK\" else \"wrong: ${viaPointed()}\"
+";
+
+#[test]
+fn an_official_library_body_passes_the_ptr_of_a_pointed_to_a_values_ref_parameter() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let Some(library) = official_library(
+        &scratch.0,
+        POINTER_ARGUMENT_PRODUCER,
+        &["-l".to_owned(), fixture().display().to_string()],
+    ) else {
+        return require("the Kotlin/Native distribution");
+    };
+    let mut objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(fixture()),
+            KlibLibraryInput::dependency(library),
+        ],
+        POINTER_ARGUMENT_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    objects.push(c_object(
+        &c_compiler().expect("a host C compiler"),
+        &scratch.0,
+        POINTER_IMPLEMENTATION,
+    ));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "the generic `ptr` getter's CPointer crosses the CValuesRef parameter as its address"
     );
 }

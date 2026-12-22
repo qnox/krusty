@@ -2253,8 +2253,8 @@ fun box(): String = "abc".f(2).toString()
     assert_eq!(
         common::front_end_diagnostics_with_stdlib(src),
         [
-            "too many arguments: expected at most 0".to_string(),
-            "too many arguments: expected at most 0".to_string(),
+            "too many arguments for 'fun CharSequence.min(): Char'.".to_string(),
+            "too many arguments for 'fun CharSequence.min(): Char'.".to_string(),
         ]
     );
 }
@@ -2289,8 +2289,8 @@ class C {
     assert_eq!(
         common::front_end_diagnostics_with_stdlib(src),
         [
-            "too many arguments: expected at most 0".to_string(),
-            "too many arguments: expected at most 0".to_string(),
+            "too many arguments for 'fun min(): Int'.".to_string(),
+            "too many arguments for 'fun min(): Int'.".to_string(),
         ]
     );
 }

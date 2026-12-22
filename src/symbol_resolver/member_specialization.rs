@@ -1219,9 +1219,7 @@ fn specialized_params(
         if call_sig.is_some_and(|call_sig| !call_sig.parameter_contributes_to_inference(index)) {
             continue;
         }
-        if !arg.is_omitted_default()
-            && (!arg.is_lambda_literal() || arg.contributes_type_to_inference())
-        {
+        if arg.contributes_type_to_inference() {
             super::unify_inferred_ty(param, arg.type_for(param), &mut binds);
         }
     }
