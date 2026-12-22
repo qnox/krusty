@@ -71,11 +71,13 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         expression: ExprId,
     ) {
-        // A collection literal's array is the compiler's own construction: it has no written type
-        // arguments to check.
+        // With the feature off a collection literal is the compiler's own array construction: it
+        // selects no factory whose reified arguments could be checked. With it on, the literal
+        // selects an ordinary `of` factory and is checked like any other call.
         if self.discover_anonymous_captures
             || self.is_annotation_array_literal_call(expression)
-            || self.file.collection_literal_calls.contains(&expression.0)
+            || (self.file.language.unsupported_collection_literals.is_some()
+                && self.file.collection_literal_calls.contains(&expression.0))
         {
             return;
         }
