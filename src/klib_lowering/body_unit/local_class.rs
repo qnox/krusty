@@ -104,7 +104,7 @@ impl<'s> Linker<'_, 's> {
             .iter()
             .any(|member| member.header.suspends())
         {
-            self.publish_continuation_owner(
+            self.publish_class_type_parameters(
                 ir,
                 &prepared.key.module,
                 prepared.classifier,
@@ -488,7 +488,7 @@ impl<'s> Linker<'_, 's> {
             .iter()
             .any(|member| member.header.suspends())
         {
-            self.publish_continuation_owner(
+            self.publish_class_type_parameters(
                 ir,
                 &prepared.key.module,
                 prepared.classifier,
@@ -538,7 +538,7 @@ impl<'s> Linker<'_, 's> {
 
     /// Publish the generic signature a generated continuation of a member of `class` declares its
     /// frame's formals from. A class that declares no formal has none to publish.
-    pub(super) fn publish_continuation_owner(
+    pub(super) fn publish_class_type_parameters(
         &self,
         ir: &mut IrFile,
         module: &str,
@@ -620,23 +620,30 @@ impl<'s> Linker<'_, 's> {
                 "a continuation bound `{name:?}` has no exact serialized class declaration"
             ))
         };
-        // `Any` roots the hierarchy: the class every bound defaults to, never an interface, and
-        // declared by no library the bodies are read from.
-        if name == crate::types::type_name("kotlin/Any") {
-            return Ok(false);
-        }
+        // A bound a library whose bodies are not read declares (`Any` among them) is answered by
+        // its published metadata, as the provider answers for every other classifier.
+        let published = || {
+            self.sources
+                .declarations
+                .classifier(name)
+                .map(|record| record.is_interface())
+                .ok_or_else(missing)
+        };
         let bodies = self.sources.bodies;
-        let class = match types.bound_classifier(name).ok_or_else(missing)? {
-            KlibIrSignature::Public(signature) => match bodies.public_class(module, signature) {
-                LocatedClass::One(class) => class,
-                LocatedClass::Missing => return Err(missing()),
-                LocatedClass::Several => {
-                    return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
-                        "multiple libraries serialize continuation bound `{name:?}`"
-                    )));
+        let class = match types.bound_classifier(name) {
+            None => return published(),
+            Some(KlibIrSignature::Public(signature)) => {
+                match bodies.public_class(module, signature) {
+                    LocatedClass::One(class) => class,
+                    LocatedClass::Missing => return published(),
+                    LocatedClass::Several => {
+                        return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
+                            "multiple libraries serialize continuation bound `{name:?}`"
+                        )));
+                    }
                 }
-            },
-            signature => bodies
+            }
+            Some(signature) => bodies
                 .module_declared_class(module, signature)
                 .map(|(_, class)| class)
                 .ok_or_else(missing)?,

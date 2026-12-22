@@ -77,13 +77,17 @@ fn forwarded(arena: &KlibIrArena, function: KlibIrFunctionId) -> Option<&KlibIrS
         _ => arena.expr(*only),
     };
     // A generic class's accessor returns the property at the class's type parameters, which the
-    // reference's function, taking the class at star projections, casts to them implicitly.
+    // reference's function, taking the class at star projections, casts to them implicitly: to
+    // the function's own declared result, and nothing else.
     if let KlibIrExprKind::TypeOperator {
         operator: KlibIrTypeOperator::ImplicitCast,
+        operand,
         argument,
-        ..
     } = &call.kind
     {
+        if *operand != arena.function(function).return_type {
+            return None;
+        }
         call = arena.expr(*argument);
     }
     match &call.kind {
