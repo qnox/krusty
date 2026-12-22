@@ -23,7 +23,8 @@ pub(super) fn checked_call_result(
     erased_receiver_formals: &[String],
     applied: Ty,
     serialized: Ty,
-    same_type: impl FnOnce(Ty, Ty) -> bool,
+    variance: &dyn Fn(crate::types::TypeName, usize) -> crate::types::TypeVariance,
+    same_type: impl Fn(Ty, Ty) -> bool,
 ) -> Lowered<Ty> {
     let erased_class_formal = match declared.kind() {
         TyKind::TyParam(formal, _) => erased_receiver_formals
@@ -34,10 +35,50 @@ pub(super) fn checked_call_result(
     if (erased_class_formal
         && matches!(serialized.kind(), TyKind::TyParam(_, bound) if bound == applied))
         || same_type(applied, serialized)
+        || out_projected_arguments(applied, serialized, variance, &same_type).is_some()
     {
         Ok(serialized)
     } else {
         Err(mismatch("a call is typed apart from its callee's result"))
+    }
+}
+
+/// What kotlinc writes for a result whose class arguments it approximated upward: each invariant
+/// argument it could not keep exactly is the `out` projection of the argument the applied result
+/// has. The applied result with exactly those arguments projected is `serialized`; `None` when
+/// `serialized` is not that application.
+pub(super) fn out_projected_arguments(
+    applied: Ty,
+    serialized: Ty,
+    variance: &dyn Fn(crate::types::TypeName, usize) -> crate::types::TypeVariance,
+    same_type: &dyn Fn(Ty, Ty) -> bool,
+) -> Option<Ty> {
+    use crate::types::TypeVariance;
+    match (applied.kind(), serialized.kind()) {
+        (TyKind::Nullable(applied), TyKind::Nullable(serialized)) => {
+            out_projected_arguments(applied, serialized, variance, same_type).map(Ty::nullable)
+        }
+        (TyKind::Obj(owner, applied), TyKind::Obj(serialized_owner, serialized))
+            if owner == serialized_owner && applied.len() == serialized.len() =>
+        {
+            let mut projected = false;
+            for (index, (&exact, &written)) in applied.iter().zip(&serialized).enumerate() {
+                if same_type(exact, written) {
+                    continue;
+                }
+                match written.kind() {
+                    TyKind::OutProjection(inner)
+                        if variance(owner, index) == TypeVariance::Invariant
+                            && same_type(exact, inner) =>
+                    {
+                        projected = true;
+                    }
+                    _ => return None,
+                }
+            }
+            projected.then_some(Ty::obj_args_name(owner, &serialized))
+        }
+        _ => None,
     }
 }
 
@@ -169,6 +210,7 @@ mod tests {
         let method_formal = Ty::ty_param("fixture.Cell.read.E", Ty::String);
         let caller_formal = Ty::ty_param("fixture.Holder.E", Ty::String);
         let exact_type = |left, right| left == right;
+        let variance = |_, _| crate::types::TypeVariance::Invariant;
 
         assert_eq!(
             checked_call_result(
@@ -176,6 +218,7 @@ mod tests {
                 &class_formals,
                 Ty::String,
                 caller_formal,
+                &variance,
                 exact_type,
             ),
             Ok(caller_formal),
@@ -190,13 +233,21 @@ mod tests {
                     &class_formals,
                     Ty::String,
                     caller_formal,
+                    &variance,
                     exact_type,
                 ),
                 disagreement,
             );
         }
         assert_eq!(
-            checked_call_result(class_formal, &[], Ty::String, caller_formal, exact_type),
+            checked_call_result(
+                class_formal,
+                &[],
+                Ty::String,
+                caller_formal,
+                &variance,
+                exact_type
+            ),
             disagreement,
         );
         assert_eq!(
@@ -205,6 +256,7 @@ mod tests {
                 &class_formals,
                 Ty::Int,
                 caller_formal,
+                &variance,
                 exact_type,
             ),
             disagreement,
@@ -215,6 +267,7 @@ mod tests {
                 &class_formals,
                 Ty::String,
                 Ty::String,
+                &variance,
                 exact_type
             ),
             Ok(Ty::String),

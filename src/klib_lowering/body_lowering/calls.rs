@@ -1817,6 +1817,7 @@ impl BodyLowering<'_> {
             erased_receiver_formals,
             ret,
             ty,
+            &|owner, index| self.linker.classifier_parameter_variance(owner, index),
             |left, right| self.linker.same_type(left, right),
         )?;
         let params = callee
