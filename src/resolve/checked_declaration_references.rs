@@ -117,16 +117,10 @@ fn record_expr_lowering_declarations(
         }
         ExprLowering::ImplicitPropertyIncDec(target) => match &**target {
             ImplicitPropertyWriteTarget::Member {
-                stable_declaration,
-                getter,
-                ..
+                stable_declaration, ..
             } => {
-                if let Some(declaration) = stable_declaration.or_else(|| {
-                    getter
-                        .as_ref()
-                        .and_then(|member| member.member.stable_declaration)
-                }) {
-                    record(declaration);
+                if let Some(declaration) = stable_declaration {
+                    record(*declaration);
                 }
             }
             ImplicitPropertyWriteTarget::Extension { access, .. } => {
@@ -197,16 +191,10 @@ fn record_stmt_lowering_declarations(
         }
         StmtLowering::ImplicitPropertyWrite(target) => match &**target {
             ImplicitPropertyWriteTarget::Member {
-                stable_declaration,
-                getter,
-                ..
+                stable_declaration, ..
             } => {
-                if let Some(declaration) = stable_declaration.or_else(|| {
-                    getter
-                        .as_ref()
-                        .and_then(|member| member.member.stable_declaration)
-                }) {
-                    record(declaration);
+                if let Some(declaration) = stable_declaration {
+                    record(*declaration);
                 }
             }
             ImplicitPropertyWriteTarget::Extension { access, .. } => {
@@ -285,23 +273,12 @@ pub(super) fn collect_inline_enclosing_exact_declarations(
                 exact.insert(candidate);
                 classifiers.push(candidate);
             }
-            current = header
-                .owner
-                .or_else(|| {
-                    index
-                        .declaration_anchor(candidate)
-                        .and_then(|anchor| anchor.owner)
-                })
-                .or_else(|| index.local_classifier_lexical_root(candidate));
+            current = index.declaration_owner(candidate);
         }
     }
     for &classifier in &classifiers {
         for &member in index.owned_declarations(classifier) {
-            let Some(kind) = index
-                .declaration_anchor(member)
-                .map(|anchor| anchor.kind)
-                .or_else(|| index.declaration_header(member).map(|header| header.kind))
-            else {
+            let Some(kind) = index.declaration_kind(member) else {
                 continue;
             };
             if matches!(
@@ -313,11 +290,7 @@ pub(super) fn collect_inline_enclosing_exact_declarations(
                 exact.insert(member);
                 if kind == DeclarationKind::Property {
                     for &child in index.owned_declarations(member) {
-                        let child_kind = index
-                            .declaration_anchor(child)
-                            .map(|anchor| anchor.kind)
-                            .or_else(|| index.declaration_header(child).map(|header| header.kind));
-                        if child_kind == Some(DeclarationKind::Accessor) {
+                        if index.declaration_kind(child) == Some(DeclarationKind::Accessor) {
                             exact.insert(child);
                         }
                     }
@@ -327,25 +300,10 @@ pub(super) fn collect_inline_enclosing_exact_declarations(
     }
 
     let is_enclosing_sibling_function = |declaration: DeclarationId| -> bool {
-        let kind = index
-            .declaration_anchor(declaration)
-            .map(|anchor| anchor.kind)
-            .or_else(|| {
-                index
-                    .declaration_header(declaration)
-                    .map(|header| header.kind)
-            });
-        if kind != Some(DeclarationKind::Function) {
+        if index.declaration_kind(declaration) != Some(DeclarationKind::Function) {
             return false;
         }
-        let owner = index
-            .declaration_header(declaration)
-            .and_then(|header| header.owner)
-            .or_else(|| {
-                index
-                    .declaration_anchor(declaration)
-                    .and_then(|anchor| anchor.owner)
-            });
+        let owner = index.declaration_owner(declaration);
         owner.is_some_and(|owner| seen_classifiers.contains(&owner))
     };
 

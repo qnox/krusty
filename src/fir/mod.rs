@@ -18,6 +18,7 @@ mod char_sequence_protocol;
 mod constant_operations;
 pub mod coverage;
 mod declaration_stub;
+mod declaration_kind_and_owner;
 mod declared_receiver;
 mod delegate_calls;
 mod dependency_superclasses;
