@@ -102,6 +102,7 @@ fn a_cps_export_authenticates_a_default_entry_call_while_virtual_frames_reject_d
         defaults,
         extension_receiver_parameter: None,
         operator: None,
+        delegated_forwarder: None,
     };
     let source = make_callee(Some(provider), vec![Ty::String], source_result, vec![0]);
     let physical = make_callee(
