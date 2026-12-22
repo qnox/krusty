@@ -26,6 +26,9 @@ use crate::libraries::{FnKind, FunctionInfo, PropKind, PropertyInfo};
 use crate::symbol_source::{CompositeSource, SymbolSource};
 use crate::types::{Ty, TypeName};
 
+use super::override_plans::realizers::{
+    can_realize_interface_property, can_realize_interface_property_setter,
+};
 use super::SymbolTable;
 
 fn applied_function_parameters(function: &FunctionInfo) -> Vec<Ty> {
@@ -194,7 +197,9 @@ fn effective_property<'a>(
     }
     let mut setters = nearest
         .into_iter()
-        .filter(|(candidate, ty)| candidate.setter.is_some() && equivalent(*ty, getter_ty))
+        .filter(|(candidate, ty)| {
+            can_realize_interface_property_setter(candidate) && equivalent(*ty, getter_ty)
+        })
         .map(|(candidate, _)| candidate);
     let setter = setters
         .clone()
@@ -1270,6 +1275,7 @@ fn delegation_members(
                 .iter()
                 .filter(|property| property.receiver_rank != 0)
                 .filter(|property| property_slot(property) == Some(slot))
+                .filter(|property| can_realize_interface_property(property))
                 .filter(|property| {
                     source
                         .classifier(property.owner)
