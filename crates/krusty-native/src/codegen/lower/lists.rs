@@ -324,6 +324,9 @@ pub(super) fn collection_runtime_member(
     if let Some(member) = super::maps::set_runtime_member(file, ty, signature) {
         return Some(member);
     }
+    if let Some(member) = super::maps::map_runtime_member(file, ty, signature) {
+        return Some(member);
+    }
     let list = is_list(file, ty);
     if !(list || is_collection(file, ty)) {
         return None;

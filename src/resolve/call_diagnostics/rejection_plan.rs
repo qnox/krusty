@@ -299,6 +299,8 @@ impl MappedRejectionCandidate<'_> {
             && !whole_arrays[source]
         {
             declared.array_read_elem().unwrap_or(declared)
+        } else if shape.call_sig.vararg_index == Some(parameter) {
+            declared.vararg_whole_array_expectation()
         } else {
             declared
         };
@@ -327,6 +329,12 @@ impl MappedRejectionCandidate<'_> {
             receiver_bindings,
             crate::symbol_resolver::UnboundSpecialization::Preserve,
         );
+        // The argument is captured where it is compared with the parameter, so the typed operand
+        // is what both the admission check and the diagnostic read.
+        let actual = super::super::receiver_capture::projection_capture::CallCaptures::new(
+            &checker.fed_source(),
+        )
+        .operand_beside(expected, actual);
         Some(RejectedArgumentInput {
             expected,
             actual,

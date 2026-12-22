@@ -732,9 +732,10 @@ fn report_unmatched_expect_roots(
             .and_then(crate::source::SourceFragment::name)
             .unwrap_or(compilation_module);
         let package = headers.sources.get(stub.source).map(|file| file.package);
-        diags.error_kind(
+        diags.error_named_kind(
             range,
             crate::diag::DiagnosticKind::Actualization,
+            crate::diag::names::NO_ACTUAL_FOR_EXPECT,
             crate::diagnostic_wording::no_actual_for_expect(
                 session.reference(),
                 name,

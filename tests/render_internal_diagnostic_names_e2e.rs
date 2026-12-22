@@ -703,6 +703,23 @@ fun use() { two(1); P(y = 2); listOf(1).subList(0) }
                 "Missing.kt:5:41: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'toIndex'.",
             ],
         },
+        // An argument beyond the callee's parameters: kotlinc reports the first surplus argument,
+        // quoting the function's or constructor's declaration.
+        Case {
+            file: "TooMany.kt",
+            source: "\
+fun two(a: Int, b: Int = 0) = a + b
+class P(val x: Int)
+fun Int.ext(a: Int): Int = a
+fun use() { two(1, 2, 3); P(1, 2); 5.ext(1, 2) }
+",
+            arguments: &[],
+            diagnostics: &[
+                "TooMany.kt:4:23: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'fun two(a: Int, b: Int = ...): Int'.",
+                "TooMany.kt:4:32: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'constructor(x: Int): P'.",
+                "TooMany.kt:4:45: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'fun Int.ext(a: Int): Int'.",
+            ],
+        },
         // A block body that can reach its end where a value is required: kotlinc reports it at the
         // body's closing brace, for functions, accessors and local functions alike.
         Case {

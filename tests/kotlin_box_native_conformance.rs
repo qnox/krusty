@@ -1395,6 +1395,15 @@ fn native_official_dependency_when_subject_proves_non_null_runs() {
     );
 }
 
+/// A library lambda post-increments a variable it captures.
+#[test]
+fn native_official_dependency_post_increments_a_captured_variable_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyPostfixIncrementOfACapturedVar.kt"),
+        "DependencyPostfixIncrementOfACapturedVar",
+    );
+}
+
 /// A library body holds function references that kotlinc adapts to their expected function type.
 #[test]
 fn native_official_dependency_adapted_function_references_run() {
@@ -2921,5 +2930,14 @@ fn native_calls_a_member_a_library_class_inherits_by_interface_delegation() {
         ),
         Outcome::Pass,
         "a library class's delegated member must be callable from the consumer"
+    );
+}
+
+/// A library function passes a reference to a suspend function as a suspend function value.
+#[test]
+fn native_official_dependency_references_a_suspend_function_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyReferencesASuspendFunction.kt"),
+        "DependencyReferencesASuspendFunction",
     );
 }

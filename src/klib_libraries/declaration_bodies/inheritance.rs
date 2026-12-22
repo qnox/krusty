@@ -300,7 +300,9 @@ impl KlibDeclarationBodies {
                             .iter()
                             .map(|parameter| parameter.base.symbol.clone())
                             .collect::<Vec<_>>();
-                        application.of_supertype(arena, supertype, &parameters)
+                        application.of_supertype(arena, supertype, &parameters, &|signature| {
+                            self.module_file_private_class_identity(body_module, signature)
+                        })
                     }
                     None => applied_member::Application::default(),
                 };
@@ -319,6 +321,7 @@ impl KlibDeclarationBodies {
                 {
                     pending.extend(
                         self.declared_with_applied_id(
+                            body_module,
                             supertype_arena,
                             supertype_class,
                             &member,
@@ -337,6 +340,7 @@ impl KlibDeclarationBodies {
     /// as `applied` writes them give `member`'s id.
     fn declared_with_applied_id(
         &self,
+        body_module: &str,
         arena: &KlibIrArena,
         class: &KlibIrClass,
         member: &KlibDeclarationSignature,
@@ -354,7 +358,11 @@ impl KlibDeclarationBodies {
             .iter()
             .flat_map(|member| member_functions(arena, member))
             .filter(|function| function.name == *name)
-            .filter(|function| applied.member_id(arena, function) == Some(id))
+            .filter(|function| {
+                applied.member_id(arena, function, &|signature| {
+                    self.module_file_private_class_identity(body_module, signature)
+                }) == Some(id)
+            })
             .filter_map(|function| member_signature(&function.base.symbol.signature))
             .map(|declaration| (declaration, applied_member::Application::default()))
             .collect()
