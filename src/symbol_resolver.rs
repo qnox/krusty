@@ -100,7 +100,8 @@ pub(crate) use callable_shapes::{
 };
 pub(crate) use declaration_specificity::{
     declaration_dominance_maxima, declarations_equally_specific, declarations_incomparable,
-    fixed_arity_then_fewer_omitted_defaults, mapped_call_shape, retain_most_specific_declarations,
+    fixed_arity_then_fewer_omitted_defaults, mapped_call_shape,
+    retain_fixed_arity_among_equally_specific, retain_most_specific_declarations,
     retain_not_outranked,
 };
 use extension_specialization::{

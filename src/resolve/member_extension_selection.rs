@@ -799,13 +799,27 @@ pub(super) fn retain_ranked<T>(
     let kept = crate::symbol_resolver::retain_not_outranked(
         source,
         &subset,
-        |candidate| ranked(candidate).score,
+        |candidate| ranked(candidate).score.0,
         |candidate| shape(candidate),
     );
     let mut remaining = kept
         .into_iter()
         .map(|position| (indices[position], subset[position]))
         .collect::<Vec<_>>();
+    // The shared shape tie-break between equally specific declarations: a fixed arity beats a
+    // vararg, then fewer omitted defaults.
+    crate::symbol_resolver::retain_fixed_arity_among_equally_specific(
+        source,
+        &mut remaining,
+        |(_, candidate)| {
+            let ranked = ranked(candidate);
+            (
+                ranked.score.2,
+                ranked.score.1 .0,
+                Some(ranked.declaration.params.to_vec()),
+            )
+        },
+    );
     crate::symbol_resolver::retain_most_specific_declarations(
         source,
         None,
