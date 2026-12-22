@@ -21,6 +21,7 @@ mod dependency_facts;
 mod dependency_inline_bodies;
 mod dependency_metadata;
 pub mod fragment_actualization;
+pub mod kotlinc_crashes;
 pub(crate) use constructor_initializers::initializer_declarations;
 pub use constructor_initializers::ConstructorInitializerDeclaration;
 mod dependency_signature;
@@ -134,9 +135,27 @@ pub struct CheckedIrFile<'a> {
     /// Where each checked node came from. A backend that declines a construct reports it at the
     /// source span of the node it declined, which common IR identifies by origin.
     pub origins: &'a crate::fir::OriginStore,
+    /// The compiler plugins have realized what they declared at the handoff and rewritten this
+    /// file's bodies. A file is realized once, by whichever consumer needs the realized IR first.
+    pub(crate) plugins_realized: bool,
 }
 
 impl<'a> CheckedIrFile<'a> {
+    /// Realize the compiler plugins' declarations in this file, once, for a target that
+    /// serializes or lowers IR as the plugins left it. A KLIB target names no JVM type descriptor
+    /// for them.
+    pub(crate) fn realize_plugins(&mut self) {
+        if std::mem::replace(&mut self.plugins_realized, true) {
+            return;
+        }
+        crate::plugins::complete_enabled_for_klib(
+            &mut self.ir,
+            self.native_plugins,
+            self.module_name,
+            &self.classifiers,
+        );
+    }
+
     /// The source file (by index into the module's sources) and span a checked node came from.
     pub fn origin_span(&self, origin: crate::fir::OriginId) -> Option<(u32, crate::diag::Span)> {
         self.origins
@@ -170,6 +189,7 @@ impl<'a> CheckedIrFile<'a> {
             program_module_name: meta.module_name,
             stems: meta.stems,
             origins: meta.origins,
+            plugins_realized: false,
         }
     }
 }
@@ -256,7 +276,7 @@ pub trait Backend: Sync {
                 crate::diag::Span::new(0, 0),
                 self.capability_decline(declined.construct()),
             ),
-            CommonIrPreparationError::Invariant(error) => diags.error(
+            CommonIrPreparationError::Invariant(error) => diags.internal_error(
                 crate::diag::Span::new(0, 0),
                 format!("internal error: {error}"),
             ),

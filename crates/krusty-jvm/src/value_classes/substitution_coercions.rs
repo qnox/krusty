@@ -9,16 +9,23 @@
 //! discards the call's own result as it is: `PromisedValue.discard` pops the callee's erased
 //! result type and never coerces it, so neither the `checkcast` to the box nor `unbox-impl` is
 //! emitted. The coercion is then the call itself.
+//!
+//! When a nullable value class with a reference carrier (`Str?` from `Box<Str?>.x`, `List<Str?>[0]`)
+//! is only compared against `null` (`== null`, `!= null`, `=== null`, `!== null`), kotlinc
+//! checks the erased reference directly with `ifnull`/`ifnonnull`: a null-safe unbox (`UnboxNull`)
+//! leaves `null` as `null` and a non-null box as non-null, so it is never materialized here.
 
 use super::BoxOp;
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp};
+use krusty::ir::{ExprId, IrBinOp, IrConst, IrExpr, IrFile, IrTypeOp};
 
 /// Drop every value-class conversion of a coercion kotlinc never materializes: an `unbox-impl`
-/// its consumer boxes straight back, and one of a value nothing consumes.
+/// its consumer boxes straight back, one of a value nothing consumes, and a null-safe unbox
+/// of a value only compared against `null`.
 pub(super) fn drop_unmaterialized(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
     drop_rebox_round_trips(ops, ir);
     drop_discarded_unboxes(ops, ir);
+    drop_null_comparison_unboxes(ops, ir);
 }
 
 /// Drop each `unbox-impl` of a coercion's operand that the coercion's consumer immediately boxes
@@ -74,11 +81,7 @@ fn drop_rebox_round_trips(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
         for (coercion, box_op, unbox_op) in coercions {
             identities.insert((coercion, box_op));
             identities.insert((arg, unbox_op));
-            ir.exprs[coercion as usize] = IrExpr::Block {
-                stmts: vec![],
-                value: Some(arg),
-            };
-            ir.take_physical_type(coercion);
+            bypass_coercion(ir, coercion, arg);
         }
     }
     ops.retain(|operation| !identities.contains(operation));
@@ -107,13 +110,50 @@ fn drop_discarded_unboxes(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
     });
     for &operand in &removable_operands {
         for &coercion in &discarded[&operand] {
-            ir.exprs[coercion as usize] = IrExpr::Block {
-                stmts: vec![],
-                value: Some(operand),
-            };
-            ir.take_physical_type(coercion);
+            bypass_coercion(ir, coercion, operand);
         }
     }
+}
+
+/// Drop a `BoxOp::UnboxNull` when every use of its operand is an implicit coercion whose sole
+/// consumer is a comparison with `null`, and bypass each such coercion so the erased reference is
+/// checked directly with `ifnull`/`ifnonnull`.
+fn drop_null_comparison_unboxes(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
+    let unbox_nulls: HashSet<ExprId> = ops
+        .iter()
+        .filter_map(|&(operand, op)| matches!(op, BoxOp::UnboxNull(_)).then_some(operand))
+        .collect();
+    if unbox_nulls.is_empty() {
+        return;
+    }
+    let uses = expression_use_counts(ir);
+    let null_compared = null_compared_coercions(ir, &uses, &unbox_nulls);
+    let removable_operands: HashSet<ExprId> = null_compared
+        .iter()
+        .filter_map(|(&operand, coercions)| {
+            (uses.get(&operand).copied().unwrap_or_default() == coercions.len()).then_some(operand)
+        })
+        .collect();
+    if removable_operands.is_empty() {
+        return;
+    }
+    ops.retain(|&(operand, op)| {
+        !matches!(op, BoxOp::UnboxNull(_)) || !removable_operands.contains(&operand)
+    });
+    for &operand in &removable_operands {
+        for &coercion in &null_compared[&operand] {
+            bypass_coercion(ir, coercion, operand);
+        }
+    }
+}
+
+/// Replace an unmaterialized implicit coercion with a transparent wrapper over its operand.
+fn bypass_coercion(ir: &mut IrFile, coercion: ExprId, operand: ExprId) {
+    ir.exprs[coercion as usize] = IrExpr::Block {
+        stmts: vec![],
+        value: Some(operand),
+    };
+    ir.take_physical_type(coercion);
 }
 
 /// Count references from declaration roots and reachable parents. Replacing an expression can
@@ -206,25 +246,77 @@ fn discarded_coercions(ir: &IrFile, uses: &HashMap<ExprId, usize>) -> HashMap<Ex
             }
         }
     }
-    let mut fully_discarded = HashSet::default();
+    propagate_consumed_coercions(ir, uses, discarded_uses, false, |_| true)
+}
+
+/// Implicit coercions over `unbox_nulls` whose result only feeds a null comparison (`== null`,
+/// `!= null`, `=== null`, `!== null`). Non-empty blocks are excluded because kotlinc materializes
+/// the unbox inside scopes such as `run { b.x } == null`.
+fn null_compared_coercions(
+    ir: &IrFile,
+    uses: &HashMap<ExprId, usize>,
+    unbox_nulls: &HashSet<ExprId>,
+) -> HashMap<ExprId, Vec<ExprId>> {
+    let is_null = |id: ExprId| matches!(ir.expr(id), IrExpr::Const(IrConst::Null));
+    let mut null_compared_uses = HashMap::<ExprId, usize>::default();
+
+    for &parent in uses.keys() {
+        if let IrExpr::Equality {
+            op: IrBinOp::Eq | IrBinOp::Ne | IrBinOp::RefEq | IrBinOp::RefNe,
+            lhs,
+            rhs,
+            ..
+        }
+        | IrExpr::PrimitiveBinOp {
+            op: IrBinOp::Eq | IrBinOp::Ne | IrBinOp::RefEq | IrBinOp::RefNe,
+            lhs,
+            rhs,
+            ..
+        } = *ir.expr(parent)
+        {
+            match (is_null(lhs), is_null(rhs)) {
+                (true, false) => *null_compared_uses.entry(rhs).or_default() += 1,
+                (false, true) => *null_compared_uses.entry(lhs).or_default() += 1,
+                _ => {}
+            }
+        }
+    }
+    propagate_consumed_coercions(ir, uses, null_compared_uses, true, |arg| {
+        unbox_nulls.contains(&arg)
+    })
+}
+
+/// Resolve direct consumer counts backward through `Block` tails to a fixed point and group
+/// matched `ImplicitCoercion` nodes by their operand.
+fn propagate_consumed_coercions(
+    ir: &IrFile,
+    uses: &HashMap<ExprId, usize>,
+    mut consumed_uses: HashMap<ExprId, usize>,
+    empty_blocks_only: bool,
+    mut include_operand: impl FnMut(ExprId) -> bool,
+) -> HashMap<ExprId, Vec<ExprId>> {
+    let mut fully_consumed = HashSet::default();
     loop {
-        let newly_discarded: Vec<_> = uses
+        let newly_consumed: Vec<_> = uses
             .iter()
             .filter_map(|(&id, &total)| {
-                (!fully_discarded.contains(&id) && discarded_uses.get(&id) == Some(&total))
+                (!fully_consumed.contains(&id) && consumed_uses.get(&id) == Some(&total))
                     .then_some(id)
             })
             .collect();
-        if newly_discarded.is_empty() {
+        if newly_consumed.is_empty() {
             break;
         }
-        for id in newly_discarded {
-            fully_discarded.insert(id);
+        for id in newly_consumed {
+            fully_consumed.insert(id);
             if let IrExpr::Block {
-                value: Some(value), ..
-            } = ir.exprs[id as usize]
+                stmts,
+                value: Some(value),
+            } = ir.expr(id)
             {
-                *discarded_uses.entry(value).or_default() += 1;
+                if !empty_blocks_only || stmts.is_empty() {
+                    *consumed_uses.entry(*value).or_default() += 1;
+                }
             }
         }
     }
@@ -232,7 +324,7 @@ fn discarded_coercions(ir: &IrFile, uses: &HashMap<ExprId, usize>) -> HashMap<Ex
     let mut coercions = HashMap::<ExprId, Vec<ExprId>>::default();
     for (index, expression) in ir.exprs.iter().enumerate() {
         let id = index as ExprId;
-        if !fully_discarded.contains(&id) {
+        if !fully_consumed.contains(&id) {
             continue;
         }
         if let IrExpr::TypeOp {
@@ -241,7 +333,9 @@ fn discarded_coercions(ir: &IrFile, uses: &HashMap<ExprId, usize>) -> HashMap<Ex
             ..
         } = expression
         {
-            coercions.entry(*arg).or_default().push(id);
+            if include_operand(*arg) {
+                coercions.entry(*arg).or_default().push(id);
+            }
         }
     }
     coercions
@@ -717,6 +811,218 @@ mod tests {
                 arg,
                 ..
             } if *arg == argument
+        ));
+    }
+
+    #[test]
+    fn null_comparison_drops_nullable_unbox_across_equality_forms() {
+        for (use_equality_node, op, null_on_left) in [
+            (true, IrBinOp::Eq, false),
+            (true, IrBinOp::Ne, true),
+            (true, IrBinOp::RefEq, false),
+            (true, IrBinOp::RefNe, true),
+            (false, IrBinOp::Eq, false),
+            (false, IrBinOp::Ne, true),
+            (false, IrBinOp::RefEq, false),
+            (false, IrBinOp::RefNe, true),
+        ] {
+            let mut ir = IrFile::default();
+            let (argument, coercion) = coercion(&mut ir);
+            let null = ir.add_expr(IrExpr::Const(IrConst::Null));
+            let (lhs, rhs) = if null_on_left {
+                (null, coercion)
+            } else {
+                (coercion, null)
+            };
+            let compare = ir.add_expr(if use_equality_node {
+                IrExpr::Equality {
+                    op,
+                    mode: krusty::ir::EqualityMode::Structural,
+                    lhs,
+                    rhs,
+                }
+            } else {
+                IrExpr::primitive_bin_op(op, lhs, rhs)
+            });
+            add_function_body(&mut ir, compare, Ty::Boolean);
+            let value_class = type_name("fixture/Value");
+            let mut operations = vec![(argument, BoxOp::UnboxNull(value_class))];
+
+            drop_null_comparison_unboxes(&mut operations, &mut ir);
+
+            assert!(
+                operations.is_empty(),
+                "expected empty ops for ({use_equality_node}, {op:?}, {null_on_left})"
+            );
+            assert!(matches!(
+                ir.expr(coercion),
+                IrExpr::Block {
+                    stmts,
+                    value: Some(value),
+                } if stmts.is_empty() && *value == argument
+            ));
+        }
+    }
+
+    #[test]
+    fn null_comparison_through_empty_block_drops_nullable_unbox() {
+        let mut ir = IrFile::default();
+        let (argument, coercion) = coercion(&mut ir);
+        let empty_block = ir.add_expr(IrExpr::Block {
+            stmts: vec![],
+            value: Some(coercion),
+        });
+        let null = ir.add_expr(IrExpr::Const(IrConst::Null));
+        let compare = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, empty_block, null));
+        add_function_body(&mut ir, compare, Ty::Boolean);
+        let value_class = type_name("fixture/Value");
+        let mut operations = vec![(argument, BoxOp::UnboxNull(value_class))];
+
+        drop_null_comparison_unboxes(&mut operations, &mut ir);
+
+        assert!(operations.is_empty());
+        assert!(matches!(
+            ir.expr(coercion),
+            IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } if stmts.is_empty() && *value == argument
+        ));
+    }
+
+    #[test]
+    fn null_comparison_through_non_empty_block_keeps_nullable_unbox() {
+        let mut ir = IrFile::default();
+        let (argument, coercion) = coercion(&mut ir);
+        let stmt = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
+        let non_empty_block = ir.add_expr(IrExpr::Block {
+            stmts: vec![stmt],
+            value: Some(coercion),
+        });
+        let null = ir.add_expr(IrExpr::Const(IrConst::Null));
+        let compare = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, non_empty_block, null));
+        add_function_body(&mut ir, compare, Ty::Boolean);
+        let unbox = BoxOp::UnboxNull(type_name("fixture/Value"));
+        let mut operations = vec![(argument, unbox)];
+
+        drop_null_comparison_unboxes(&mut operations, &mut ir);
+
+        assert_eq!(operations, vec![(argument, unbox)]);
+        assert!(matches!(
+            ir.expr(coercion),
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } if *arg == argument
+        ));
+    }
+
+    #[test]
+    fn null_comparison_keeps_non_null_unbox() {
+        let mut ir = IrFile::default();
+        let (argument, coercion) = coercion(&mut ir);
+        let null = ir.add_expr(IrExpr::Const(IrConst::Null));
+        let compare = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, coercion, null));
+        add_function_body(&mut ir, compare, Ty::Boolean);
+        let unbox = BoxOp::Unbox(type_name("fixture/Value"));
+        let mut operations = vec![(argument, unbox)];
+
+        drop_null_comparison_unboxes(&mut operations, &mut ir);
+
+        assert_eq!(operations, vec![(argument, unbox)]);
+        assert!(matches!(
+            ir.expr(coercion),
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } if *arg == argument
+        ));
+    }
+
+    #[test]
+    fn null_comparison_keeps_nullable_unbox_when_operand_has_retained_coercion() {
+        let mut ir = IrFile::default();
+        let argument = ir.add_expr(IrExpr::GetValue(0));
+        let null_checked = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            argument,
+            Ty::nullable(Ty::obj("kotlin/String")),
+        ));
+        let retained = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            argument,
+            Ty::nullable(Ty::obj("kotlin/String")),
+        ));
+        let null = ir.add_expr(IrExpr::Const(IrConst::Null));
+        let compare = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, null_checked, null));
+        let body = ir.add_expr(IrExpr::Block {
+            stmts: vec![compare],
+            value: Some(retained),
+        });
+        add_function_body(&mut ir, body, Ty::nullable(Ty::obj("kotlin/String")));
+        let unbox = BoxOp::UnboxNull(type_name("fixture/Value"));
+        let mut operations = vec![(argument, unbox)];
+
+        drop_null_comparison_unboxes(&mut operations, &mut ir);
+
+        assert_eq!(operations, vec![(argument, unbox)]);
+        for coercion in [null_checked, retained] {
+            assert!(matches!(
+                ir.expr(coercion),
+                IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } if *arg == argument
+            ));
+        }
+    }
+
+    #[test]
+    fn null_comparison_keeps_nullable_unbox_when_coercion_is_also_returned() {
+        let mut ir = IrFile::default();
+        let (argument, coercion) = coercion(&mut ir);
+        let null = ir.add_expr(IrExpr::Const(IrConst::Null));
+        let compare = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, coercion, null));
+        add_function_body(&mut ir, compare, Ty::Boolean);
+        add_function_body(&mut ir, coercion, Ty::nullable(Ty::obj("kotlin/Any")));
+        let unbox = BoxOp::UnboxNull(type_name("fixture/Value"));
+        let mut operations = vec![(argument, unbox)];
+
+        drop_null_comparison_unboxes(&mut operations, &mut ir);
+
+        assert_eq!(operations, vec![(argument, unbox)]);
+        assert!(matches!(
+            ir.expr(coercion),
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } if *arg == argument
+        ));
+    }
+
+    #[test]
+    fn orphaned_non_null_comparison_use_does_not_keep_nullable_unbox() {
+        let mut ir = IrFile::default();
+        let (argument, coercion) = coercion(&mut ir);
+        ir.add_expr(ir.expr(coercion).clone());
+        let null = ir.add_expr(IrExpr::Const(IrConst::Null));
+        let compare = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, coercion, null));
+        add_function_body(&mut ir, compare, Ty::Boolean);
+        let mut operations = vec![(argument, BoxOp::UnboxNull(type_name("fixture/Value")))];
+
+        drop_null_comparison_unboxes(&mut operations, &mut ir);
+
+        assert!(operations.is_empty());
+        assert!(matches!(
+            ir.expr(coercion),
+            IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } if stmts.is_empty() && *value == argument
         ));
     }
 }

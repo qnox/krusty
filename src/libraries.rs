@@ -2,6 +2,7 @@
 
 mod annotation_application;
 mod annotation_argument_provenance;
+pub mod applier_target;
 mod array_factories;
 pub(crate) mod builtin_declaration;
 pub mod builtin_member_realization;
@@ -39,6 +40,7 @@ pub(crate) mod intrinsic_const_numeric;
 pub(crate) mod intrinsic_const_string;
 mod klib_body_accessor;
 mod klib_body_class;
+mod klib_compiled_function;
 mod linear_memory;
 mod member_flags;
 mod member_handle;
@@ -113,6 +115,7 @@ pub use dependency_callable_signature::DependencyCallableSignature;
 pub use inline_kind::InlineKind;
 pub use klib_body_accessor::DependencyGetterSignature;
 pub(crate) use klib_body_accessor::{KlibAccessorRole, KlibBodyAccessor};
+pub use klib_compiled_function::KlibCompiledFunctionParameters;
 pub use krusty_core::enhanced_nullability::{EnhancedResult, TypeEnhancement};
 pub use param_flags::ParamFlags;
 pub use physical_parameter_plan::PhysicalParameterSlot;
@@ -156,7 +159,8 @@ pub use inline_body::{
 #[cfg(test)]
 pub(crate) use klib_body_class::test_fixture as klib_body_class_fixture;
 pub(crate) use klib_body_class::{
-    KlibBodyClassContract, KlibBodyClassParameters, KlibClassStorage, KlibStoredField,
+    CompiledConstructorEntry, KlibBodyClassContract, KlibBodyClassParameters, KlibClassStorage,
+    KlibStoredField,
 };
 pub use linear_memory::LinearMemoryOperation;
 pub use member_flags::LmFlags;
@@ -2093,6 +2097,9 @@ pub struct LibraryType {
     /// Published by the provider that owns that map; `false` for every other classifier,
     /// including a platform class that merely shares a builtin's package.
     pub mapped_builtin: bool,
+    /// This classifier is an `external` declaration of the platform's host language, whose
+    /// values the host owns. A cast to an external interface has nothing to check.
+    pub is_external: bool,
     /// For an annotation classifier: each element that declares a default, as the provider's
     /// declaration format records it. A module annotation publishes none; its defaults are
     /// checked default expressions.
@@ -2225,6 +2232,7 @@ impl LibraryType {
             annotation_targets: None,
             mapped_collection: None,
             mapped_builtin: false,
+            is_external: false,
             annotation_element_defaults: Vec::new(),
             deprecation: None,
         }
@@ -2583,6 +2591,7 @@ mod tests {
             annotation_targets: None,
             mapped_collection: None,
             mapped_builtin: false,
+            is_external: false,
             annotation_element_defaults: Vec::new(),
             deprecation: None,
         };

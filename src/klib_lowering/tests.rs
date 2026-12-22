@@ -11,12 +11,14 @@ mod captured_projections;
 mod checked_member_edges;
 mod closure_frames;
 mod closure_producers;
+mod compiled_property_abi;
 mod constructor_calls;
 mod constructor_contracts;
 mod constructor_exports;
 mod continuation_intrinsics;
 mod control_forms;
 mod demo_package;
+mod demo_references;
 mod elvis_blocks;
 mod enum_entries;
 mod enum_entry_frames;
@@ -37,6 +39,7 @@ mod safe_calls;
 mod sam_conversions;
 mod sam_dispatch;
 mod same_library_class;
+mod serialized_classes;
 mod static_properties;
 mod super_call_roots;
 mod superclass_delegations;
@@ -173,6 +176,7 @@ fn frozen_in_namespaces(
     let mut ir = IrFile::default();
     ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
+            delegated_forwarder: None,
             target: *target,
             default_provider: None,
             params: callable_params.clone(),
@@ -259,6 +263,7 @@ fn frozen_floating_hash_code(
     let mut ir = IrFile::default();
     ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
+            delegated_forwarder: None,
             target: *target,
             default_provider: None,
             params: callable_params.clone(),

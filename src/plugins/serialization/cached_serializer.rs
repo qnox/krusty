@@ -623,6 +623,7 @@ pub(super) fn lazy_publication(ir: &mut IrFile, supplier: ExprId) -> ExprId {
     let mode = ir.add_expr(IrExpr::EnumEntry {
         classifier: type_name(super::runtime_bindings::LAZY_THREAD_SAFETY_MODE),
         name: "PUBLICATION".into(),
+        self_receiver: None,
     });
     let lazy = super::runtime_bindings::SerializationRuntime::call(
         ir,

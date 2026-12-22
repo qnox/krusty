@@ -23,6 +23,7 @@ pub(super) struct RetainedSourceFile {
     callables: CheckedBackendCallables,
     klib_first_stage_inlining: bool,
     dependency_exports: DependencyExportSignatures,
+    plugins_realized: bool,
 }
 
 /// The module state a checked file's backend view borrows.
@@ -109,7 +110,7 @@ impl CheckedModule {
                 &super::backend_handoff::source_read_objects(&file.ir),
             ) {
                 diags.set_file(file.raw_source as u32);
-                diags.error(Span::new(0, 0), format!("internal error: {error}"));
+                diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
                 return;
             }
             if let Err(identity) = super::builtin_implementations::record_checked(
@@ -118,7 +119,7 @@ impl CheckedModule {
                 represented,
             ) {
                 diags.set_file(file.raw_source as u32);
-                diags.error(
+                diags.internal_error(
                     Span::new(0, 0),
                     format!(
                         "internal error: transformed IR has no builtin implementation facts for external member {identity:?}"
@@ -144,7 +145,7 @@ impl CheckedModule {
             let mut callables = std::mem::take(&mut retained.callables);
             let dependency_exports = std::mem::take(&mut retained.dependency_exports);
             let exports = {
-                let file = CheckedIrFile {
+                let mut file = CheckedIrFile {
                     ir,
                     kind: CheckedIrUnitKind::Source,
                     source: retained.source,
@@ -161,10 +162,12 @@ impl CheckedModule {
                     program_module_name: &self.state.module_name,
                     stems: &self.state.stems,
                     origins: self.state.file_origins(retained.raw_source),
+                    plugins_realized: retained.plugins_realized,
                 };
-                let exports = metadata.record_ir_file(&file, state, diags);
+                let exports = metadata.record_ir_file(&mut file, state, diags);
                 ir = file.ir;
                 callables = file.callables;
+                retained.plugins_realized = file.plugins_realized;
                 exports
             };
             retained.ir = ir;
@@ -193,6 +196,7 @@ impl RetainedSourceFile {
             callables: file.callables,
             klib_first_stage_inlining: file.klib_first_stage_inlining,
             dependency_exports: file.dependency_exports,
+            plugins_realized: file.plugins_realized,
         }
     }
 }
@@ -334,6 +338,7 @@ pub(super) fn emit_program<B: Backend>(
                 program_module_name: &state.module_name,
                 stems: &state.stems,
                 origins: state.file_origins(retained.raw_source),
+                plugins_realized: retained.plugins_realized,
             };
             // A target emitting library bodies builds a range class it does not lay out through
             // the library's own declaration, which support emission below then selects.
@@ -343,7 +348,7 @@ pub(super) fn emit_program<B: Backend>(
                 &file.callables,
                 &|classifier| backend.represents_dependency_classifier(classifier),
             ) {
-                diags.error(Span::new(0, 0), format!("internal error: {error}"));
+                diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
                 return;
             }
             checked.push((retained.raw_source, state, file));
@@ -404,7 +409,7 @@ pub(super) fn emit_program<B: Backend>(
         let mut realizations = Vec::new();
         for root in last.symbols.runtime_export_roots() {
             let Some((_, realization)) = platform.external_callable_by_dependency(root) else {
-                diags.error(
+                diags.internal_error(
                     Span::new(0, 0),
                     format!(
                         "internal error: the provider cannot realize the runtime export {root:?}"
@@ -456,7 +461,7 @@ pub(super) fn emit_program<B: Backend>(
         let initializer_requests = match crate::backend::initializer_declarations(&file) {
             Ok(requests) => requests,
             Err(reason) => {
-                diags.error(Span::new(0, 0), format!("internal error: {reason}"));
+                diags.internal_error(Span::new(0, 0), format!("internal error: {reason}"));
                 return;
             }
         };

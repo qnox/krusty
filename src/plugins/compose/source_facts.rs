@@ -497,14 +497,14 @@ pub(super) fn record(
         };
         let mut direct = Vec::new();
         for &statement in &body.statements {
-            let call = initializing_call(ir, statement, &calls);
-            if calls.contains_key(&call) {
-                value_calls(ir, call, &calls, &mut direct);
-            } else if invoked(call).is_some() {
+            let call = initializing_call(ir, statement);
+            if invoked(call).is_some() {
                 crate::ir::for_each_child(&ir.exprs, call, &mut |child| {
                     value_calls(ir, child, &calls, &mut direct);
                 });
                 direct.push(call);
+            } else {
+                value_calls(ir, call, &calls, &mut direct);
             }
         }
         direct_calls.extend(direct.iter().copied());
@@ -1684,7 +1684,7 @@ pub(super) fn takes_composer_frame(synthetic: &[Ty], parameters: usize, defaults
     };
     let words = super::restart_groups::changed_ints(parameters) as usize + default_words;
     matches!(synthetic, [composer, rest @ ..]
-        if composer.obj_internal().is_some_and(|name| name.matches(super::runtime::COMPOSER))
+        if composer.non_null().obj_internal().is_some_and(|name| name.matches(super::runtime::COMPOSER))
             && rest.len() == words
             && rest.iter().all(|word| *word == Ty::Int))
 }
@@ -2264,13 +2264,15 @@ impl BodyScope<'_> {
             reject(rejections, "a composable lambda whose body is not a block");
             return None;
         };
-        let direct = body
-            .statements
-            .iter()
-            .copied()
-            .map(|statement| initializing_call(ir, statement, self.calls))
-            .filter(|call| self.calls.contains_key(call))
-            .collect::<Vec<_>>();
+        let mut direct = Vec::new();
+        for &statement in &body.statements {
+            value_calls(
+                ir,
+                initializing_call(ir, statement),
+                self.calls,
+                &mut direct,
+            );
+        }
         direct_calls.extend(direct.iter().copied());
         // Composable lambdas the body passes are keyed under this lambda's path, and a capturing
         // one is remembered in the composition this lambda's group opens.
@@ -2503,17 +2505,13 @@ fn push_body_children(ir: &IrFile, expression: ExprId, pending: &mut Vec<ExprId>
     }
 }
 
-/// The expression of `statement` that makes its composable call: the statement itself, or the
-/// initializer of the local `val` it declares.
-fn initializing_call(
-    ir: &IrFile,
-    statement: ExprId,
-    calls: &HashMap<ExprId, ComposableCall>,
-) -> ExprId {
+/// The expression of `statement` that computes its value: the statement itself, or the
+/// initializer of the local it declares.
+fn initializing_call(ir: &IrFile, statement: ExprId) -> ExprId {
     match ir.exprs[statement as usize] {
         IrExpr::Variable {
             init: Some(init), ..
-        } if calls.contains_key(&init) => init,
+        } => init,
         _ => statement,
     }
 }
@@ -2532,6 +2530,11 @@ fn value_calls(
         ir.exprs[expression as usize],
         IrExpr::Call { .. }
             | IrExpr::MethodCall { .. }
+            | IrExpr::New { .. }
+            | IrExpr::InvokeFunction { .. }
+            | IrExpr::Vararg { .. }
+            | IrExpr::NewArray { .. }
+            | IrExpr::PropertyRead { .. }
             | IrExpr::PrimitiveBinOp { .. }
             | IrExpr::PrimitiveNeg { .. }
             | IrExpr::Equality { .. }
@@ -2786,6 +2789,15 @@ mod composer_frame_tests {
             &[composer(), Ty::Int, Ty::Int],
             3,
             true
+        ));
+    }
+
+    #[test]
+    fn a_nullable_composer_is_the_frame_a_klib_declares() {
+        assert!(takes_composer_frame(
+            &[Ty::nullable(composer()), Ty::Int],
+            3,
+            false
         ));
     }
 

@@ -89,6 +89,17 @@ impl Termination<'_> {
                 has_else(self.arena, branches)
                     && branches.iter().all(|branch| self.terminates(branch.result))
             }
+            // A `try` leaves the function when its body and every handler do, or when its
+            // `finally` does.
+            KlibIrExprKind::Try {
+                result,
+                catches,
+                finally,
+            } => {
+                finally.is_some_and(|finally| self.terminates(finally))
+                    || (self.terminates(*result)
+                        && catches.iter().all(|catch| self.terminates(catch.result)))
+            }
             KlibIrExprKind::Call {
                 access,
                 super_qualifier: None,

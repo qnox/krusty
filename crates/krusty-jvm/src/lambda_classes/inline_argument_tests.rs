@@ -132,6 +132,8 @@ fn external_inline_call_arguments_distinguish_inline_noinline_generic_and_receiv
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
+            klib_compiled_function_parameters: None,
             target_scheme: None,
         }
     };
@@ -153,6 +155,7 @@ fn external_inline_call_arguments_distinguish_inline_noinline_generic_and_receiv
                     defaults: Vec<u32>| {
         let call = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target,
                 default_provider: None,
                 params: vec![fun_ty; args.len()],

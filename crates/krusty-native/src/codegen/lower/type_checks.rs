@@ -136,6 +136,21 @@ impl<'a> FileLowering<'a> {
         Some(self.classes[class as usize].descriptor)
     }
 
+    /// Whether `ty` is a library object that no unit of the program materialized, so that
+    /// [`Self::type_descriptor`] found no descriptor published for it. Its one instance is made
+    /// where its class is emitted, so with no class emitted there is no instance to test, and a
+    /// type test of it answers `false`.
+    pub(super) fn is_unmaterialized_library_object(&self, ty: Ty) -> bool {
+        ty.non_null()
+            .obj_internal()
+            .and_then(|name| self.classifiers.classifier(name))
+            .is_some_and(|fact| {
+                fact.kind == krusty::libraries::TypeKind::Object
+                    && !fact.source
+                    && fact.klib_identity.is_some()
+            })
+    }
+
     /// The runtime descriptor for a represented type: a class of this file or of another file of
     /// the module, or a built-in.
     pub(super) fn type_descriptor(&mut self, ty: Ty) -> Result<Option<DataId>, Unsupported> {
@@ -854,11 +869,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// example) `Integer` would reject the `Long` that Kotlin's following `Number.intValue`
     /// accepts.
     pub(super) fn asserted_declaration_number(&self, expression: u32) -> Option<(u32, Ty)> {
-        if !self
-            .file
-            .ir
-            .declaration_result_coercions
-            .contains(&expression)
+        if self.checks_exact_number_wrapper()
+            || !self
+                .file
+                .ir
+                .declaration_result_coercions
+                .contains(&expression)
         {
             return None;
         }
@@ -880,6 +896,16 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return None;
         }
         Some((*arg, primitive))
+    }
+
+    /// Whether this module reproduces kotlinc-native's exact-wrapper check of an erased generic
+    /// number result (`Quirk::GenericNumberAssertionChecksExactWrapper`), instead of the JVM's
+    /// read through `Number`.
+    fn checks_exact_number_wrapper(&self) -> bool {
+        self.file
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::GenericNumberAssertionChecksExactWrapper)
     }
 
     /// Read an erased reference as a non-null Kotlin number. The cast to `Number` is observable:

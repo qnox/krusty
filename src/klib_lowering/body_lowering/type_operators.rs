@@ -178,10 +178,15 @@ impl BodyLowering<'_> {
         let arg = self.expression(argument)?;
         let actual = self.lowered_type(arg);
         let erased = self.cast_erasure(target, true)?;
+        let shape = crate::ir::SafeCastShape {
+            erased,
+            same_erased_upper_bound: self.linker.same_erased_upper_bound(actual, target),
+            reified_target: self.header.is_reified(target.non_null()),
+        };
         let locals = &mut self.locals;
         let cast = self
             .ir
-            .safe_cast(arg, actual, target, erased, || locals.anonymous_slot());
+            .safe_cast(arg, actual, target, shape, || locals.anonymous_slot());
         Ok(self.typed(cast, ty))
     }
 
@@ -284,10 +289,32 @@ impl BodyLowering<'_> {
         value: ExprId,
         expected: Ty,
     ) -> Lowered<ExprId> {
-        if !self.reads_foreign_type_parameter(id) {
+        if self.reads_foreign_type_parameter(id) || self.is_unchecked_nullable_use(value, expected)
+        {
+            return self.implicit_cast_of(value, expected, expected);
+        }
+        // A class that implements the builtin function classifier of the expected function type
+        // applies its own type arguments (a runtime's function value answers `Any?` where the
+        // consumer declares `Unit`), which the backends represent alike.
+        if !matches!(expected.non_null().kind(), TyKind::Fun(_)) {
             return Err(KlibBodyDeclineReason::ImplicitConversion);
         }
-        self.implicit_cast_of(value, expected, expected)
+        let actual = self.lowered_type(value);
+        self.retyped_supertype_arguments(value, actual, expected)
+            .ok_or(KlibBodyDeclineReason::ImplicitConversion)
+    }
+
+    /// Whether `value` is a nullable reference used where `expected` is its type, or a supertype
+    /// of it, made non-null. A producer's IR may state such a use without a cast (the Compose
+    /// plugin passes its `Composer?` parameter on as a `Composer`), and kotlinc's backends take it
+    /// as written: they check no nullability of a reference operand and prove none, so the value
+    /// crosses as the unchecked smart cast a proven read gets.
+    fn is_unchecked_nullable_use(&self, value: ExprId, expected: Ty) -> bool {
+        let actual = self.lowered_type(value);
+        actual.is_nullable()
+            && !expected.is_nullable()
+            && actual.is_reference()
+            && (actual.non_null() == expected || self.is_supertype_of(expected, actual.non_null()))
     }
 
     /// Whether the KLIB type of `id` is another declaration's type parameter, which this body
@@ -378,12 +405,18 @@ impl BodyLowering<'_> {
 
     /// `ty`'s classifier with every type argument a star projection.
     fn star_projected(ty: Ty) -> Ty {
-        let TyKind::Obj(name, arguments) = ty.non_null().kind() else {
-            return ty;
-        };
         let any = Ty::nullable(Ty::obj("kotlin/Any"));
-        let stars = arguments
-            .iter()
+        let (name, count) = match ty.non_null().kind() {
+            TyKind::Obj(name, arguments) => (name, arguments.len()),
+            // A function type is the builtin classifier of its arity: a class that implements it
+            // applies its own type arguments (a runtime's function value answers `Any?`).
+            TyKind::Fun(signature) if !signature.suspend => (
+                crate::types::type_name(&format!("kotlin/Function{}", signature.params.len())),
+                signature.params.len() + 1,
+            ),
+            _ => return ty,
+        };
+        let stars = (0..count)
             .map(|_| Ty::star_projection(any))
             .collect::<Vec<_>>();
         Ty::obj_args_name(name, &stars)

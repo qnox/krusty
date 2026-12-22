@@ -46,6 +46,9 @@ fn file_local(kind: KlibIrSymbolKind, slot: u32) -> KlibIrSymbol {
     local_symbol(kind, slot)
 }
 
+/// The serialized flag of a primary constructor.
+const PRIMARY_CONSTRUCTOR: u64 = 1 << 15;
+
 fn private(
     mut declaration: crate::metadata::klib_ir::tree::KlibIrDeclarationBase,
 ) -> crate::metadata::klib_ir::tree::KlibIrDeclarationBase {
@@ -179,11 +182,14 @@ fn hidden_class(supertype: T) -> KlibIrDeclarationTree {
     let init_value = const_int(&mut arena, 4);
     let mark_init = const_int(&mut arena, 7);
     let constructor_body = delegation(&mut arena, &symbol);
+    let mut primary = private(base(file_local(
+        KlibIrSymbolKind::Constructor,
+        CONSTRUCTOR_SLOT,
+    )));
+    // The producer flags a primary constructor, which the class declares as `Hidden(value)`.
+    primary.flags |= PRIMARY_CONSTRUCTOR;
     let constructor = arena.push_function(KlibIrFunction {
-        base: private(base(file_local(
-            KlibIrSymbolKind::Constructor,
-            CONSTRUCTOR_SLOT,
-        ))),
+        base: primary,
         name: "<init>".to_owned(),
         constructor: true,
         type_parameters: Vec::new(),
@@ -2047,7 +2053,78 @@ fn official_klib_private_interface_is_installed_for_a_type_test_and_a_member_cal
     );
 }
 
+const PRIVATE_INTERFACE_CHAIN: &str = r#"package fixture
+
+private interface WithMembers {
+    fun accept(value: String): String
+}
+
+private interface Empty : WithMembers
+
+private interface Derived : Empty
+
+interface PublicWithMembers {
+    fun accept(value: String): String
+}
+
+private interface EmptyPublic : PublicWithMembers
+
+private interface DerivedPublic : EmptyPublic
+
+interface PublicMarker
+
+private interface EmptyMarker : PublicMarker
+
+private interface DerivedMarker : EmptyMarker
+
+fun probe(target: Any?): Boolean = target is Derived
+
+fun probePublic(target: Any?): Boolean = target is DerivedPublic
+
+fun probeMarker(target: Any?): Boolean = target is DerivedMarker
+"#;
+
+/// A non-public interface that declares nothing itself but inherits members from another (private
+/// or published) has members: one extending it would share their numbers, so the chain is declined
+/// as the direct extension is. A chain over memberless interfaces takes no number and installs.
+#[test]
+fn official_klib_private_interface_extending_one_that_inherits_members_is_declined() {
+    let Some((_, lowered)) =
+        lower_fixture_function("private-interface-chain", PRIVATE_INTERFACE_CHAIN, "probe")
+    else {
+        return;
+    };
+    assert_eq!(
+        lowered,
+        Err(super::super::KlibBodyDeclineReason::UnsupportedOperation(
+            "a non-public interface extending a non-public interface that declares members"
+        ))
+    );
+    let Some((_, lowered_public)) = lower_fixture_function(
+        "private-interface-chain-public",
+        PRIVATE_INTERFACE_CHAIN,
+        "probePublic",
+    ) else {
+        return;
+    };
+    assert_eq!(
+        lowered_public,
+        Err(super::super::KlibBodyDeclineReason::UnsupportedOperation(
+            "a non-public interface extending a non-public interface that declares members"
+        ))
+    );
+    let Some((_, lowered_marker)) = lower_fixture_function(
+        "private-interface-chain-marker",
+        PRIVATE_INTERFACE_CHAIN,
+        "probeMarker",
+    ) else {
+        return;
+    };
+    assert_eq!(lowered_marker, Ok(()));
+}
+
 mod hierarchy_publication;
+mod secondary_only_constructors;
 
 const PRIVATE_COMPANION: &str = "\
 package fixture
@@ -2150,6 +2227,60 @@ fn official_klib_materialized_suspend_members_keep_their_continuation_signature(
         panic!("the owner's private interface bound");
     };
     assert_eq!(member_formal.bounds, [(*bound, true)]);
+}
+
+#[test]
+fn official_klib_calls_of_materialized_suspend_members_record_their_source_result() {
+    let source = r#"
+        package fixture
+        private interface Reader {
+            suspend fun read(value: String): String
+        }
+        private class Local : Reader {
+            override suspend fun read(value: String): String = value
+        }
+        private class GenericReader {
+            suspend fun <U> take(value: U): U = value
+        }
+        suspend fun runReader(value: String): Int {
+            val reader: Reader = Local()
+            reader.read(value)
+            return GenericReader().take(40)
+        }
+    "#;
+    let Some((unit, lowered)) =
+        lower_fixture_function("private-suspend-member-calls", source, "runReader")
+    else {
+        return;
+    };
+    assert_eq!(lowered, Ok(()));
+    let ir = unit.ir();
+    validated(ir);
+    let result_of = |name: &str| {
+        let recorded = ir
+            .suspend_calls
+            .iter()
+            .filter_map(|(&call, &result)| {
+                let function = match ir.expr(call) {
+                    crate::ir::IrExpr::Call { callee, .. } => match &**callee {
+                        crate::ir::Callee::Local(function) => *function,
+                        _ => return None,
+                    },
+                    crate::ir::IrExpr::MethodCall { class, index, .. } => {
+                        ir.classes[*class as usize].methods[*index as usize]
+                    }
+                    _ => return None,
+                };
+                (ir.functions[function as usize].name == name).then_some(result)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(recorded.len(), 1, "one recorded call of {name}");
+        recorded[0]
+    };
+    // A dispatched member keeps its declared result, and a generic one the call's substituted
+    // result rather than the declaration's type parameter.
+    assert_eq!(result_of("read"), Ty::String);
+    assert_eq!(result_of("take"), Ty::Int);
 }
 
 #[test]

@@ -87,6 +87,22 @@ fn wasm_official_dependency_secondary_constructors_delegate_through_each_other()
     );
 }
 
+#[test]
+fn wasm_official_file_private_secondary_constructors_use_their_own_delegations() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyPrivateSecondaryConstructors.kt"),
+        "DependencyPrivateSecondaryConstructors",
+    );
+}
+
+#[test]
+fn wasm_official_file_private_class_of_secondary_constructors_only_is_initialized_by_one() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyPrivateSecondaryOnlyConstructors.kt"),
+        "DependencyPrivateSecondaryOnlyConstructors",
+    );
+}
+
 /// Generic classes, a generic superclass and a secondary constructor of a generic class lower
 /// from the official producer's bodies.
 #[test]
@@ -563,6 +579,9 @@ fn run_against_official_producer(source: &str, name: &str) {
 /// beyond the module graph's own reference arguments.
 fn run_against_official_producer_with(source: &str, name: &str, producer_arguments: &[&str]) {
     for target in WasmTarget::ALL {
+        let prepared =
+            krusty::conformance::prepare_test_source(source, WasmLane { target }.test_target());
+        let source = prepared.as_str();
         let consumer =
             compile_against_official_producer_with(source, name, target, producer_arguments);
         assert!(
@@ -978,6 +997,34 @@ fn wasm_official_dependency_interface_default_accessor_dispatches() {
     );
 }
 
+fn run_with_oracle_and_official_producer(source: &str, stem: &str) {
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    run_against_official_producer(source, stem);
+}
+
+/// An official producer's library class overrides a member of another class of the same library and
+/// calls a final member of that base through `super`.
+#[test]
+fn wasm_official_dependency_library_class_calls_super_of_final_member() {
+    run_with_oracle_and_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodySuperCallsMethodOfLibraryClass.kt"),
+        "DependencyBodySuperCallsMethodOfLibraryClass",
+    );
+}
+
+/// An official producer's library class overrides an open member of another class of the same
+/// library and calls both that open member and a final member through `super`.
+#[test]
+fn wasm_official_dependency_library_class_calls_super_of_open_and_final_members() {
+    run_with_oracle_and_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodySuperCallsOpenAndFinalMembersOfLibraryClass.kt"
+        ),
+        "DependencyBodySuperCallsOpenAndFinalMembersOfLibraryClass",
+    );
+}
+
 /// Kotlin/Wasm 2.0.0 writes negated range membership as a negation of positive membership.
 #[test]
 fn wasm_legacy_dependency_negates_a_positive_membership_call() {
@@ -1087,4 +1134,26 @@ fn wasm_legacy_dependency_safe_call_reads_smart_cast_snapshots() {
     );
     assert_eq!(outcome, Outcome::Pass);
     std::fs::remove_dir_all(work).expect("remove the safe snapshot fixture directory");
+}
+
+/// A library function passes a reference to a suspend function as a suspend function value.
+#[test]
+fn wasm_library_references_a_suspend_function_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyReferencesASuspendFunction.kt");
+    let stem = "DependencyReferencesASuspendFunction";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library reference to a suspend function on {}",
+            target.name()
+        );
+    }
 }

@@ -6,7 +6,7 @@
 //! any implementation's. Every program here is a `box()` the native backend must LOWER — a decline
 //! fails, which is the point of a directed test for a construct.
 
-use super::common::expect_native_box;
+use super::common::{expect_box_ok_with_stdlib, expect_native_box};
 
 #[test]
 fn a_class_forwards_an_interface_member_to_its_delegate() {
@@ -230,4 +230,11 @@ fn an_interface_overriding_a_member_two_bases_declare_keeps_both_numbers() {
         "DiamondOverride",
         "OK",
     );
+}
+
+#[test]
+fn a_map_delegated_to_a_hash_map_removes_through_the_delegate() {
+    let source = include_str!("box_regressions/delegatedMutableMapRemove.kt");
+    expect_box_ok_with_stdlib(source, "DelegatedMutableMapRemove");
+    expect_native_box(source, "DelegatedMutableMapRemove", "OK");
 }

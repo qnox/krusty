@@ -40,6 +40,7 @@ fn a_cps_export_authenticates_the_source_signature_and_appended_continuation() {
 
     let target = ExternalCallableId::from_raw(19);
     let source = crate::ir::Callee::External {
+        delegated_forwarder: None,
         target,
         default_provider: None,
         params: vec![Ty::String],
@@ -50,6 +51,7 @@ fn a_cps_export_authenticates_the_source_signature_and_appended_continuation() {
         operator: None,
     };
     let physical = crate::ir::Callee::External {
+        delegated_forwarder: None,
         target,
         default_provider: None,
         params: vec![Ty::String, continuation],
@@ -124,6 +126,7 @@ fn checked_call(
     substitutions: Vec<IrCheckedSubstitution>,
 ) -> Callee {
     Callee::External {
+        delegated_forwarder: None,
         target: ExternalCallableId::from_raw(7),
         default_provider: None,
         params: parameters,
@@ -149,6 +152,7 @@ fn frozen(signature: GenericSig) -> BackendCallableFact {
         compiler_intrinsic: None,
         semantic_role: None,
         overridden_declarations: Box::new([]),
+        overridden_interface_slots: Box::new([]),
         builtin_implementations: Box::new([]),
         member_realization: crate::libraries::MemberRealization::Dispatch,
         params: signature.parameters_with_receiver(1).into_vec(),
@@ -183,6 +187,8 @@ fn frozen(signature: GenericSig) -> BackendCallableFact {
         declares_parameter_defaults: false,
         default_parameters: Default::default(),
         composable_parameters: Default::default(),
+        synthetic_parameters: Default::default(),
+        klib_compiled_function_parameters: None,
         target_scheme: None,
         annotations: Box::new([]),
         signature_polymorphic: false,

@@ -1095,6 +1095,8 @@ pub struct ClassDecl {
     /// `fun interface Name { fun m(…): R }` — a SAM (single-abstract-method) interface; a lambda is
     /// convertible to it.
     pub is_fun_interface: bool,
+    /// The declaration wrote `external`: its values are owned by the host, not by Kotlin.
+    pub is_external: bool,
     /// Inheritance modality (`final` / `open` / `abstract` / `sealed`). Replaces the old
     /// `is_open` + `is_abstract` + `is_sealed` booleans; read via the `is_open()` / `is_abstract()` /
     /// `is_sealed()` accessors (which preserve the prior bool semantics, incl. `sealed ⟹ abstract+open`).
@@ -2185,6 +2187,14 @@ impl File {
 
     pub fn expr(&self, id: ExprId) -> &Expr {
         &self.expr_arena[id.0 as usize]
+    }
+
+    /// 1-based start line of parsed expression `expr`, when recorded.
+    pub fn expr_line(&self, expr: ExprId) -> Option<u32> {
+        self.expr_lines
+            .get(expr.0 as usize)
+            .copied()
+            .filter(|&line| line != 0)
     }
 
     pub fn stmt(&self, id: StmtId) -> &Stmt {

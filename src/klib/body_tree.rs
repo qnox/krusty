@@ -255,8 +255,9 @@ pub(super) enum BodyKind {
     /// A value read as the function an `invoke` calls, which Kotlin IR marks
     /// `VARIABLE_AS_FUNCTION`.
     GetFunctionValue(ValueRef),
+    /// An assignment to a local variable, or to a value parameter a rewritten body reassigns.
     SetValue {
-        local: u32,
+        target: ValueRef,
         value: BodyExprId,
     },
     /// The value of the singleton class (`kotlin.Unit`).
@@ -443,11 +444,42 @@ pub(super) enum VariableName {
 
 /// The block body of a function, or `None` when a node is not translated yet.
 pub(super) fn function_body(scope: &BodyScope<'_>, body: ExprId) -> Option<FunctionBody> {
+    function_body_shadowing(scope, body, &[])
+}
+
+/// [`function_body`] of a body that reassigns the parameters `shadowed`, each a slot and the
+/// parameter's name. A value parameter is never assigned in Kotlin IR; a body a compiler plugin
+/// rewrote assigns a local `var` of the parameter's name that starts as the parameter, as
+/// kotlinc serializes it, and every later use of the parameter reads that variable.
+pub(super) fn function_body_shadowing(
+    scope: &BodyScope<'_>,
+    body: ExprId,
+    shadowed: &[(u32, String)],
+) -> Option<FunctionBody> {
     let statements = function_statements(scope.ir, body)?;
     let mut translation = Translation::new(scope, assigned_locals(scope.ir, body));
-    let statements = translation.statements(statements)?;
+    let mut shadows = Vec::with_capacity(shadowed.len());
+    for (slot, name) in shadowed {
+        let (parameter, ty) = *translation
+            .frame
+            .parameters
+            .get(usize::try_from(*slot).ok()?)?;
+        let initializer = translation.push(ty, BodyKind::GetValue(parameter))?;
+        let local = translation.fresh_local();
+        translation.frame.parameters[*slot as usize] = (ValueRef::Local(local), ty);
+        shadows.push(BodyStatement::Variable(BodyVariable {
+            local,
+            name: VariableName::Source(name.clone()),
+            ty,
+            mutable: true,
+            initializer: Some(initializer),
+            origin: "DEFINED",
+        }));
+    }
+    let mut statements = translation.statements(statements)?;
+    shadows.append(&mut statements);
     let mut body = translation.body;
-    body.statements = statements;
+    body.statements = shadows;
     Some(body)
 }
 
@@ -597,7 +629,7 @@ pub(super) fn enum_entry_initializer(
 }
 
 /// Every local a `SET_VAR` in the body writes, which Kotlin declares `var`.
-fn assigned_locals(ir: &IrFile, root: ExprId) -> HashSet<u32> {
+pub(super) fn assigned_locals(ir: &IrFile, root: ExprId) -> HashSet<u32> {
     let mut assigned = HashSet::default();
     let mut pending = vec![root];
     while let Some(expression) = pending.pop() {
@@ -821,12 +853,18 @@ impl Translation<'_> {
                 self.push(ty, BodyKind::GetValue(value))
             }
             IrExpr::SetValue { var, value } => {
-                let (local, declared) = *self.frame.locals.get(var)?;
+                let (target, declared) = self.value(*var)?;
                 let value = self.expr(*value)?;
-                if self.ty(value) != declared && self.ty(value) != Ty::Nothing {
+                // A value of the declared type, or of its non-null form: `x = x.next()` assigns a
+                // `T` to a `T?`.
+                let assigned = self.ty(value);
+                if assigned != declared
+                    && assigned != declared.non_null()
+                    && assigned != Ty::Nothing
+                {
                     return None;
                 }
-                self.push(Ty::Unit, BodyKind::SetValue { local, value })
+                self.push(Ty::Unit, BodyKind::SetValue { target, value })
             }
             IrExpr::Return(value) => {
                 let value = match value {
@@ -994,7 +1032,15 @@ impl Translation<'_> {
                 self.push(logical, BodyKind::GetObject(*classifier))
             }
             // An enum constant read: Kotlin IR's `IrGetEnumValue` of the entry's own symbol.
-            IrExpr::EnumEntry { classifier, name } => {
+            IrExpr::EnumEntry {
+                self_receiver: Some(receiver),
+                ..
+            } => self.expr(*receiver),
+            IrExpr::EnumEntry {
+                classifier,
+                name,
+                self_receiver: None,
+            } => {
                 let logical = ir.logical_type(expression)?;
                 if !matches!(logical.kind(), TyKind::Obj(owner, arguments) if owner == *classifier && arguments.is_empty())
                 {
@@ -1829,8 +1875,15 @@ impl Translation<'_> {
         let (defaults, parameters) = omitted;
         let mut arguments = Vec::with_capacity(args.len() + defaults.len() + 1);
         if let Some(receiver) = dispatch_receiver {
-            arguments.push(self.expr(receiver)?);
+            let receiver = self.expr(receiver)?;
+            // A member is called on a value, never on `null`.
+            let expected = self.ty(receiver).non_null();
+            arguments.push(self.non_null_use(receiver, expected)?);
         }
+        let external_parameters = match callee {
+            Callee::External { params, .. } => Some(params),
+            _ => None,
+        };
         let mut supplied = args.iter();
         for index in 0..args.len() + defaults.len() {
             if defaults.contains(&u32::try_from(index).ok()?) {
@@ -1846,6 +1899,10 @@ impl Translation<'_> {
                     ..
                 } if vararg == Some(index) => self.vararg(*array_type, spreads, elements)?,
                 _ => self.expr(*argument)?,
+            };
+            let argument = match external_parameters.and_then(|params| params.get(index)) {
+                Some(expected) => self.non_null_use(argument, *expected)?,
+                None => argument,
             };
             arguments.push(argument);
         }
@@ -1883,6 +1940,25 @@ impl Translation<'_> {
                 type_arguments,
                 arguments,
                 origin: None,
+            },
+        )
+    }
+
+    /// `value` where a non-null `expected` is used: a nullable value of that type is cast to it,
+    /// as kotlinc writes the narrowing of a value its own checks proved non-null where it keeps
+    /// no flow proof of it. A compiler plugin's generated code reads such a value (Compose's
+    /// `$composer`, declared `Composer?` and used as the non-null composer it always is).
+    pub(super) fn non_null_use(&mut self, value: BodyExprId, expected: Ty) -> Option<BodyExprId> {
+        let actual = self.ty(value);
+        if !(actual.is_nullable() && !expected.is_nullable() && actual.non_null() == expected) {
+            return Some(value);
+        }
+        self.push(
+            expected,
+            BodyKind::TypeOperator {
+                operator: TypeOperator::ImplicitCast,
+                operand: expected,
+                argument: value,
             },
         )
     }

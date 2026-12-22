@@ -37,6 +37,7 @@ use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol};
 use crate::types::{Ty, TypeName};
 
 mod class_construction;
+pub(super) use class_construction::OUTER_INSTANCE_FIELD;
 mod constructor_linking;
 mod enum_materialization;
 mod fake_overrides;
@@ -1089,6 +1090,24 @@ impl<'s> CallLinker for Linker<'_, 's> {
             .and_then(|identity| self.sources.intrinsics.atomic_field(&identity)))
     }
 
+    fn lateinit_initialization(
+        &self,
+        callee: &KlibDeclarationSignature,
+    ) -> Result<bool, KlibBodyDeclineReason> {
+        Ok(
+            match self
+                .sources
+                .bodies
+                .linked_origin(&self.active_module, callee)
+            {
+                KlibCalleeOrigin::Exact(identity) => {
+                    self.sources.callees.lateinit_initialization(&identity)
+                }
+                KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => false,
+            },
+        )
+    }
+
     fn atomic_array_element(
         &self,
         callee: &KlibPublicIdSignature,
@@ -1497,6 +1516,25 @@ impl<'s> CallLinker for Linker<'_, 's> {
             || super::callable_references::function_supertype(sub, sup)
     }
 
+    fn is_subtype_over(
+        &self,
+        parameters: &super::klib_types::KlibTypeParameters,
+        sub: Ty,
+        sup: Ty,
+        local: &dyn Fn(Ty) -> Option<Vec<Ty>>,
+    ) -> bool {
+        // Without the calling compilation's model no relation is proven beyond identity.
+        if self.sources.callees.class_type_oracle().is_none() {
+            return self.is_subtype(parameters, sub, sup);
+        }
+        let classes = self.declared_classes();
+        let model = super::same_library_class::BodyDeclaredClassModel {
+            local,
+            inner: &classes,
+        };
+        super::type_evidence::ordinary_subtype(Some(&model), parameters, sub, sup)
+    }
+
     fn link_reference(
         &mut self,
         ir: &mut IrFile,
@@ -1663,6 +1701,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         super::same_library_class::declared_override(
             identity,
             self.sources.declarations,
+            self.sources.bodies,
             supertypes,
             property,
             &|sub, owner| self.applied_supertype(sub, owner),
@@ -1889,6 +1928,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                 header.linked_signature();
             return Ok(LinkedCallee {
                 callee: Callee::External {
+                    delegated_forwarder: None,
                     target: emitted.target(),
                     default_provider: None,
                     params: params.to_vec(),
@@ -2129,6 +2169,7 @@ impl<'s> Linker<'_, 's> {
         let (params, ret, context_count, extension_receiver, receiver) = header.linked_signature();
         Ok(LinkedCallee {
             callee: Callee::External {
+                delegated_forwarder: None,
                 target,
                 default_provider: None,
                 params: params.to_vec(),
@@ -2385,6 +2426,7 @@ impl<'s> Linker<'_, 's> {
         };
         Ok(LinkedCallee {
             callee: Callee::External {
+                delegated_forwarder: None,
                 target: emitted.target(),
                 default_provider: None,
                 params: intrinsic.params().to_vec(),
@@ -2539,6 +2581,22 @@ impl<'s> Linker<'_, 's> {
         // A host function has no body to queue; the target imports it.
         if let Some(declared) = host_imports::declare(ir, arena, function, &header) {
             self.functions.insert(identity.clone(), declared);
+            return Ok(declared);
+        }
+        // A member bound to a runtime entry is declared without a body and called through it.
+        if let Some(symbol) = crate::klib_libraries::runtime_entry_symbol(arena, function) {
+            let declared = declare_function(ir, &header);
+            ir.runtime_bindings.insert(
+                declared,
+                crate::ir::RuntimeBinding::Entry(symbol.to_owned()),
+            );
+            self.functions.insert(identity.clone(), declared);
+            if let Some(formals) = self.private_members.get_mut(identity) {
+                *formals = header.own_formals(function);
+            }
+            if let Some(receiver) = header.value_receiver() {
+                self.member_receivers.insert(identity.clone(), receiver);
+            }
             return Ok(declared);
         }
         let statements = block_statements(function)?;
