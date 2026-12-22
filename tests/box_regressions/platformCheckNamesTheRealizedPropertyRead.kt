@@ -1,3 +1,6 @@
+// TARGET_BACKEND: JVM
+// PLATFORM-SPECIFIC: the null checks name a Java platform value (AtomicInteger, String.valueOf), which
+// only the JVM has.
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.*
 
