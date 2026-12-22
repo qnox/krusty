@@ -46,6 +46,10 @@ pub(super) struct InlineExpansions {
     /// frame boundary. The copied body produces the physical value; its caller adapts or discards
     /// that value only after the frame's debug locals have ended.
     result_boundaries: HashSet<ExprId>,
+    /// Result frames of a `suspend` inline function's expansion. Its body returns the erased
+    /// `Object` a suspension leaves, as a suspend function's physical result always is, whatever
+    /// result type it declares; the caller narrows it once the frame has ended.
+    suspend_result_frames: HashSet<ExprId>,
     /// Discarded copied `Unit` values whose source closing line must remain physically anchored.
     /// Other copied `Unit` nodes carry source-map provenance without inventing an instruction.
     retained_unit_lines: HashSet<ExprId>,
@@ -107,6 +111,9 @@ impl IrFile {
         self.inline_expansions.copies.remove(&expression);
         self.inline_expansions.provenance.remove(&expression);
         self.inline_expansions.result_boundaries.remove(&expression);
+        self.inline_expansions
+            .suspend_result_frames
+            .remove(&expression);
         self.inline_expansions
             .retained_unit_lines
             .remove(&expression);
@@ -173,6 +180,17 @@ impl IrFile {
 
     pub fn is_unread_inline_operand(&self, operand: ExprId) -> bool {
         self.inline_expansions.unread_operands.contains(&operand)
+    }
+
+    /// Record `frame` as the result frame of a suspend inline function's expansion.
+    pub fn mark_inline_suspend_result_frame(&mut self, frame: ExprId) {
+        self.inline_expansions.suspend_result_frames.insert(frame);
+    }
+
+    pub fn is_inline_suspend_result_frame(&self, frame: ExprId) -> bool {
+        self.inline_expansions
+            .suspend_result_frames
+            .contains(&frame)
     }
 
     pub fn record_inline_declared_type(&mut self, declaration: ExprId, ty: Ty) {
@@ -310,6 +328,7 @@ impl InheritedFacts for InlineExpansions {
             provenance,
             declared_inline_types,
             result_boundaries,
+            suspend_result_frames,
             retained_unit_lines,
         } = self;
         copies.inherit(source, target);
@@ -321,6 +340,7 @@ impl InheritedFacts for InlineExpansions {
         }
         declared_inline_types.inherit(source, target);
         result_boundaries.inherit(source, target);
+        suspend_result_frames.inherit(source, target);
         retained_unit_lines.inherit(source, target);
     }
 
@@ -331,6 +351,7 @@ impl InheritedFacts for InlineExpansions {
             provenance,
             declared_inline_types,
             result_boundaries,
+            suspend_result_frames,
             retained_unit_lines,
         } = self;
         for facts in [
@@ -339,6 +360,7 @@ impl InheritedFacts for InlineExpansions {
             provenance,
             declared_inline_types,
             result_boundaries,
+            suspend_result_frames,
             retained_unit_lines,
         ] {
             facts.truncate_from(first);

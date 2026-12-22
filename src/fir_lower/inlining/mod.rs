@@ -1284,6 +1284,9 @@ impl BodyLowering<'_> {
                     value,
                 });
                 self.ir.mark_inline_result_boundary(frame);
+                if self.ir.suspend_funs.contains(&function) {
+                    self.ir.mark_inline_suspend_result_frame(frame);
+                }
                 // A result declared as an unreified type parameter leaves the copied body erased;
                 // the call site adapts it to the specialized type once that frame has ended.
                 let declared_ret = self.ir.functions[function as usize].ret;

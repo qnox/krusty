@@ -18,6 +18,9 @@ pub(super) enum CopiedFrameResult {
     /// body returns, narrowed to the value's type `ty` once the frame has returned.
     Suspension {
         value: u32,
+        /// The point itself when statements of the copied body precede it; they run in the
+        /// frame, and the point leaves its result erased.
+        point_after_statements: Option<u32>,
         ty: Ty,
         caller_line: Option<u32>,
         /// An `Object` coercion consumes the body, which is returned as the point left it.
@@ -80,10 +83,11 @@ impl Emitter<'_> {
         // The copied body returns a suspension point's erased result as its declaration does:
         // kotlinc's template coerces it to the declaration's erased result, and the caller
         // narrows it to the call site's type once the frame has returned.
-        if self.ir.is_inline_result_boundary(block)
-            && self.erases_copied_frame_result(block)
-            && self.erased_suspension_point(value).is_some()
-        {
+        let suspension = (self.ir.is_inline_result_boundary(block)
+            && self.erases_copied_frame_result(block))
+        .then(|| self.copied_frame_suspension_point(value))
+        .flatten();
+        if let Some(point) = suspension {
             let caller_line = self
                 .is_declared_initializer_frame(block)
                 .then(|| {
@@ -94,6 +98,7 @@ impl Emitter<'_> {
                 .flatten();
             return Some(CopiedFrameResult::Suspension {
                 value,
+                point_after_statements: point,
                 ty: self.value_ty(value),
                 caller_line,
                 object_consumer: self.erased_results.contains(&block),
@@ -229,10 +234,47 @@ impl Emitter<'_> {
         })
     }
 
+    /// The suspension point a copied frame's value leaves erased: `Some(None)` when the value is
+    /// the point, `Some(Some(inner))` when statements of the copied body run first, `inner` being
+    /// the point or the nested copied frame that returns it erased as well.
+    pub(in super::super) fn copied_frame_suspension_point(
+        &self,
+        value: u32,
+    ) -> Option<Option<u32>> {
+        if self.erased_suspension_point(value).is_some() {
+            return Some(None);
+        }
+        let mut tail = value;
+        loop {
+            let IrExpr::Block {
+                value: Some(inner), ..
+            } = *self.ir.expr(tail)
+            else {
+                return None;
+            };
+            if self.transformed_result(tail).is_some() {
+                return None;
+            }
+            if self.ir.is_inline_result_boundary(tail) {
+                // A nested frame returns its own result: it counts when it leaves that result
+                // erased too.
+                return (self.erases_copied_frame_result(tail)
+                    && self.copied_frame_suspension_point(inner).is_some())
+                .then_some(Some(tail));
+            }
+            if self.erased_suspension_point(inner).is_some() {
+                return Some(Some(inner));
+            }
+            tail = inner;
+        }
+    }
+
     pub(in super::super) fn erases_copied_frame_result(&self, block: u32) -> bool {
-        self.ir
-            .inline_declared_type(block)
-            .is_some_and(|declared| jvm_is_erased_top(ir_ty_to_jvm(&declared)))
+        self.ir.is_inline_suspend_result_frame(block)
+            || self
+                .ir
+                .inline_declared_type(block)
+                .is_some_and(|declared| jvm_is_erased_top(ir_ty_to_jvm(&declared)))
     }
 
     pub(super) fn emit_copied_frame_result_before_adaptation(
@@ -269,6 +311,16 @@ impl Emitter<'_> {
             CopiedFrameResult::ProviderInvocation { invocation, .. } => {
                 self.erased_results.insert(invocation);
                 self.emit_value(value, code);
+                result
+            }
+            CopiedFrameResult::Suspension {
+                value,
+                point_after_statements: Some(point),
+                ..
+            } => {
+                self.erased_results.insert(point);
+                self.emit_value(value, code);
+                self.erased_results.remove(&point);
                 result
             }
             CopiedFrameResult::Suspension { value, .. } => {
