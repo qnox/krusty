@@ -163,6 +163,17 @@ pub struct ExpectActualMismatches {
     /// The header of each `expect` in [`Actualization::incompatible_classifiers`], rendered from resolved
     /// identities. Absent when a written type could not be read back.
     pub expect_classifier_headers: crate::fx_hash::HashMap<DeclarationId, RenderedClassifierHeader>,
+    /// `expect` members several `actual` members implement equally well.
+    pub ambiguous_expects: Vec<AmbiguousExpect>,
+}
+
+/// An `expect` member that several compatible `actual` declarations implement, so none can be
+/// chosen.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AmbiguousExpect {
+    pub expect: DeclarationId,
+    /// The `actual` classifier or alias whose scope holds the competing members.
+    pub actual: DeclarationId,
 }
 
 /// One rejected comparison of a top-level implementation with an `expect` declaration.
@@ -1463,6 +1474,7 @@ pub fn actualization(
     let mut alias_callables = crate::fx_hash::HashMap::default();
     let mut incompatible_members = crate::fx_hash::HashMap::default();
     let mut incompatible_actuals = Vec::new();
+    let mut ambiguous_expects: Vec<AmbiguousExpect> = Vec::new();
     // Classifier pairs that disagree only in their type-parameter count. They are never
     // actualized, but the reference compiler still compares their nested classifiers.
     let mut incompatible_classifier_pairs = Vec::new();
@@ -1764,6 +1776,13 @@ pub fn actualization(
                     }
                     true
                 }
+                dependency_members::Discharge::Ambiguous => {
+                    ambiguous_expects.push(AmbiguousExpect {
+                        expect: child.id,
+                        actual: pair.actual,
+                    });
+                    true
+                }
                 dependency_members::Discharge::Unprovable => dependency_alias_target,
                 dependency_members::Discharge::Owed => {
                     dependency_alias_target
@@ -1970,6 +1989,7 @@ pub fn actualization(
             incompatible_members,
             incompatible_actuals,
             expect_classifier_headers,
+            ambiguous_expects,
         },
     }
 }
