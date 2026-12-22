@@ -966,6 +966,14 @@ impl<'a> KlibCalleeFacts<'a> {
         )
     }
 
+    /// Whether `identity` is the `isInitialized` getter of `KProperty0<*>`, which body lowering
+    /// expands to a null check of the designated `lateinit` field.
+    pub(crate) fn lateinit_initialization(&self, identity: &KlibDependencyCallable) -> bool {
+        // Two selected declarations prove nothing; the call's own linking reports them.
+        matches!(self.get(identity), Some(KlibCalleeFact::Selected(callables))
+            if super::lateinit_initialization::authenticate(callables[0]))
+    }
+
     /// The continuation interception `identity` is, which body lowering expands to the coroutine
     /// class's own interception: no declaration of it is emitted or called.
     pub(crate) fn intercepted_continuation(
@@ -1189,6 +1197,7 @@ mod tests {
                 declaration_modifiers: None,
                 class_contract: None,
                 accessor: None,
+                contract: None,
             },
             None,
             None,

@@ -1005,8 +1005,13 @@ pub(super) fn is_interface(
     linker: &super::Linker<'_, '_>,
     name: TypeName,
 ) -> Result<bool, KlibBodyDeclineReason> {
-    let record = linker.sources.declarations.classifier(name);
-    record.map(|record| record.is_interface()).ok_or_else(|| {
+    let declared = super::super::same_library_class::classifier_is_interface(
+        linker.sources.declarations,
+        linker.sources.bodies,
+        &linker.active_module,
+        name,
+    );
+    declared.ok_or_else(|| {
         KlibBodyDeclineReason::SignatureMismatch(format!(
             "an object literal's supertype {name:?} is not a selected classifier"
         ))

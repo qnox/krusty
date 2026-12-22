@@ -20,6 +20,7 @@ fn declaration() -> BackendCallableFact {
         compiler_intrinsic: None,
         semantic_role: None,
         overridden_declarations: Box::new([]),
+        overridden_interface_slots: Box::new([]),
         builtin_implementations: Box::new([]),
         member_realization: MemberRealization::Intrinsic(CompilerIntrinsic::ThrowableConstructor {
             kind: RuntimeExceptionKind::IllegalState,
@@ -61,6 +62,7 @@ fn declaration() -> BackendCallableFact {
         target_scheme: None,
         annotations: Box::new([]),
         signature_polymorphic: false,
+        contract: None,
     }
 }
 

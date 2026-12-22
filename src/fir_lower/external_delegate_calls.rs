@@ -104,7 +104,7 @@ impl BodyLowering<'_> {
             substitutions: &call.substitutions,
             extension_receiver_parameter: *extension_receiver_parameter,
             dispatch_receiver,
-            dispatch_class: None,
+            dispatch_class: super::delegated_properties::delegate_dispatch_class(call),
             extension_receiver,
             arguments: &checked,
             source_line,

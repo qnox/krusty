@@ -86,6 +86,7 @@ impl Declaration {
                 class_contract: None,
                 accessor: None,
                 compiled_parameters: None,
+                contract: None,
                 name: self.name,
                 kind: self.kind,
                 visibility: crate::types::Visibility::Public,

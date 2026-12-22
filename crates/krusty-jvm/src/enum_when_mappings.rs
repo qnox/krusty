@@ -165,7 +165,9 @@ impl EnumWhenLowering {
             return;
         };
         let key = match ir.expr(other) {
-            IrExpr::EnumEntry { classifier, name } if *classifier == subject_when.classifier => {
+            IrExpr::EnumEntry {
+                classifier, name, ..
+            } if *classifier == subject_when.classifier => {
                 let name = name.clone();
                 provider.claims.push(EnumSwitchRegistration {
                     classifier: subject_when.classifier,

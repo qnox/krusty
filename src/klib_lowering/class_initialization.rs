@@ -116,7 +116,12 @@ pub(super) fn plan<'a, 'b>(
     {
         return Ok(None);
     }
-    admit(header, TypeKind::Class, bodies, callees)
+    // An annotation class is an ordinary final class with a constructor, fields and getters.
+    let kind = match header.contract.kind {
+        TypeKind::Annotation => TypeKind::Annotation,
+        _ => TypeKind::Class,
+    };
+    admit(header, kind, bodies, callees)
 }
 
 /// The class initialization one constructor selects, planned once for every fact derived from it.

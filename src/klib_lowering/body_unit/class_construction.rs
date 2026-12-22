@@ -496,6 +496,7 @@ impl<'u, 's> Linker<'u, 's> {
         let mut class = IrClass::synthetic(classifier);
         class.is_source_declared = true;
         class.is_object = plan.header.contract.kind == crate::libraries::TypeKind::Object;
+        class.is_annotation = plan.header.contract.kind == crate::libraries::TypeKind::Annotation;
         if plan.header.contract.kind == crate::libraries::TypeKind::Enum {
             class.is_enum = true;
             class.declaration_name = Some(super::super::klib_types::classifier_declaration(

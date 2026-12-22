@@ -224,6 +224,7 @@ fn annotation_type(class: &OptionalAnnotationClass) -> LibraryType {
         annotation_targets: Some(crate::libraries::declared_targets(&declaration.annotations)),
         mapped_collection: None,
         mapped_builtin: false,
+        is_external: false,
         annotation_element_defaults: Vec::new(),
         deprecation: None,
     }
