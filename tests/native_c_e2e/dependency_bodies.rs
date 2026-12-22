@@ -299,18 +299,29 @@ package lib
 
 import kotlinx.cinterop.alignOf
 import kotlinx.cinterop.sizeOf
+import kotlinx.cinterop.typeOf
 import platform.posix.pthread_mutex_t
 
 fun mutexSize(): Long = sizeOf<pthread_mutex_t>()
+
+fun mutexType(): Any = typeOf<pthread_mutex_t>()
 
 fun mutexAlign(): Int = alignOf<pthread_mutex_t>()
 ";
 
 const STRUCT_SIZE_CONSUMER: &str = "\
+import kotlinx.cinterop.typeOf
 import lib.mutexAlign
 import lib.mutexSize
+import lib.mutexType
+import platform.posix.pthread_mutex_t
 
+@OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 fun box(): String {
+    if (mutexType() !== mutexType()) return \"typeOf is not one object per struct\"
+    if (mutexType() !== typeOf<pthread_mutex_t>()) return \"typeOf differs between modules\"
+    if (mutexType() !== pthread_mutex_t.Companion) return \"typeOf is not the companion\"
+
     if (mutexSize() != 40L) return \"mutexSize is ${mutexSize()}\"
     if (mutexAlign() != 8) return \"mutexAlign is ${mutexAlign()}\"
     return \"OK\"
