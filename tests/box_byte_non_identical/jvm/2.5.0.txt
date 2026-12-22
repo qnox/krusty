@@ -139,7 +139,6 @@ classes/kt496.kt
 classes/kt5347.kt
 classes/kt633.kt
 classes/kt723.kt
-classes/kt8011a.kt
 classes/nestedInitBlocksWithLambda.kt
 classes/typedDelegation.kt
 closures/captureExtensionReceiver.kt
@@ -150,11 +149,6 @@ closures/captureInSuperConstructorCall/localCapturedInLambdaInInnerClassInLocalC
 closures/captureInSuperConstructorCall/localFunctionCapturedInLambda.kt
 closures/captureInSuperConstructorCall/outerCapturedInInlineLambda.kt
 closures/captureInSuperConstructorCall/outerCapturedInInlineLambda2.kt
-closures/captureOuterProperty/captureFunctionInProperty.kt
-closures/captureOuterProperty/inProperty.kt
-closures/captureOuterProperty/inPropertyDeepObjectChain.kt
-closures/captureOuterProperty/inPropertyFromSuperClass.kt
-closures/captureOuterProperty/inPropertyFromSuperSuperClass.kt
 closures/capturedVarsOptimization/callableReferenceWithSwap.kt
 closures/capturedVarsOptimization/kt45446.kt
 closures/enclosingThis.kt
@@ -162,8 +156,6 @@ closures/kt11634.kt
 closures/kt11634_2.kt
 closures/kt11634_3.kt
 closures/kt11634_4.kt
-closures/kt19389.kt
-closures/kt19389_set.kt
 closures/kt4137.kt
 closures/kt47894_inlineFunWithObjectWithNothing.kt
 closures/localFunctionInInitBlock.kt
@@ -190,7 +182,6 @@ compileKotlinAgainstKotlin/jvm8/defaults/interop/likeSpecialization.kt
 compileKotlinAgainstKotlin/jvm8/defaults/interop/newAndOldSchemes2Compatibility.kt
 compileKotlinAgainstKotlin/unsignedTypesInAnnotations.kt
 contextParameters/callableReferences/contextual/boundContextArguments.kt
-contextParameters/callableReferences/contextual/delegation/multipleBoundValues.kt
 contextParameters/callableReferences/contextual/equality.kt
 contextParameters/callableReferences/contextual/fakeOverride.kt
 contextParameters/callableReferences/contextual/jvmStaticObjectFunction.kt
@@ -406,7 +397,6 @@ defaultArguments/kt48391.kt
 defaultArguments/suspendLambdaInTailrecDefault.kt
 delegatedProperty/DelegationByFunctionWithEnumUpperBound.kt
 delegatedProperty/beforeDeclarationContainerOptimization.kt
-delegatedProperty/delegateToSmartCastReceiver.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericSetValueViaSyntheticAccessor.kt
 delegatedProperty/kt35707.kt
@@ -633,8 +623,6 @@ inlineClasses/checkBoxingOnLocalVariableAssignmentsGeneric.kt
 inlineClasses/checkCallingMembersInsideInlineClassGeneric.kt
 inlineClasses/checkCastToInlineClass.kt
 inlineClasses/checkCastToInlineClassGeneric.kt
-inlineClasses/classInInlineClassInit.kt
-inlineClasses/classInInlineClassInitGeneric.kt
 inlineClasses/constructorCallableReference.kt
 inlineClasses/constructorCallableReferenceGeneric.kt
 inlineClasses/correctBoxingForBranchExpressions.kt
@@ -714,7 +702,6 @@ inlineEvaluationOrder/for.kt
 inlineStdlib/callableRefToFunInCurrentModule.kt
 innerClass/inCallableReferenceLHSclassReference.kt
 innerClass/qualifiedThis.kt
-innerNested/kt63732.kt
 innerNested/superConstructorCall/localClassOuterDiffersFromInnerOuter.kt
 innerNested/superConstructorCall/objectExtendsClassVararg.kt
 innerNested/superConstructorCall/objectExtendsInnerOfLocalVarargAndDefault.kt
@@ -760,9 +747,7 @@ localClasses/kt45383.kt
 localClasses/localClassCaptureExtensionReceiver.kt
 localClasses/localClassInParameterInitializer.kt
 localClasses/localDataClass.kt
-localClasses/localExtendsInnerAndReferencesOuterMember.kt
 localClasses/nameWithWhitespace.kt
-localClasses/subclassingExtensionReceiverClass.kt
 lower/forLoopsLowering/progressions.kt
 multiplatform/k2/annotations/expectAnnotationCallInLibrary.kt
 multiplatform/k2/annotations/optionalExpectation.kt
@@ -794,12 +779,10 @@ objects/selfReferenceToCompanionObjectInInlineLambdaInSuperConstructorCall.kt
 objects/selfReferenceToInterfaceCompanionObjectInAnonymousObjectInSuperConstructorCall.kt
 objects/selfReferenceToInterfaceCompanionObjectInInlineLambdaInSuperConstructorCall.kt
 objects/selfReferenceToObjectInInlineLambdaInSuperConstructorCall.kt
-objects/thisInConstructor.kt
 objects/throwingInitializersCompanionObjects.kt
 operatorConventions/BoundedGenericValueInRangeCheck.kt
 operatorConventions/compareTo/customCompareTo.kt
 operatorConventions/incDecOnObject.kt
-operatorConventions/kt14201.kt
 operatorConventions/kt14201_2.kt
 operatorConventions/operatorSetLambda.kt
 operatorConventions/overloadedSet.kt
@@ -816,11 +799,9 @@ properties/backingField/genericSupertypeWithValueClassExplicitBackingField.kt
 properties/backingField/nullableAnySupertypeWithValueClassExplicitBackingField.kt
 properties/backingField/nullableSupertypeWithValueClassExplicitBackingField.kt
 properties/backingField/typeCheckSupertypeWithValueClassExplicitBackingField.kt
-properties/classArtificialFieldInsideNested.kt
 properties/classFieldInsideLocalInSetter.kt
 properties/classFieldInsideNested.kt
 properties/classObjectProperties.kt
-properties/classPrivateArtificialFieldInsideNested.kt
 properties/const/intermoduleInlineConst.kt
 properties/kt1159.kt
 properties/lateinit/accessorExceptionPublic.kt
@@ -917,10 +898,8 @@ regressions/kt47279.kt
 regressions/libraryClassInheritedDefaults.kt
 regressions/libraryObjectValues.kt
 regressions/librarySamLambdaComparator.kt
-regressions/librarySequenceObject.kt
 regressions/lineBreakWhereKotlinIgnoresIt.kt
 regressions/localInnerSuperclassProjection.kt
-regressions/localObjectExtensionReceiver.kt
 regressions/loneCarriageReturnLineBreaks.kt
 regressions/memberLocalFunctions.kt
 regressions/multimodule/dependencyArrayView.kt
@@ -945,7 +924,6 @@ regressions/nonNullIntersectionPublishesAny.kt
 regressions/notNullDelegateLocalCapture.kt
 regressions/nothingBranchKeepsInferredResult.kt
 regressions/nullabilityForCommonCapturedSupertypes.kt
-regressions/objectCaptureOuterConstructorProperty.kt
 regressions/ordinaryAndSecondaryConstructorRoles.kt
 regressions/ordinaryClassCompanionBlockValueResult.kt
 regressions/primitiveArrayStorage.kt
