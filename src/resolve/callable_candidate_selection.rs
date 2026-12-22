@@ -1746,44 +1746,27 @@ impl Checker<'_> {
                     && tower_receiver_rank(candidate) == nearest_receiver
             })
             .collect::<Vec<_>>();
-        let mut maximal = Vec::new();
-        for (index, entry) in in_scope.iter().enumerate() {
-            let outranked = entry.0 .0 != best
-                && in_scope.iter().enumerate().any(|(other_index, other)| {
-                    if other_index == index || other.0 .0 <= entry.0 .0 {
-                        return false;
-                    }
-                    let mut pair = vec![other, entry];
-                    crate::symbol_resolver::retain_most_specific_declarations(
-                        &source,
-                        None,
-                        &mut pair,
-                        |(_, generic, _, _, _, candidate, _, parameters)| {
-                            let receiver = candidate
-                                .is_extension()
-                                .then(|| candidate.semantic_receiver())
-                                .flatten()
-                                .map(|receiver| {
-                                    crate::types::ty_subst(
-                                        receiver,
-                                        &crate::types::TyParamBindings::default(),
-                                    )
-                                });
-                            let member_owner = (candidate.kind == crate::libraries::FnKind::Member)
-                                .then_some(candidate.callable.owner);
-                            (receiver, parameters, *generic, member_owner)
-                        },
-                    );
-                    pair.len() == 1 && std::ptr::eq(pair[0], other)
-                });
-            if entry.0 .0 == best || !outranked {
-                maximal.push(index);
-            }
-        }
+        let retained = crate::symbol_resolver::retain_not_outranked(
+            &source,
+            &in_scope,
+            |(rank, ..)| rank.0,
+            |(_, generic, _, _, _, candidate, _, parameters)| {
+                let receiver = candidate
+                    .is_extension()
+                    .then(|| candidate.semantic_receiver())
+                    .flatten()
+                    .map(|receiver| {
+                        crate::types::ty_subst(receiver, &crate::types::TyParamBindings::default())
+                    });
+                let member_owner = (candidate.kind == crate::libraries::FnKind::Member)
+                    .then_some(candidate.callable.owner);
+                (receiver, parameters, *generic, member_owner)
+            },
+        );
         let mut maximal = in_scope
             .into_iter()
             .enumerate()
-            .filter_map(|(index, entry)| maximal.contains(&index).then_some(entry))
+            .filter_map(|(index, entry)| retained.contains(&index).then_some(entry))
             .collect::<Vec<_>>();
         let declared_receiver = |candidate: &SelectedCallable| {
             candidate
