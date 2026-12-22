@@ -46,8 +46,11 @@ class Client(private val holder: Holder) {\n\
 
 #[test]
 fn a_dependency_inline_body_keeps_kotlincs_operand_order_for_a_class_literal_and_a_try_value() {
-    let library = common::compile_libs_build("DependencyInlineArgumentOrderLibrary", &[("Lib.kt", LIBRARY)])
-        .expect("krusty builds the dependency");
+    let library = common::compile_libs_build(
+        "DependencyInlineArgumentOrderLibrary",
+        &[("Lib.kt", LIBRARY)],
+    )
+    .expect("krusty builds the dependency");
     let reference = library
         .reference_out()
         .expect("reference kotlinc builds the dependency")
