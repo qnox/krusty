@@ -145,7 +145,10 @@ impl BodyLowering<'_> {
                     sam,
                     inline_body: Some(inline_body),
                 };
-                ArrayInitializer::Inline(initializer)
+                ArrayInitializer::Inline {
+                    lambda: initializer,
+                    implementation: impl_fn,
+                }
             }
             _ => ArrayInitializer::Invoked(self.reusable_operand(
                 initializer,
@@ -167,9 +170,12 @@ impl BodyLowering<'_> {
             init: Some(index),
             named: false,
         });
-        let (function, inline) = match &initializer {
-            ArrayInitializer::Inline(lambda) => (*lambda, true),
-            ArrayInitializer::Invoked(operand) => (self.read_operand(operand), false),
+        let (function, inlined_implementation) = match &initializer {
+            ArrayInitializer::Inline {
+                lambda,
+                implementation,
+            } => (*lambda, Some(*implementation)),
+            ArrayInitializer::Invoked(operand) => (self.read_operand(operand), None),
         };
         let argument = self.ir.add_expr(IrExpr::GetValue(element_index_slot));
         let value = self.ir.add_expr(IrExpr::InvokeFunction {
@@ -179,9 +185,10 @@ impl BodyLowering<'_> {
             ret: element_type.get(),
             owner: None,
         });
-        if inline {
+        if let Some(implementation) = inlined_implementation {
             self.splice_inline_lambda(value, LambdaParameterBinding::Remapped)
                 .ok_or(FirLoweringFailure::UnsupportedIntrinsicCall)?;
+            self.ir.flatten_inlined_immediate_lambda(implementation);
         }
         let array = self.ir.add_expr(IrExpr::GetValue(array_slot));
         let element = self.ir.add_expr(IrExpr::GetValue(element_index_slot));
@@ -264,7 +271,10 @@ impl BodyLowering<'_> {
 
 enum ArrayInitializer {
     /// A lambda spliced into the loop.
-    Inline(crate::ir::ExprId),
+    Inline {
+        lambda: crate::ir::ExprId,
+        implementation: crate::ir::FunId,
+    },
     /// A function value invoked for every element.
     Invoked(ReusableOperand),
 }

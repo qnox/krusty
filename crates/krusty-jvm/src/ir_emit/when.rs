@@ -166,6 +166,17 @@ impl Emitter<'_> {
         Ty::Unit
     }
 
+    /// The JVM value a `when` leaves on the stack in value position: `kotlin/Unit` for an
+    /// exhaustive `Unit` switch (whose arms materialize `Unit.INSTANCE` themselves), else the
+    /// `when`'s recorded result type.
+    pub(super) fn when_emitted_value_ty(&self, expression: u32) -> Ty {
+        if self.is_unit_switch(expression) {
+            Ty::obj("kotlin/Unit")
+        } else {
+            self.when_value_ty(expression)
+        }
+    }
+
     /// A safe call's guard laid out as kotlinc writes it: `ifnull` to the null path, the selector
     /// falling through — `aload t; ifnull N; <selector>; goto E; N: <null result>; E:`. A guard
     /// inside a chain (see `link_safe_call_chain`) jumps to the chain's null exit and leaves
@@ -207,8 +218,11 @@ impl Emitter<'_> {
                         // keeps neither the line nor the `nop`.
                         IrExpr::Const(_) if after_diverging => {}
                         IrExpr::Const(_) => {
-                            emitter.mark_expression_start(arm, code);
-                            code.nop();
+                            emitter.write_start_site(
+                                arm,
+                                crate::line_numbers::visit_discarded_const,
+                                code,
+                            );
                         }
                         IrExpr::UnitInstance => {}
                         _ => emitter.emit(arm, code),
@@ -314,6 +328,29 @@ impl Emitter<'_> {
             && self.switch_plan(expression, branches).is_some()
     }
 
+    /// If `block` is a common-lowering `Unit` wrapper around an exhaustive `Unit` switch, return
+    /// the inner expression so emission materializes `Unit.INSTANCE` in each switch arm instead
+    /// of emitting a trailing singleton after the join.
+    pub(super) fn unit_switch_wrapper_effect(&self, block: u32) -> Option<u32> {
+        if !self.ir.whens.unit_value_wrappers.contains(&block) {
+            return None;
+        }
+        let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
+            return None;
+        };
+        let [effect] = stmts.as_slice() else {
+            return None;
+        };
+        let when = match self.ir.expr(*effect) {
+            IrExpr::When { .. } => *effect,
+            IrExpr::Block {
+                value: Some(when), ..
+            } => *when,
+            _ => return None,
+        };
+        self.is_unit_switch(when).then_some(*effect)
+    }
+
     /// A statement [`Self::is_unit_switch`] `when` that leaves its joined `Unit` on the stack: the
     /// last statement of a block, whose `Unit` value kotlinc discards after the block's locals
     /// end.
@@ -338,6 +375,9 @@ impl Emitter<'_> {
         let entry_stack = code.stack_snapshot();
         let has_else = branches.iter().any(|(c, _)| c.is_none());
         let exhaustive_result = self.ir.whens.exhaustive.get(&expression).copied();
+        if branches.is_empty() && exhaustive_result.is_none() {
+            return;
+        }
         // A no-`else` or `Unit` `when` is a statement, so nothing reaches the stack at `end`.
         let result_ty = self.when_value_ty(expression);
         let is_stmt =
@@ -361,10 +401,6 @@ impl Emitter<'_> {
                 .any(|(_, body)| self.ends_in_polymorphic_call(*body));
         let is_stmt = is_stmt && !keeps_value;
         let terminal_target = is_stmt.then_some(enclosing_terminal_target).flatten();
-        if self.emit_erased_any_safe_cast(expression, branches, code) {
-            discard_joined_value(discarded, result_ty, code);
-            return;
-        }
         // A `when` comparing ONE Int, Char or String local against constants is a JVM switch in kotlinc, not a chain
         // of comparisons. Everything above (the result type, the statement/value decision, the entry
         // height) applies unchanged; only the dispatch differs.
@@ -373,12 +409,19 @@ impl Emitter<'_> {
             // supply their own values, including null.
             let coerces_to_unit = result_ty == Ty::Unit
                 || self.ir.when_result_type(expression) == Some(krusty::types::Ty::Unit);
-            let (is_stmt, result_ty, keeps_value, terminal_target) =
-                if discarded && exhaustive && result_ty == Ty::Unit {
-                    (false, Ty::obj("kotlin/Unit"), !keeps_unit, None)
-                } else {
-                    (is_stmt, result_ty, keeps_value, terminal_target)
-                };
+            let (is_stmt, result_ty, keeps_value, terminal_target) = if exhaustive
+                && result_ty == Ty::Unit
+                && !self.machine_suspensions.contains_key(&expression)
+            {
+                (
+                    false,
+                    Ty::obj("kotlin/Unit"),
+                    discarded && !keeps_unit,
+                    None,
+                )
+            } else {
+                (is_stmt, result_ty, keeps_value, terminal_target)
+            };
             if !has_else && exhaustive_result.is_some() {
                 plan.no_branch_matched = Some(self.ir.whens.source_lines.get(&expression).copied());
             }
@@ -407,8 +450,14 @@ impl Emitter<'_> {
         // Every other `when`, an `if` included, still marks its own line there: a condition on a
         // later line marks that one at the same offset, and both entries stay.
         if let Some(&line) = self.ir.whens.source_lines.get(&expression) {
-            self.mark_expression_line(expression, line, code);
-            code.nop();
+            let lines = crate::line_numbers::NodeLines {
+                source_line: Some(line),
+            };
+            self.write_site(
+                expression,
+                crate::line_numbers::visit_when(true, lines),
+                code,
+            );
         } else {
             self.mark_line_before_operands(expression, code);
         }
@@ -446,7 +495,6 @@ impl Emitter<'_> {
                         code.restore_stack(&entry_stack);
                         continue;
                     }
-                    self.mark_line_before_converted_arm(*body, code);
                     if !self.emit_when_arm(
                         *body,
                         is_stmt,

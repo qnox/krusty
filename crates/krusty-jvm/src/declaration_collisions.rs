@@ -8,7 +8,7 @@ use krusty::diag::{DiagSink, Span};
 use krusty::ir::{FunId, IrFile};
 use krusty::types::TyKind;
 
-mod inherited_signature_diagnostics;
+pub(crate) mod inherited_signature_diagnostics;
 mod local_function_diagnostics;
 mod package_method_diagnostics;
 mod property_marker_diagnostics;
@@ -110,15 +110,20 @@ pub(super) fn validate(
     delegated_arrays: &crate::property_references::DelegatedPropertyArrays,
     diags: &mut DiagSink,
 ) -> Result<(), ()> {
-    let platform_clash = report_platform_declaration_clashes(ir, override_results, diags)
-        | inherited_signature_diagnostics::report(
+    let errors_before = diags.error_count();
+    crate::jvm_checks::run(
+        &crate::jvm_checks::ClashSubject {
             ir,
-            &inherited_signature_diagnostics::SlotSignatureFacts {
+            slots: inherited_signature_diagnostics::SlotSignatureFacts {
                 override_results,
                 callables,
             },
-            diags,
-        )
+        },
+        diags,
+    );
+    let slot_clash = diags.error_count() > errors_before;
+    let platform_clash = report_platform_declaration_clashes(ir, override_results, diags)
+        | slot_clash
         | report_jvm_field_companion_alias_clashes(ir, diags)
         | report_jvm_field_enum_entry_clashes(ir, diags)
         | report_jvm_field_companion_block_const_clashes(ir, diags)

@@ -253,6 +253,43 @@ impl Emitter<'_> {
         true
     }
 
+    /// Whether `declaration` is an inline lambda's receiver bound to a plain local of a value
+    /// class. kotlinc passes the local's own slot for the generic parameter and stores it into
+    /// the receiver through the coercion the inliner erases, so the load carries no line of its
+    /// own: the line starts at the store.
+    fn loads_value_class_local_receiver(&self, declaration: ExprId, initializer: ExprId) -> bool {
+        let IrExpr::Variable { ty, .. } = *self.ir.expr(declaration) else {
+            return false;
+        };
+        // A value class over a reference is typed by its carrier here; the checked type of the
+        // initializer still names the class.
+        let is_value_class = |ty: Ty| {
+            !ty.is_nullable()
+                && (ty.is_unsigned_array()
+                    || ty
+                        .obj_internal()
+                        .is_some_and(|name| self.ir.is_value_class_name(name)))
+        };
+        matches!(
+            self.ir.debug_local_provenance(declaration),
+            Some(krusty::ir::IrDebugLocalProvenance::InlineLambdaReceiver { .. })
+        ) && (is_value_class(ty)
+            || self
+                .ir
+                .logical_type(initializer)
+                .is_some_and(|logical| is_value_class(logical.canonical_semantic())))
+            && self.plain_local_operand(initializer)
+    }
+
+    /// [`Self::loads_value_class_local_receiver`] for the receiver variable `declaration`.
+    pub(super) fn receiver_stores_value_class_local(&self, declaration: ExprId) -> bool {
+        matches!(
+            *self.ir.expr(declaration),
+            IrExpr::Variable { init: Some(initializer), .. }
+                if self.loads_value_class_local_receiver(declaration, initializer)
+        )
+    }
+
     /// kotlinc gives a receiver that a block reads more than once its slot before the temporaries
     /// its operand allocates (a vararg array, say), when that operand asserts an extension
     /// receiver not null. Record which of `stmts`' operand bindings that applies to, so
@@ -429,6 +466,12 @@ impl Emitter<'_> {
                 .unwrap_or_else(|| self.enter_unassigned_value(index, slot_ty, holds_operand));
             self.unassigned_values.remove(&index);
             store(slot_ty, slot, code);
+            // The inliner stores a call's operand itself, and the transformer restores a suspend
+            // lambda's parameter itself: neither leaves the label `visitVariable` writes after a
+            // source declaration's store.
+            if !holds_operand && !self.suspend_lambda_parameter_reads.contains(&declaration) {
+                code.mark_unnamed_label();
+            }
             self.mark_suspend_lambda_parameter_read(declaration, code);
             slot
         } else {
@@ -584,27 +627,52 @@ impl Emitter<'_> {
                     let declared_try = matches!(self.ir.expr(initializer), IrExpr::Try { .. })
                         .then_some(initializer);
                     let outer_try = std::mem::replace(&mut self.declared_try, declared_try);
-                    // kotlinc's `visitVariable` materializes a generic result at the slot after
-                    // it marks the initializer's line, so an inlined call's erased result is
-                    // unboxed on the declaration's line rather than on the inlined body's.
+                    // kotlinc's `visitVariable` materializes a generic result or coerced `Unit`
+                    // at the slot after it marks the initializer's line, so an inlined call's
+                    // erased result or `Unit.INSTANCE` is realized after the initializer line and
+                    // before the declaration line.
                     let source = match self.erased_scalar_result(initializer) {
                         Some((call, slot)) => {
                             self.emit_deferred_coercion(initializer, call, code);
                             slot
                         }
-                        None => match self.conditional_distributing_to(initializer, slot_ty) {
-                            // The conditional's branches convert to the declared type where they
-                            // produce the value, so the slot takes it as it is.
-                            Some(conditional) => {
-                                self.branch_casts.insert(conditional, slot_ty);
-                                let produced = self.emit_consumed_operand(initializer, code);
-                                if self.branch_casts.remove(&conditional).is_none() {
+                        None => match self.deferred_unit_initializer_effect(initializer, slot_ty) {
+                            Some(effect) => {
+                                self.emit_discarding(effect, code);
+                                if code.is_dead() {
                                     slot_ty
                                 } else {
-                                    produced
+                                    Ty::Unit
                                 }
                             }
-                            None => self.emit_consumed_operand(initializer, code),
+                            None => match self.conditional_distributing_to(initializer, slot_ty) {
+                                // The conditional's branches convert to the declared type where they
+                                // produce the value, so the slot takes it as it is.
+                                Some(conditional) => {
+                                    self.branch_casts.insert(conditional, slot_ty);
+                                    let produced = self.emit_consumed_operand(initializer, code);
+                                    if self.branch_casts.remove(&conditional).is_none() {
+                                        slot_ty
+                                    } else {
+                                        produced
+                                    }
+                                }
+                                None => {
+                                    let value_class_receiver = self
+                                        .loads_value_class_local_receiver(declaration, initializer);
+                                    let saved = self.operand_lines.suppress_unsigned_local_line;
+                                    self.operand_lines.suppress_unsigned_local_line |=
+                                        value_class_receiver;
+                                    let source = self.emit_consumed_operand(initializer, code);
+                                    self.operand_lines.suppress_unsigned_local_line = saved;
+                                    if let Some((block, line)) =
+                                        self.operand_lines.value_class_receiver_line.take()
+                                    {
+                                        self.mark_expression_line(block, line, code);
+                                    }
+                                    source
+                                }
+                            },
                         },
                     };
                     self.declared_try = outer_try;
@@ -845,6 +913,44 @@ impl Emitter<'_> {
 }
 
 impl Emitter<'_> {
+    /// A checked `Unit` value materialization (`Block { stmts: [effect], value: Some(UnitInstance) }`
+    /// with a positionless singleton) initializing a named reference local. kotlinc's
+    /// `visitVariable` evaluates the effect first, marks the initializer's start line, materializes
+    /// `Unit.INSTANCE`, and marks the declaration's line before `astore`.
+    fn deferred_unit_initializer_effect(&self, initializer: ExprId, slot_ty: Ty) -> Option<ExprId> {
+        if !slot_ty.is_reference() {
+            return None;
+        }
+        let IrExpr::Block {
+            stmts,
+            value: Some(unit),
+        } = self.ir.expr(initializer)
+        else {
+            return None;
+        };
+        let [effect] = stmts.as_slice() else {
+            return None;
+        };
+        if matches!(self.ir.expr(*effect), IrExpr::Variable { .. })
+            || !matches!(self.ir.expr(*unit), IrExpr::UnitInstance)
+            || self.ir.source_line(*unit).is_some()
+            || self.ir.start_line(*unit).is_some()
+            || self.ir.retains_inline_unit_line(*unit)
+            || self.ir.is_inline_copy(initializer)
+            || self.ir.is_inline_result_boundary(initializer)
+            || self.ir.external_inline_expansions.contains(&initializer)
+            || self.ir.external_frame_closes.contains_key(&initializer)
+            || self.ir.inline_regions.contains(&initializer)
+            || self.transformed_result(initializer).is_some()
+            || self.machine_suspensions.contains_key(&initializer)
+            || self.ir.evaluated_result_end_line(initializer).is_some()
+            || self.unit_switch_wrapper_effect(initializer).is_some()
+        {
+            return None;
+        }
+        Some(*effect)
+    }
+
     /// Emit `value` for a reference consumer when it ends in a read of a value held boxed: the
     /// consumer takes the box the slot holds, as kotlinc's inlined body passes the erased
     /// parameter on. Returns the slot's type, or `None` when `value` reads no boxed value.

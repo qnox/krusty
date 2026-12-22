@@ -80,24 +80,51 @@ pub(crate) fn inline_class_is_public(
 }
 
 /// `@Metadata.xi` of continuation class `class`: public when a method's `$$forInline` copy
-/// constructs it, package-private otherwise, and part of the public ABI when the function it
-/// re-enters is in a public inline function's scope.
+/// constructs it, local when it serves a lifted local suspend function or a member of a local,
+/// anonymous, lambda, or callable-reference class (enum-entry bodies remain protected), and
+/// package-private otherwise; marked part of the public ABI when in a public inline function's
+/// scope.
 pub(super) fn continuation_class_xi(ir: &krusty::ir::IrFile, class: &krusty::ir::IrClass) -> i32 {
-    let class = ir
+    let class_id = ir
         .class_id_by_name(class.fq_name_id())
         .expect("a written continuation class is in the file");
-    let visibility = if crate::suspend_inline_functions::constructed_by_method_copy(ir, class) {
+    let function = ir.jvm_continuation_functions.get(&class_id).copied();
+    let visibility = if crate::suspend_inline_functions::constructed_by_method_copy(ir, class_id) {
         SYNTHETIC_PUBLIC
+    } else if function.is_some_and(|function| is_local_continuation(ir, class, function)) {
+        SYNTHETIC_LOCAL
     } else {
         SYNTHETIC_PROTECTED
     };
-    let function = ir.jvm_continuation_functions.get(&class).copied();
     let enclosure = function.map(krusty::ir::IrEnclosure::Function);
     if enclosure.is_some() && in_public_inline_scope(ir, enclosure) {
         synthetic_class_xi(visibility) | METADATA_PUBLIC_ABI_FLAG
     } else {
         synthetic_class_xi(visibility)
     }
+}
+
+fn is_local_continuation(
+    ir: &krusty::ir::IrFile,
+    class: &krusty::ir::IrClass,
+    function: krusty::ir::FunId,
+) -> bool {
+    if ir.lifted_functions.contains_key(&function) || ir.lambda_origins.contains_key(&function) {
+        return true;
+    }
+    let mut owners = class.fq_name_id().existing_nested_owners().into_iter();
+    owners
+        .find_map(|owner| ir.class_id_by_name(owner))
+        .is_some_and(|owner_id| {
+            let owner = &ir.classes[owner_id as usize];
+            !owner.is_enum_entry
+                && (owner.is_local_class
+                    || owner.is_anonymous_object
+                    || owner.func_ref.is_some()
+                    || owner.prop_ref.is_some()
+                    || owner.lambda.is_some()
+                    || is_local_continuation(ir, owner, function))
+        })
 }
 
 /// Whether code at `enclosure` is in the scope of an `inline` function other code can inline: one
@@ -187,4 +214,160 @@ pub(super) fn finish_public_synthetic_class(
         &[],
     );
     env.run.finish_class(cw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use krusty::fir::{FirLiftingSite, FirLiftingStep, SourceFileId};
+    use krusty::ir::{FrDispatch, FuncRef, IrClass, IrFile, IrFunction, IrLiftingSequence};
+    use krusty::lifting_provenance::LiftingCallableKind;
+    use krusty::types::{type_name, Ty, Visibility};
+
+    fn suspend_fn(ir: &mut IrFile, name: &str, inline: bool) -> krusty::ir::FunId {
+        let fid = ir.add_fun(IrFunction {
+            name: name.to_string(),
+            params: Vec::new(),
+            ret: Ty::String,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        ir.suspend_funs.push(fid);
+        ir.set_method_visibility(fid, Visibility::Public);
+        if inline {
+            ir.inline_fns.insert(fid);
+        }
+        fid
+    }
+
+    #[test]
+    fn continuation_xi_distinguishes_top_level_local_enum_entry_and_public_inline_scopes() {
+        let mut ir = IrFile::default();
+        let top_fn = suspend_fn(&mut ir, "topSuspend", false);
+        let top_cont = ir.add_class(IrClass::synthetic(type_name("demo/TestKt$topSuspend$1")));
+        ir.jvm_continuation_functions.insert(top_cont, top_fn);
+        assert_eq!(
+            continuation_class_xi(&ir, &ir.classes[top_cont as usize]),
+            560
+        );
+
+        let local_fn = suspend_fn(&mut ir, "box$localSuspend", false);
+        let sequence = IrLiftingSequence {
+            source: SourceFileId::from_raw(0),
+            owner: "demo/TestKt".into(),
+            container: "box".into(),
+        };
+        ir.lifted_functions.insert(
+            local_fn,
+            (
+                sequence.clone(),
+                FirLiftingSite {
+                    owner: sequence.owner.clone(),
+                    container: sequence.container.clone(),
+                    path: vec![FirLiftingStep {
+                        kind: LiftingCallableKind::LocalFunction,
+                        name: Some("localSuspend".into()),
+                        position: 0,
+                    }]
+                    .into_boxed_slice(),
+                    lifted: true,
+                    in_parameter_default: false,
+                },
+            ),
+        );
+        let local_cont = ir.add_class(IrClass::synthetic(type_name(
+            "demo/TestKt$box$localSuspend$1",
+        )));
+        ir.jvm_continuation_functions.insert(local_cont, local_fn);
+        assert_eq!(
+            continuation_class_xi(&ir, &ir.classes[local_cont as usize]),
+            1328
+        );
+
+        let mut ref_class = IrClass::synthetic(type_name("demo/TestKt$box$1$1"));
+        ref_class.func_ref = Some(FuncRef {
+            adapted: false,
+            fun_interface_constructor: false,
+            bound: false,
+            bound_contexts: 0,
+            field_capture_count: 0,
+            capture_fields: Vec::new(),
+            arity: 1,
+            is_suspend: true,
+            declaration_suspend: true,
+            module_target: None,
+            local_target: None,
+            owner_class: None,
+            fn_name: "ok".into(),
+            flags: 0,
+            dispatch: FrDispatch::Static,
+            call_owner: None,
+            call_name: "ok".into(),
+            reflection_name: None,
+            reflection_receiver_parameter: false,
+            reflection_target_ret_ty: None,
+            reflection_target_param_tys: None,
+            call_interface: false,
+            param_tys: vec![Ty::Unit],
+            ret_ty: Ty::String,
+            target_param_tys: Vec::new(),
+            target_ret_ty: Ty::String,
+            unbox_params: Vec::new(),
+            unbox_param_nullable: Vec::new(),
+            box_ret: None,
+            staticbound_recv_unbox: None,
+            bound_context_unbox: Vec::new(),
+            invoke: None,
+            function_type: Ty::String,
+            reflection_signature: None,
+            reflected: krusty::ir::ReflectedCallable::Source,
+            reflected_function: None,
+            invoke_renamed: false,
+        });
+        ir.add_class(ref_class);
+        let ref_fn = suspend_fn(&mut ir, "invoke", false);
+        let ref_cont = ir.add_class(IrClass::synthetic(type_name(
+            "demo/TestKt$box$1$1$invoke$1",
+        )));
+        ir.jvm_continuation_functions.insert(ref_cont, ref_fn);
+        assert_eq!(
+            continuation_class_xi(&ir, &ir.classes[ref_cont as usize]),
+            1328
+        );
+
+        let mut enum_entry = IrClass::synthetic(type_name("demo/E$A"));
+        enum_entry.is_anonymous_object = true;
+        enum_entry.is_enum_entry = true;
+        ir.add_class(enum_entry);
+        let enum_fn = suspend_fn(&mut ir, "enumSuspend", false);
+        let enum_cont = ir.add_class(IrClass::synthetic(type_name("demo/E$A$enumSuspend$1")));
+        ir.jvm_continuation_functions.insert(enum_cont, enum_fn);
+        assert_eq!(
+            continuation_class_xi(&ir, &ir.classes[enum_cont as usize]),
+            560
+        );
+
+        let pub_inline = suspend_fn(&mut ir, "pubInline", true);
+        let mut anon = IrClass::synthetic(type_name("demo/TestKt$pubInline$1"));
+        anon.is_anonymous_object = true;
+        anon.enclosure = Some(krusty::ir::IrEnclosure::Function(pub_inline));
+        ir.add_class(anon);
+        let in_pub_inline_fn = suspend_fn(&mut ir, "inPubInline", false);
+        ir.classes.push({
+            let mut cont = IrClass::synthetic(type_name("demo/TestKt$pubInline$1$inPubInline$1"));
+            cont.enclosure = None;
+            cont
+        });
+        let in_pub_inline_cont = (ir.classes.len() - 1) as krusty::ir::ClassId;
+        ir.functions[in_pub_inline_fn as usize].dispatch_receiver =
+            Some(type_name("demo/TestKt$pubInline$1"));
+        ir.jvm_continuation_functions
+            .insert(in_pub_inline_cont, in_pub_inline_fn);
+        assert_eq!(
+            continuation_class_xi(&ir, &ir.classes[in_pub_inline_cont as usize]),
+            1456
+        );
+    }
 }

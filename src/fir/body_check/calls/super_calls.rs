@@ -178,6 +178,7 @@ impl BodyFirChecker<'_> {
             parameter_types: parameters.into_boxed_slice(),
             arguments: checked.into_boxed_slice(),
             substitutions: Box::new([]),
+            delegated_forwarder: None,
         }))
     }
 }

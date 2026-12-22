@@ -142,6 +142,8 @@ pub(crate) struct ExternalCallRequest<'a> {
     /// receiver names a subclass of it.
     pub(crate) declaring_receiver: Option<ResolvedTy>,
     pub(crate) parameters: &'a [ResolvedTy],
+    pub(crate) declared_parameters: Option<&'a [ResolvedTy]>,
+    pub(crate) inline_modifiers: &'a [crate::types::InlineParameterModifier],
     pub(crate) result: ResolvedTy,
     pub(crate) declared_result: Option<ResolvedTy>,
     pub(crate) overridden_results: &'a [ResolvedTy],
@@ -449,6 +451,8 @@ impl BodyLowering<'_> {
             declared_receiver,
             declaring_receiver,
             parameters,
+            declared_parameters,
+            inline_modifiers,
             result,
             declared_result,
             overridden_results,
@@ -586,8 +590,14 @@ impl BodyLowering<'_> {
                 }
             }
         }
+        let delegated_forwarder = dispatch_receiver
+            .is_some()
+            .then(|| self.delegated_forwarder(dispatch_class, target))
+            .flatten();
+        let arg_count = args.len();
         let call = self.ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder,
                 target,
                 default_provider,
                 params: parameter_types,
@@ -628,6 +638,33 @@ impl BodyLowering<'_> {
             self.ir.call_declared_ret.insert(call, result.get());
         }
         if inline.can_inline() {
+            let kept = (0..boundary_parameters.len())
+                .filter(|slot| !boundary_defaults.contains(&(*slot as u32)))
+                .collect::<Vec<_>>();
+            if kept.len() == arg_count {
+                if inline_modifiers.len() == boundary_parameters.len() {
+                    let modifiers = kept
+                        .iter()
+                        .map(|&slot| {
+                            if extension_receiver_parameter == Some(slot as u32) {
+                                crate::types::InlineParameterModifier::Noinline
+                            } else {
+                                inline_modifiers[slot]
+                            }
+                        })
+                        .collect::<Box<[crate::types::InlineParameterModifier]>>();
+                    self.ir.call_inline_modifiers.insert(call, modifiers);
+                }
+                if let Some(declared) = declared_parameters
+                    .filter(|declared| declared.len() == boundary_parameters.len())
+                {
+                    let params = kept
+                        .iter()
+                        .map(|&slot| declared[slot].get())
+                        .collect::<Box<[Ty]>>();
+                    self.ir.call_declared_params.insert(call, params);
+                }
+            }
             self.ir.inline_call_sites.insert(call);
         }
         if suspend {
@@ -831,6 +868,7 @@ impl BodyLowering<'_> {
                 let default = self.ir.add_expr(IrExpr::Const(IrConst::Int(*default)));
                 let capacity_call = self.ir.add_expr(IrExpr::Call {
                     callee: Box::new(Callee::External {
+                        delegated_forwarder: None,
                         target: call.declaration,
                         default_provider: None,
                         params: call.parameters.iter().map(|ty| ty.get()).collect(),
@@ -992,6 +1030,7 @@ impl BodyLowering<'_> {
         };
         let append_call = self.ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target: append_target,
                 default_provider: None,
                 params: append_params,
@@ -1539,7 +1578,7 @@ impl BodyLowering<'_> {
             defaults: defaults.into_boxed_slice(),
             default_prefix_count,
         });
-        self.record_annotation_construction(construction, classifier, annotation)?;
+        self.record_annotation_construction(construction, classifier, annotation, true)?;
         Some(self.wrap_call_statements(statements, construction))
     }
 
@@ -1548,6 +1587,7 @@ impl BodyLowering<'_> {
         construction: ExprId,
         classifier: crate::types::TypeName,
         annotation: Option<&FirAnnotationConstruction>,
+        external: bool,
     ) -> Option<()> {
         let Some(annotation) = annotation else {
             return Some(());
@@ -1589,6 +1629,7 @@ impl BodyLowering<'_> {
                 arguments: annotation.arguments.clone(),
                 defaults,
                 scopes: vec![enclosing_class],
+                external,
             },
         );
         Some(())
@@ -1618,6 +1659,7 @@ impl BodyLowering<'_> {
                 Some(self.ir.add_expr(IrExpr::EnumEntry {
                     classifier: *classifier,
                     name: name.clone(),
+                    self_receiver: None,
                 }))
             }
             FirAnnotationDefaultValue::KClass(classifier) => {
@@ -1644,17 +1686,32 @@ impl BodyLowering<'_> {
                 }))
             }
             FirAnnotationDefaultValue::Annotation {
+                constructor,
                 classifier,
                 members,
                 values,
+                defaults,
                 arguments,
             } => {
-                if members.len() != values.len() {
+                if members.len() != values.len() || members.len() != defaults.len() {
                     return None;
                 }
-                let args = values
+                let mut args = Vec::new();
+                let mut omitted_defaults = Vec::new();
+                for (ordinal, value) in values.iter().enumerate() {
+                    let ordinal_u32 = u32::try_from(ordinal).ok()?;
+                    if arguments.omits(ordinal_u32) && defaults[ordinal].is_some() {
+                        omitted_defaults.push(ordinal_u32);
+                    } else {
+                        args.push(self.lower_annotation_default(value)?);
+                    }
+                }
+                let lowered_defaults = defaults
                     .iter()
-                    .map(|value| self.lower_annotation_default(value))
+                    .map(|default| match default {
+                        Some(default) => self.lower_annotation_default(default).map(Some),
+                        None => Some(None),
+                    })
                     .collect::<Option<Vec<_>>>()?;
                 let ctor_params = members.iter().map(|(_, ty)| *ty).collect();
                 let construction = self.ir.add_expr(IrExpr::New {
@@ -1664,18 +1721,25 @@ impl BodyLowering<'_> {
                     declared_params: None,
                     ctor_desc: None,
                     external_target: None,
-                    defaults: Box::new([]),
+                    defaults: omitted_defaults.into_boxed_slice(),
                     default_prefix_count: 0,
                 });
+                if let Some(constructor) = *constructor {
+                    self.ir
+                        .module_constructions
+                        .selected
+                        .insert(construction, constructor);
+                }
                 self.ir.annotation_constructions.insert(
                     construction,
                     crate::ir::IrAnnotationConstruction {
                         interface: *classifier,
                         members: members.clone(),
                         arguments: arguments.clone(),
-                        defaults: vec![None; members.len()],
+                        defaults: lowered_defaults,
                         // Evaluated where the constructions omitting this element are.
                         scopes: Vec::new(),
+                        external: constructor.is_none(),
                     },
                 );
                 Some(construction)
@@ -1766,7 +1830,7 @@ impl BodyLowering<'_> {
             .module_constructions
             .selected
             .insert(construction, constructor);
-        self.record_annotation_construction(construction, classifier, annotation)?;
+        self.record_annotation_construction(construction, classifier, annotation, false)?;
         Some(self.wrap_call_statements(statements, construction))
     }
 
@@ -2006,8 +2070,18 @@ impl BodyLowering<'_> {
         // declaration's default stub, as kotlinc's does, so it expands nothing here. Any other call
         // either stays a call the backend inlines from the callee's compiled body, or expands the
         // callee's template here.
+        // A function the file declares inlines its compiled `$default` stub when the call omits
+        // arguments, as kotlinc does; a template of another file still expands.
+        let inlines_default_stub = has_defaults
+            && function
+                .is_some_and(|function| !self.ir.foreign_inline_templates.contains(&function));
         let route = (callable.is_inline() && inherited_default_provider.is_none()).then(|| {
-            self.same_module_inline_route(target, function, &inline_lambdas, has_defaults)
+            self.same_module_inline_route(
+                target,
+                function,
+                &inline_lambdas,
+                has_defaults && !inlines_default_stub,
+            )
         });
         if let Some(inline_route::InlineCallRoute::Expansion(reason)) = route {
             crate::trace_compiler!(
@@ -2209,7 +2283,9 @@ impl BodyLowering<'_> {
         // carrier, while a generic `T` merely specialized to `X` yields a boxed value across erasure.
         // External/library calls publish the same fact in their respective constructors.
         self.ir.call_declared_ret.insert(call, declaration_result);
-        if !has_defaults {
+        // A call inlined from the compiled `$default` stub names each declared parameter, omitted
+        // ones included, as the stub's operands do.
+        if !has_defaults || route == Some(inline_route::InlineCallRoute::CompiledBody) {
             self.ir.call_declared_params.insert(
                 call,
                 selected_declaration_parameter_types.into_boxed_slice(),

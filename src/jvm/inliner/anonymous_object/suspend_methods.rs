@@ -194,7 +194,7 @@ pub(super) fn transform(
     };
     let (body, machine) =
         match transform_named_function(body, &function).map_err(RegenerationError::Coroutine)? {
-            Transformed::TailCalls(body) => (body, None),
+            Transformed::TailCalls(body) => (*body, None),
             Transformed::StateMachine(machine) => {
                 let machine = *machine;
                 (
