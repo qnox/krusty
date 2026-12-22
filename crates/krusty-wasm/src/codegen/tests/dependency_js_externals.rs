@@ -105,3 +105,25 @@ fn source_external_functions_run_against_the_javascript_host() {
     );
     assert!(output.stderr.is_empty());
 }
+
+#[test]
+fn a_source_external_with_a_module_does_not_import_a_global_function() {
+    let target = WasmTarget::Js;
+    let source = r#"
+        import kotlin.js.JsModule
+        @JsModule("host-module.mjs")
+        external fun hostAdd(left: Int, right: Int): Int
+        fun main() { println(hostAdd(1, 2)) }
+    "#;
+    let (outputs, diagnostics) = compile_program_with_provider(
+        target,
+        Entry::Main,
+        &[source],
+        super::reference_stdlib(target),
+    );
+    assert!(outputs.is_empty());
+    assert_eq!(
+        diagnostics,
+        ["krusty: the wasm backend does not support the bodiless function `hostAdd` yet"]
+    );
+}
