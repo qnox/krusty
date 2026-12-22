@@ -1938,6 +1938,27 @@ fn wasm_library_calls_an_abstract_member_of_an_internal_class_runs() {
 }
 
 #[test]
+fn wasm_library_constructs_a_private_class_leaving_defaults_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodyConstructsClassLeavingDefaults.kt");
+    let stem = "DependencyBodyConstructsClassLeavingDefaults";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the construction leaving defaults");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a construction of a private class leaving defaults on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn wasm_library_not_null_assertion_into_a_nullable_property_runs() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt"
