@@ -266,11 +266,15 @@ impl Checker<'_> {
                     },
                     &rejections.call_candidates,
                 ),
-            MemberExtensionFunctionSelection::Ambiguous(_) => {
-                self.diags.error(
-                    self.call_callee_name_span(call),
-                    format!("overload resolution ambiguity for member '{name}'"),
+            MemberExtensionFunctionSelection::Ambiguous(candidates) => {
+                let message = Self::ambiguous_candidates_message(
+                    name,
+                    candidates
+                        .iter()
+                        .map(|candidate| &candidate.diagnostic_candidate),
                 );
+                self.diags
+                    .report_error(self.call_callee_name_span(call), message);
                 Some(Ty::Error)
             }
         }
