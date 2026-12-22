@@ -183,15 +183,32 @@ impl Body<'_> {
                 let name = function_value_names::class_name(shape, &codes);
                 self.runtime.function_value_to_string(self.module, &name)
             }
-            None => match (
-                function_value_names::sam_class_name(self.ir, site),
-                self.property_reference_text(site),
-            ) {
-                (Some(name), _) => self.runtime.function_value_to_string(self.module, &name),
-                (None, Some(text)) => self.runtime.constant_to_string(self.module, &text),
-                // kotlinc-wasm names this value's class otherwise, or prints it otherwise.
-                (None, None) => self.runtime.objects.trap(self.module, to_string_ty),
-            },
+            None => {
+                let enclosing_class = match self.scope {
+                    krusty::ir::IrEnclosure::Function(function) => self.ir.functions
+                        [function as usize]
+                        .dispatch_receiver
+                        .and_then(|owner| self.ir.class_id_by_name(owner)),
+                    krusty::ir::IrEnclosure::Constructor { class, .. }
+                    | krusty::ir::IrEnclosure::DefaultConstructor { class, .. }
+                    | krusty::ir::IrEnclosure::ClassInitializer(class)
+                    | krusty::ir::IrEnclosure::Classifier(class) => Some(class),
+                    krusty::ir::IrEnclosure::File
+                    | krusty::ir::IrEnclosure::DefaultFunction(_)
+                    | krusty::ir::IrEnclosure::Lambda(_)
+                    | krusty::ir::IrEnclosure::PropertyAccessor { .. }
+                    | krusty::ir::IrEnclosure::VersionWrapper { .. } => None,
+                };
+                match (
+                    function_value_names::sam_class_name(self.ir, site, enclosing_class),
+                    self.property_reference_text(site),
+                ) {
+                    (Some(name), _) => self.runtime.function_value_to_string(self.module, &name),
+                    (None, Some(text)) => self.runtime.constant_to_string(self.module, &text),
+                    // kotlinc-wasm names this value's class otherwise, or prints it otherwise.
+                    (None, None) => self.runtime.objects.trap(self.module, to_string_ty),
+                }
+            }
         };
         let callable = sam.is_none_or(|target| {
             classifier_and_supertypes(self.classifiers, target.classifier)

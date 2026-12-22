@@ -300,6 +300,7 @@ pub(super) fn lower_file(
     };
     let planned_tables = planned_tables(ir, plan, module_tables, module, &runtime.objects);
     let reach = std::cell::RefCell::new(FileReach::default());
+    let unprinted_values = objects::UnprintedValues::new(ir, callables);
     let delegates = local_delegates::prepare(ir, module, runtime);
     let context = FileContext {
         array_range_checks,
@@ -320,6 +321,7 @@ pub(super) fn lower_file(
         inert_singleton_bindings: &inert_singleton_bindings,
         properties: property_registry,
         reach: &reach,
+        unprinted_values: &unprinted_values,
         delegates: &delegates,
         class_initializers: &class_initializers,
     };
@@ -513,7 +515,7 @@ pub(super) fn lower_file(
             }
         }
     }
-    if objects::holds_unprinted_values(ir, callables) {
+    if unprinted_values.first().is_some() {
         reach.bodiless_value(AnyMember::ToString);
     }
     class_literals::name_type_infos(module, runtime, classifiers);
@@ -587,6 +589,7 @@ struct FileContext<'a> {
     properties: &'a PropertyRegistry,
     /// What the file's bodies record for the module about calls through `kotlin.Any`'s slots.
     reach: &'a std::cell::RefCell<FileReach>,
+    unprinted_values: &'a objects::UnprintedValues<'a>,
     /// Local delegated-property accessors and the one object each property's convention receives.
     delegates: &'a local_delegates::Prepared,
     /// The class static plan and the initializer of each class it gives statics.
@@ -894,6 +897,7 @@ struct Body<'a> {
     properties: &'a PropertyRegistry,
     /// What this file's bodies record for the module about calls through `kotlin.Any`'s slots.
     reach: &'a std::cell::RefCell<FileReach>,
+    unprinted_values: &'a objects::UnprintedValues<'a>,
     delegates: &'a local_delegates::Prepared,
     class_initializers: &'a class_statics::ClassInitializers,
     code: Code,
@@ -971,6 +975,7 @@ impl<'a> Body<'a> {
             inert_singleton_bindings: context.inert_singleton_bindings,
             properties: context.properties,
             reach: context.reach,
+            unprinted_values: context.unprinted_values,
             delegates: context.delegates,
             class_initializers: context.class_initializers,
             code: Code::default(),

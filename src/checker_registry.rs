@@ -1,0 +1,115 @@
+//! The reporter every declaration checker reports through.
+//!
+//! A check is a function over a subject that reports through a [`Reporter`]. The reporter
+//! accepts a kotlinc [`DiagnosticName`], takes the severity from the release's diagnostic table,
+//! and owns suppression, so a check cannot report a mis-severed diagnostic or bypass `@Suppress`.
+//! The frontend registers its checks over resolved declarations in `resolve::checkers`; a backend
+//! registers the checks that need its own facts (the JVM's physical signatures) in a table over
+//! its own subject type and runs them through the same reporter. Neither side learns the
+//! other's facts.
+
+use crate::ast::ModifierKeyword;
+use crate::diag::names::DiagnosticSeverity;
+use crate::diag::{DiagSink, DiagnosticName, Span};
+use crate::kotlin_version::ReferenceProfile;
+use crate::lexical_policy::LexicalPolicy;
+use crate::types::TypeName;
+
+/// The source ranges of one declaration that a [`Position`] selects among.
+pub struct SourceSpans {
+    /// The range kotlinc reports on when no more specific position applies.
+    pub default: Span,
+    pub modifiers: Vec<(ModifierKeyword, Span)>,
+    /// Each annotation application, by its resolved identity.
+    pub annotations: Vec<(TypeName, Span)>,
+}
+
+/// kotlinc's general positioning strategies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Position {
+    /// The written modifier keyword.
+    Modifier(ModifierKeyword),
+    /// The application of the annotation with this resolved identity.
+    Annotation(TypeName),
+    /// This exact range, for a check that already holds the position kotlinc reports on. The
+    /// JVM clash checks use it: the representation passes locate each clashing declaration
+    /// (its signature, or the class name for a signature no declaration owns) as one offset.
+    Exact(Span),
+}
+
+impl SourceSpans {
+    /// A declaration known only by one range.
+    pub fn at(span: Span) -> Self {
+        Self {
+            default: span,
+            modifiers: Vec::new(),
+            annotations: Vec::new(),
+        }
+    }
+
+    pub fn locate(&self, position: Position) -> Span {
+        let found = match position {
+            Position::Modifier(keyword) => self
+                .modifiers
+                .iter()
+                .find_map(|(written, span)| (*written == keyword).then_some(*span)),
+            Position::Annotation(identity) => self
+                .annotations
+                .iter()
+                .find_map(|(applied, span)| (*applied == identity).then_some(*span)),
+            Position::Exact(span) => Some(span),
+        };
+        found.unwrap_or(self.default)
+    }
+}
+
+/// The only way a checker reports.
+pub struct Reporter<'d> {
+    diags: &'d mut DiagSink,
+    reference: ReferenceProfile,
+    /// The lexical policies in force at the declaration.
+    policies: &'d [LexicalPolicy],
+}
+
+impl<'d> Reporter<'d> {
+    pub fn new(
+        diags: &'d mut DiagSink,
+        reference: ReferenceProfile,
+        policies: &'d [LexicalPolicy],
+    ) -> Self {
+        Self {
+            diags,
+            reference,
+            policies,
+        }
+    }
+
+    /// The release the diagnostics are reported for.
+    pub fn reference(&self) -> ReferenceProfile {
+        self.reference
+    }
+
+    /// Report `name` at `at` within `spans`. `message` is kotlinc's `renderMessage()`. A warning
+    /// is dropped when an enclosing `@Suppress` names it; an error is not suppressible. A name the
+    /// reference release does not declare is reported as an error.
+    pub fn report(
+        &mut self,
+        spans: &SourceSpans,
+        name: DiagnosticName,
+        at: Position,
+        message: impl Into<String>,
+    ) {
+        let span = spans.locate(at);
+        match name.severity(self.reference.release()) {
+            Some(DiagnosticSeverity::Warning | DiagnosticSeverity::StrongWarning) => {
+                let suppressed = self.policies.iter().rev().any(|policy| {
+                    matches!(policy, LexicalPolicy::Suppress(suppressed) if suppressed == name.as_str())
+                });
+                if !suppressed {
+                    self.diags.warning_named(span, name, message);
+                }
+            }
+            _ => self.diags.error_named(span, name, message),
+        }
+    }
+}
