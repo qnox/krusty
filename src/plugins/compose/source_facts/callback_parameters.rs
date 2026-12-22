@@ -30,7 +30,7 @@ pub(super) fn reject_result_callback_arguments(
     // against its exact proven use edges. Defaults can also be emitted later by either backend.
     let mut roots = crate::ir::emitted_body_roots(ir);
     for (function, _) in ir.functions.iter().enumerate() {
-        if let Some(defaults) = ir.param_defaults(function as FunId) {
+        if let Some(defaults) = ir.param_defaults(function as crate::ir::FunId) {
             roots.extend(defaults.iter().flatten().copied());
         }
     }

@@ -176,6 +176,7 @@ pub(super) fn collect(
                 args,
                 params,
                 ret,
+                ..
             } if lookup(*func).is_some() => {
                 let callback = &mut callbacks[lookup(*func).expect("a checked frame binding")];
                 if !planned.contains(&expression)
