@@ -153,9 +153,11 @@ mod tests {
         let source = type_name("fixture/Source");
         let variance = |owner: crate::types::TypeName, _: usize| {
             if owner == source {
-                TypeVariance::Out
+                Some(TypeVariance::Out)
+            } else if owner == holder {
+                Some(TypeVariance::Invariant)
             } else {
-                TypeVariance::Invariant
+                None
             }
         };
         let exact_type = |left, right| left == right;
@@ -204,13 +206,53 @@ mod tests {
     }
 
     #[test]
+    fn a_result_projection_requires_known_invariance_and_an_unprojected_argument() {
+        use crate::types::{type_name, TypeVariance};
+        let holder = type_name("fixture/Holder");
+        let applied = Ty::obj_args_name(holder, &[Ty::String]);
+        let projected = Ty::obj_args_name(holder, &[Ty::out_projection(Ty::String)]);
+        let exact_type = |left, right| left == right;
+        let disagreement = Err(KlibBodyDeclineReason::SignatureMismatch(
+            "a call is typed apart from its callee's result".to_owned(),
+        ));
+        for declared in [None, Some(TypeVariance::In), Some(TypeVariance::Out)] {
+            let variance = |_, _| declared;
+            assert_eq!(
+                out_projected_arguments(applied, projected, &variance, &exact_type),
+                None,
+            );
+            assert_eq!(
+                checked_call_result(applied, &[], applied, projected, &variance, exact_type),
+                disagreement,
+            );
+        }
+        let invariant = |_, _| Some(TypeVariance::Invariant);
+        for argument in [
+            Ty::in_projection(Ty::String),
+            Ty::out_projection(Ty::String),
+            Ty::star_projection(Ty::String),
+        ] {
+            let applied = Ty::obj_args_name(holder, &[argument]);
+            let nested = Ty::obj_args_name(holder, &[Ty::out_projection(argument)]);
+            assert_eq!(
+                out_projected_arguments(applied, nested, &invariant, &exact_type),
+                None,
+            );
+            assert_eq!(
+                checked_call_result(applied, &[], applied, nested, &invariant, exact_type),
+                disagreement,
+            );
+        }
+    }
+
+    #[test]
     fn an_erased_receiver_can_only_represent_its_declared_class_formal() {
         let class_formals = ["fixture.Cell.E".to_owned()];
         let class_formal = Ty::ty_param(&class_formals[0], Ty::String);
         let method_formal = Ty::ty_param("fixture.Cell.read.E", Ty::String);
         let caller_formal = Ty::ty_param("fixture.Holder.E", Ty::String);
         let exact_type = |left, right| left == right;
-        let variance = |_, _| crate::types::TypeVariance::Invariant;
+        let variance = |_, _| Some(crate::types::TypeVariance::Invariant);
 
         assert_eq!(
             checked_call_result(
