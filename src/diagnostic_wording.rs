@@ -283,6 +283,15 @@ pub(crate) fn return_not_allowed() -> NamedMessage {
     }
 }
 
+/// `UNRESOLVED_LABEL`: a `return@label` or `this@label` whose label names no enclosing lambda or
+/// receiver.
+pub(crate) fn unresolved_label() -> NamedMessage {
+    NamedMessage {
+        name: names::UNRESOLVED_LABEL,
+        message: "Unresolved label.".to_string(),
+    }
+}
+
 /// `CANNOT_CHECK_FOR_ERASED`: a runtime type test whose target's arguments the operand's type does
 /// not prove.
 pub(crate) fn cannot_check_for_erased(rendered: &str) -> NamedMessage {
