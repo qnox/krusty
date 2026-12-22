@@ -133,6 +133,9 @@ pub struct BackendCallableFact {
     /// The parameters the compiled entry takes after its source parameters, as the provider
     /// published them; see [`ExternalCallableRealization::synthetic_parameters`].
     pub synthetic_parameters: Box<[Ty]>,
+    /// Provider proof of the serialized parameters of a compiled KLIB function.
+    pub klib_compiled_function_parameters:
+        Option<std::sync::Arc<crate::libraries::KlibCompiledFunctionParameters>>,
     /// The applier scheme the compiled declaration records; see
     /// [`ExternalCallableRealization::target_scheme`].
     pub target_scheme: Option<Box<str>>,
@@ -362,6 +365,7 @@ impl BackendCallableFact {
                 compiler_intrinsic: self.compiler_operation(),
                 range_construction: self.member_realization.range_construction(),
                 declaration_modifiers: self.klib_body_declaration_modifiers,
+                compiled_parameters: self.klib_compiled_function_parameters.as_deref(),
                 class_contract,
                 accessor: self.klib_body_accessor.as_ref(),
                 contract: self.contract.as_deref(),
@@ -438,6 +442,7 @@ mod tests {
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             synthetic_parameters: Default::default(),
+            klib_compiled_function_parameters: None,
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
@@ -908,6 +913,7 @@ mod tests {
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             synthetic_parameters: Default::default(),
+            klib_compiled_function_parameters: None,
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
@@ -1865,6 +1871,8 @@ impl CheckedBackendCallables {
                     default_parameters,
                     composable_parameters,
                     synthetic_parameters,
+                    klib_compiled_function_parameters: realization
+                        .klib_compiled_function_parameters,
                     target_scheme,
                     annotations,
                     signature_polymorphic,

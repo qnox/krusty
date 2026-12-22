@@ -928,6 +928,7 @@ impl CallLinker for TemplateCalls<'_, '_> {
         super::same_library_class::declared_override(
             binding.declaration,
             self.callees.source,
+            self.bodies,
             supertypes,
             property,
             &|sub, owner| self.applied_supertype(sub, owner),
