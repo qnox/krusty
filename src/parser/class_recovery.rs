@@ -1,6 +1,6 @@
 //! Recovery value for a class declaration whose nesting guard tripped.
 
-use crate::ast::{ClassDecl, ClassKind, PrimaryCtorLines};
+use crate::ast::{ClassDecl, ClassKind, PrimaryConstructorModifiers, PrimaryCtorLines};
 use crate::diag::Span;
 use crate::types::Visibility;
 
@@ -8,9 +8,7 @@ use crate::types::Visibility;
 pub(super) fn error_class_decl(span: Span) -> ClassDecl {
     ClassDecl {
         name_span: span,
-        primary_ctor_visibility: Visibility::Public,
-        primary_ctor_visibility_span: None,
-        primary_ctor_is_actual: false,
+        primary_ctor_modifiers: PrimaryConstructorModifiers::default(),
         name: "<error>".to_string(),
         visibility: Visibility::Public,
         annotations: Vec::new(),
