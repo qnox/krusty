@@ -538,10 +538,14 @@ fn open_klib_inputs(
         let native_target = krusty_native::NativeTarget::host()
             .ok_or_else(|| "the host has no Native target".to_string())?;
         let inputs = libraries.into_iter().chain(platform).collect::<Vec<_>>();
-        return krusty_native::NativeKlibInputs::open(
+        let platform_libraries =
+            krusty_native::PlatformLibraries::prebuilt(profile.release(), native_target)
+                .map_err(|error| error.to_string())?;
+        return krusty_native::NativeKlibInputs::open_with_platform(
             &inputs,
             native_target,
             krusty_native::signature_link(profile),
+            &platform_libraries,
         )
         .map(krusty_native::NativeKlibInputs::into_parts)
         .map_err(|error| error.to_string());

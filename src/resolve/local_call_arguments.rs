@@ -108,7 +108,18 @@ impl Checker<'_> {
         let mapped = match self.map_local_arguments(signature, context_count, arguments) {
             Ok(mapped) => mapped,
             Err(error) => {
-                self.report_call_arg_mapping_error(call, arguments.args, error);
+                let declaration = super::DiagnosticFunction::of_signature(
+                    function_name,
+                    signature,
+                    context_count,
+                )
+                .declaration();
+                self.report_call_arg_mapping_error(
+                    call,
+                    arguments.args,
+                    error,
+                    declaration.as_deref(),
+                );
                 return None;
             }
         };

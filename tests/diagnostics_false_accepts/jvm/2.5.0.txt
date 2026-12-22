@@ -33,8 +33,6 @@ compiler/testData/diagnostics/tests/annotations/InheritingAnnotationClass.kt
 compiler/testData/diagnostics/tests/annotations/LoadAnnotationsOnAnnotationProperties_after.kt
 compiler/testData/diagnostics/tests/annotations/RetentionsOfAnnotationWithExpressionTarget.kt
 compiler/testData/diagnostics/tests/annotations/annotationInheritance.kt
-compiler/testData/diagnostics/tests/annotations/arrayLiteralFalseNegativeInsideLambda.kt
-compiler/testData/diagnostics/tests/annotations/arrayLiteralInAnnotationCompanion.kt
 compiler/testData/diagnostics/tests/annotations/cycleAnnotationOnFunctionReceiverType.kt
 compiler/testData/diagnostics/tests/annotations/cycleAnnotationOnFunctionReceiverTypeInsideLocalClass.kt
 compiler/testData/diagnostics/tests/annotations/cycleAnnotationOnPropertyReceiverType.kt
@@ -145,8 +143,6 @@ compiler/testData/diagnostics/tests/classObjects/InnerClassClassObject.kt
 compiler/testData/diagnostics/tests/classObjects/companionObjectOfPrivateClassVisibility.kt
 compiler/testData/diagnostics/tests/classObjects/nestedClassInPrivateClassObject.kt
 compiler/testData/diagnostics/tests/classObjects/selfCallsInCompanionSuperConstructor_error.kt
-compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/kt34515.kt
-compiler/testData/diagnostics/tests/collectionLiterals/collectionLiteralsDisabled/resolveToFunctionFromBuiltIns.kt
 compiler/testData/diagnostics/tests/collectionLiterals/deprecatedCompanionObject.kt
 compiler/testData/diagnostics/tests/collectionLiterals/multipleOverloads/extensionVsDispatch.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/companionExtension.kt

@@ -39,6 +39,15 @@ globalThis.hostPrivateTick = (handler, delay) => {
     handler();
 };
 
+globalThis.hostReferences = (visit) => {
+    const first = { total: () => 1 };
+    const second = { total: () => 2 };
+    if (visit(first, null) !== null || visit(first, second) !== first || visit(second, first) !== second) {
+        throw new Error("unexpected references");
+    }
+    return visit(first, second).total();
+};
+
 globalThis.hostNarrowCallback = (visit) => visit(255, 65535);
 
 globalThis.hostMaybeInt = (value) => (value === null ? null : value + 1);

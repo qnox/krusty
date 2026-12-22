@@ -13,7 +13,8 @@ use super::scope::PathRoot;
 use super::CheckerScope;
 use super::{
     AnonymousObjectCapture, AnonymousObjectCaptureSource, ExprLowering, Local,
-    ReceiverFnValueOrigin, ResolvedCall, SelectedContextSources, StmtLowering, Ty,
+    ReceiverFnValueOrigin, ResolvedCall, ResolvedContextArgument, SelectedContextSources,
+    StmtLowering, Ty,
 };
 use crate::ast::{
     ClassDecl, ClassInit, CtorDelegation, Decl, DeclId, Expr, ExprId, FunBody, FunDecl, Stmt,
@@ -21,6 +22,23 @@ use crate::ast::{
 };
 use crate::diag::Span;
 use crate::fx_hash::{HashMap, HashSet};
+
+/// Whether `delegate` is a non-contextual callable reference (`by receiver::property`).
+///
+/// Such a delegate is copied into the generated member accessors, so the captures it names cannot
+/// stay constructor-parameter-only. A contextual reference instead keeps a `$delegate` field
+/// initialized in `<init>`. The resolver's capture layout and the body checker both ask this one
+/// question so that they agree on where a captured value is read.
+pub(crate) fn is_property_reference_delegate(
+    file: &crate::ast::File,
+    context_args: &HashMap<ExprId, Vec<ResolvedContextArgument>>,
+    delegate: ExprId,
+) -> bool {
+    matches!(file.expr(delegate), Expr::CallableRef { .. })
+        && !context_args
+            .get(&delegate)
+            .is_some_and(|args| !args.is_empty())
+}
 
 /// Reconcile `selected` with the fields a previous check `established`. Returns the capture list
 /// and, for each established field, its new ordinal (`None` when the capture was dropped).
@@ -352,7 +370,7 @@ impl super::Checker<'_> {
             .map_or(&[][..], Vec::as_slice);
         let Some(owner) = self.body_class_storage_owner(declaration) else {
             self.diags
-                .error(class.span, "class storage has no checked classifier owner");
+                .internal_error(class.span, "class storage has no checked classifier owner");
             return;
         };
         let mut uses = FirstUses::for_class(
@@ -401,13 +419,13 @@ impl super::Checker<'_> {
             .collect::<Vec<_>>();
         let Some(owner) = self.body_class_storage_owner(declaration) else {
             self.diags
-                .error(class.span, "class storage has no checked classifier owner");
+                .internal_error(class.span, "class storage has no checked classifier owner");
             return;
         };
         let mut uses = FirstUses::for_class(self, scope, None, (owner, class), captures, &bindings);
         uses.collect(Closure::Class(class, Some(declaration)));
         if let Some(unordered) = uses.unordered.take() {
-            self.diags.error(
+            self.diags.internal_error(
                 class.span,
                 format!("internal error: anonymous class: {unordered}"),
             );
@@ -904,7 +922,6 @@ fn stored_captures(
             class.is_data
                 || !constructor_value
                 || capture.storage_ty.is_some()
-                || capture.shared_cell
                 || stored.contains(&field)
         })
         .collect()
@@ -938,6 +955,9 @@ enum Closure<'w> {
     ConstructorLambda(ExprId, CaptureReadNamespace),
     /// A local function or classifier, included where it is used.
     Included(Inclusion),
+    /// A local superclass whose constructor receives this class's constructor-prefix parameters
+    /// directly, without reading backing fields of this class.
+    Superclass(DeclId),
     /// A local function referenced or called in constructor code: its captures follow the
     /// enclosing closure's own reads, and unshared value captures come from the constructor
     /// parameters rather than storage fields.
@@ -1185,6 +1205,9 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             Closure::ConstructorLocalFunction(statement, site) => {
                 self.constructor_local_function(statement, site, &mut closure_uses);
             }
+            Closure::Superclass(superclass) => {
+                self.superclass_captures(superclass, &mut closure_uses);
+            }
             Closure::DelegateDispatch(field) => self.stored_use(field, &mut closure_uses),
         }
         closure_uses.nested.sort_by_key(|(position, _)| *position);
@@ -1303,8 +1326,25 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             match step {
                 ClassInit::PropInit(index) => {
                     let property = &class.body_props[*index];
-                    for expression in property.init.into_iter().chain(property.delegate) {
-                        self.expression(expression, uses);
+                    if let Some(init) = property.init {
+                        self.expression(init, uses);
+                    }
+                    if let Some(delegate) = property.delegate {
+                        // Non-contextual property-reference delegates (`by x::p`) are lowered into
+                        // member accessors, so captures they name must stay stored. Contextual
+                        // property-reference delegates keep a `$delegate` field initialized in
+                        // `<init>`, so their captures stay construction-only.
+                        let callable_ref_delegate = is_property_reference_delegate(
+                            self.checker.file,
+                            &self.checker.context_args,
+                            delegate,
+                        );
+                        let previous = self.use_site;
+                        if callable_ref_delegate {
+                            self.use_site = CaptureUseSite::Body;
+                        }
+                        self.expression(delegate, uses);
+                        self.use_site = previous;
                     }
                 }
                 ClassInit::Block(body) => self.expression(*body, uses),
@@ -1338,8 +1378,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             self.checker
                 .local_superclass_declaration(declaration, class)
         }) {
-            uses.nested
-                .push((0, Closure::Included(Inclusion::Classifier(superclass))));
+            uses.nested.push((0, Closure::Superclass(superclass)));
         }
         for method in &class.methods {
             let roots = callable_roots(&method.params, &method.body);
@@ -1482,6 +1521,15 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         }
     }
 
+    /// Captures forwarded to a local superclass constructor. Both primary and secondary `super(...)`
+    /// delegations forward this class's constructor-prefix parameters directly, without reading a
+    /// backing field on this class. Leave `self.included` untouched so a separate construction of
+    /// `superclass` inside a member body still marks its captures as stored.
+    fn superclass_captures(&mut self, declaration: DeclId, uses: &mut ClosureUses<'w>) {
+        let carried = self.carried_fields(declaration, uses);
+        uses.direct.extend(carried);
+    }
+
     /// An anonymous object constructed in this class's constructor code. Each value it carries
     /// from this class is passed from the constructor parameter at `construction`, so it is a
     /// construction read rather than a use of storage. A shared cell keeps its field, as a direct
@@ -1546,6 +1594,13 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                 let inner = self.inner_classes.contains(&declaration);
                 if inner {
                     self.class(class, None, uses);
+                    if let Some(superclass) = self
+                        .checker
+                        .local_superclass_declaration(declaration, class)
+                    {
+                        uses.nested
+                            .push((0, Closure::Included(Inclusion::Classifier(superclass))));
+                    }
                 }
                 return Vec::new();
             }
@@ -1820,7 +1875,16 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             .get(&statement)
             .and_then(|written| self.storage_use(*written))
         {
-            self.stored_use(field, uses);
+            if self.use_site != CaptureUseSite::Body
+                && self
+                    .captures
+                    .get(field as usize)
+                    .is_some_and(|capture| capture.shared_cell && capture.storage_ty.is_none())
+            {
+                uses.direct.push(field);
+            } else {
+                self.stored_use(field, uses);
+            }
         }
         let position = checker.file.stmt_spans[statement.0 as usize].lo;
         for function in self

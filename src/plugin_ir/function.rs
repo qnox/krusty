@@ -581,6 +581,7 @@ impl BodyEncoder<'_, '_> {
                 extension_receiver,
                 context_arguments,
                 substitutions,
+                ..
             } => {
                 if extension_receiver.is_some()
                     || !context_arguments.is_empty()
@@ -614,6 +615,7 @@ impl BodyEncoder<'_, '_> {
                 value,
                 conversion,
                 substitutions,
+                ..
             } => {
                 if extension_receiver.is_some()
                     || !context_arguments.is_empty()
