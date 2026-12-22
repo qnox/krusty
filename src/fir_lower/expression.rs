@@ -600,12 +600,9 @@ impl BodyLowering<'_> {
                             asserted
                         }
                     }
-                    FirTypeOperation::SafeCast(plan) => self.safe_cast_expression(
-                        operand_id,
-                        target.get(),
-                        plan.erased,
-                        plan.trusts_smart_cast,
-                    )?,
+                    FirTypeOperation::SafeCast(plan) => {
+                        self.safe_cast_expression(operand_id, target.get(), plan)?
+                    }
                     FirTypeOperation::Is(plan) => self.type_test(
                         false,
                         operand,
@@ -1507,7 +1504,7 @@ impl BodyLowering<'_> {
                 // the default, though the default fragment itself has no enclosure for the
                 // classes it declares.
                 if self.enclosure.is_none() && self.in_default_argument {
-                    if let Some(owner) = self.expansion_enclosure {
+                    if let Some(owner) = super::default_enclosure(self.expansion_enclosure) {
                         self.ir.callable_reference_enclosures.insert(lambda, owner);
                     }
                 }
