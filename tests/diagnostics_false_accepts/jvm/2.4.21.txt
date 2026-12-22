@@ -403,7 +403,6 @@ compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt52393.kt
 compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt52431.kt
 compiler/testData/diagnostics/tests/inference/equals.kt
 compiler/testData/diagnostics/tests/inference/expectedTypeFromCast.kt
-compiler/testData/diagnostics/tests/inference/flexibleTypeAtRightSideOfElvis.kt
 compiler/testData/diagnostics/tests/inference/genericWithUnmatchedNullabilityDelegate.kt
 compiler/testData/diagnostics/tests/inference/genericsWithUnmatchedNullabilityNested.kt
 compiler/testData/diagnostics/tests/inference/incorporation/insideOtherConstraintsWithFlexibleTypes.kt
