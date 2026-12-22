@@ -23,5 +23,10 @@ fun box(): String {
     // result must not pre-empt.
     val mixed: Any = Two("s", 1, { x: String -> x }, identityFunction()).second()
     if (mixed != 1) return "mixed"
+
+    // Two producers on one variable: neither producer's provisional result may bind it or the
+    // other producer's expectation; the variable is their common supertype.
+    val both: Any = Two("s", 1, identityFunction(), identityFunction()).second()
+    if (both != 1) return "both"
     return "OK"
 }
