@@ -5,6 +5,8 @@
 //! the argument passes itself. Any other default (a call, a reference to another parameter) is
 //! not a closed value and stays unpublished, so such a call is rejected rather than miscompiled.
 
+use std::sync::{Arc, OnceLock};
+
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::libraries::DefaultValue;
@@ -12,11 +14,12 @@ use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrExprId, KlibIrExprKind, KlibIrFunction};
 use crate::metadata::klib_ir::{KlibIrConstant, KlibIrModuleTrees, KlibIrSignature};
 
-/// The top-level declarations, by package and simple name, whose IR a compilation decodes for
-/// defaults. A member's defaults live in the tree of the top-level classifier that encloses it.
+/// The declarations whose IR a compilation reads for defaults: those metadata marks as having a
+/// parameter with a default. A declaration it does not mark has no default to read, so its tree
+/// is not decoded for them.
 #[derive(Default)]
 pub(super) struct DefaultSelection {
-    by_module: HashMap<String, HashMap<Vec<String>, HashSet<String>>>,
+    defaulted: HashSet<(String, KlibPublicIdSignature)>,
     /// Exact top-level function identities whose selected metadata came from the typed platform
     /// stdlib input. A manifest cannot add an identity to this set.
     authoritative_functions: HashSet<(String, KlibPublicIdSignature)>,
@@ -27,15 +30,24 @@ impl DefaultSelection {
         let Some(module) = module else {
             return;
         };
-        let Some(top_level) = signature.declaration().segments().first() else {
-            return;
-        };
-        self.by_module
-            .entry(module.to_owned())
-            .or_default()
-            .entry(signature.package().segments().to_vec())
-            .or_default()
-            .insert(top_level.clone());
+        self.defaulted
+            .insert((module.to_owned(), signature.clone()));
+    }
+
+    /// Add what `other` selects.
+    #[cfg(test)]
+    pub(super) fn absorb(&mut self, other: DefaultSelection) {
+        self.defaulted.extend(other.defaulted);
+        self.authoritative_functions
+            .extend(other.authoritative_functions);
+    }
+
+    fn selects(&self, module: &str, signature: &KlibIrSignature) -> bool {
+        matches!(
+            signature,
+            KlibIrSignature::Public(public)
+                if self.defaulted.contains(&(module.to_owned(), public.clone()))
+        )
     }
 
     pub(super) fn select_authoritative_function(
@@ -58,44 +70,122 @@ impl DefaultSelection {
     }
 }
 
-/// The constant default of each value parameter, by the declaration's linkable identity. Only
-/// declarations with at least one constant default are listed.
+/// The constant defaults of one declaration, read from its library's IR the first time they are
+/// asked for. A declaration no selected library declares has none and reads nothing.
+#[derive(Clone, Default)]
+pub(super) struct DeclaredDefaults {
+    source: Option<Arc<DefaultsSource>>,
+}
+
+struct DefaultsSource {
+    trees: Arc<KlibIrModuleTrees>,
+    signature: KlibIrSignature,
+    read: OnceLock<Vec<Option<DefaultValue>>>,
+}
+
+impl DeclaredDefaults {
+    /// Defaults already read, for a test that records them without an IR tree.
+    #[cfg(test)]
+    fn known(values: Vec<Option<DefaultValue>>) -> Self {
+        let read = OnceLock::new();
+        let _ = read.set(if values.iter().any(Option::is_some) {
+            values
+        } else {
+            Vec::new()
+        });
+        Self {
+            source: Some(Arc::new(DefaultsSource {
+                trees: Arc::default(),
+                signature: KlibIrSignature::FileLocal { file: 0, slot: 0 },
+                read,
+            })),
+        }
+    }
+
+    /// One entry per value parameter; empty when the declaration has no constant default.
+    pub(super) fn get(&self) -> Vec<Option<DefaultValue>> {
+        let Some(source) = &self.source else {
+            return Vec::new();
+        };
+        source
+            .read
+            .get_or_init(|| {
+                let defaults = source
+                    .trees
+                    .function(&source.signature)
+                    .map(|(arena, function)| value_parameter_defaults(arena, function))
+                    .unwrap_or_default();
+                if defaults.iter().any(Option::is_some) {
+                    defaults
+                } else {
+                    Vec::new()
+                }
+            })
+            .clone()
+    }
+}
+
+impl PartialEq for DeclaredDefaults {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.source, &other.source) {
+            (None, None) => true,
+            (Some(left), Some(right)) => {
+                Arc::ptr_eq(left, right)
+                    || (Arc::ptr_eq(&left.trees, &right.trees) && left.signature == right.signature)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The declarations whose constant defaults a library's IR supplies, by the declaration's linkable
+/// identity. Opening reads no IR: the defaults of a declaration are read when first asked for.
 #[derive(Default)]
 pub(super) struct ParameterDefaults {
-    defaults: HashMap<(String, KlibIrSignature), Vec<Option<DefaultValue>>>,
-    /// Every identity a library already declared, constant defaults or not.
-    declared: HashSet<(String, KlibIrSignature)>,
+    /// Every identity a library already declared, with where its constant defaults are read from
+    /// when a selected library supplies them.
+    declared: HashMap<(String, KlibIrSignature), DeclaredDefaults>,
 }
 
 impl ParameterDefaults {
-    /// Read the defaults of every function `trees` declares.
-    pub(super) fn add_library(
+    /// Record that `module` declares `signature` when `trees` declares it, and that its defaults
+    /// are read from `trees` when `selection` selects it.
+    pub(super) fn add_function(
         &mut self,
         module: &str,
-        trees: &KlibIrModuleTrees,
+        trees: &Arc<KlibIrModuleTrees>,
+        signature: &KlibIrSignature,
         selection: &DefaultSelection,
         compiler_builtin_owner: bool,
     ) {
-        for signature in trees.function_signatures() {
-            let Some((arena, function)) = trees.function(signature) else {
-                continue;
-            };
-            let defaults = value_parameter_defaults(arena, function);
-            self.record_selected(
-                module,
-                signature.clone(),
-                defaults,
-                selection,
-                compiler_builtin_owner,
-            );
+        if !trees.declares_function(signature) {
+            return;
         }
+        let defaults = if selection.selects(module, signature) {
+            DeclaredDefaults {
+                source: Some(Arc::new(DefaultsSource {
+                    trees: Arc::clone(trees),
+                    signature: signature.clone(),
+                    read: OnceLock::new(),
+                })),
+            }
+        } else {
+            DeclaredDefaults::default()
+        };
+        self.record_selected(
+            module,
+            signature.clone(),
+            defaults,
+            selection,
+            compiler_builtin_owner,
+        );
     }
 
     fn record_selected(
         &mut self,
         module: &str,
         signature: KlibIrSignature,
-        defaults: Vec<Option<DefaultValue>>,
+        defaults: DeclaredDefaults,
         selection: &DefaultSelection,
         compiler_builtin_owner: bool,
     ) {
@@ -112,27 +202,19 @@ impl ParameterDefaults {
         }
         let replace = compiler_builtin_owner && selected_authoritative;
         let identity = (module.to_owned(), signature);
-        if !self.declared.insert(identity.clone()) && !replace {
-            return;
-        }
-        if defaults.iter().any(Option::is_some) {
-            self.defaults.insert(identity, defaults);
-        } else if replace {
-            self.defaults.remove(&identity);
+        if replace {
+            self.declared.insert(identity, defaults);
+        } else {
+            self.declared.entry(identity).or_insert(defaults);
         }
     }
 
-    /// The constant defaults of the declaration under `signature`, one per value parameter;
-    /// empty when it has none.
-    pub(super) fn of(
-        &self,
-        module: Option<&str>,
-        signature: &KlibIrSignature,
-    ) -> Vec<Option<DefaultValue>> {
+    /// The constant defaults of the declaration under `signature`.
+    pub(super) fn of(&self, module: Option<&str>, signature: &KlibIrSignature) -> DeclaredDefaults {
         let Some(module) = module else {
-            return Vec::new();
+            return DeclaredDefaults::default();
         };
-        self.defaults
+        self.declared
             .get(&(module.to_owned(), signature.clone()))
             .cloned()
             .unwrap_or_default()
@@ -387,9 +469,9 @@ mod tests {
             .signature
             .clone();
         let mut defaults = ParameterDefaults::default();
-        defaults.defaults.insert(
+        defaults.declared.insert(
             ("fixture".to_owned(), KlibIrSignature::Public(signature)),
-            vec![Some(DefaultValue::Int(7))],
+            DeclaredDefaults::known(vec![Some(DefaultValue::Int(7))]),
         );
         inventory.attach_defaults(&defaults);
 
@@ -421,19 +503,19 @@ mod tests {
         defaults.record_selected(
             "fixture",
             signature.clone(),
-            vec![Some(DefaultValue::Int(7))],
+            DeclaredDefaults::known(vec![Some(DefaultValue::Int(7))]),
             &DefaultSelection::default(),
             false,
         );
         defaults.record_selected(
             "fixture",
             signature.clone(),
-            vec![Some(DefaultValue::Int(9))],
+            DeclaredDefaults::known(vec![Some(DefaultValue::Int(9))]),
             &DefaultSelection::default(),
             false,
         );
         assert_eq!(
-            defaults.of(Some("fixture"), &signature),
+            defaults.of(Some("fixture"), &signature).get(),
             [Some(DefaultValue::Int(7))]
         );
     }
@@ -481,25 +563,25 @@ mod tests {
         defaults.record_selected(
             "ordinary",
             signature.clone(),
-            vec![Some(DefaultValue::Int(7))],
+            DeclaredDefaults::known(vec![Some(DefaultValue::Int(7))]),
             &DefaultSelection::default(),
             false,
         );
         defaults.record_selected(
             "friend",
             signature.clone(),
-            vec![Some(DefaultValue::Int(9))],
+            DeclaredDefaults::known(vec![Some(DefaultValue::Int(9))]),
             &DefaultSelection::default(),
             false,
         );
         inventory.attach_defaults(&defaults);
 
         assert_eq!(
-            defaults.of(Some("ordinary"), &signature),
+            defaults.of(Some("ordinary"), &signature).get(),
             [Some(DefaultValue::Int(7))]
         );
         assert_eq!(
-            defaults.of(Some("friend"), &signature),
+            defaults.of(Some("friend"), &signature).get(),
             [Some(DefaultValue::Int(9))]
         );
         let published = classifier_record(
@@ -521,27 +603,27 @@ mod tests {
         defaults.record_selected(
             "stdlib",
             signature.clone(),
-            vec![Some(DefaultValue::Int(7))],
+            DeclaredDefaults::known(vec![Some(DefaultValue::Int(7))]),
             &selection,
             false,
         );
-        assert!(defaults.of(Some("stdlib"), &signature).is_empty());
+        assert!(defaults.of(Some("stdlib"), &signature).get().is_empty());
         defaults.record_selected(
             "stdlib",
             signature.clone(),
-            vec![Some(DefaultValue::Int(9))],
+            DeclaredDefaults::known(vec![Some(DefaultValue::Int(9))]),
             &selection,
             true,
         );
         defaults.record_selected(
             "stdlib",
             signature.clone(),
-            vec![Some(DefaultValue::Int(11))],
+            DeclaredDefaults::known(vec![Some(DefaultValue::Int(11))]),
             &selection,
             false,
         );
         assert_eq!(
-            defaults.of(Some("stdlib"), &signature),
+            defaults.of(Some("stdlib"), &signature).get(),
             [Some(DefaultValue::Int(9))]
         );
     }
@@ -552,12 +634,18 @@ mod tests {
         let mut defaults = ParameterDefaults::default();
         // Seed a stale value directly to pin the clearing half of the replacement contract.
         let identity = ("stdlib".to_owned(), signature.clone());
-        defaults.declared.insert(identity.clone());
-        defaults
-            .defaults
-            .insert(identity, vec![Some(DefaultValue::Int(7))]);
-        defaults.record_selected("stdlib", signature.clone(), vec![None], &selection, true);
-        assert!(defaults.of(Some("stdlib"), &signature).is_empty());
+        defaults.declared.insert(
+            identity,
+            DeclaredDefaults::known(vec![Some(DefaultValue::Int(7))]),
+        );
+        defaults.record_selected(
+            "stdlib",
+            signature.clone(),
+            DeclaredDefaults::known(vec![None]),
+            &selection,
+            true,
+        );
+        assert!(defaults.of(Some("stdlib"), &signature).get().is_empty());
     }
 
     #[test]
@@ -567,20 +655,20 @@ mod tests {
         defaults.record_selected(
             "stdlib",
             authoritative.clone(),
-            vec![Some(DefaultValue::Int(7))],
+            DeclaredDefaults::known(vec![Some(DefaultValue::Int(7))]),
             &selection,
             false,
         );
         defaults.record_selected(
             "dependency",
             dependency.clone(),
-            vec![Some(DefaultValue::Int(9))],
+            DeclaredDefaults::known(vec![Some(DefaultValue::Int(9))]),
             &selection,
             false,
         );
-        assert!(defaults.of(Some("stdlib"), &authoritative).is_empty());
+        assert!(defaults.of(Some("stdlib"), &authoritative).get().is_empty());
         assert_eq!(
-            defaults.of(Some("dependency"), &dependency),
+            defaults.of(Some("dependency"), &dependency).get(),
             [Some(DefaultValue::Int(9))]
         );
     }
@@ -606,19 +694,19 @@ mod tests {
         defaults.record_selected(
             "ordinary",
             signature.clone(),
-            vec![Some(DefaultValue::Int(7))],
+            DeclaredDefaults::known(vec![Some(DefaultValue::Int(7))]),
             &selection,
             false,
         );
         defaults.record_selected(
             "ordinary",
             signature.clone(),
-            vec![Some(DefaultValue::Int(9))],
+            DeclaredDefaults::known(vec![Some(DefaultValue::Int(9))]),
             &selection,
             true,
         );
         assert_eq!(
-            defaults.of(Some("ordinary"), &signature),
+            defaults.of(Some("ordinary"), &signature).get(),
             [Some(DefaultValue::Int(7))]
         );
     }
@@ -639,20 +727,49 @@ mod tests {
         defaults.record_selected(
             "stdlib",
             accessor.clone(),
-            vec![Some(DefaultValue::Int(7))],
+            DeclaredDefaults::known(vec![Some(DefaultValue::Int(7))]),
             &selection,
             false,
         );
         defaults.record_selected(
             "stdlib",
             accessor.clone(),
-            vec![Some(DefaultValue::Int(9))],
+            DeclaredDefaults::known(vec![Some(DefaultValue::Int(9))]),
             &selection,
             true,
         );
         assert_eq!(
-            defaults.of(Some("stdlib"), &accessor),
+            defaults.of(Some("stdlib"), &accessor).get(),
             [Some(DefaultValue::Int(7))]
         );
+    }
+
+    #[test]
+    fn a_selected_declarations_ir_is_read_when_its_defaults_are_asked_for() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/klib_signatures/signatures.klib");
+        let archive = crate::klib::KlibArchive::open(&path).expect("the fixture opens");
+        let trees = Arc::new(
+            crate::metadata::klib_ir::open_declaration_trees(&archive)
+                .expect("the fixture indexes"),
+        );
+        let signature = trees
+            .function_signatures()
+            .find(|signature| matches!(signature, KlibIrSignature::Public(_)))
+            .expect("the fixture declares a public function")
+            .clone();
+        let KlibIrSignature::Public(public) = &signature else {
+            unreachable!("selected above");
+        };
+        let mut selection = DefaultSelection::default();
+        selection.insert(Some("fixture"), public);
+        let mut defaults = ParameterDefaults::default();
+        defaults.add_function("fixture", &trees, &signature, &selection, false);
+        let declared = defaults.of(Some("fixture"), &signature);
+        assert_eq!(trees.decoded_tree_count(), 0, "recording reads no IR");
+        let _ = declared.get();
+        assert_eq!(trees.decoded_tree_count(), 1, "asking decodes one tree");
+        let _ = declared.get();
+        assert_eq!(trees.decoded_tree_count(), 1, "the answer is kept");
     }
 }

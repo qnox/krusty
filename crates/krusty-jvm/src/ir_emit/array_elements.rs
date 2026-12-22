@@ -183,6 +183,19 @@ impl Emitter<'_> {
         // and leaves the box where a reference is wanted (`val a: Any = back[1]`).
     }
 
+    /// Emit an element bound for a reference array (`aastore`) or `SpreadBuilder.add(Object)`.
+    /// Both consumers accept `Ljava/lang/Object;`, so an already-boxed scalar (an erased generic
+    /// call result, `FunctionN.invoke`, a retained array element/wrapper, or a smart cast from
+    /// `Object`) stays in its reference slot instead of unboxing and reboxing or casting first.
+    pub(super) fn emit_reference_array_element(
+        &mut self,
+        value: ExprId,
+        code: &mut CodeBuilder,
+    ) -> Ty {
+        let operand = self.slot_operand(value);
+        self.emit_slot_operand(operand, Ty::obj("java/lang/Object"), code)
+    }
+
     pub(super) fn emit_array_set(
         &mut self,
         array: u32,
@@ -193,22 +206,27 @@ impl Emitter<'_> {
         let element = self.array_elem(array);
         let reference_array = self.array_operand_ty(array).is_reference_array();
         let produced = if self.must_spill_across(index) || self.must_spill_across(value) {
-            let retained = self
-                .retained_array_element(value)
-                .filter(|get| *get == value);
-            let inserted = retained.is_some_and(|get| self.boxed_scalar_reads.insert(get));
-            self.emit_operands(&[array, index, value], code);
-            if inserted {
-                self.boxed_scalar_reads.remove(&retained.unwrap());
+            if reference_array {
+                self.emit_value(array, code);
+                let array_temp = self.spill_operand(array, self.value_ty(array), code);
+                self.emit_value(index, code);
+                let index_temp = self.spill_operand(index, self.value_ty(index), code);
+                let produced = self.emit_reference_array_element(value, code);
+                let value_temp = self.spill_operand(value, produced, code);
+                super::load(array_temp.1, array_temp.0, code);
+                super::load(index_temp.1, index_temp.0, code);
+                super::load(value_temp.1, value_temp.0, code);
+                self.release_operand_spills(&[array_temp, index_temp, value_temp]);
+                produced
+            } else {
+                self.emit_operands(&[array, index, value], code);
+                self.value_ty(value)
             }
-            retained
-                .and_then(|get| self.retained_array_wrapper(get))
-                .unwrap_or_else(|| self.value_ty(value))
         } else {
             self.emit_value(array, code);
             self.emit_value(index, code);
-            if let Some(wrapper) = self.emit_retained_array_element(value, code) {
-                wrapper
+            if reference_array {
+                self.emit_reference_array_element(value, code)
             } else {
                 self.emit_value(value, code);
                 self.value_ty(value)

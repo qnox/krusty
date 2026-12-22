@@ -42,6 +42,9 @@ pub enum SkipReason {
     CollectionToArray(String),
     /// An abstract builtin member lacks the source-superclass facts its materialization needs.
     AbstractBuiltinOverrides(String),
+    /// A source superclass of a class lacks the checked application its inherited collection
+    /// bridges need.
+    InheritedCollectionBridges(String),
     /// A `suspend inline` callee's compiled body does not say where it places a suspend lambda
     /// passed to it: in the caller's frame, or in an object it constructs.
     SuspendLambdaPlacement(String),
@@ -197,6 +200,7 @@ pub(crate) fn run_backend_passes(
         ir,
         lowered_expressions,
         target.lambda_modes,
+        &mut facts.lambda_methods,
     );
     facts.lambda_methods.include_owned_methods(ir);
     // The JVM publishes members kotlinc's plugins generate only in IR (serialization's
@@ -216,7 +220,6 @@ pub(crate) fn run_backend_passes(
         classpath,
         callables,
         &mut facts.default_call_operands,
-        lowered_expressions,
     )
     .map_err(|error| SkipReason::PluginRuntimeCalls(error.to_string()))?;
     run_backend_passes_after_plugins(
@@ -255,7 +258,7 @@ fn run_backend_passes_after_plugins(
     } = target;
     let facades = file_classes.map(|classes| &classes.containers[..]);
     // kotlinc's lambda-offset lowering runs after the plugins' IR extensions, over their output.
-    crate::lambda_offsets::patch(ir, &facts.property_realizations);
+    crate::lambda_offsets::patch(ir, &facts.property_realizations, &facts.lambda_methods);
     // Every later pass reads a type parameter's JVM carrier off its occurrences. Select it once,
     // from the declarations' complete bounds, before any of them runs.
     crate::enclosing_capture_storage::realize(ir).map_err(SkipReason::CallArguments)?;
@@ -359,6 +362,10 @@ fn run_backend_passes_after_plugins(
     )?;
     facts.override_results.collection_signatures =
         crate::collection_override_signatures::select(ir, classpath);
+    facts.override_results.collection_boxed_parameters =
+        crate::collection_boxed_parameters::select(ir, classpath, facts.jvm_default);
+    facts.override_results.default_stub_holders =
+        crate::default_stub_holders::DefaultStubHolders::select(ir, facts.jvm_default);
     // An abstract class's materialized builtin members precede bridge derivation: their final
     // bridges are ones a subclass inherits rather than declares.
     let abstract_overrides = crate::abstract_builtin_overrides::select(ir, classpath, classifiers)?;
@@ -388,7 +395,8 @@ fn run_backend_passes_after_plugins(
             ir,
             classpath,
             &facts.override_results,
-        ),
+            &abstract_overrides,
+        )?,
         read_only_stubs: crate::read_only_collection_stubs::select(
             ir,
             classpath,
@@ -473,6 +481,7 @@ fn run_backend_passes_after_plugins(
         crate::module_calls::realize_default_calls(
             ir,
             file_classes,
+            krusty::types::type_name(target.facade),
             &mut facts.default_call_operands,
         )
         .map_err(|_| SkipReason::DefaultCalls)?;
@@ -582,8 +591,14 @@ fn run_backend_passes_after_plugins(
         lambda_modes,
         &facts.specialized_suspend_lambda_classes,
     );
-    crate::overridden_calls::realize(ir, classifiers, callables, &facts.property_realizations)
-        .map_err(|missing| SkipReason::MemberDispatch(missing.0))?;
+    crate::overridden_calls::realize(
+        ir,
+        classifiers,
+        callables,
+        &facts.property_realizations,
+        &facts.override_results,
+    )
+    .map_err(|missing| SkipReason::MemberDispatch(missing.0))?;
     // Every type the emitter will test or cast against is final now: carry each referenced
     // classifier's checked role into the IR, where type operations read it.
     ir.publish_classifier_roles(classifiers);
@@ -1438,6 +1453,13 @@ fn report_backend_pass_failure(reason: SkipReason, diags: &mut DiagSink) {
             );
             return;
         }
+        SkipReason::InheritedCollectionBridges(detail) => {
+            diags.error(
+                krusty::diag::Span::new(0, 0),
+                format!("krusty: cannot realize inherited collection bridges: {detail}"),
+            );
+            return;
+        }
         SkipReason::SuspendLambdaPlacement(detail) => {
             diags.error(
                 krusty::diag::Span::new(0, 0),
@@ -1469,6 +1491,7 @@ fn report_backend_pass_failure(reason: SkipReason, diags: &mut DiagSink) {
         | SkipReason::ReadOnlyCollectionStubs(_)
         | SkipReason::CollectionToArray(_)
         | SkipReason::AbstractBuiltinOverrides(_)
+        | SkipReason::InheritedCollectionBridges(_)
         | SkipReason::SuspendLambdaPlacement(_)
         | SkipReason::MemberDispatch(_) => {
             unreachable!()
@@ -1521,6 +1544,7 @@ impl Backend for JvmBackend {
             return Vec::new();
         }
         crate::constant_when_subjects::realize(&mut file.ir);
+        crate::inline_parameters::publish_external_inline_calls(&mut file.ir, &file.callables);
         let (spliced_getters, fun_interface_delegates) = match crate::function_references::realize(
             &mut file.ir,
             &file.callables,
@@ -1867,7 +1891,7 @@ pub fn facade_package_metadata_from_ir(
                 })
                 .collect::<String>();
             let ty_descriptor = krusty::jvm::names::type_descriptor(
-                krusty::jvm::method_descriptors::jvm_declared_ty(&erased_ty),
+                krusty::jvm::method_descriptors::jvm_value_ty(&erased_ty),
             );
             // A value class is stored as its carrier. The getter kotlinc records, and the field
             // descriptor a reader cannot derive from `S`, both name that carrier.
@@ -2004,10 +2028,11 @@ fn erased_value_class_descriptor(
         return None;
     };
     let field = ir.statics.get(*storage as usize)?;
-    field
-        .erased_declared_ty
-        .is_some()
-        .then(|| krusty::jvm::names::type_descriptor(field.ty))
+    field.erased_declared_ty.is_some().then(|| {
+        krusty::jvm::names::type_descriptor(krusty::jvm::method_descriptors::jvm_value_ty(
+            &field.ty,
+        ))
+    })
 }
 
 /// The facade field realizing a property, if any: a delegate's storage by its JVM name, or a
@@ -2546,6 +2571,97 @@ mod tests {
             offenders.is_empty(),
             "checked FIR lowering must not assign backend bridge barriers:\n{}",
             offenders.join("\n")
+        );
+    }
+
+    #[test]
+    fn skips_preceding_foreign_suspend_inline_template_without_colliding_with_local_overload() {
+        use krusty::ir::IrFile;
+        let mut ir = IrFile::default();
+        let add_fn = |ir: &mut IrFile, name: &str, body| {
+            ir.add_fun(krusty::ir::IrFunction {
+                name: name.to_string(),
+                params: Vec::new(),
+                ret: Ty::Int,
+                body,
+                is_static: true,
+                dispatch_receiver: None,
+                param_checks: Vec::new(),
+            })
+        };
+        let target = add_fn(&mut ir, "step", None);
+        ir.suspend_funs.push(target);
+
+        let add_suspend_call = |ir: &mut IrFile| {
+            let call = ir.add_expr(krusty::ir::IrExpr::Call {
+                callee: Box::new(krusty::ir::Callee::Local(target)),
+                dispatch_receiver: None,
+                args: Vec::new(),
+            });
+            ir.suspend_calls.insert(call, Ty::Int);
+            call
+        };
+
+        let f1 = add_suspend_call(&mut ir);
+        let f2 = add_suspend_call(&mut ir);
+        let fret = ir.add_expr(krusty::ir::IrExpr::Return(Some(f2)));
+        let fbody = ir.add_expr(krusty::ir::IrExpr::Block {
+            stmts: vec![f1, fret],
+            value: None,
+        });
+        let foreign = add_fn(&mut ir, "prepareGet", Some(fbody));
+        ir.facts_mut(foreign).source_name = Some("prepareGet".into());
+        ir.function_position_mut(foreign).decl_line = Some(5);
+        ir.inline_fns.insert(foreign);
+        ir.inline_only_fns.insert(foreign);
+        ir.foreign_inline_templates.insert(foreign);
+        ir.suspend_funs.push(foreign);
+
+        let l1 = add_suspend_call(&mut ir);
+        let l2 = add_suspend_call(&mut ir);
+        let lret = ir.add_expr(krusty::ir::IrExpr::Return(Some(l2)));
+        let lbody = ir.add_expr(krusty::ir::IrExpr::Block {
+            stmts: vec![l1, lret],
+            value: None,
+        });
+        let local = add_fn(&mut ir, "prepareGet", Some(lbody));
+        ir.facts_mut(local).source_name = Some("prepareGet".into());
+        ir.facts_mut(local).source_order = Some(0);
+        ir.facts_mut(local).continuation_ordinal = Some(1);
+        ir.function_position_mut(local).decl_line = Some(10);
+        ir.inline_fns.insert(local);
+        ir.suspend_funs.push(local);
+
+        let mut continuation_metadata = crate::suspend::ContinuationMetadataMap::default();
+        let mut default_call_operands =
+            crate::default_call_operands::DefaultCallOperands::default();
+        let mut emit_time_machines = crate::suspend::EmitTimeMachines::default();
+        let mut suspended_result_returns = Default::default();
+        let mut intrinsic_probe_continuations = Default::default();
+        let mut specialized_lambda_classes = crate::suspend::SpecializedLambdaClasses::default();
+
+        assert!(crate::suspend::lower_suspend(
+            &mut ir,
+            "demo/ConsumerKt",
+            crate::suspend::SuspendLoweringFacts {
+                continuation_metadata: &mut continuation_metadata,
+                default_call_operands: &mut default_call_operands,
+                emit_time_machines: &mut emit_time_machines,
+                suspended_result_returns: &mut suspended_result_returns,
+                intrinsic_probe_continuations: &mut intrinsic_probe_continuations,
+                specialized_lambda_classes: &mut specialized_lambda_classes,
+            },
+            true,
+        ));
+
+        let class_names: Vec<String> = ir.classes.iter().map(|c| c.fq_name().to_owned()).collect();
+        assert_eq!(class_names, vec!["demo/ConsumerKt$prepareGet$1"]);
+        assert!(!ir.suspend_declared_sigs.contains_key(&foreign));
+        assert!(ir.functions[foreign as usize].params.is_empty());
+        assert!(
+            !ir.declaration_paths
+                .contains_key(&type_name("demo/ConsumerKt$prepareGet$2")),
+            "foreign template must not publish a duplicate continuation declaration path"
         );
     }
 

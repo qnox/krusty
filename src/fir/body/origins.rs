@@ -28,6 +28,10 @@ pub enum SyntheticOriginKind {
     /// A script statement's read of an implicit receiver from its constructor parameter. kotlinc
     /// builds it without source offsets too, so the call's line is marked after it.
     ScriptReceiver,
+    /// The `null` `thisRef` argument a top-level or local delegated property passes to
+    /// `provideDelegate`. kotlinc builds it without source offsets, so the property reference's
+    /// load marks the call's line instead.
+    DelegateNullThisRef,
     /// An operand a compiler plugin's expression plan composes from a frontend-selected
     /// declaration rather than from source syntax, such as the companion accessor call that
     /// supplies kotlinx's `serializer<T>()`. It belongs to the planned expression's line.
@@ -41,6 +45,11 @@ pub enum SyntheticOriginKind {
     /// the binding the local's own storage. The parameter's declared type is the binding's
     /// recorded inline declaration type. The origin outlives every copy of the node.
     InlineLocalOperand,
+    /// A directly invoked lambda or callable reference (`{ ... }()`, `(::f)(x)`) expanded in
+    /// place into a block (`kotlinc`'s `DirectInvokeOptimizationLowering`). The block carries no
+    /// start/source offset of its own, while keeping the invocation's closing line for an
+    /// enclosing expression body's implicit return.
+    DirectInvokeBlock,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -146,6 +155,51 @@ impl OriginStore {
 
     pub(in crate::fir) fn storage_payload_bytes(&self) -> usize {
         self.len() * std::mem::size_of::<Origin>()
+    }
+}
+
+/// Body-local synthetic origin roles checked by FIR lowering without consulting the module origin
+/// table.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct BodySyntheticOrigins {
+    inlined_call_conversions: crate::fx_hash::HashSet<OriginId>,
+    plugin_operands: crate::fx_hash::HashSet<OriginId>,
+}
+
+impl BodySyntheticOrigins {
+    pub(super) fn record_inlined_call_conversion(&mut self, origin: OriginId) {
+        self.inlined_call_conversions.insert(origin);
+    }
+
+    pub(super) fn is_inlined_call_conversion(&self, origin: OriginId) -> bool {
+        self.inlined_call_conversions.contains(&origin)
+    }
+
+    pub(super) fn record_plugin_operand(&mut self, origin: OriginId) {
+        self.plugin_operands.insert(origin);
+    }
+
+    pub(super) fn is_plugin_operand(&self, origin: OriginId) -> bool {
+        self.plugin_operands.contains(&origin)
+    }
+}
+
+impl super::FirBody {
+    pub(crate) fn record_inlined_call_conversion(&mut self, origin: OriginId) {
+        self.synthetic_origins
+            .record_inlined_call_conversion(origin);
+    }
+
+    pub(crate) fn is_inlined_call_conversion(&self, origin: OriginId) -> bool {
+        self.synthetic_origins.is_inlined_call_conversion(origin)
+    }
+
+    pub(crate) fn record_plugin_operand_origin(&mut self, origin: OriginId) {
+        self.synthetic_origins.record_plugin_operand(origin);
+    }
+
+    pub(crate) fn is_plugin_operand_origin(&self, origin: OriginId) -> bool {
+        self.synthetic_origins.is_plugin_operand(origin)
     }
 }
 

@@ -8,6 +8,7 @@ use crate::diag::{DiagSink, Severity, Span};
 use crate::features::{LangFeatures, Session};
 pub use crate::fir::DeclarationId as FrontendDeclarationId;
 pub use crate::lexer::{NameToken as FrontendNameToken, NameTokenKind as FrontendNameTokenKind};
+pub(crate) use crate::libraries::SemanticPlatform as FrontendPlatform;
 use crate::libraries::{EmptySymbolSource, SemanticPlatform};
 use crate::plugins::registry::NativePlugins;
 use crate::script_definitions::ScriptDefinition;
@@ -21,8 +22,8 @@ mod library_classifiers;
 mod literal_spacing;
 mod local_class_names;
 pub(crate) use local_class_names::{
-    settle_generated_class_names, NameReadReceiver, ReferenceNameRead, ReferenceNameReads,
-    ResolvedNamingFacts, SettledGeneratedClassNames,
+    settle_generated_class_names, NameReadReceiver, ReferenceNameRead, ResolvedNamingFacts,
+    SettledGeneratedClassNames,
 };
 mod local_function_names;
 mod modifier_containing_declarations;
@@ -731,9 +732,10 @@ fn report_unmatched_expect_roots(
             .and_then(crate::source::SourceFragment::name)
             .unwrap_or(compilation_module);
         let package = headers.sources.get(stub.source).map(|file| file.package);
-        diags.error_kind(
+        diags.error_named_kind(
             range,
             crate::diag::DiagnosticKind::Actualization,
+            crate::diag::names::NO_ACTUAL_FOR_EXPECT,
             crate::diagnostic_wording::no_actual_for_expect(
                 session.reference(),
                 name,
@@ -1009,7 +1011,7 @@ fn parse_script_tokens(
     diags: &mut DiagSink,
 ) -> File {
     let Some(file_stem) = file_stem else {
-        diags.error(
+        diags.internal_error(
             Span::new(0, 0),
             "internal error: a Kotlin script needs its file name",
         );

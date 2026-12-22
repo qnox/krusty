@@ -13,6 +13,13 @@ impl BodyFirChecker<'_> {
             .file
             .expr_span(expression)
             .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+        let plan = match plan {
+            crate::plugins::PluginExpressionPlan::Operation(plan) => plan,
+            crate::plugins::PluginExpressionPlan::Synthesized(operand) => {
+                self.record_expression_suspension(expression);
+                return self.synthesized_plugin_operand(span, cause, operand);
+            }
+        };
         let types = plan
             .types
             .into_iter()
@@ -64,6 +71,14 @@ impl BodyFirChecker<'_> {
         )
     }
 
+    fn plugin_operand_origin(&mut self, cause: OriginId) -> OriginId {
+        let origin = self
+            .origins
+            .synthetic(cause, SyntheticOriginKind::PluginOperand);
+        self.body.record_plugin_operand_origin(origin);
+        origin
+    }
+
     /// Materialize one operand a plugin plan composed from frontend-selected declarations. A
     /// selected call keeps its stable module or dependency identity, so lowering realizes exactly
     /// that declaration on its singleton receiver; nothing downstream selects a member again.
@@ -73,9 +88,7 @@ impl BodyFirChecker<'_> {
         cause: OriginId,
         operand: crate::plugins::PluginSynthesizedOperand,
     ) -> Result<FirExprId, BodyCheckFailure> {
-        let origin = self
-            .origins
-            .synthetic(cause, SyntheticOriginKind::PluginOperand);
+        let origin = self.plugin_operand_origin(cause);
         match operand {
             crate::plugins::PluginSynthesizedOperand::SingletonCall { call, arguments } => {
                 if call.argument_parameters.len() != arguments.len()
@@ -86,10 +99,9 @@ impl BodyFirChecker<'_> {
                     );
                 }
                 let receiver_ty = self.resolved_type(span, call.selected.receiver)?;
+                let receiver_origin = self.plugin_operand_origin(cause);
                 let receiver_value = self.body.add_expr(FirExpr {
-                    origin: self
-                        .origins
-                        .synthetic(cause, SyntheticOriginKind::ImplicitReceiver),
+                    origin: receiver_origin,
                     ty: receiver_ty,
                     kind: FirExprKind::SingletonValue {
                         classifier: call.receiver,
@@ -130,6 +142,7 @@ impl BodyFirChecker<'_> {
                         parameter_types: parameters,
                         arguments,
                         substitutions,
+                        delegated_forwarder: None,
                     }),
                 }))
             }
@@ -196,6 +209,15 @@ impl BodyFirChecker<'_> {
             let external = selected.member.external_identity.ok_or_else(|| {
                 self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget)
             })?;
+            let (declared_parameters, inline_modifiers) =
+                super::calls::ExternalParameterSignature::from_selected(
+                    selected.member.declared_params.as_deref(),
+                    selected.member.inline,
+                    &selected.member.call_sig.inline_modifiers,
+                    super::calls::ExternalReceiverParameter::None,
+                )
+                .map_err(|kind| self.failure(Some(span), kind))?
+                .resolve(resolved)?;
             FirCallTarget::External {
                 declaration: external,
                 singleton_dispatch: selected
@@ -215,6 +237,8 @@ impl BodyFirChecker<'_> {
                     .map(resolved)
                     .collect::<Result<Vec<_>, _>>()?
                     .into_boxed_slice(),
+                declared_parameters,
+                inline_modifiers,
                 result: resolved(selected.ret)?,
                 declared_result: selected.member.declared_ret.map(resolved).transpose()?,
                 overridden_results: selected

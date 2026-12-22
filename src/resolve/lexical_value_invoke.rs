@@ -237,7 +237,8 @@ impl Checker<'_> {
     ) -> Ty {
         if matches!(
             deferred.origin,
-            ReceiverFnValueOrigin::ClassStorage(_)
+            ReceiverFnValueOrigin::Local
+                | ReceiverFnValueOrigin::ClassStorage(_)
                 | ReceiverFnValueOrigin::EnumEntryPropertyStorage { .. }
         ) {
             return self.expr_inner_name(scope, site.callee, site.name.to_string(), None);

@@ -35,7 +35,7 @@ use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrClass, KlibIrExprId, KlibIrExprKind,
     KlibIrFunction, KlibIrMember, KlibIrMemberAccess, KlibIrStatement, KlibIrType,
-    KlibIrTypeParameter, KlibIrVariance,
+    KlibIrTypeParameter, KlibIrValueClassRepresentation, KlibIrVariance,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::metadata::semantic::{
@@ -98,6 +98,8 @@ pub(super) struct LocalInitialize<'a> {
     pub(super) fields: Vec<LocalStoredField<'a>>,
     pub(super) steps: Vec<InitializationStep<'a>>,
     pub(super) outer: Option<OuterInstance<'a>>,
+    /// Whether the class is a value class, whose initialization only reads its one field.
+    pub(super) value: bool,
     /// The arguments the constructor passes its superclass's constructor.
     pub(super) superclass_arguments: Vec<Option<KlibIrExprId>>,
 }
@@ -114,6 +116,8 @@ pub(super) struct LocalMemberFields<'a> {
     pub(super) outer: Option<OuterInstance<'a>>,
     /// The storage of the class holding an inner class's instance, once it is materialized.
     pub(super) enclosing: Option<super::body_lowering::EnclosingStorage<'a>>,
+    /// Whether the receiver is a value class instance, whose one field is only ever read.
+    pub(super) value: bool,
 }
 
 /// Work a file-local class adds to the body queue.
@@ -465,6 +469,7 @@ pub(super) struct PreparedLocalClass<'a> {
     pub(super) superclass: Option<LocalSuperclass<'a>>,
     pub(super) open: bool,
     pub(super) is_abstract: bool,
+    pub(super) is_sealed: bool,
     /// How Kotlin names a top-level class private to its file: in its file's package, by its
     /// declared name. Any other file-local class has no name of its own here.
     pub(super) naming: Option<crate::ir::IrLocalClassNameProvenance>,
@@ -472,6 +477,9 @@ pub(super) struct PreparedLocalClass<'a> {
     pub(super) object: bool,
     /// The annotations that decide where an object keeps its instance.
     pub(super) instance_annotations: crate::ir::DeclarationAnnotations,
+    /// Whether the class is a value class: its one stored field is the value itself, which the
+    /// target carries unboxed wherever it can, so the class has no initialization of its own.
+    pub(super) value: bool,
 }
 
 /// A same-library superclass constructor a class's constructor delegates to, and the serialized
@@ -538,8 +546,11 @@ pub(super) fn classifier(
     {
         return Ok(None);
     }
-    if class_is_value(class.base.flags) || class.value_class_representation.is_some() {
-        return Err(unsupported("a non-public value class"));
+    // A value class serializes its representation; the two never come apart.
+    if class_is_value(class.base.flags) != class.value_class_representation.is_some() {
+        return Err(mismatch(
+            "a class's value flag disagrees with its value class representation",
+        ));
     }
     match class_kind(class.base.flags) {
         TypeKind::Class | TypeKind::Object | TypeKind::Interface => Ok(Some(name)),
@@ -664,9 +675,8 @@ impl DeclaredClassModel<'_> {
 
     fn local_header(&self, name: TypeName) -> Option<(&KlibIrArena, &KlibIrClass)> {
         self.bodies
-            .module_local_classes(self.module)
-            .find(|(_, class)| {
-                classifier_name(self.module, &class.base.symbol.signature) == Some(name)
+            .module_local_class_where(self.module, |signature| {
+                classifier_name(self.module, signature) == Some(name)
             })
     }
 
@@ -731,6 +741,39 @@ impl crate::assignable::TypeOracle for DeclaredClassModel<'_> {
 
     fn platform_flexible_upper_bound(&self, lower: Ty) -> Ty {
         self.materialized.platform_flexible_upper_bound(lower)
+    }
+}
+
+/// A class model `inner` extended with the hierarchy of the classes a body declares itself:
+/// `local` gives the direct supertypes of such a class, and every other class is `inner`'s.
+pub(super) struct BodyDeclaredClassModel<'a> {
+    pub(super) local: &'a dyn Fn(Ty) -> Option<Vec<Ty>>,
+    pub(super) inner: &'a dyn crate::assignable::TypeOracle,
+}
+
+impl crate::assignable::TypeOracle for BodyDeclaredClassModel<'_> {
+    fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
+        (self.local)(ty).unwrap_or_else(|| self.inner.direct_supertypes(ty))
+    }
+
+    fn same_class_name(&self, left: TypeName, right: TypeName) -> bool {
+        self.inner.same_class_name(left, right)
+    }
+
+    fn type_param_variance(&self, owner: TypeName, index: usize) -> TypeVariance {
+        self.inner.type_param_variance(owner, index)
+    }
+
+    fn type_param_upper_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty> {
+        self.inner.type_param_upper_bounds(owner, index)
+    }
+
+    fn platform_flexible_upper_bound(&self, lower: Ty) -> Ty {
+        self.inner.platform_flexible_upper_bound(lower)
+    }
+
+    fn type_variable_bounds(&self, name: &str) -> Vec<Ty> {
+        self.inner.type_variable_bounds(name)
     }
 }
 
@@ -821,6 +864,7 @@ pub(super) fn linked_member(
         type_parameter_bounds: Some(formals.iter().map(|(_, bounds)| bounds.clone()).collect()),
         class_type_parameters: class.class_type_parameters.clone(),
         parameter_defaults: defaults,
+        vararg: None,
         edge: super::CallEdge::default(),
     }
 }
@@ -913,6 +957,7 @@ pub(super) struct PreparedLocalInterface<'a> {
     /// The declared bounds of each interface type parameter, in its order.
     pub(super) class_type_parameter_bounds: Vec<Vec<Ty>>,
     pub(super) members: Vec<PreparedMember<'a>>,
+    pub(super) is_sealed: bool,
 }
 
 /// The file-local interface `signature` of the body module. One already installed for this
@@ -951,9 +996,6 @@ fn prepare_interface<'a>(
 ) -> Result<PreparedLocalInterface<'a>, KlibBodyDeclineReason> {
     let resolve = |signature: &KlibIrSignature| classifier(source.bodies, source.module, signature);
     let classifier_name = resolve(&class.base.symbol.signature)?.ok_or_else(non_public_type)?;
-    if !class.sealed_subclasses.is_empty() {
-        return Err(unsupported("a non-public sealed interface"));
-    }
     let ClassFormals {
         types,
         formals,
@@ -1025,6 +1067,7 @@ fn prepare_interface<'a>(
         class_type_parameters,
         class_type_parameter_bounds: bounds,
         members,
+        is_sealed: declaration_modality(class.base.flags) == KotlinModality::Sealed,
     })
 }
 
@@ -1202,9 +1245,6 @@ fn prepare_class<'a>(
         outer,
     } = declaration;
     let naming = file_private_naming(source.bodies, &key);
-    if !class.sealed_subclasses.is_empty() {
-        return Err(unsupported("a non-public sealed class"));
-    }
     if class
         .members
         .iter()
@@ -1300,6 +1340,10 @@ fn prepare_class<'a>(
         mut defaults,
         arguments: mut ctor_args,
     } = constructor_parameters(arena, function, &types, &resolve)?;
+    let value = value_class_storage(class, function, object, &fields, &params)?;
+    if value {
+        ctor_args = vec![value_ctor_arg(fields[0].name.clone(), params[0])];
+    }
     // An inner class stores the outer instance its constructor receives first in a field after
     // its own, before the superclass constructor runs, and its members read the outer class's
     // `this` from there.
@@ -1424,10 +1468,62 @@ fn prepare_class<'a>(
         superclass,
         open: declaration_modality(class.base.flags) != KotlinModality::Final,
         is_abstract: declaration_modality(class.base.flags).is_abstract(),
+        is_sealed: declaration_modality(class.base.flags) == KotlinModality::Sealed,
         naming,
         object,
         instance_annotations,
+        value,
     })
+}
+
+/// Whether `class` is a value class, after checking that its storage is exactly one value
+/// field the primary constructor takes. A value class with several fields, or one that is
+/// an object or inner, is not one the unit can lay out.
+fn value_class_storage(
+    class: &KlibIrClass,
+    constructor: &KlibIrFunction,
+    object: bool,
+    fields: &[IrField],
+    parameters: &[Ty],
+) -> Result<bool, KlibBodyDeclineReason> {
+    if !class_is_value(class.base.flags) {
+        return Ok(false);
+    }
+    if !matches!(
+        class.value_class_representation,
+        Some(KlibIrValueClassRepresentation::Inline { .. })
+    ) {
+        return Err(unsupported("a non-public multi-field value class"));
+    }
+    if object || constructor.dispatch_receiver.is_some() {
+        return Err(mismatch("a value class is an object or an inner class"));
+    }
+    match (fields, parameters) {
+        ([field], [parameter]) if field.ty == *parameter => Ok(true),
+        _ => Err(unsupported(
+            "a non-public value class without exactly one backing field its constructor takes",
+        )),
+    }
+}
+
+/// The constructor parameter of a value class: its value, stored as the class's one field.
+fn value_ctor_arg(name: String, ty: Ty) -> IrCtorArg {
+    IrCtorArg {
+        name: Some(name),
+        context_kind: crate::types::ContextParameterKind::None,
+        ty,
+        declared_ty: Some(ty),
+        is_field: true,
+        field_index: Some(0),
+        has_default: false,
+        is_vararg: false,
+        type_param: None,
+        check: None,
+        anonymous_super_forward: None,
+        capture: None,
+        provenance: IrCtorParameterProvenance::Value,
+        capture_identity: None,
+    }
 }
 
 /// The naming provenance of the class `key` names when it is a class private to its file:
@@ -2386,10 +2482,29 @@ pub(super) fn installed_class(prepared: &PreparedLocalClass<'_>) -> IrClass {
     }
     class.fields = prepared.fields.clone();
     class.ctor_args = prepared.ctor_args.clone();
-    class.ctor_param_count = 0;
-    class.explicit_param_stores = true;
+    if prepared.value {
+        // A box stores the value its construction receives; the class runs no initialization.
+        class.is_value = true;
+        class.ctor_param_count = 1;
+        class.properties = prepared
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| {
+                crate::ir::IrProperty::stored_value(
+                    field.name.clone(),
+                    field.ty,
+                    u32::try_from(index).expect("a field list fits u32"),
+                )
+            })
+            .collect();
+    } else {
+        class.ctor_param_count = 0;
+        class.explicit_param_stores = true;
+    }
     class.is_open = prepared.open;
     class.is_abstract = prepared.is_abstract;
+    class.is_sealed = prepared.is_sealed;
     if let Some(outer) = &prepared.outer {
         class.is_inner_class = true;
         class.constructor_prefix_count = 1;
@@ -2405,6 +2520,7 @@ pub(super) fn installed_class(prepared: &PreparedLocalClass<'_>) -> IrClass {
 pub(super) fn installed_interface(prepared: &PreparedLocalInterface<'_>) -> IrClass {
     let mut class = IrClass::synthetic(prepared.classifier);
     class.is_interface = true;
+    class.is_sealed = prepared.is_sealed;
     class.has_primary_ctor = false;
     class.supertypes = prepared.supertypes.clone();
     for interface in &prepared.interfaces {

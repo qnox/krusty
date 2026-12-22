@@ -100,6 +100,7 @@ pub fn realize(
             variable,
             variable_name,
             destructuring_container,
+            variable_ty,
             counter,
             source,
             unsigned_compare,
@@ -126,6 +127,7 @@ pub fn realize(
             variable,
             variable_name,
             destructuring_container,
+            variable_ty,
             counter,
             source,
             body,
@@ -305,6 +307,7 @@ struct CountedLoop {
     variable: u32,
     variable_name: Option<Box<str>>,
     destructuring_container: bool,
+    variable_ty: Ty,
     counter: Ty,
     source: IrProgressionSource,
     body: ExprId,
@@ -638,6 +641,7 @@ impl Realizer<'_> {
         self.add_checked(
             IrExpr::Call {
                 callee: Box::new(Callee::External {
+                    delegated_forwarder: None,
                     target: function.function,
                     default_provider: None,
                     params: function.parameters.clone(),
@@ -660,6 +664,7 @@ impl Realizer<'_> {
         let call = self.add_checked(
             IrExpr::Call {
                 callee: Box::new(Callee::External {
+                    delegated_forwarder: None,
                     target: function.function,
                     default_provider: None,
                     params: function.parameters.clone(),

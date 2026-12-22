@@ -5,7 +5,7 @@ use crate::fx_hash::HashSet;
 use crate::ir::{IrClass, IrCtorArg, IrCtorParameterProvenance, IrExpr, IrField};
 
 /// The field an inner class keeps its outer instance in, after the fields it declares.
-const OUTER_INSTANCE_FIELD: &str = "this$0";
+pub(in super::super) const OUTER_INSTANCE_FIELD: &str = "this$0";
 
 impl<'a> super::MemberClass<'a> {
     /// The outer instance of the class `header` declares, kept after its declared `fields`.
@@ -495,6 +495,7 @@ impl<'u, 's> Linker<'u, 's> {
         let mut class = IrClass::synthetic(classifier);
         class.is_source_declared = true;
         class.is_object = plan.header.contract.kind == crate::libraries::TypeKind::Object;
+        class.is_annotation = plan.header.contract.kind == crate::libraries::TypeKind::Annotation;
         if plan.header.contract.kind == crate::libraries::TypeKind::Enum {
             class.is_enum = true;
             class.declaration_name = Some(super::super::klib_types::classifier_declaration(

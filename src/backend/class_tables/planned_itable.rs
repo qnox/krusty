@@ -567,11 +567,12 @@ pub(super) fn supplied(
         }
         _ => {}
     }
-    declared_body(ir, declaration, instantiable).map(InterfaceEntry::Slot)
+    declared_body(ir, numbers, declaration, instantiable).map(InterfaceEntry::Slot)
 }
 
 fn declared_body(
     ir: &IrFile,
+    numbers: &ModuleInterfaces,
     declaration: &MemberDeclaration,
     reaches: bool,
 ) -> Result<Slot, Unsupported> {
@@ -663,13 +664,39 @@ fn declared_body(
                 }
             };
             let body = accessor.map_or(Slot::Abstract, method);
-            if declaration.bridged_from.is_some() && body != Slot::Abstract {
-                return Err(format!(
-                    "an interface property default reached through a bridge (`{}`)",
-                    interface()
-                ));
+            match (body, declaration.bridged_from) {
+                (Slot::Function(fid), Some(bridged_from)) => {
+                    let (operands, value) = numbers
+                        .property_carriers(bridged_from)
+                        .ok_or_else(|| {
+                            format!(
+                                "an interface property default bridged to a member with no carriers \
+                                 (`{}`)",
+                                interface()
+                            )
+                        })?;
+                    let (parameters, result) = if setter {
+                        (
+                            operands
+                                .iter()
+                                .copied()
+                                .chain(std::iter::once(value))
+                                .collect::<Vec<_>>()
+                                .into_boxed_slice(),
+                            Ty::Unit,
+                        )
+                    } else {
+                        (operands.to_vec().into_boxed_slice(), value)
+                    };
+                    Ok(Slot::DeclaredBridge {
+                        parameters,
+                        result,
+                        target_slot: None,
+                        target: fid,
+                    })
+                }
+                (body, _) => Ok(body),
             }
-            Ok(body)
         }
     }
 }
@@ -708,4 +735,148 @@ pub fn interface_accessor_bodies(ir: &IrFile) -> Vec<(FunId, PropertyId, bool)> 
     }
     bodies.sort_by_key(|&(_, property, setter)| (property.raw(), setter));
     bodies
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::fixtures::{add_method, function};
+    use super::super::module_classes::{
+        ModuleClasses, ModuleInterface, ModuleInterfaceMember, ModulePropertyOverride,
+    };
+    use super::*;
+    use crate::fir::{PropertyId, ResolvedPropertyOverrideTarget};
+    use crate::ir::IrClass;
+    use crate::types::{type_name, Ty};
+
+    struct ReferencesOnlyDistinctFromString;
+
+    impl Representation for ReferencesOnlyDistinctFromString {
+        fn same(&self, left: Ty, right: Ty) -> bool {
+            left == right
+        }
+
+        fn owns_base(&self, _: TypeName) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn bridged_interface_property_default_lowers_to_direct_declared_bridge() {
+        let base_iface = type_name("ValBase");
+        let sub_iface = type_name("VarOverVal");
+        let base_prop = PropertyId::from_raw(10);
+        let sub_prop = PropertyId::from_raw(11);
+        let any_ty = Ty::obj("kotlin/Any");
+
+        let mut ir = IrFile::default();
+        let mut base_ir = IrClass::synthetic(base_iface);
+        base_ir.is_interface = true;
+        ir.add_class(base_ir);
+
+        let mut sub_ir = IrClass::synthetic(sub_iface);
+        sub_ir.is_interface = true;
+        let sub_class_id = ir.add_class(sub_ir);
+
+        let getter = add_method(
+            &mut ir,
+            sub_class_id,
+            function("getXv", "VarOverVal", vec![], Ty::String, false),
+        );
+        let setter = add_method(
+            &mut ir,
+            sub_class_id,
+            function("setXv", "VarOverVal", vec![Ty::String], Ty::Unit, false),
+        );
+        ir.local_property_layouts.insert(
+            sub_prop,
+            IrLocalPropertyLayout::Member {
+                class: sub_class_id,
+                owner: sub_iface,
+                backing_field: None,
+                getter: Some(getter),
+                setter: Some(setter),
+                interface: true,
+                name: "xv".to_string(),
+                ty: Ty::String,
+                mutable: true,
+                private: false,
+                context_parameters: Vec::new(),
+                property: sub_prop.raw(),
+            },
+        );
+
+        let mut classes = ModuleClasses::default();
+        classes.insert_interface_for_test(
+            base_iface,
+            ModuleInterface {
+                interfaces: Box::new([]),
+                members: Box::new([ModuleInterfaceMember::Property {
+                    property: base_prop,
+                    mutable: true,
+                    accessor_parameters: Box::new([]),
+                    value: any_ty,
+                }]),
+                function_overrides: Box::default(),
+                property_overrides: Box::default(),
+            },
+        );
+        classes.insert_interface_for_test(
+            sub_iface,
+            ModuleInterface {
+                interfaces: Box::new([base_iface]),
+                members: Box::new([ModuleInterfaceMember::Property {
+                    property: sub_prop,
+                    mutable: true,
+                    accessor_parameters: Box::new([]),
+                    value: Ty::String,
+                }]),
+                function_overrides: Box::default(),
+                property_overrides: Box::new([ModulePropertyOverride {
+                    implementation: ResolvedPropertyOverrideTarget::Module(sub_prop),
+                    overridden: ResolvedPropertyOverrideTarget::Module(base_prop),
+                    overridden_is_interface: true,
+                    declared_type: any_ty,
+                    implementation_type: Ty::String,
+                    declared_receiver: None,
+                    implementation_receiver: None,
+                    declared_contexts: Vec::new(),
+                    implementation_contexts: Vec::new(),
+                    depth: 1,
+                }]),
+            },
+        );
+
+        let numbers = ModuleInterfaces::build(&classes, &ReferencesOnlyDistinctFromString);
+        let implemented = [sub_iface, base_iface];
+
+        let base_getter = numbers
+            .number(PlanKey::Getter(base_prop))
+            .expect("base getter number");
+        let getter_entry = supplied(&ir, &numbers, &implemented, base_getter, true, false)
+            .expect("bridged property getter default must build a direct declared bridge");
+        assert_eq!(
+            getter_entry,
+            InterfaceEntry::Slot(Slot::DeclaredBridge {
+                parameters: Box::new([]),
+                result: any_ty,
+                target_slot: None,
+                target: getter,
+            })
+        );
+
+        let base_setter = numbers
+            .number(PlanKey::Setter(base_prop))
+            .expect("base setter number");
+        let setter_entry = supplied(&ir, &numbers, &implemented, base_setter, true, false)
+            .expect("bridged property setter default must build a direct declared bridge");
+        assert_eq!(
+            setter_entry,
+            InterfaceEntry::Slot(Slot::DeclaredBridge {
+                parameters: Box::new([any_ty]),
+                result: Ty::Unit,
+                target_slot: None,
+                target: setter,
+            })
+        );
+    }
 }
