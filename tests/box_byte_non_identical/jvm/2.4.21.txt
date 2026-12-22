@@ -26,10 +26,8 @@ argumentOrder/kt17691WithEnabledFeature.kt
 argumentOrder/singleSideEffect.kt
 arithmetic/github1856.kt
 arrays/arrayConstructorWithNonInlineLambda.kt
-arrays/arrayGetAssignMultiIndex.kt
 arrays/arraysAreCloneable.kt
 arrays/arraysOfInlineClass/arrayOfInlineClassOfArrayOfInlineClass.kt
-arrays/collectionAssignGetMultiIndex.kt
 arrays/forInReversed/reversedOriginalUpdatedInLoopBody.kt
 arrays/genericArrayInObjectLiteralConstructor.kt
 arrays/inlineInitializer.kt
@@ -446,8 +444,6 @@ extensionFunctions/kt23675.kt
 extensionProperties/extensionPropertyWithAnonymoesExtensionWithALabel.kt
 extensionProperties/extensionPropertyWithInline.kt
 extensionProperties/genericContextOverride.kt
-extensionProperties/kt9897.kt
-extensionProperties/kt9897_topLevel.kt
 finally/returnNullFromInlined.kt
 finally/someStuff.kt
 fir/functionsDifferInTypeParameterBounds3.kt
@@ -732,7 +728,6 @@ platformTypes/primitives/inc.kt
 primitiveTypes/equalityWithObject/intEqualsNullableIntWithSmartCasts.kt
 primitiveTypes/equalityWithObject/whenNullableBoxed.kt
 primitiveTypes/kt756.kt
-properties/augmentedAssignmentsAndIncrements.kt
 properties/backingField/backingFieldAndPropertyWithTheSameName.kt
 properties/backingField/genericSupertypeWithValueClassExplicitBackingField.kt
 properties/backingField/nullableAnySupertypeWithValueClassExplicitBackingField.kt

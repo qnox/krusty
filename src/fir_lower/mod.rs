@@ -112,7 +112,7 @@ pub(crate) use source_calls::{
 };
 
 use crate::fir::{BodyOwnerId, FirBody, FirExprId, FirStatementId, ResolvedModuleIndex};
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{ExprId, IrExpr, IrFile, IrNodeOrigin, IrTypeOp};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -502,6 +502,10 @@ struct BodyLowering<'a> {
     /// `Unit`: its implementation returns nothing, as the interface method does, rather than the
     /// `Unit` value a function type's `invoke` returns.
     unit_method_lambda: Option<FirExprId>,
+    /// Unnamed compiler temporaries whose constant initializers fold into their reads.
+    folded_constant_temporaries: HashMap<crate::fir::LocalValueId, ExprId>,
+    /// Statement identities of those folded temporaries, omitted from their enclosing block.
+    folded_temporary_statements: HashSet<FirStatementId>,
 }
 
 /// The block a body's executable root evaluates, through the implicit conversions checking put on
@@ -858,6 +862,8 @@ impl<'a> BodyLowering<'a> {
             operand_bound_calls: HashMap::default(),
             first_expression,
             unit_method_lambda: None,
+            folded_constant_temporaries: HashMap::default(),
+            folded_temporary_statements: HashSet::default(),
         }
     }
 
