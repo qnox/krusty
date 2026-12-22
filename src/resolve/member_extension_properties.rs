@@ -73,6 +73,10 @@ impl MemberExtPropSig {
         &self.type_params
     }
 
+    pub(crate) fn formal_bounds(&self) -> &[Vec<Ty>] {
+        &self.formal_bounds
+    }
+
     pub(crate) fn type_param_bounds(&self) -> &[Ty] {
         &self.type_param_bounds
     }

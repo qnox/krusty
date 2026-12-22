@@ -465,14 +465,12 @@ pub(super) fn declared_property(source: &dyn SymbolSource, property: &PropertyIn
     } else {
         "val"
     };
-    let generic = property.getter.generic_sig.as_deref();
     let type_parameters = type_parameters_display(
         source,
         property.formals.iter().enumerate().map(|(index, formal)| {
             (
                 formal.as_str(),
-                generic
-                    .expect("generic property has an accessor generic signature")
+                property
                     .formal_bounds
                     .get(index)
                     .expect("generic property bounds are parallel to its formals")

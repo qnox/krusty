@@ -1456,3 +1456,211 @@ fn jvmstatic_object_members_attach_receiverless_default_realization() {
         ))
     );
 }
+
+#[test]
+fn jvm_generic_var_extension_property_publishes_bounds_and_setter_signature() {
+    use crate::metadata::class_builder::{
+        ClassTail, JvmClassSignatures, JvmPropertySignature, PropMeta,
+    };
+    use crate::types::Visibility;
+
+    let directory = std::env::temp_dir().join(format!(
+        "krusty-generic-var-prop-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let owner = type_name("fixture/GenericSlotHost");
+    let implicit_any = Ty::nullable(Ty::obj("kotlin/Any"));
+    let class_e = Ty::ty_param("E", implicit_any);
+    let prop_t = Ty::ty_param("T", class_e);
+    let prop_u = Ty::ty_param("U", prop_t);
+    let class_tparams = [crate::ir::IrTypeParameter {
+        name: "E".into(),
+        semantic_name: "E".into(),
+        bounds: Vec::new(),
+        erased_upper_bound: Some(implicit_any),
+        variance: crate::types::TypeVariance::Invariant,
+        reified: false,
+        captured_from_enclosing: false,
+    }];
+    let property = PropMeta {
+        name: "slot".into(),
+        ty: prop_u,
+        context_params: Vec::new(),
+        spellings: Default::default(),
+        is_var: true,
+        visibility: Visibility::Public,
+        has_constant: false,
+        is_const: false,
+        modifiers: crate::ir::IrPropertyModifiers {
+            declared_getter: true,
+            declared_setter: true,
+            ..Default::default()
+        },
+        setter_visibility: Visibility::Public,
+        return_value_status: Default::default(),
+        tparam: None,
+        receiver: Some(prop_u),
+        type_params: vec![
+            crate::ir::IrTypeParameter {
+                name: "T".into(),
+                semantic_name: "T".into(),
+                bounds: vec![(class_e, true)],
+                erased_upper_bound: Some(Ty::obj("kotlin/Any")),
+                variance: crate::types::TypeVariance::Invariant,
+                reified: false,
+                captured_from_enclosing: false,
+            },
+            crate::ir::IrTypeParameter {
+                name: "U".into(),
+                semantic_name: "U".into(),
+                bounds: vec![(prop_t, true)],
+                erased_upper_bound: Some(Ty::obj("kotlin/Any")),
+                variance: crate::types::TypeVariance::Invariant,
+                reified: false,
+                captured_from_enclosing: false,
+            },
+        ],
+        setter_parameter_name: None,
+        annotations: Default::default(),
+        field_annotations: Default::default(),
+        accessor_annotations: Default::default(),
+        companion: false,
+    };
+    let (d1, d2) = crate::metadata::class_builder::build_class(
+        &crate::metadata::class_id::ResolvedClassId::declared(
+            owner,
+            type_name("fixture"),
+            &["GenericSlotHost"],
+        ),
+        &[],
+        &[property],
+        &[],
+        &[],
+        &ClassTail {
+            type_params: &["E".to_string()],
+            type_param_bounds: &class_tparams,
+            ..Default::default()
+        },
+        &JvmClassSignatures {
+            properties: vec![JvmPropertySignature {
+                getter: Some((
+                    "getSlot".into(),
+                    "(Ljava/lang/Object;)Ljava/lang/Object;".into(),
+                )),
+                setter: Some((
+                    "setSlot".into(),
+                    "(Ljava/lang/Object;Ljava/lang/Object;)V".into(),
+                )),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .expect("generic property metadata");
+
+    let mut writer =
+        crate::jvm::classfile::ClassWriter::new("fixture/GenericSlotHost", "java/lang/Object");
+    let mut getter_body = crate::jvm::classfile::CodeBuilder::new(2);
+    getter_body.aload(1);
+    getter_body.areturn();
+    writer.add_method(
+        crate::jvm::classfile::ACC_PUBLIC,
+        "getSlot",
+        "(Ljava/lang/Object;)Ljava/lang/Object;",
+        &getter_body,
+    );
+    let mut setter_body = crate::jvm::classfile::CodeBuilder::new(3);
+    setter_body.ret_void();
+    writer.add_method(
+        crate::jvm::classfile::ACC_PUBLIC,
+        "setSlot",
+        "(Ljava/lang/Object;Ljava/lang/Object;)V",
+        &setter_body,
+    );
+    writer.set_kotlin_metadata(
+        1,
+        crate::jvm::classfile::MetadataStamp {
+            version: [2, 2, 0],
+            pre_release: false,
+        },
+        48,
+        &crate::metadata::encoding::bytes_to_strings(&d1),
+        &d2,
+    );
+    let class_file = directory.join("fixture/GenericSlotHost.class");
+    std::fs::create_dir_all(class_file.parent().expect("package")).expect("package directory");
+    std::fs::write(&class_file, writer.finish()).expect("generic property class");
+
+    let libraries = initialized_libraries(std::sync::Arc::new(super::Classpath::new(vec![
+        directory.clone(),
+    ])));
+    let declared = crate::symbol_resolver::declared_member_declarations(
+        &libraries,
+        Ty::obj_args_name(owner, &[class_e]),
+        "slot",
+    );
+    let applied = crate::symbol_resolver::declared_member_declarations(
+        &libraries,
+        Ty::obj_args_name(owner, &[Ty::String]),
+        "slot",
+    );
+    std::fs::remove_dir_all(&directory).expect("remove fixture");
+
+    let [declared_prop] = declared.properties() else {
+        panic!("expected one declared property");
+    };
+    let [t_name, u_name] = declared_prop.formals.as_slice() else {
+        panic!("expected two formals on slot: {:?}", declared_prop.formals);
+    };
+    assert_eq!(declared_prop.formal_bounds.len(), 2);
+    let getter_sig = declared_prop
+        .getter
+        .generic_sig
+        .as_deref()
+        .expect("getter publishes generic signature");
+    let setter_sig = declared_prop
+        .setter
+        .as_deref()
+        .and_then(|setter| setter.generic_sig.as_deref())
+        .expect("setter publishes generic signature");
+    assert_eq!(setter_sig.formals, declared_prop.formals);
+    assert_eq!(setter_sig.formal_bounds, declared_prop.formal_bounds);
+    assert_eq!(setter_sig.receiver, declared_prop.receiver);
+    assert_eq!(setter_sig.params, vec![declared_prop.ty]);
+    assert_eq!(setter_sig.ret, Ty::Unit);
+    assert_eq!(getter_sig.formal_bounds, declared_prop.formal_bounds);
+
+    let [applied_prop] = applied.properties() else {
+        panic!("expected one applied property");
+    };
+    let refreshed_t = Ty::ty_param(t_name, Ty::String);
+    let refreshed_u = Ty::ty_param(u_name, refreshed_t);
+    assert_eq!(
+        applied_prop.formal_bounds,
+        vec![vec![Ty::String], vec![refreshed_t]]
+    );
+    assert_eq!(applied_prop.receiver, Some(refreshed_u));
+    assert_eq!(applied_prop.ty, refreshed_u);
+
+    let applied_getter_sig = applied_prop
+        .getter
+        .generic_sig
+        .as_deref()
+        .expect("applied getter keeps generic signature");
+    let applied_setter_sig = applied_prop
+        .setter
+        .as_deref()
+        .and_then(|setter| setter.generic_sig.as_deref())
+        .expect("applied setter keeps generic signature");
+    assert_eq!(applied_getter_sig.formal_bounds, applied_prop.formal_bounds);
+    assert_eq!(applied_getter_sig.receiver, Some(refreshed_u));
+    assert_eq!(applied_getter_sig.ret, refreshed_u);
+    assert_eq!(applied_setter_sig.formal_bounds, applied_prop.formal_bounds);
+    assert_eq!(applied_setter_sig.receiver, Some(refreshed_u));
+    assert_eq!(applied_setter_sig.params, vec![refreshed_u]);
+    assert_eq!(applied_setter_sig.ret, Ty::Unit);
+}

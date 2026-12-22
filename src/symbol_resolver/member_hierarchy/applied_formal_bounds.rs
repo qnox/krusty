@@ -1,7 +1,7 @@
 //! The applied member's own type-parameter bounds after its receiver's substitution.
 
 use crate::fx_hash::HashMap;
-use crate::libraries::GenericSig;
+use crate::libraries::{primary_formal_bound, GenericSig};
 use crate::types::{ty_mentions_param, ty_with_transitive_param_bounds, Ty, TyParamName};
 
 /// Refresh the applied member's own bound graph after the receiver substitution, returning every
@@ -16,22 +16,35 @@ pub(super) fn refreshed_formal_bounds(
     signature: &mut GenericSig,
     declared_bounds: &[Ty],
 ) -> HashMap<TyParamName, Ty> {
-    let mut affected = signature
-        .formals
+    refreshed_formal_bounds_for(
+        &signature.formals,
+        &mut signature.formal_bounds,
+        declared_bounds,
+    )
+}
+
+/// Shared formal-bound graph refresh over any `(formals, formal_bounds)` declaration pair.
+pub(super) fn refreshed_formal_bounds_for(
+    formals: &[TyParamName],
+    formal_bounds: &mut [Vec<Ty>],
+    declared_bounds: &[Ty],
+) -> HashMap<TyParamName, Ty> {
+    let mut affected = formals
         .iter()
         .zip(declared_bounds)
         .enumerate()
-        .filter(|(ordinal, (_, declared))| signature.primary_formal_bound(*ordinal) != **declared)
+        .filter(|(ordinal, (_, declared))| {
+            primary_formal_bound(formal_bounds, *ordinal) != **declared
+        })
         .map(|(_, (formal, _))| *formal)
         .collect::<Vec<_>>();
     if affected.is_empty() {
         return HashMap::default();
     }
     loop {
-        let dependents = signature
-            .formals
+        let dependents = formals
             .iter()
-            .zip(&signature.formal_bounds)
+            .zip(&*formal_bounds)
             .filter(|(formal, bounds)| {
                 !affected.contains(formal)
                     && bounds
@@ -45,26 +58,24 @@ pub(super) fn refreshed_formal_bounds(
         }
         affected.extend(dependents);
     }
-    let applied = signature
-        .formals
+    let applied = formals
         .iter()
         .enumerate()
         .filter(|(_, formal)| affected.contains(formal))
-        .map(|(ordinal, formal)| (*formal, signature.primary_formal_bound(ordinal)))
+        .map(|(ordinal, formal)| (*formal, primary_formal_bound(formal_bounds, ordinal)))
         .collect::<HashMap<_, _>>();
-    for (formal, bounds) in signature.formals.iter().zip(&mut signature.formal_bounds) {
+    for (formal, bounds) in formals.iter().zip(&mut *formal_bounds) {
         if affected.contains(formal) {
             for bound in bounds {
                 *bound = ty_with_transitive_param_bounds(*bound, &applied);
             }
         }
     }
-    signature
-        .formals
+    formals
         .iter()
         .enumerate()
         .filter(|(_, formal)| affected.contains(formal))
-        .map(|(ordinal, formal)| (*formal, signature.primary_formal_bound(ordinal)))
+        .map(|(ordinal, formal)| (*formal, primary_formal_bound(formal_bounds, ordinal)))
         .collect()
 }
 

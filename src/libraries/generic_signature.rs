@@ -29,6 +29,15 @@ pub enum GenericReturnPolicy {
     FlexibleReference,
 }
 
+/// The first declared upper bound at `index`, or Kotlin's implicit `Any?` when none was written.
+pub(crate) fn primary_formal_bound(formal_bounds: &[Vec<Ty>], index: usize) -> Ty {
+    formal_bounds
+        .get(index)
+        .and_then(|bounds| bounds.first())
+        .copied()
+        .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
+}
+
 impl GenericSig {
     /// Whether `count` explicit type arguments apply to this declaration: none were written, or
     /// exactly one per formal type parameter.
@@ -38,11 +47,21 @@ impl GenericSig {
 
     /// The first declared upper bound, or Kotlin's implicit `Any?` when none was written.
     pub fn primary_formal_bound(&self, index: usize) -> Ty {
-        self.formal_bounds
-            .get(index)
-            .and_then(|bounds| bounds.first())
-            .copied()
-            .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
+        primary_formal_bound(&self.formal_bounds, index)
+    }
+
+    /// Adapt this property signature to the property's setter, appending the assigned value
+    /// parameter and returning `Unit`.
+    pub fn for_property_setter(&self, value_ty: Ty) -> Self {
+        let mut setter = self.clone();
+        setter.params.push(value_ty);
+        setter.ret = Ty::Unit;
+        setter
+    }
+
+    /// Clone `(formals, formal_bounds)` for publishing on [`super::PropertyInfo`].
+    pub fn cloned_type_parameters(&self) -> (Vec<TyParamName>, Vec<Vec<Ty>>) {
+        (self.formals.clone(), self.formal_bounds.clone())
     }
 
     /// Rebuild the declaration's source parameters in the order used by a static realization:

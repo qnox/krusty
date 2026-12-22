@@ -75,7 +75,7 @@ mod static_properties;
 mod synthetic_properties;
 mod type_safe_builtin_overrides;
 pub mod unsigned_intrinsics;
-use static_properties::StaticAccessor;
+use static_properties::{kotlin_property_semantic_role, kotlin_property_setter, StaticAccessor};
 use synthetic_properties::{accessor_property_name, paired_setter_name, AccessorInventory};
 
 use super::mapped_builtin_declarations::MappedBuiltinMember;
@@ -812,6 +812,9 @@ impl JvmLibraries {
                         setter_inline,
                     );
                     setter.declared_params = Some(Box::new([receiver, property_ty]));
+                    setter.generic_sig = property_gsig
+                        .as_ref()
+                        .map(|sig| Box::new(sig.for_property_setter(property_ty)));
                     setter
                 })
             });
@@ -826,6 +829,10 @@ impl JvmLibraries {
             );
             getter.result_alias = property.ret_alias;
             let getter = property.with_intrinsic_getter_annotation(getter);
+            let (formals, formal_bounds) = property_gsig
+                .as_ref()
+                .map(GenericSig::cloned_type_parameters)
+                .unwrap_or_default();
             props.push(PropertyInfo {
                 stores_backing_field: false,
                 return_value_status: Some(property.return_value_status),
@@ -835,10 +842,8 @@ impl JvmLibraries {
                 associated_classifier: None,
                 associated_access_owner: None,
                 companion_associated: false,
-                formals: property_gsig
-                    .as_ref()
-                    .map(|gsig| gsig.formals.clone())
-                    .unwrap_or_default(),
+                formals,
+                formal_bounds,
                 ty: property_ty,
                 context_count: 0,
                 context_param_names: Vec::new(),
@@ -2484,18 +2489,7 @@ impl JvmLibraries {
                     attach_interface_holder(&self.cp, cn, &mut getter);
                     getter.result_alias = mp.ret_alias;
                     getter.semantic_role =
-                        crate::libraries::builtin_declaration::semantic_call_role(
-                            crate::libraries::builtin_declaration::BuiltinMemberDeclaration {
-                                owner: cn,
-                                name: &mp.name,
-                                params: &semantic_context,
-                                ret: ty,
-                                is_property: true,
-                                is_operator: false,
-                                is_infix: false,
-                                annotations: &[],
-                            },
-                        );
+                        kotlin_property_semantic_role(cn, &mp.name, &semantic_context, ty);
                     if value_dispatch {
                         getter.member_realization = crate::libraries::MemberRealization::Direct {
                             pass_receiver: true,
@@ -2509,28 +2503,23 @@ impl JvmLibraries {
                         {
                             return None;
                         }
-                        let setter_source_name = crate::names::property_setter_name(&mp.name);
-                        let mut callable = LibraryCallable::library(
+                        let mut callable = kotlin_property_setter(
+                            &self.cp,
                             cn,
-                            setter_source_name.clone(),
-                            physical_params,
-                            Ty::Unit,
-                            physical_ret,
-                            setter.desc,
+                            ci.is_interface(),
+                            mp,
+                            &setter,
+                            (
+                                physical_params,
+                                semantic_context
+                                    .iter()
+                                    .copied()
+                                    .chain([receiver, ty])
+                                    .collect(),
+                            ),
+                            ty,
                         );
-                        callable.physical_name =
-                            (setter.name != setter_source_name).then(|| setter.name.clone());
-                        callable.params = semantic_context
-                            .iter()
-                            .copied()
-                            .chain([receiver, ty])
-                            .collect();
-                        callable.declared_params = Some(callable.params.clone().into_boxed_slice());
                         callable.source_receiver = Some(receiver);
-                        callable.context_count = context_count;
-                        callable.owner_is_interface = ci.is_interface();
-                        callable.is_abstract = mp.is_abstract;
-                        attach_interface_holder(&self.cp, cn, &mut callable);
                         if value_dispatch {
                             callable.member_realization =
                                 crate::libraries::MemberRealization::Direct {
@@ -2540,6 +2529,9 @@ impl JvmLibraries {
                         parameter_plans::callable(&mut callable, value_dispatch, false);
                         Some(callable)
                     });
+                    let (formals, formal_bounds) = property_signature
+                        .map(GenericSig::cloned_type_parameters)
+                        .unwrap_or_default();
                     overloads.push(PropertyInfo {
                         stores_backing_field: false,
                         return_value_status: Some(mp.return_value_status),
@@ -2549,9 +2541,8 @@ impl JvmLibraries {
                         associated_classifier: None,
                         associated_access_owner: None,
                         companion_associated: false,
-                        formals: property_signature
-                            .map(|signature| signature.formals.clone())
-                            .unwrap_or_default(),
+                        formals,
+                        formal_bounds,
                         ty,
                         context_count,
                         context_param_names: mp
@@ -2650,18 +2641,8 @@ impl JvmLibraries {
                     .or_else(|| getter_signature.as_ref().map(|signature| signature.ret))
                     .unwrap_or(ty);
                 getter.ret = ty;
-                getter.semantic_role = crate::libraries::builtin_declaration::semantic_call_role(
-                    crate::libraries::builtin_declaration::BuiltinMemberDeclaration {
-                        owner: cn,
-                        name: &mp.name,
-                        params: &semantic_context,
-                        ret: ty,
-                        is_property: true,
-                        is_operator: false,
-                        is_infix: false,
-                        annotations: &[],
-                    },
-                );
+                getter.semantic_role =
+                    kotlin_property_semantic_role(cn, &mp.name, &semantic_context, ty);
                 let setter = mp.setter.clone().and_then(|s| {
                     ci.method(&s.name, &s.desc)?;
                     let (mut physical_params, physical_ret) = parse_method_desc(&s.desc)?;
@@ -2674,29 +2655,28 @@ impl JvmLibraries {
                     if physical_params.len() != context_count + 1 || physical_ret != Ty::Unit {
                         return None;
                     }
-                    let setter_source_name = crate::names::property_setter_name(&mp.name);
-                    let mut setter = LibraryCallable::library(
+                    Some(kotlin_property_setter(
+                        &self.cp,
                         cn,
-                        setter_source_name.clone(),
-                        physical_params,
-                        Ty::Unit,
-                        physical_ret,
-                        s.desc,
-                    );
-                    setter.physical_name = (s.name != setter_source_name).then(|| s.name.clone());
-                    setter.params = semantic_context
-                        .iter()
-                        .copied()
-                        .chain(std::iter::once(ty))
-                        .collect();
-                    setter.declared_params = Some(setter.params.clone().into_boxed_slice());
-                    setter.context_count = context_count;
-                    setter.owner_is_interface = ci.is_interface();
-                    setter.is_abstract = mp.is_abstract;
-                    attach_interface_holder(&self.cp, cn, &mut setter);
-                    Some(setter)
+                        ci.is_interface(),
+                        mp,
+                        &s,
+                        (
+                            physical_params,
+                            semantic_context
+                                .iter()
+                                .copied()
+                                .chain(std::iter::once(ty))
+                                .collect(),
+                        ),
+                        ty,
+                    ))
                 });
                 let read_stability = self.module_read_stability(mp, cn, &getter);
+                let (formals, formal_bounds) = property_signature
+                    .or(getter_signature.as_ref())
+                    .map(GenericSig::cloned_type_parameters)
+                    .unwrap_or_default();
                 let mut property = PropertyInfo {
                     stores_backing_field: mp.field.as_ref().is_some_and(|field| {
                         ci.fields.iter().any(|stored| stored.name == field.name)
@@ -2708,14 +2688,8 @@ impl JvmLibraries {
                     associated_classifier: None,
                     associated_access_owner: None,
                     companion_associated: false,
-                    formals: property_signature
-                        .map(|signature| signature.formals.clone())
-                        .or_else(|| {
-                            getter_signature
-                                .as_ref()
-                                .map(|signature| signature.formals.clone())
-                        })
-                        .unwrap_or_default(),
+                    formals,
+                    formal_bounds,
                     ty,
                     context_count,
                     context_param_names: mp
@@ -2840,6 +2814,7 @@ impl JvmLibraries {
                     associated_access_owner: None,
                     companion_associated: false,
                     formals: Vec::new(),
+                    formal_bounds: Vec::new(),
                     ty: field_ty,
                     context_count: 0,
                     context_param_names: Vec::new(),
@@ -2945,6 +2920,7 @@ impl JvmLibraries {
                         associated_access_owner: None,
                         companion_associated: false,
                         formals: Vec::new(),
+                        formal_bounds: Vec::new(),
                         ty,
                         context_count: 0,
                         context_param_names: Vec::new(),

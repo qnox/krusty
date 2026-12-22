@@ -227,26 +227,19 @@ fn property_key(property: &PropertyInfo) -> PropertyKey {
     PropertyKey {
         name: property.name.clone(),
         formal_count: property.formals.len(),
-        formal_bounds: property
-            .getter
-            .generic_sig
-            .as_ref()
-            .map(|signature| {
-                (0..property.formals.len())
-                    .map(|index| {
-                        semantic_bound_set(
-                            signature
-                                .formal_bounds
-                                .get(index)
-                                .into_iter()
-                                .flatten()
-                                .copied(),
-                            &normalize,
-                        )
-                    })
-                    .collect()
+        formal_bounds: (0..property.formals.len())
+            .map(|index| {
+                semantic_bound_set(
+                    property
+                        .formal_bounds
+                        .get(index)
+                        .into_iter()
+                        .flatten()
+                        .copied(),
+                    &normalize,
+                )
             })
-            .unwrap_or_default(),
+            .collect(),
         receiver: (property.kind == crate::libraries::PropKind::MemberExtension)
             .then_some(property.receiver)
             .flatten()
@@ -276,14 +269,12 @@ fn normalized_property_slot_type(property: &PropertyInfo, ty: Ty) -> Ty {
 /// additional `where` bounds may supply the subtype proof that selects the covariant result.
 fn normalized_property_result_type(property: &PropertyInfo) -> Ty {
     let default_bound = Ty::nullable(Ty::obj("kotlin/Any"));
-    let signature = property.getter.generic_sig.as_deref();
     let bounds = property
         .formals
         .iter()
         .enumerate()
         .map(|(index, formal)| {
-            let declared = signature
-                .expect("generic property has an accessor generic signature")
+            let declared = property
                 .formal_bounds
                 .get(index)
                 .expect("generic property bounds are parallel to its formals")

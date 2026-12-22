@@ -260,12 +260,7 @@ fn overriding_property<'a>(
         target: ResolvedPropertyOverrideTarget::External(getter),
         ty: ResolvedTy::new(property.ty.canonical_semantic()).ok()?,
         formals: property.formals.clone(),
-        formal_bounds: property
-            .getter
-            .generic_sig
-            .as_ref()
-            .map(|signature| signature.formal_bounds.clone())
-            .unwrap_or_default(),
+        formal_bounds: property.formal_bounds.clone(),
         context_parameters: property
             .getter
             .params

@@ -272,6 +272,7 @@ mod tests {
                 associated_access_owner: None,
                 companion_associated: false,
                 formals: Vec::new(),
+                formal_bounds: Vec::new(),
                 ty: Ty::String,
                 context_count: 0,
                 context_param_names: Vec::new(),

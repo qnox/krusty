@@ -504,6 +504,7 @@ impl JvmLibraries {
             associated_access_owner: companion_storage,
             companion_associated: false,
             formals: Vec::new(),
+            formal_bounds: Vec::new(),
             ty: field.ty,
             context_count: 0,
             context_param_names: Vec::new(),
@@ -765,9 +766,16 @@ impl JvmLibraries {
             setter.declared_params = Some(setter.params.clone().into_boxed_slice());
             setter.source_receiver = receiver;
             setter.context_count = context_count;
+            setter.generic_sig = property_gsig
+                .as_ref()
+                .map(|gsig| Box::new(gsig.for_property_setter(property_ty)));
             Some(setter)
         });
         let read_stability = self.module_read_stability(mp, owner, &getter);
+        let (formals, formal_bounds) = property_gsig
+            .as_ref()
+            .map(GenericSig::cloned_type_parameters)
+            .unwrap_or_default();
         let mut property = PropertyInfo {
             stores_backing_field: false,
             return_value_status: Some(mp.return_value_status),
@@ -777,10 +785,8 @@ impl JvmLibraries {
             associated_classifier: None,
             associated_access_owner: None,
             companion_associated: false,
-            formals: property_gsig
-                .as_ref()
-                .map(|gsig| gsig.formals.clone())
-                .unwrap_or_default(),
+            formals,
+            formal_bounds,
             ty: property_ty,
             context_count,
             context_param_names: mp
@@ -842,4 +848,56 @@ impl JvmLibraries {
             outside
         }
     }
+}
+
+pub(super) fn kotlin_property_setter(
+    cp: &Classpath,
+    owner: TypeName,
+    owner_is_interface: bool,
+    mp: &metadata::MetaProp,
+    setter: &metadata::MetaJvmMethodSig,
+    (physical_params, semantic_params): (Vec<Ty>, Vec<Ty>),
+    ty: Ty,
+) -> LibraryCallable {
+    let source_name = crate::names::property_setter_name(&mp.name);
+    let mut callable = LibraryCallable::library(
+        owner,
+        source_name.clone(),
+        physical_params,
+        Ty::Unit,
+        Ty::Unit,
+        setter.desc.clone(),
+    );
+    callable.physical_name = (setter.name != source_name).then(|| setter.name.clone());
+    callable.params = semantic_params;
+    callable.declared_params = Some(callable.params.clone().into_boxed_slice());
+    callable.context_count = mp.context_params.len();
+    callable.owner_is_interface = owner_is_interface;
+    callable.is_abstract = mp.is_abstract;
+    attach_interface_holder(cp, owner, &mut callable);
+    callable.generic_sig = mp
+        .generic_sig
+        .as_ref()
+        .map(|sig| Box::new(sig.for_property_setter(ty)));
+    callable
+}
+
+pub(super) fn kotlin_property_semantic_role(
+    owner: TypeName,
+    name: &str,
+    params: &[Ty],
+    ret: Ty,
+) -> Option<crate::types::SemanticCallRole> {
+    crate::libraries::builtin_declaration::semantic_call_role(
+        crate::libraries::builtin_declaration::BuiltinMemberDeclaration {
+            owner,
+            name,
+            params,
+            ret,
+            is_property: true,
+            is_operator: false,
+            is_infix: false,
+            annotations: &[],
+        },
+    )
 }

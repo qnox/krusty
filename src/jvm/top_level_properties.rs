@@ -8,7 +8,7 @@
 use super::classpath::kotlin_type_name_to_ty;
 use super::jvm_libraries::JvmStaticField;
 use super::metadata::MetaProp;
-use crate::libraries::{LibraryCallable, PropertyInfo};
+use crate::libraries::{GenericSig, LibraryCallable, PropertyInfo};
 use crate::types::Ty;
 
 pub(super) fn merge_metadata_const(
@@ -62,6 +62,11 @@ pub(super) fn merge_metadata_const(
     );
     getter.physical_name = getter_physical_name;
     getter.external_identity = field.external_identity;
+    let (formals, formal_bounds) = metadata
+        .generic_sig
+        .as_ref()
+        .map(GenericSig::cloned_type_parameters)
+        .unwrap_or_default();
     properties.push(PropertyInfo {
         stores_backing_field: false,
         return_value_status: None,
@@ -71,11 +76,8 @@ pub(super) fn merge_metadata_const(
         associated_classifier: None,
         associated_access_owner: None,
         companion_associated: false,
-        formals: metadata
-            .generic_sig
-            .as_ref()
-            .map(|signature| signature.formals.clone())
-            .unwrap_or_default(),
+        formals,
+        formal_bounds,
         ty,
         context_count: metadata.context_params.len(),
         context_param_names: metadata

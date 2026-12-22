@@ -332,10 +332,7 @@ pub(crate) fn declared_property(
     });
     if !generic_sig.formals.is_empty() {
         if let Some(setter) = &mut setter {
-            let mut setter_sig = generic_sig.clone();
-            setter_sig.params.push(ty);
-            setter_sig.ret = Ty::Unit;
-            setter.generic_sig = Some(Box::new(setter_sig));
+            setter.generic_sig = Some(Box::new(generic_sig.for_property_setter(ty)));
         }
         getter.generic_sig = Some(Box::new(generic_sig.clone()));
     }
@@ -363,6 +360,7 @@ pub(crate) fn declared_property(
         associated_access_owner,
         companion_associated: associated_classifier.is_some(),
         formals: generic_sig.formals,
+        formal_bounds: generic_sig.formal_bounds,
         ty,
         context_count: property.context_count,
         context_param_names: property.context_param_names.clone(),

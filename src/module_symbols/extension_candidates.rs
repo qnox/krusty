@@ -157,10 +157,8 @@ impl ModuleSymbols<'_> {
                     generic.receiver = receiver;
                     getter.generic_sig = Some(Box::new(generic.clone()));
                     if let Some(setter) = &mut setter {
-                        let mut setter_generic = generic;
-                        setter_generic.params.push(property.ty);
-                        setter_generic.ret = Ty::Unit;
-                        setter.generic_sig = Some(Box::new(setter_generic));
+                        setter.generic_sig =
+                            Some(Box::new(generic.for_property_setter(property.ty)));
                     }
                 }
                 let published = if associated_classifier.is_some() && block_owner.is_none() {
@@ -182,6 +180,12 @@ impl ModuleSymbols<'_> {
                     associated_access_owner: block_owner,
                     companion_associated: associated_classifier.is_some(),
                     formals: crate::types::TyParamName::all(&property.formals),
+                    formal_bounds: property
+                        .formal_bounds
+                        .iter()
+                        .copied()
+                        .map(|bound| vec![bound])
+                        .collect(),
                     ty: property.ty,
                     context_count: property.context_params.len(),
                     context_param_names: Vec::new(),
