@@ -45,15 +45,38 @@ pub fn run_wasm_reference_program_with_libraries(
     args: &[String],
     libraries: &[PathBuf],
 ) -> Option<Result<String, String>> {
+    run_wasm_reference_program_with_inputs(target, work, paths, args, libraries, None)
+}
+
+/// The same checked and linked program with an optional JavaScript host module imported before
+/// its entry. The host's contents participate in the reference observation's identity.
+pub fn run_wasm_reference_program_with_host(
+    target: CompilationTarget,
+    work: &Path,
+    paths: &[PathBuf],
+    args: &[String],
+    host: Option<&Path>,
+) -> Option<Result<String, String>> {
+    run_wasm_reference_program_with_inputs(target, work, paths, args, &[], host)
+}
+
+fn run_wasm_reference_program_with_inputs(
+    target: CompilationTarget,
+    work: &Path,
+    paths: &[PathBuf],
+    args: &[String],
+    libraries: &[PathBuf],
+    host: Option<&Path>,
+) -> Option<Result<String, String>> {
     if !libraries.is_empty() {
-        return run_live(target, work, paths, args, libraries);
+        return run_live(target, work, paths, args, libraries, host);
     }
     // The program and its run are recorded under the exact compiler identity like the KLIB they
     // link: a later run with the same sources and arguments replays the answer instead of starting
     // the reference compiler's JVM and Node.js again. A failure is recorded only when it is the
     // program's own answer (a reference compiler error or a Wasm trap); any other failure may be
     // the environment's, so it is returned without entering the recording.
-    let sources = paths
+    let mut sources = paths
         .iter()
         .map(|path| {
             (
@@ -65,13 +88,27 @@ pub fn run_wasm_reference_program_with_libraries(
             )
         })
         .collect::<Vec<_>>();
+    if let Some(host) = host {
+        sources.push((
+            host.file_name()
+                .expect("a host source is a file")
+                .to_string_lossy()
+                .into_owned(),
+            std::fs::read_to_string(host).expect("read the JavaScript host source"),
+        ));
+    }
     let sources = sources
         .iter()
         .map(|(name, text)| (name.as_str(), text.as_str()))
         .collect::<Vec<_>>();
     let unrecorded = RefCell::new(None);
-    let files = recorded(target, "wasm-program", &sources, args, |_| {
-        let outcome = run_live(target, work, paths, args, libraries)?;
+    let observation = if host.is_some() {
+        "wasm-program-with-host"
+    } else {
+        "wasm-program"
+    };
+    let files = recorded(target, observation, &sources, args, |_| {
+        let outcome = run_live(target, work, paths, args, libraries, host)?;
         let recordable = match &outcome {
             Ok(_) => true,
             Err(error) => {
@@ -111,6 +148,7 @@ fn run_live(
     paths: &[PathBuf],
     args: &[String],
     archives: &[PathBuf],
+    host: Option<&Path>,
 ) -> Option<Result<String, String>> {
     let flag = match target {
         CompilationTarget::WasmJs => "-Xwasm-target=wasm-js",
@@ -158,18 +196,26 @@ fn run_live(
             crate::reference_invocation_support::reference_stderr(&linked.stderr)
         )));
     }
-    let run = Command::new("node")
-        .arg("--no-warnings")
-        .arg(program.join("reference.mjs"))
-        .output()
-        .expect("run Node.js");
-    if !run.status.success() {
+    let run = run_wasm_program(&program.join("reference.mjs"), host);
+    if !run.status.success() || (host.is_some() && !run.stderr.is_empty()) {
         return Some(Err(format!(
             "reference run: {}",
             String::from_utf8_lossy(&run.stderr)
         )));
     }
     Some(Ok(String::from_utf8_lossy(&run.stdout).into_owned()))
+}
+
+/// Run an emitted Wasm loader through the same bounded reference-program runner, optionally
+/// importing the JavaScript host's fixture before invoking the loader.
+pub fn run_wasm_program(loader: &Path, host: Option<&Path>) -> std::process::Output {
+    let mut command = Command::new("node");
+    command.arg("--no-warnings");
+    if let Some(host) = host {
+        command.arg("--import").arg(host);
+    }
+    command.arg(loader);
+    crate::reference_recording_support::run_program_bounded(command)
 }
 
 /// The compiler plugin arguments and the runtime KLIBs the plugin directives of `paths` select,

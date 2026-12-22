@@ -2668,6 +2668,9 @@ mod value_class_equality;
 #[path = "wasm_dependency_constructor_exports.rs"]
 mod dependency_constructor_exports;
 
+#[path = "wasm_source_js_externals.rs"]
+mod source_js_externals;
+
 // PLATFORM-SPECIFIC: the whole portable programs also exercise selected stdlib member calls
 // through each Wasm target's real KLIB provider, registry and executable runtime.
 #[test]
