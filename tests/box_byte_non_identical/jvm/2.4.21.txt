@@ -17,13 +17,9 @@ annotations/intrinsicConstEvaluationInSources.kt
 annotations/recursiveAnnotationWithVarargAndDefaultValue.kt
 annotations/recursiveAnnotationWithVarargAndWithoutDefaultValue.kt
 annotations/selfReferentialAnnotation.kt
-argumentOrder/arguments.kt
-argumentOrder/captured.kt
 argumentOrder/capturedInExtension.kt
 argumentOrder/extension.kt
 argumentOrder/extensionInClass.kt
-argumentOrder/kt17691WithEnabledFeature.kt
-argumentOrder/singleSideEffect.kt
 arithmetic/github1856.kt
 arrays/arrayConstructorWithNonInlineLambda.kt
 arrays/arrayGetAssignMultiIndex.kt
@@ -128,7 +124,6 @@ casts/kt48927_privateMethodOnDerivedCastToBase.kt
 casts/kt53677.kt
 casts/mutableCollections/reifiedAsWithMutable.kt
 casts/mutableCollections/weirdMutableCasts.kt
-classLiteral/bound/sideEffect.kt
 classes/comanionObjectFieldVsClassField.kt
 classes/inheritSetAndHashSet.kt
 classes/kt1247.kt
@@ -406,7 +401,6 @@ diagnostics/functions/tailRecursion/recursiveInnerFunction.kt
 diagnostics/functions/tailRecursion/tailrecWithExplicitCompanionObjectDispatcher.kt
 diagnostics/functions/tailRecursion/tailrecWithExplicitObjectDispatcher.kt
 diagnostics/functions/tailRecursion/thisReferences.kt
-directInvokeOptimization/capturingLambda.kt
 directInvokeOptimization/kt53202_returns.kt
 directInvokeOptimization/simpleAnonymousFun.kt
 directInvokeOptimization/unboundMemberRef.kt
@@ -469,14 +463,12 @@ funInterface/kt46908_functionSupertype.kt
 funInterface/kt77685-sam.kt
 funInterface/kt79092-sam.kt
 funInterface/nonAbstractMethod.kt
-funInterface/receiverEvaluatedOnce.kt
 funInterface/subtypeOfFunctionalTypeToFunInterfaceConversion.kt
 funInterface/suspendFunInterfaceConversionCodegen.kt
 funInterface/suspendFunctionAndFunInterfaceSharedClassSplit.kt
 funInterface/typealiasedFunInterface.kt
 function/localFunction2.kt
 functions/functionExpression/functionExpression.kt
-functions/functionExpression/functionLiteralExpression.kt
 functions/functionNtoString.kt
 functions/invoke/invoke.kt
 functions/invoke/kt3190.kt
@@ -845,7 +837,6 @@ regressions/ordinaryClassCompanionBlockValueResult.kt
 regressions/primitiveArrayStorage.kt
 regressions/propertyReferenceIdentityAcrossModules.kt
 regressions/rangeEqualityThroughProgression.kt
-regressions/sizedArrayAllocation.kt
 regressions/sourceKCallableNameAcrossFiles.kt
 regressions/sourceKPropertyName.kt
 regressions/suspendCoroutineResultInTypedLocal.kt
