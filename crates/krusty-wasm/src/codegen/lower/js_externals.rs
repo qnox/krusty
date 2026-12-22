@@ -1,6 +1,8 @@
 //! Emit the host adapters for checked JavaScript external declarations.
 
-use krusty::ir::{IrFunction, IrJsExternal, IrJsExternalOperation, IrJsExternalType};
+use krusty::ir::{
+    IrFunction, IrJsExternal, IrJsExternalCallback, IrJsExternalOperation, IrJsExternalType,
+};
 use krusty::types::{Ty, TyKind};
 
 use super::{carrier, Code, Function, Module, Runtime, Unsupported, ValType, REFERENCE};
@@ -41,9 +43,15 @@ pub(super) fn define(
                     .js_external_reference
                     .unwrap(module, &mut code, index as u32, nullable);
             }
-            IrJsExternalType::Function { nullable } => {
+            IrJsExternalType::Function { nullable, callback } => {
                 params.push(REFERENCE);
-                crossings.push(Crossing::Closure(closure(module, runtime, ty, nullable)?));
+                let callback = external
+                    .callbacks
+                    .get(callback as usize)
+                    .ok_or("a JavaScript external function operand without its callback")?;
+                crossings.push(Crossing::Closure(closure(
+                    module, runtime, ty, nullable, callback,
+                )?));
                 code.local_get(index as u32);
             }
             IrJsExternalType::Kotlin(ty) if IrJsExternalType::is_nullable_scalar(ty) => {
@@ -201,26 +209,41 @@ fn closure(
     runtime: &mut Runtime,
     ty: Ty,
     nullable: bool,
+    callback: &IrJsExternalCallback,
 ) -> Result<Closure, Unsupported> {
     let TyKind::Fun(signature) = ty.non_null().kind() else {
         return Err("a JavaScript external function operand that is not a function type".into());
     };
+    if signature.params.len() != callback.parameters.len() {
+        return Err("a JavaScript external callback of a different arity".into());
+    }
     let parameters = signature
         .params
         .iter()
-        .map(|&parameter| callback_value(parameter))
+        .zip(&callback.parameters)
+        .map(|(&parameter, &crossing)| callback_value(parameter, crossing))
         .collect::<Result<Vec<_>, _>>()?;
-    let result = callback_value(signature.ret)?;
-    let export = runtime
-        .js_functions
-        .closure_export(&signature.params, signature.ret);
-    let export = match export {
+    let result = callback_value(signature.ret, callback.result)?;
+    let export = match runtime.js_functions.closure_export(callback) {
         Ok(existing) => existing,
         Err(name) => {
-            define_closure_export(module, runtime, &name, &signature.params, signature.ret)?;
+            define_closure_export(
+                module,
+                runtime,
+                &name,
+                &signature.params,
+                signature.ret,
+                callback,
+            )?;
             name
         }
     };
+    if parameters
+        .iter()
+        .any(|value| matches!(value, CallbackValue::Reference { .. }))
+    {
+        runtime.js_external_reference.define_export(module);
+    }
     Ok(Closure {
         export,
         nullable,
@@ -229,20 +252,24 @@ fn closure(
     })
 }
 
-fn callback_value(ty: Ty) -> Result<CallbackValue, Unsupported> {
-    Ok(match ty {
-        Ty::Unit => CallbackValue::Unit,
-        Ty::Boolean => CallbackValue::Boolean,
-        Ty::UInt => CallbackValue::UnsignedInt,
-        Ty::ULong => CallbackValue::UnsignedLong,
-        _ if IrJsExternalType::is_nullable_scalar(ty) => {
-            CallbackValue::Nullable(scalar(ty.non_null()))
+fn callback_value(ty: Ty, crossing: IrJsExternalType) -> Result<CallbackValue, Unsupported> {
+    Ok(match crossing {
+        IrJsExternalType::Reference { nullable } if nullable == ty.is_nullable() => {
+            CallbackValue::Reference { nullable }
         }
-        _ if IrJsExternalType::crosses_by_value(ty) && ty.non_null() != Ty::String => {
-            CallbackValue::Number
-        }
-        _ if ty.non_null() == Ty::String => CallbackValue::String {
-            nullable: ty.is_nullable(),
+        IrJsExternalType::Kotlin(declared) if declared == ty => match ty {
+            Ty::Unit => CallbackValue::Unit,
+            Ty::Boolean => CallbackValue::Boolean,
+            Ty::UInt => CallbackValue::UnsignedInt,
+            Ty::ULong => CallbackValue::UnsignedLong,
+            _ if IrJsExternalType::is_nullable_scalar(ty) => {
+                CallbackValue::Nullable(scalar(ty.non_null()))
+            }
+            _ if ty.non_null() == Ty::String => CallbackValue::String {
+                nullable: ty.is_nullable(),
+            },
+            _ if IrJsExternalType::crosses_by_value(ty) => CallbackValue::Number,
+            _ => return Err(format!("the type `{ty:?}` in a JavaScript callback")),
         },
         _ => return Err(format!("the type `{ty:?}` in a JavaScript callback")),
     })
@@ -254,9 +281,11 @@ fn define_closure_export(
     name: &str,
     params: &[Ty],
     ret: Ty,
+    callback: &IrJsExternalCallback,
 ) -> Result<(), Unsupported> {
     let shape = runtime.function_shape(module, params.len());
-    // A nullable scalar is passed as whether it is `null`, then its value.
+    // A nullable scalar is passed as whether it is `null`, then its value. A reference is
+    // passed as the module's opaque host value, which the function value takes as it is.
     let mut types = vec![REFERENCE];
     let mut slots = Vec::new();
     for &parameter in params {
@@ -271,7 +300,7 @@ fn define_closure_export(
     let mut locals = Vec::new();
     let mut code = Code::default();
     code.local_get(0);
-    for (&parameter, &slot) in params.iter().zip(&slots) {
+    for ((&parameter, &slot), &crossing) in params.iter().zip(&slots).zip(&callback.parameters) {
         if IrJsExternalType::is_nullable_scalar(parameter) {
             let value = types[slot as usize + 1];
             let ty = parameter.non_null();
@@ -291,7 +320,8 @@ fn define_closure_export(
         }
         let carried = types[slot as usize];
         code.local_get(slot);
-        if carried != REFERENCE && !matches!(carried, ValType::Ref { .. }) {
+        let is_reference = matches!(crossing, IrJsExternalType::Reference { .. });
+        if !is_reference && carried != REFERENCE && !matches!(carried, ValType::Ref { .. }) {
             // JavaScript passes an unrestricted number: fit it to the declared width first, as an
             // external's own result is.
             crate::numeric_conversions::fit(&mut code, Ty::Int, parameter);
@@ -318,6 +348,19 @@ fn define_closure_export(
             code.local_set(slot).local_get(slot).ref_is_null();
             unbox_or_zero(module, runtime, &mut code, ret.non_null(), value, slot)?;
             results = vec![ValType::I32, value];
+        }
+        _ if matches!(callback.result, IrJsExternalType::Reference { .. }) => {
+            // The entry answers the module's opaque host value: answer the host's own.
+            let IrJsExternalType::Reference { nullable } = callback.result else {
+                unreachable!()
+            };
+            let slot = (types.len() + locals.len()) as u32;
+            locals.push(REFERENCE);
+            code.local_set(slot);
+            runtime
+                .js_external_reference
+                .unwrap(module, &mut code, slot, nullable);
+            results = vec![EXTERN_REF];
         }
         None => {
             code.drop_();
@@ -352,7 +395,7 @@ fn crossing_type(ty: Ty, crossing: IrJsExternalType) -> Result<Option<ValType>, 
         {
             Ok(carried)
         }
-        IrJsExternalType::Function { nullable }
+        IrJsExternalType::Function { nullable, .. }
             if carried == Some(REFERENCE)
                 && nullable == ty.is_nullable()
                 && matches!(ty.non_null().kind(), TyKind::Fun(_)) =>

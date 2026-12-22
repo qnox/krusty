@@ -138,7 +138,10 @@ impl KlibBodyClassContract {
         self.is_value
             || (matches!(
                 self.kind,
-                super::TypeKind::Class | super::TypeKind::Object | super::TypeKind::Enum
+                super::TypeKind::Class
+                    | super::TypeKind::Object
+                    | super::TypeKind::Enum
+                    | super::TypeKind::Annotation
             ) && matches!(
                 self.modality,
                 KotlinModality::Final

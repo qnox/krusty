@@ -128,6 +128,11 @@ impl BodyLowering<'_> {
         let KlibIrExprKind::GetValue { symbol, .. } = &self.arena.expr(read).kind else {
             return None;
         };
+        // A compiler temporary that names a stable value (a `when` subject) is read as that value,
+        // so its test proves the value itself.
+        if let Some((_, initializer)) = self.compiler_alias(symbol) {
+            return self.tested_value_proof(initializer, mutable);
+        }
         self.stable_value_proof(symbol, mutable)
     }
 
@@ -287,6 +292,31 @@ impl BodyLowering<'_> {
         }
     }
 
+    /// The reads the contract of the call `expression` proves non-null for the code after
+    /// it: `requireNotNull(value)` declares `returns() implies (value != null)`, so once it
+    /// returns, kotlinc serializes the later smart-cast reads of `value` as bare reads.
+    fn contract_proofs(&self, expression: KlibIrExprId) -> Vec<NullProvenRead> {
+        let KlibIrExprKind::Call {
+            access,
+            super_qualifier: None,
+        } = &self.arena.expr(expression).kind
+        else {
+            return Vec::new();
+        };
+        let KlibIrSignature::Public(callee) = &access.symbol.signature else {
+            return Vec::new();
+        };
+        let Ok(positions) = self.linker.non_null_after_return(callee) else {
+            return Vec::new();
+        };
+        let arguments = super::calls::arguments(access);
+        positions
+            .into_iter()
+            .filter_map(|position| arguments.get(position).copied().flatten())
+            .filter_map(|read| self.tested_value_proof(read, false))
+            .collect()
+    }
+
     /// The reads that `statement` proves non-null for the rest of its block: the conditions of the
     /// leading branches of an `if` that leave the block are false once control gets past it.
     pub(super) fn exit_guard_proofs(&self, statement: &KlibIrStatement) -> Vec<NullProvenRead> {
@@ -300,6 +330,10 @@ impl BodyLowering<'_> {
         } = &self.arena.expr(id).kind
         {
             id = *argument;
+        }
+        let contract = self.contract_proofs(id);
+        if !contract.is_empty() {
+            return contract;
         }
         let KlibIrExprKind::When {
             branches,

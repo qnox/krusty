@@ -1374,6 +1374,7 @@ fn an_entry_keeps_the_checked_facts_frozen_for_its_defaults() {
     // `fun take(id: Int = Registry.next())`, whose receiver the dependency erases.
     let next = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
+            delegated_forwarder: None,
             target,
             default_provider: None,
             params: Vec::new(),
