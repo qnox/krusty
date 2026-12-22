@@ -87,12 +87,14 @@ fn the_constructor_chain_of_a_file_private_class_reaches_the_public_superclass()
     let (libraries, work) = private_class_library(&root, "private-class-chain");
     let bodies = libraries.declaration_bodies();
     let mut chains: Vec<(Vec<String>, Vec<Vec<String>>)> = Vec::new();
+    let mut starts = Vec::new();
     for member in leaf_description_callables(&libraries) {
         for constructor in
             std::iter::once(member.clone()).chain(bodies.declaring_class_constructors(&member))
         {
             let chain = crate::klib_lowering::delegated_constructor_chain(bodies, &constructor);
             if !chain.is_empty() {
+                starts.push(constructor.clone());
                 chains.push((
                     segments(&constructor.declaration),
                     chain
@@ -119,6 +121,26 @@ fn the_constructor_chain_of_a_file_private_class_reaches_the_public_superclass()
     assert!(
         slot.starts_with("FileLocal { file: 0, slot: "),
         "the private class's constructor is file-local: {slot}"
+    );
+    // Which declaration that slot is does not depend on the compiler's numbering: the library
+    // serializes it as `Mid`'s constructor, the private class that takes the one `tag` argument
+    // (`Leaf`'s takes none), and the chain below starts at `Base`, which only `Mid` extends.
+    let [start] = starts.as_slice() else {
+        panic!("one starting constructor: {starts:?}")
+    };
+    let crate::libraries::KlibDeclarationSignature::FileLocal { file, slot } = start.declaration
+    else {
+        panic!("the starting constructor is file-local: {start:?}")
+    };
+    let (_, declared) = bodies
+        .module_local_function(
+            &start.module,
+            &crate::metadata::klib_ir::KlibIrSignature::FileLocal { file, slot },
+        )
+        .expect("the library serializes the file-local constructor");
+    assert!(
+        declared.constructor && declared.regular_parameters.len() == 1,
+        "the file-local constructor takes `Mid`'s one `tag` parameter"
     );
     assert_eq!(
         chain,
