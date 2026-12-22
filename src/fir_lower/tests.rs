@@ -2912,6 +2912,109 @@ fn common_ir_sink_prepares_inline_bodies_before_ordinary_callers() {
     assert!(no_inline_insertions.is_empty());
 }
 
+#[test]
+fn spliced_immediate_suspend_lambda_keeps_empty_line_and_skips_continuation() {
+    let ir = lower_single_source(
+        r#"
+            suspend fun ping(): String = "OK"
+            suspend fun empty(): String {
+                suspend {}()
+                return ping()
+            }
+            suspend fun withBody(): String = suspend {
+                val a = ping()
+                a
+            }()
+        "#,
+        "SplicedImmediateSuspendLambda",
+    );
+
+    let lambdas: Vec<_> = ir.lambda_origins.keys().copied().collect();
+    assert_eq!(lambdas.len(), 2, "two immediate suspend lambdas");
+    for lambda_fn in lambdas {
+        assert!(ir.inline_only_fns.contains(&lambda_fn));
+        assert!(ir.functions[lambda_fn as usize].body.is_none());
+        assert!(!ir.lifted_functions.contains_key(&lambda_fn));
+    }
+    assert!(
+        ir.exprs
+            .iter()
+            .all(|expr| !matches!(expr, IrExpr::CurrentContinuation)),
+        "direct immediate suspend splice must not bind CurrentContinuation"
+    );
+
+    let ping_id = ir
+        .functions
+        .iter()
+        .position(|function| function.name == "ping")
+        .expect("ping function") as u32;
+    let mut direct_blocks: Vec<_> = ir
+        .fir_origins
+        .iter()
+        .filter_map(|(&expr, origin)| {
+            matches!(
+                origin,
+                crate::ir::IrNodeOrigin::Synthetic {
+                    kind: crate::fir::SyntheticOriginKind::DirectInvokeBlock,
+                    ..
+                }
+            )
+            .then_some(expr)
+        })
+        .collect();
+    direct_blocks.sort_unstable();
+    assert_eq!(
+        direct_blocks.len(),
+        2,
+        "both immediate suspend lambdas must lower to DirectInvokeBlock"
+    );
+    assert!(
+        ir.source_line(direct_blocks[0]).is_some(),
+        "empty DirectInvokeBlock should preserve its source line"
+    );
+    assert!(
+        ir.source_line(direct_blocks[1]).is_none(),
+        "non-empty DirectInvokeBlock clears its own source line"
+    );
+    assert!(
+        !ir.suspend_calls.is_empty()
+            && ir.suspend_calls.keys().all(|&call| {
+                matches!(
+                    ir.expr(call),
+                    IrExpr::Call { callee, .. }
+                        if matches!(&**callee, Callee::Local(id) if *id == ping_id)
+                )
+            }),
+        "outer InvokeFunction must be removed from suspend_calls while inner ping() stays"
+    );
+}
+
+#[test]
+fn spliced_labeled_immediate_suspend_lambda_omits_lambda_body() {
+    let ir = lower_single_source(
+        r#"
+            suspend fun withLabeled(flag: Boolean): String = (suspend l@{
+                if (flag) return@l "OK"
+                "OK"
+            })()
+        "#,
+        "SplicedLabeledImmediateSuspendLambda",
+    );
+
+    let lambdas: Vec<_> = ir.lambda_origins.keys().copied().collect();
+    assert_eq!(lambdas.len(), 1, "one labeled immediate suspend lambda");
+    let lambda_fn = lambdas[0];
+    assert!(ir.inline_only_fns.contains(&lambda_fn));
+    assert!(ir.functions[lambda_fn as usize].body.is_none());
+    assert!(!ir.lifted_functions.contains_key(&lambda_fn));
+    assert_eq!(
+        ir.lambda_origins[&lambda_fn].label.as_deref(),
+        Some("l"),
+        "labeled suspend lambda retains its label"
+    );
+    assert!(ir.lambda_origins[&lambda_fn].explicit_suspend);
+}
+
 pub(super) fn resolved(ty: Ty) -> ResolvedTy {
     ResolvedTy::new(ty).unwrap()
 }
