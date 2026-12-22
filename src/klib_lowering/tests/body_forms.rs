@@ -1403,6 +1403,67 @@ fn an_implicit_cast_of_a_primitive_to_another_application_of_its_supertype_boxes
     );
 }
 
+/// A class that implements the builtin function classifier of the function type it is used as
+/// applies its own type arguments (a runtime's function value answers `Any?` where its consumer
+/// declares `Unit`); kotlinc's backends compare none of them.
+#[test]
+fn a_class_implementing_a_function_classifier_is_a_value_of_the_function_type() {
+    use crate::ir::{IrExpr, IrTypeOp};
+
+    struct ArrayListIsFunction;
+    impl crate::assignable::TypeOracle for ArrayListIsFunction {
+        fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
+            if ty.non_null().type_args().len() == 1 && ty.non_null() == array_list() {
+                let any = Ty::nullable(Ty::obj("kotlin/Any"));
+                vec![Ty::obj_args("kotlin/Function1", &[any, any])]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    fn array_list() -> Ty {
+        Ty::obj_args(
+            "kotlin/collections/ArrayList",
+            &[Ty::nullable(Ty::obj("kotlin/Any"))],
+        )
+    }
+
+    let demo = demo(
+        &[("f", &[T::ArrayListNullableAny], T::Function1AnyUnit)],
+        |_, body| {
+            let value = body.param(0);
+            Some(vec![body.ret(value)])
+        },
+    );
+    let classes = ArrayListIsFunction;
+    let facts = KlibCalleeFacts::default().with_type_oracle(&classes);
+    let mut unit = DependencyBodyUnit::default();
+    unit.lower_function(demo.callable("f"), &demo.bodies, &facts)
+        .expect("the class implements the function classifier of the function type");
+    let ir = unit.ir();
+    validated(ir);
+    let returned = ir
+        .exprs
+        .iter()
+        .find_map(|expr| match expr {
+            IrExpr::Return(Some(value)) => Some(*value),
+            _ => None,
+        })
+        .expect("the function returns its value");
+    assert!(
+        matches!(
+            ir.expr(returned),
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                ..
+            }
+        ),
+        "expected a representation coercion, got {:?}",
+        ir.expr(returned)
+    );
+}
+
 #[test]
 fn only_an_explicit_retyping_supplies_the_applied_supertype_at_a_return() {
     use crate::ir::{IrExpr, IrTypeOp};
