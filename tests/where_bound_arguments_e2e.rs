@@ -6,16 +6,12 @@ use super::common;
 
 #[test]
 fn a_reordered_bound_is_recarried_inside_another_parameters_class_bound() {
-    let src = r#"interface Marker
-open class Box<T>(val value: T)
-class IntBox : Box<Int>(41), Marker
-
-fun <X, T> take(box: T): X
-    where X : Comparable<Int>, X : Int, T : Marker, T : Box<X> = box.value
-
-fun box(): String = if (take<Int, IntBox>(IntBox()) == 41) "OK" else "nested bound"
-"#;
-    common::expect_box_same_as_kotlinc(src, "where_bound_nested_recarry");
+    common::expect_box_same_as_kotlinc(
+        include_str!(
+            "box_regressions/aReorderedBoundIsRecarriedInsideAnotherParametersClassBound.kt"
+        ),
+        "where_bound_nested_recarry",
+    );
 }
 
 /// A property's `where` clause precedes its initializer or delegate, as the grammar orders

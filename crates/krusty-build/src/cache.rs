@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use crate::abi::AbiFingerprint;
 use crate::digest::{digest_bytes, Digest, Hasher};
 use crate::model::ModuleId;
+pub use krusty_artifacts::CacheKey;
 
 /// Environment variables known to change emitted output. Named explicitly rather than hashing the
 /// whole environment, which would make every key machine-specific and defeat sharing.
@@ -206,7 +207,7 @@ impl CacheKeyInputs {
             hasher.text("plugin-option", option);
         }
         hasher.text("target", &self.target);
-        CacheKey(hasher.finish())
+        CacheKey::from_digest(hasher.finish())
     }
 }
 
@@ -234,28 +235,6 @@ fn hex_bytes(bytes: &[u8]) -> String {
         out.push(HEX[(byte & 0x0f) as usize] as char);
     }
     out
-}
-
-/// A module's cache key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct CacheKey(Digest);
-
-impl CacheKey {
-    pub fn digest(self) -> Digest {
-        self.0
-    }
-
-    /// Rebuild a key from a previously rendered value. Not for minting keys: those come from
-    /// [`CacheKeyInputs::key`], which is what guarantees every input is covered.
-    pub fn from_digest(value: Digest) -> Self {
-        Self(value)
-    }
-}
-
-impl std::fmt::Display for CacheKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
-    }
 }
 
 #[cfg(test)]
