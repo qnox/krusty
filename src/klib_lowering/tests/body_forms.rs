@@ -897,6 +897,24 @@ fn an_ieee754_equality_reads_a_proven_non_null_operand_at_its_floating_point_typ
 }
 
 #[test]
+fn an_ieee754_equality_reads_an_operand_a_type_test_proved() {
+    let demo = demo(
+        &[("f", &[T::Double, T::NullableAny], T::Boolean)],
+        |_, body| {
+            let (a, b) = (body.param(0), body.param(1));
+            let proved = body.type_operator(KlibIrTypeOperator::ImplicitCast, b, T::Double);
+            let equal = body.builtin(ieee754equals("Double"), vec![a, proved], Some("EQEQ"));
+            Some(vec![body.ret(equal)])
+        },
+    );
+    assert_eq!(
+        lowered_f(&demo),
+        "scope {scope {return@Some(0) Eq.Ieee754(v0!: Double, \
+         ImplicitCoercion<Double>(v1!: kotlin/Any?): Double): Boolean: Nothing}: Nothing}"
+    );
+}
+
+#[test]
 fn an_ieee754_equality_of_an_unproven_nullable_operand_declines() {
     let demo = demo(
         &[("f", &[T::Double, T::NullableDouble], T::Boolean)],
