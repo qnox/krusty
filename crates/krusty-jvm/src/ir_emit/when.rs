@@ -218,8 +218,11 @@ impl Emitter<'_> {
                         // keeps neither the line nor the `nop`.
                         IrExpr::Const(_) if after_diverging => {}
                         IrExpr::Const(_) => {
-                            emitter.mark_expression_start(arm, code);
-                            code.nop();
+                            emitter.write_start_site(
+                                arm,
+                                crate::line_numbers::visit_discarded_const,
+                                code,
+                            );
                         }
                         IrExpr::UnitInstance => {}
                         _ => emitter.emit(arm, code),
