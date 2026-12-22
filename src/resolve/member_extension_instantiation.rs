@@ -548,18 +548,16 @@ pub(super) struct ResultPreference {
 }
 
 impl ResultPreference {
-    /// Narrows `candidates` to the ones selection prefers, never to none, in the order
-    /// `select_callable_candidate` applies the same two preferences. It runs before receiver
-    /// specificity, as applicability precedes specificity.
+    /// Narrows `candidates` by the shared result preferences, before receiver specificity, as
+    /// applicability precedes specificity.
     pub(super) fn retain_preferred<T>(
         candidates: &mut Vec<T>,
         preference: impl Fn(&T) -> ResultPreference,
     ) {
-        super::call_applicability::retain_preferred(candidates, |candidate| {
-            !preference(candidate).unreachable_result
-        });
-        super::call_applicability::retain_preferred(candidates, |candidate| {
-            !preference(candidate).discards_reference_result
-        });
+        super::call_applicability::retain_result_preferred(
+            candidates,
+            |candidate| preference(candidate).unreachable_result,
+            |candidate| preference(candidate).discards_reference_result,
+        );
     }
 }
