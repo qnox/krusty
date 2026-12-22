@@ -1744,7 +1744,7 @@ impl super::IrFile {
                 .values_mut()
                 .for_each(|value| *value = ty(*value, names));
         }
-        for underlying in self.external_value_classes.values_mut() {
+        for underlying in self.external_classifiers.value_classes.values_mut() {
             *underlying = ty(*underlying, names);
         }
         for declaration in self.external_value_class_declarations.values_mut() {
@@ -1928,7 +1928,7 @@ impl super::IrFile {
         remap_keyed(&mut self.class_signatures, names);
         remap_keyed(&mut self.lowered_class_signatures, names);
         remap_keyed(&mut self.field_signatures, names);
-        remap_keyed(&mut self.external_value_classes, names);
+        remap_keyed(&mut self.external_classifiers.value_classes, names);
         remap_keyed(&mut self.companion_clinit_bodies, names);
         remap_keyed(&mut self.classifier_roles, names);
         remap_keyed(&mut self.external_value_class_declarations, names);
