@@ -507,10 +507,14 @@ impl Expansion {
             // captures it, is created: only a parameter the body invokes is expanded in place.
             let crossinline =
                 modifiers.get(ordinal) == Some(&crate::types::InlineParameterModifier::Crossinline);
+            let slot_in_body = (ordinal_base + ordinal) as u32;
+            // A parameter the body hands to another inline function's crossinline parameter, which
+            // that function keeps as a value, is created here as well.
             let spliced = mode == InlineExpansionMode::Splice
                 && !(crossinline
-                    && (used_as_value(ir, body, (ordinal_base + ordinal) as u32)
-                        || lambda_captures(ir, body, (ordinal_base + ordinal) as u32)));
+                    && (used_as_value(ir, body, slot_in_body)
+                        || lambda_captures(ir, body, slot_in_body)))
+                && !passed_to_retained_crossinline(ir, body, slot_in_body, &mut Vec::new());
             let slot = if omitted.contains(&ordinal_id) {
                 let default = defaults.get(ordinal).copied().flatten().ok_or_else(|| {
                     KlibBodyDeclineReason::SignatureMismatch(
@@ -961,6 +965,72 @@ fn shared_capture_slot(
     }
 }
 
+/// Whether `body` passes the parameter `slot` on to a crossinline parameter of another inline
+/// function that function's body reads as a value, as the comparator a sort builds from its
+/// selector retains it: the lambda is then a value of the outer call too. `visiting` holds the
+/// inline functions being examined, so a recursive one is not followed again.
+fn passed_to_retained_crossinline(
+    ir: &IrFile,
+    body: ExprId,
+    slot: u32,
+    visiting: &mut Vec<FunId>,
+) -> bool {
+    let mut pending = vec![body];
+    let mut seen = HashSet::default();
+    while let Some(expression) = pending.pop() {
+        if !seen.insert(expression) {
+            continue;
+        }
+        if let IrExpr::Call {
+            dispatch_receiver,
+            args,
+            ..
+        } = ir.expr(expression)
+        {
+            if let Ok(Some(callee)) = inline_callee(ir, expression) {
+                if !visiting.contains(&callee) {
+                    let modes = ir.inline_expansion_modes(callee).unwrap_or_default();
+                    let modifiers = ir
+                        .facts(callee)
+                        .params
+                        .as_ref()
+                        .map(|info| info.inline_modifiers.clone())
+                        .unwrap_or_default();
+                    let base = usize::from(dispatch_receiver.is_some());
+                    if let Ok(callee_body) = Expansion::body(ir, callee) {
+                        visiting.push(callee);
+                        let retained = args.iter().enumerate().any(|(position, argument)| {
+                            let passed = matches!(
+                                ir.expr(*argument),
+                                IrExpr::GetValue(read) if *read == slot
+                            ) && modes.get(position)
+                                == Some(&InlineExpansionMode::Splice);
+                            let parameter = (base + position) as u32;
+                            passed
+                                && ((modifiers.get(position)
+                                    == Some(&crate::types::InlineParameterModifier::Crossinline)
+                                    && (used_as_value(ir, callee_body, parameter)
+                                        || lambda_captures(ir, callee_body, parameter)))
+                                    || passed_to_retained_crossinline(
+                                        ir,
+                                        callee_body,
+                                        parameter,
+                                        visiting,
+                                    ))
+                        });
+                        visiting.pop();
+                        if retained {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    false
+}
+
 /// Whether `body` reads the parameter `slot` as a value: anywhere but the callee of an invocation
 /// and the capture list of a lambda, which an expansion binds to the same lambda.
 fn used_as_value(ir: &IrFile, body: ExprId, slot: u32) -> bool {
@@ -1113,6 +1183,7 @@ mod tests {
             args: vec![continuation],
             params: vec![Ty::obj("kotlin/coroutines/Continuation")],
             ret: Ty::Int,
+            owner: None,
         });
         ir.mark_unintercepted_suspension(suspension, Ty::Int, None);
 

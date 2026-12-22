@@ -306,3 +306,23 @@ fn atomicfu_consumer_runs(program: &str, producer_arguments: &[&str]) {
     assert_eq!(output.stderr, Vec::<u8>::new());
     std::fs::remove_dir_all(work).unwrap();
 }
+
+const INLINE_LAMBDA_TO_CROSSINLINE: &str = include_str!(
+    "box_regressions/multimodule/DependencyBodyHandsAnInlineLambdaToACrossinlineParameter.kt"
+);
+
+/// A library body hands an inline lambda to another inline function's retained crossinline
+/// parameter.
+#[test]
+fn a_dependency_body_hands_an_inline_lambda_to_a_crossinline_parameter() {
+    atomicfu_consumer_runs(INLINE_LAMBDA_TO_CROSSINLINE, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_body_hands_an_inline_lambda_to_a_crossinline_parameter() {
+    atomicfu_consumer_runs(
+        INLINE_LAMBDA_TO_CROSSINLINE,
+        &["-Xklib-ir-inliner=disabled"],
+    );
+}

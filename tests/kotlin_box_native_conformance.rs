@@ -2858,3 +2858,13 @@ fn native_calls_a_member_a_library_class_inherits_by_interface_delegation() {
         "a library class's delegated member must be callable from the consumer"
     );
 }
+
+/// A library body hands an inline lambda to another inline function's retained crossinline
+/// parameter.
+#[test]
+fn native_official_dependency_hands_an_inline_lambda_to_a_crossinline_parameter() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyHandsAnInlineLambdaToACrossinlineParameter.kt"),
+        "DependencyBodyHandsAnInlineLambdaToACrossinlineParameter",
+    );
+}
