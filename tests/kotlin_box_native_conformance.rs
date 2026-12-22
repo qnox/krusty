@@ -1740,7 +1740,7 @@ fn native_official_dependency_class_inherits_stdlib_interface_default_through_an
 
 /// Run the shared two-module program's consumer against the library the pinned kotlinc-native
 /// produces, after kotlinc has established the program's result.
-fn run_native_against_official_producer(source: &str, stem: &str) {
+pub(super) fn run_native_against_official_producer(source: &str, stem: &str) {
     super::box_reference_classes::checked_box(source, stem)
         .expect("pinned kotlinc must run the whole producer and consumer");
     compile_native_against_official_producer(source, stem);
@@ -3060,15 +3060,5 @@ fn native_official_dependency_calls_a_default_body_of_a_private_nested_interface
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyPrivateNestedInterfaceDefaultBody.kt"),
         "DependencyPrivateNestedInterfaceDefaultBody",
-    );
-}
-
-#[test]
-fn native_official_dependency_body_converts_a_function_value_to_suspend_runs() {
-    run_native_against_official_producer(
-        include_str!(
-            "box_regressions/multimodule/DependencyBodyConvertsAFunctionValueToSuspend.kt"
-        ),
-        "DependencyBodyConvertsAFunctionValueToSuspend",
     );
 }
