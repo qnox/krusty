@@ -1747,7 +1747,10 @@ impl BodyFirChecker<'_> {
                             FirTypeOperation::Cast(plan)
                         },
                         operand: self.expression(*operand)?,
-                        target: self.resolved_type(ty.span, target)?,
+                        target: self.resolved_type(
+                            ty.span,
+                            self.cast_target_with_inferred_arguments(expression, target),
+                        )?,
                     }
                 }
                 Expr::Unary { op, operand } => {
