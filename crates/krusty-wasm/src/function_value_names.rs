@@ -228,6 +228,45 @@ fn erased_capture(ty: Ty, classifiers: &dyn BackendClassifierSource) -> Option<T
     }
 }
 
+/// The simple class name kotlinc-wasm gives the Kotlin function value that wraps a JavaScript
+/// function of the type `signature`, in the package of the external declaration that passes it:
+/// `__JsClosureToKotlinClosure_` and the type in parentheses (`(Int,String)->Boolean`), measured with kotlinc-wasm 2.5.0. `None` when a parameter or the
+/// result is a type whose spelling in that name is not measured (a nested function type, a
+/// `suspend` type).
+pub(super) fn js_closure_class_name(package: &[String], signature: &FnSig) -> Option<String> {
+    if signature.suspend || signature.has_receiver || signature.context_count != 0 {
+        return None;
+    }
+    let params = signature
+        .params
+        .iter()
+        .map(|&param| js_closure_type(param))
+        .collect::<Option<Vec<_>>>()?;
+    let prefix: String = package
+        .iter()
+        .map(|segment| format!("{segment}."))
+        .collect();
+    Some(format!(
+        "{prefix}__JsClosureToKotlinClosure_(({})->{})",
+        params.join(","),
+        js_closure_type(signature.ret)?
+    ))
+}
+
+/// A type as a JavaScript closure's class name spells it: its simple name, `?` when nullable.
+fn js_closure_type(ty: Ty) -> Option<String> {
+    let name = match ty.non_null().kind() {
+        TyKind::Unit => "Unit".to_owned(),
+        TyKind::Obj(class, _) => member_class_names(class).simple,
+        _ => return None,
+    };
+    Some(if ty.is_nullable() {
+        format!("{name}?")
+    } else {
+        name
+    })
+}
+
 /// The simple class name of a function value of `shape` capturing values encoded as `captures`.
 pub(super) fn class_name(shape: NamedShape, captures: &[String]) -> String {
     let mut name = String::new();
