@@ -63,7 +63,6 @@ coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/inlinedTryCatchFinally.kt
 coroutines/kt21080.kt
 coroutines/kt45377.kt
-coroutines/kt51530.kt
 coroutines/longRangeInSuspendCall.kt
 coroutines/returnsNothing1.kt
 coroutines/suspendFunctionAsCoroutine/superCall.kt
