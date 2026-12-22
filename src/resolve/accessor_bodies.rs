@@ -59,7 +59,7 @@ impl Checker<'_> {
                 }
                 FunBody::Block(body) => {
                     checker.check_executable_body(scope, *body);
-                    checker.report_missing_return(result.ty, *body);
+                    checker.report_missing_return(result.ty, result.declared, *body);
                 }
                 FunBody::None => {}
             },
