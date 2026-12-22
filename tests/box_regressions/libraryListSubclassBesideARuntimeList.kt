@@ -8,6 +8,14 @@ class Tags : AbstractSet<String>() {
     override fun iterator(): Iterator<String> = listOf("a", "b").iterator()
 }
 
+class Countdown(private val from: Int) : Iterable<Int> {
+    override fun iterator(): Iterator<Int> = object : Iterator<Int> {
+        private var next = from
+        override fun hasNext(): Boolean = next > 0
+        override fun next(): Int = next--
+    }
+}
+
 fun box(): String {
     val tens = Tens()
     val tags = Tags()
@@ -24,5 +32,10 @@ fun box(): String {
     if (!tags.contains("b") || tags.contains("c")) return "Fail set contains"
     if (!tens.contains(10) || tens.contains(5)) return "Fail list contains"
     if (tens.indexOf(20) != 2) return "Fail indexOf"
+    var total = 0
+    for (value in Countdown(3)) total += value
+    if (total != 6) return "Fail for over a direct Iterable: $total"
+    if (Countdown(3).iterator().next() != 3) return "Fail direct Iterable iterator"
+    if (Countdown(3).toList() != listOf(3, 2, 1)) return "Fail direct Iterable toList"
     return "OK"
 }
