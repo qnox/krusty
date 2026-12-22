@@ -1428,6 +1428,9 @@ impl BodyLowering<'_> {
         nested.realize_local_functions()?;
         let mut defaults = vec![None; local_function_parameters(body).len()];
         nested.in_default_argument = true;
+        if !body.default_values().is_empty() {
+            nested.enclosure = super::default_enclosure(declaration_enclosure);
+        }
         for default in body.default_values() {
             let mut logical = default.parameter as usize;
             if body.receiver_type().is_some()
@@ -1448,6 +1451,7 @@ impl BodyLowering<'_> {
             };
             *slot = Some(nested.expression(default.value)?);
         }
+        nested.enclosure = declaration_enclosure;
         nested.in_default_argument = false;
         if defaults.iter().any(Option::is_some) {
             let parameters = nested
