@@ -9,10 +9,9 @@
 //! body reads. A use whose type argument is still a reified parameter of an inline template stays
 //! for its call site's specialization.
 
-use krusty::backend::{BackendClassifierSource, DependencyCallableSignature};
+use krusty::backend::target_calls::TargetCallFacts;
 use krusty::fx_hash::HashSet;
 use krusty::ir::{Callee, IrExpr, IrFile};
-use krusty::libraries::SemanticPlatform;
 use krusty::types::TypeName;
 
 /// One emitted call of `typeOf`: the expression, its result type and its type argument.
@@ -22,7 +21,7 @@ struct TypeOfCall {
     argument: krusty::types::Ty,
 }
 
-fn type_of_calls(ir: &IrFile, provider: &dyn SemanticPlatform) -> Vec<TypeOfCall> {
+fn type_of_calls(ir: &IrFile, facts: &TargetCallFacts<'_>) -> Vec<TypeOfCall> {
     let mut seen = HashSet::default();
     let mut roots = krusty::ir::emitted_body_roots(ir);
     roots.extend(krusty::backend::enums::emitted_use_roots(ir));
@@ -47,22 +46,7 @@ fn type_of_calls(ir: &IrFile, provider: &dyn SemanticPlatform) -> Vec<TypeOfCall
             let [substitution] = substitutions.as_slice() else {
                 continue;
             };
-            if !provider
-                .external_callable(*target)
-                .is_some_and(|realization| {
-                    realization.declaration_owner.is_some_and(|owner| {
-                        DependencyCallableSignature {
-                            owner,
-                            name: &realization.callable.name,
-                            kind: realization.kind,
-                            parameters: &realization.callable.params,
-                            result: realization.callable.ret,
-                            declaration: realization.declaration_signature.as_ref(),
-                        }
-                        .is_cvariable_type_of()
-                    })
-                })
-            {
+            if !facts.type_of_targets.contains(target) {
                 continue;
             }
             let argument = substitution.value;
@@ -81,13 +65,13 @@ fn type_of_calls(ir: &IrFile, provider: &dyn SemanticPlatform) -> Vec<TypeOfCall
 }
 
 fn companion_of(
-    classifiers: &dyn BackendClassifierSource,
+    facts: &TargetCallFacts<'_>,
     argument: krusty::types::Ty,
 ) -> Result<TypeName, String> {
     let class = argument.non_null();
     class
         .obj_internal()
-        .and_then(|name| classifiers.classifier(name))
+        .and_then(|name| facts.classifiers.classifier(name))
         .and_then(|fact| {
             fact.companion
                 .as_ref()
@@ -104,14 +88,10 @@ fn companion_of(
 }
 
 /// The companion objects the bound `typeOf` calls of `ir` read.
-pub fn companions(
-    ir: &IrFile,
-    provider: &dyn SemanticPlatform,
-    classifiers: &dyn BackendClassifierSource,
-) -> Vec<TypeName> {
+pub fn companions(ir: &IrFile, facts: &TargetCallFacts<'_>) -> Vec<TypeName> {
     let mut companions = Vec::new();
-    for call in type_of_calls(ir, provider) {
-        if let Ok(companion) = companion_of(classifiers, call.argument) {
+    for call in type_of_calls(ir, facts) {
+        if let Ok(companion) = companion_of(facts, call.argument) {
             if !companions.contains(&companion) {
                 companions.push(companion);
             }
@@ -122,13 +102,9 @@ pub fn companions(
 
 /// Replace each call of `typeOf` whose type argument is a class with a companion object by that
 /// companion. A class without one is a diagnostic: the stdlib body only throws.
-pub fn realize(
-    ir: &mut IrFile,
-    provider: &dyn SemanticPlatform,
-    classifiers: &dyn BackendClassifierSource,
-) -> Result<(), String> {
-    for call in type_of_calls(ir, provider) {
-        let companion = companion_of(classifiers, call.argument)?;
+pub fn realize(ir: &mut IrFile, facts: &TargetCallFacts<'_>) -> Result<(), String> {
+    for call in type_of_calls(ir, facts) {
+        let companion = companion_of(facts, call.argument)?;
         ir.exprs[call.expression as usize] = IrExpr::SingletonValue {
             classifier: companion,
         };
