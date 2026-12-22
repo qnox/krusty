@@ -2973,7 +2973,6 @@ compiler/testData/diagnostics/tests/inlineClasses/jvmExposeBoxed/kt85086.kt
 compiler/testData/diagnostics/tests/inlineClasses/jvmExposeBoxed/private.kt
 compiler/testData/diagnostics/tests/inlineClasses/jvmExposeBoxed/sealedConstructor.kt
 compiler/testData/diagnostics/tests/inlineClasses/jvmExposeBoxed/simple.kt
-compiler/testData/diagnostics/tests/inlineClasses/kt51366.kt
 compiler/testData/diagnostics/tests/inlineClasses/lateinitInlineClassesOff.kt
 compiler/testData/diagnostics/tests/inlineClasses/missingDependencyInSupertype.kt
 compiler/testData/diagnostics/tests/inlineClasses/recursiveInlineClasses.kt
@@ -3451,7 +3450,6 @@ compiler/testData/diagnostics/tests/localNestedObjectCapturesOuterTypeParameters
 compiler/testData/diagnostics/tests/makeSureCastNeverSucceedsRequiresDfaWarningsFeature_On.kt
 compiler/testData/diagnostics/tests/mapStringIntAsDelegate.kt
 compiler/testData/diagnostics/tests/mappingWithEmptyParameter.kt
-compiler/testData/diagnostics/tests/missedTypeArgumentsInAnnotationCall.kt
 compiler/testData/diagnostics/tests/missingAbstractSuperCall.kt
 compiler/testData/diagnostics/tests/missingAbstractSuperCallWithClass.kt
 compiler/testData/diagnostics/tests/missingAbstractSuperCallWithObject.kt
@@ -4046,7 +4044,6 @@ compiler/testData/diagnostics/tests/override/manyImplFromOneKotlinInterfaceWithD
 compiler/testData/diagnostics/tests/override/manyImplFromOneKotlinInterfaceWithDelegation2.kt
 compiler/testData/diagnostics/tests/override/nothingToOverrideMessage.kt
 compiler/testData/diagnostics/tests/override/overrideMemberFromFinalClass.kt
-compiler/testData/diagnostics/tests/override/overrideOfBadSuperType.kt
 compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseBox.kt
 compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseBox2.kt
 compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseReceiver.kt
@@ -4323,7 +4320,6 @@ compiler/testData/diagnostics/tests/redeclarations/redeclarationInsideObjectExpr
 compiler/testData/diagnostics/tests/redeclarations/shadowedExtension/extensionFunShadowedByMemberFun.kt
 compiler/testData/diagnostics/tests/redeclarations/shadowedExtension/extensionFunShadowedByMemberPropertyWithInvoke.kt
 compiler/testData/diagnostics/tests/redeclarations/shadowedExtension/extensionFunShadowedBySynthesizedMemberFun.kt
-compiler/testData/diagnostics/tests/redeclarations/shadowedExtension/extensionOnErrorType.kt
 compiler/testData/diagnostics/tests/redeclarations/shadowedExtension/extensionPropertyShadowedByMemberProperty.kt
 compiler/testData/diagnostics/tests/redeclarations/shadowedExtension/extensionShadowedByDelegatedMember.kt
 compiler/testData/diagnostics/tests/redeclarations/shadowedExtension/extensionVsNonPublicMember.kt
@@ -4344,7 +4340,6 @@ compiler/testData/diagnostics/tests/regressions/Jet11.kt
 compiler/testData/diagnostics/tests/regressions/Jet69.kt
 compiler/testData/diagnostics/tests/regressions/Jet72.kt
 compiler/testData/diagnostics/tests/regressions/Jet81.kt
-compiler/testData/diagnostics/tests/regressions/OrphanStarProjection.kt
 compiler/testData/diagnostics/tests/regressions/OutProjections.kt
 compiler/testData/diagnostics/tests/regressions/SpecififcityByReceiver.kt
 compiler/testData/diagnostics/tests/regressions/TypeMismatchOnUnaryOperations.kt
@@ -4952,7 +4947,6 @@ compiler/testData/diagnostics/tests/substitutions/kt4887.kt
 compiler/testData/diagnostics/tests/subtyping/extFunctionTypeAsSuperType.kt
 compiler/testData/diagnostics/tests/subtyping/findClosestCorrespondingSupertype.kt
 compiler/testData/diagnostics/tests/subtyping/kFunctionalCST.kt
-compiler/testData/diagnostics/tests/subtyping/kt304.kt
 compiler/testData/diagnostics/tests/subtyping/kt3159.kt
 compiler/testData/diagnostics/tests/subtyping/localClasses.kt
 compiler/testData/diagnostics/tests/subtyping/nestedLocalClasses.kt
@@ -5225,7 +5219,6 @@ compiler/testData/diagnostics/tests/typealias/typeAliasConstructor.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorCrazyProjections.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorForInterface.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorForProjection.kt
-compiler/testData/diagnostics/tests/typealias/typeAliasConstructorInferenceInSupertypesList.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorTypeArgumentsInference.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorTypeArgumentsInferenceWithPhantomTypes.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorWrongClass.kt
