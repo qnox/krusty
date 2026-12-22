@@ -13,17 +13,20 @@ use super::BackendClassifierSource;
 use crate::fx_hash::HashSet;
 use crate::ir::{Callee, IrExpr, IrFile};
 use crate::libraries::SemanticPlatform;
+use crate::types::TypeName;
 
-/// Replace each call of `typeOf` whose type argument is a class with a companion object by that
-/// companion. A class without one is a diagnostic: the stdlib body only throws.
-pub fn realize(
-    ir: &mut IrFile,
-    provider: &dyn SemanticPlatform,
-    classifiers: &dyn BackendClassifierSource,
-) -> Result<(), String> {
+/// One emitted call of `typeOf`: the expression, its result type and its type argument.
+struct TypeOfCall {
+    expression: crate::ir::ExprId,
+    ret: crate::types::Ty,
+    argument: crate::types::Ty,
+}
+
+fn type_of_calls(ir: &IrFile, provider: &dyn SemanticPlatform) -> Vec<TypeOfCall> {
     let mut seen = HashSet::default();
     let mut roots = crate::ir::emitted_body_roots(ir);
     roots.extend(super::enums::emitted_use_roots(ir));
+    let mut calls = Vec::new();
     for root in roots {
         for expression in crate::ir::value_namespace_expressions(ir, root) {
             if !seen.insert(expression) {
@@ -62,32 +65,74 @@ pub fn realize(
             {
                 continue;
             }
-            let (ret, argument) = (*ret, substitution.value);
-            let class = argument.non_null();
-            if class.is_ty_param() {
+            let argument = substitution.value;
+            // A reified parameter of an inline template waits for its call site.
+            if argument.non_null().is_ty_param() {
                 continue;
             }
-            let Some(companion) = class
-                .obj_internal()
-                .and_then(|name| classifiers.classifier(name))
-                .and_then(|fact| {
-                    fact.companion
-                        .as_ref()
-                        .map(|(_field, companion)| *companion)
-                })
-            else {
-                return Err(format!(
-                    "`typeOf<{}>()` has no companion object to read as its `CVariable.Type`",
-                    class
-                        .obj_internal()
-                        .map_or_else(String::new, |name| name.render())
-                ));
-            };
-            ir.exprs[expression as usize] = IrExpr::SingletonValue {
-                classifier: companion,
-            };
-            ir.set_logical_type(expression, ret);
+            calls.push(TypeOfCall {
+                expression,
+                ret: *ret,
+                argument,
+            });
         }
+    }
+    calls
+}
+
+fn companion_of(
+    classifiers: &dyn BackendClassifierSource,
+    argument: crate::types::Ty,
+) -> Result<TypeName, String> {
+    let class = argument.non_null();
+    class
+        .obj_internal()
+        .and_then(|name| classifiers.classifier(name))
+        .and_then(|fact| {
+            fact.companion
+                .as_ref()
+                .map(|(_field, companion)| *companion)
+        })
+        .ok_or_else(|| {
+            format!(
+                "`typeOf<{}>()` has no companion object to read as its `CVariable.Type`",
+                class
+                    .obj_internal()
+                    .map_or_else(String::new, |name| name.render())
+            )
+        })
+}
+
+/// The companion objects the bound `typeOf` calls of `ir` read.
+pub fn companions(
+    ir: &IrFile,
+    provider: &dyn SemanticPlatform,
+    classifiers: &dyn BackendClassifierSource,
+) -> Vec<TypeName> {
+    let mut companions = Vec::new();
+    for call in type_of_calls(ir, provider) {
+        if let Ok(companion) = companion_of(classifiers, call.argument) {
+            if !companions.contains(&companion) {
+                companions.push(companion);
+            }
+        }
+    }
+    companions
+}
+
+/// Replace each call of `typeOf` whose type argument is a class with a companion object by that
+/// companion. A class without one is a diagnostic: the stdlib body only throws.
+pub fn realize(
+    ir: &mut IrFile,
+    provider: &dyn SemanticPlatform,
+    classifiers: &dyn BackendClassifierSource,
+) -> Result<(), String> {
+    for call in type_of_calls(ir, provider) {
+        let companion = companion_of(classifiers, call.argument)?;
+        ir.exprs[call.expression as usize] = IrExpr::SingletonValue {
+            classifier: companion,
+        };
+        ir.set_logical_type(call.expression, call.ret);
     }
     Ok(())
 }
