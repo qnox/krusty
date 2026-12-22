@@ -142,9 +142,9 @@ mod reproduced_plugin_defects;
 mod sam_function_value_adapter;
 mod sam_target;
 mod type_tests;
-pub(crate) use type_tests::admits_null_at_runtime;
 #[cfg(test)]
 pub(crate) use type_tests::settled_instance_answer;
+pub(crate) use type_tests::{admits_null_at_runtime, SafeCastShape};
 mod source_debug;
 pub(crate) use source_debug::SourceDebug;
 mod static_properties;
@@ -1056,6 +1056,8 @@ pub struct IrCtorArg {
 pub enum IrEnclosure {
     /// A function body, or a local function's own function.
     Function(FunId),
+    /// A function's default-argument stub (`$default`).
+    DefaultFunction(FunId),
     /// The body of an `@IntroducedAt` overload of an inline function: its own method, named like
     /// the function and taking the parameters the overload keeps. `wrapper` indexes the function's
     /// [`FunctionFacts::version_wrappers`].
@@ -1074,6 +1076,9 @@ pub enum IrEnclosure {
     /// A source constructor. `ordinal == 0` is the primary declaration and later ordinals are
     /// secondary declarations in source order. Its physical descriptor remains backend-owned.
     Constructor { class: ClassId, ordinal: u32 },
+    /// A constructor's default-argument synthetic overload (`ordinal == 0` primary, `> 0`
+    /// secondary). Its physical descriptor remains backend-owned.
+    DefaultConstructor { class: ClassId, ordinal: u32 },
     /// A top-level property initializer: the file itself.
     File,
     /// A classifier's property initializer or `init` block.

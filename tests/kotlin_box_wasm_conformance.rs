@@ -1656,6 +1656,41 @@ fn wasm_library_not_null_assertion_into_a_nullable_property_runs() {
     }
 }
 
+fn assert_wasm_multimodule_program_runs(source: &str, stem: &str, label: &str) {
+    super::box_reference_classes::checked_box(source, stem)
+        .unwrap_or_else(|error| panic!("pinned kotlinc must run {label}: {error}"));
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "{label} on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_library_body_constructs_and_compares_annotation_runs() {
+    assert_wasm_multimodule_program_runs(
+        include_str!("box_regressions/multimodule/DependencyBodyConstructsAnnotation.kt"),
+        "DependencyBodyConstructsAnnotation",
+        "a library annotation construction and comparison",
+    );
+}
+
+#[test]
+fn wasm_library_body_reads_annotation_property_runs() {
+    assert_wasm_multimodule_program_runs(
+        include_str!("box_regressions/multimodule/DependencyBodyReadsAnnotationProperty.kt"),
+        "DependencyBodyReadsAnnotationProperty",
+        "a library annotation property read",
+    );
+}
+
 // PLATFORM-SPECIFIC: Wasm's checked-access default and host trap are independent of the portable
 // reference-array value/identity/effect-order case in the shared box inventory.
 const REFERENCE_ARRAY_BOUNDS: &str = r#"fun captured(index: Int): Throwable? {

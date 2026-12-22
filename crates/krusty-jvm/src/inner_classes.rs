@@ -258,6 +258,39 @@ impl InnerClasses {
                 .entry(class.fq_name())
                 .or_insert_with(|| format!("{}.{member}", facade.replace('/', ".")));
         }
+        // A class declared in an interface member's default argument names the interface's
+        // `$DefaultImpls` holder as its enclosing class when the member's `$default` stub is
+        // the holder's static, so the holder is one of the nested classes the class mentions.
+        for class in &ir.classes {
+            let Some(krusty::ir::IrEnclosure::DefaultFunction(function)) = class.enclosure else {
+                continue;
+            };
+            let Some(interface) = ir
+                .classes
+                .iter()
+                .find(|owner| owner.methods.contains(&function))
+                .filter(|owner| {
+                    override_results
+                        .default_stub_holders
+                        .holds_stubs_of(owner.fq_name_id())
+                })
+            else {
+                continue;
+            };
+            let holder = format!("{}$DefaultImpls", interface.fq_name_id().render());
+            if specs
+                .iter()
+                .any(|spec: &InnerClassSpec| spec.inner == holder)
+            {
+                continue;
+            }
+            specs.push(InnerClassSpec {
+                inner: holder,
+                outer: Some(interface.fq_name_id().render()),
+                name: Some("DefaultImpls".to_string()),
+                access: 0x0019,
+            });
+        }
         // kotlinc's `ClassCodegen` generates a class declared in executable code (including a
         // function's `ContinuationImpl`) from the class whose code declares it, and lists it there:
         // the class its `EnclosingMethod` names.
@@ -596,7 +629,9 @@ fn enclosing_function(
 ) -> Option<krusty::ir::FunId> {
     use krusty::ir::IrEnclosure;
     let function = match scope {
-        IrEnclosure::Function(function) if !declares(function) => {
+        IrEnclosure::Function(function) | IrEnclosure::DefaultFunction(function)
+            if !declares(function) =>
+        {
             // A method of a local, anonymous or lambda class is code of the scope its class is
             // declared in.
             let class = ir
@@ -605,13 +640,16 @@ fn enclosing_function(
                 .find(|class| class.methods.contains(&function))?;
             return enclosing_function(ir, class.enclosure?, declares);
         }
-        IrEnclosure::Function(function) | IrEnclosure::VersionWrapper { function, .. } => function,
+        IrEnclosure::Function(function)
+        | IrEnclosure::DefaultFunction(function)
+        | IrEnclosure::VersionWrapper { function, .. } => function,
         IrEnclosure::Lambda(function) => {
             return enclosing_function(ir, *ir.lambda_enclosures.get(&function)?, declares);
         }
         IrEnclosure::ClassInitializer(class)
         | IrEnclosure::Classifier(class)
-        | IrEnclosure::Constructor { class, .. } => {
+        | IrEnclosure::Constructor { class, .. }
+        | IrEnclosure::DefaultConstructor { class, .. } => {
             return enclosing_function(ir, ir.classes[class as usize].enclosure?, declares);
         }
         IrEnclosure::PropertyAccessor { property, setter } => {
@@ -771,6 +809,7 @@ fn enclosure_reaches_inline(ir: &IrFile, start: Option<krusty::ir::IrEnclosure>)
         };
         match scope {
             krusty::ir::IrEnclosure::Function(function)
+            | krusty::ir::IrEnclosure::DefaultFunction(function)
             | krusty::ir::IrEnclosure::VersionWrapper { function, .. }
             | krusty::ir::IrEnclosure::Lambda(function) => {
                 if !functions.insert(function) {
@@ -797,6 +836,7 @@ fn enclosure_reaches_inline(ir: &IrFile, start: Option<krusty::ir::IrEnclosure>)
                 pending.push(Some(krusty::ir::IrEnclosure::Function(function)));
             }
             krusty::ir::IrEnclosure::Constructor { class, .. }
+            | krusty::ir::IrEnclosure::DefaultConstructor { class, .. }
             | krusty::ir::IrEnclosure::ClassInitializer(class)
             | krusty::ir::IrEnclosure::Classifier(class) => {
                 if classes.insert(class) {
@@ -935,7 +975,6 @@ mod tests {
             inline_origin: false,
             requires_reification: false,
             extension_receiver_label: None,
-            default_stub_owner: None,
             invoke: implementation,
             function_type: Ty::fun(Vec::new(), Ty::Unit),
             raw_supertype: false,
