@@ -297,6 +297,9 @@ impl Backend for CraneliftBackend {
             || declaration.native_c_integer_conversion().is_some()
             || declaration.native_memory_access().is_some()
             || declaration.is_native_pointer_size()
+            // The common preparation replaces each bound call by its companion; the stdlib body
+            // only throws, so no unit emits it.
+            || declaration.is_cvariable_type_of()
     }
 
     fn realizes_dependency_getter(
