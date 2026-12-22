@@ -211,23 +211,26 @@ pub(super) fn emission_contexts(
         roots.extend(ir.companion_clinit_body(class.fq_name));
         roots.extend(class.super_arg_prelude.iter().copied());
         roots.extend(class.super_args.iter().copied());
-        roots.extend(
-            class
-                .properties
-                .iter()
-                .filter_map(|property| property.initializer),
-        );
+        let unhoisted_property_initializers = class
+            .properties
+            .iter()
+            .enumerate()
+            .filter(|&(property_index, _)| {
+                let property_index = property_index as u32;
+                ir.jvm_companion_property_static(class.fq_name, property_index)
+                    .is_none()
+                    && ir
+                        .jvm_companion_delegate_static(class.fq_name, property_index)
+                        .is_none()
+            })
+            .filter_map(|(_, property)| property.initializer);
+        roots.extend(unhoisted_property_initializers.clone());
         let initializer_roots = class
             .init_body
             .into_iter()
             .chain(class.super_arg_prelude.iter().copied())
             .chain(class.super_args.iter().copied())
-            .chain(
-                class
-                    .properties
-                    .iter()
-                    .filter_map(|property| property.initializer),
-            )
+            .chain(unhoisted_property_initializers)
             // Without a primary constructor the initializers run in each secondary constructor,
             // which keeps its declaration position among the members.
             .filter(|_| class.has_primary_ctor)
@@ -1252,8 +1255,10 @@ impl Walk<'_> {
                 StaticAccessor::Protected(_)
                 | StaticAccessor::PrivateMember(_)
                 | StaticAccessor::Constructor { .. } => true,
+                // A call inlined from the compiled `$default` stub runs no invoke of the bridge.
                 StaticAccessor::DefaultBridge(function) => {
-                    inline_exports_private_call(ir, export_private, function)
+                    ir.compiled_inline_call(expression).is_none()
+                        && inline_exports_private_call(ir, export_private, function)
                 }
             };
             if needed {
@@ -1706,9 +1711,9 @@ fn emit_selected(
 
 /// JVM shape of `access$get<X>$p` / `access$set<X>$p` that reads or writes a backing field
 /// directly. The call site and the accessor body share it, so the descriptor cannot drift.
-struct FieldAccessorShape {
-    name: String,
-    descriptor: String,
+pub(super) struct FieldAccessorShape {
+    pub(super) name: String,
+    pub(super) descriptor: String,
     internal: String,
     field_name: String,
     field_descriptor: String,
@@ -1764,11 +1769,9 @@ pub(super) struct BackingFieldAccess {
     pub(super) write: bool,
 }
 
-pub(super) fn cross_class_backing_field_method(
-    cw: &mut ClassWriter,
+pub(super) fn cross_class_backing_field_accessor_shape(
     ir: &IrFile,
     run: &EmitRun,
-    facade: &str,
     plan: &StaticAccessorPlan,
     reader: Option<StaticOwner>,
     BackingFieldAccess {
@@ -1776,7 +1779,7 @@ pub(super) fn cross_class_backing_field_method(
         field,
         write,
     }: BackingFieldAccess,
-) -> Option<u16> {
+) -> Option<(StaticOwner, FieldAccessorShape)> {
     let class_decl = ir.classes.get(class as usize)?;
     if reader == Some(StaticOwner::Class(class_decl.fq_name)) {
         return None;
@@ -1798,14 +1801,29 @@ pub(super) fn cross_class_backing_field_method(
     if !plan.declares(owner, accessor) {
         return None;
     }
-    let access = field_accessor_shape(ir, run, class, property, write)?;
+    Some((
+        owner,
+        field_accessor_shape(ir, run, class, property, write)?,
+    ))
+}
+
+pub(super) fn cross_class_backing_field_method(
+    cw: &mut ClassWriter,
+    ir: &IrFile,
+    run: &EmitRun,
+    facade: &str,
+    plan: &StaticAccessorPlan,
+    reader: Option<StaticOwner>,
+    access: BackingFieldAccess,
+) -> Option<u16> {
+    let (owner, shape) = cross_class_backing_field_accessor_shape(ir, run, plan, reader, access)?;
     Some(static_methodref(
         cw,
         ir,
         facade,
         owner,
-        &access.name,
-        &access.descriptor,
+        &shape.name,
+        &shape.descriptor,
     ))
 }
 

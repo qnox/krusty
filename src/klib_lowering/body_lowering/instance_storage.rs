@@ -2,7 +2,7 @@
 //! instance fields of a class, and the static storage of a top-level property.
 
 use super::*;
-use crate::ir::{ClassId, IrCheckedOperation};
+use crate::ir::{ClassId, IrBinOp, IrCheckedOperation};
 use crate::libraries::AtomicOperation;
 use crate::metadata::klib_ir::tree::KlibIrMemberAccess;
 
@@ -385,12 +385,8 @@ impl<'a> BodyLowering<'a> {
         if value.is_some() && matches!(frame.access, Access::ValueReadOnly) {
             return unsupported("a field write");
         }
-        if matches!(frame.access, Access::Designation) {
-            return unsupported(if value.is_some() {
-                "a field write"
-            } else {
-                "a field read"
-            });
+        if value.is_some() && matches!(frame.access, Access::Designation) {
+            return unsupported("a field write");
         }
         let field = frame.field(symbol)?;
         if value.is_some() && matches!(frame.access, Access::Member) && field.final_ {
@@ -702,6 +698,58 @@ impl<'a> BodyLowering<'a> {
     /// reference whose access binds the receiver; one with them as a rich reference with its
     /// bound values.
     pub(super) fn field_designation(&mut self, reference: &KlibIrExpr, ty: Ty) -> Lowered<ExprId> {
+        let field = self.designated_field(reference)?;
+        let designation = self.ir.add_expr(IrExpr::Checked(Box::new(
+            IrCheckedOperation::FieldDesignation {
+                receiver: field.receiver,
+                class: field.class,
+                index: field.index,
+                ty: field.ty,
+                final_: field.final_,
+            },
+        )));
+        Ok(self.typed(designation, ty))
+    }
+
+    /// `kotlin.isInitialized` called on a reference to a `lateinit` property of this member's
+    /// class: kotlinc's null check of the property's backing field, which has no guard against
+    /// the uninitialized read. The reference is not a value and its accessor lambdas are not
+    /// called.
+    pub(super) fn lateinit_initialization(
+        &mut self,
+        access: &KlibIrMemberAccess,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        let arguments = super::calls::arguments(access);
+        let &[Some(reference)] = arguments.as_slice() else {
+            return Err(mismatch(
+                "`isInitialized` is called with another shape than its declaration's",
+            ));
+        };
+        let reference = self.returned_reference(reference);
+        if ty != Ty::Boolean {
+            return Err(mismatch("`isInitialized` is not typed `Boolean`"));
+        }
+        let field = self.designated_field(self.arena.expr(reference))?;
+        let read = self.ir.add_expr(IrExpr::LateinitInitialized {
+            receiver: field.receiver,
+            class: field.class,
+            index: field.index,
+        });
+        self.ir
+            .set_logical_type(read, Ty::nullable(Ty::obj("kotlin/Any")));
+        self.ir.lateinit_initialization_probes.insert(read);
+        let null = self.ir.add_expr(IrExpr::Const(IrConst::Null));
+        self.ir.set_logical_type(null, Ty::Null);
+        let probe = self
+            .ir
+            .add_expr(IrExpr::primitive_bin_op(IrBinOp::RefNe, read, null));
+        Ok(self.typed(probe, ty))
+    }
+
+    /// The field of this member's class the property reference `reference` designates, on the
+    /// one receiver the reference binds.
+    fn designated_field(&mut self, reference: &KlibIrExpr) -> Lowered<DesignatedField> {
         let (property, bound) = match &reference.kind {
             KlibIrExprKind::RichPropertyReference {
                 bound_values,
@@ -743,16 +791,13 @@ impl<'a> BodyLowering<'a> {
         let (class, receiver_ty) = (owner.class, owner.receiver);
         let receiver_ty = receiver_ty.ok_or_else(|| mismatch("a class member has no receiver"))?;
         let receiver = self.operand(bound, receiver_ty)?;
-        let designation = self.ir.add_expr(IrExpr::Checked(Box::new(
-            IrCheckedOperation::FieldDesignation {
-                receiver,
-                class,
-                index: field.index,
-                ty: field.ty,
-                final_: field.final_,
-            },
-        )));
-        Ok(self.typed(designation, ty))
+        Ok(DesignatedField {
+            receiver,
+            class,
+            index: field.index,
+            ty: field.ty,
+            final_: field.final_,
+        })
     }
 
     /// The expression `reference` stands for: itself, or, for a returnable block whose only
@@ -786,4 +831,13 @@ impl<'a> BodyLowering<'a> {
             reference = returned;
         }
     }
+}
+
+/// A field of the member's class a property reference designates.
+struct DesignatedField {
+    receiver: ExprId,
+    class: crate::ir::ClassId,
+    index: u32,
+    ty: Ty,
+    final_: bool,
 }
