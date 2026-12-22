@@ -396,7 +396,6 @@ delegatedProperty/beforeDeclarationContainerOptimization.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericSetValueViaSyntheticAccessor.kt
 delegatedProperty/kt35707.kt
-delegatedProperty/kt4138.kt
 delegatedProperty/local/kt16864.kt
 delegatedProperty/local/kt21085.kt
 delegatedProperty/local/kt23117.kt
@@ -613,7 +612,6 @@ inlineClasses/checkBoxingOnLocalVariableAssignmentsGeneric.kt
 inlineClasses/checkCallingMembersInsideInlineClassGeneric.kt
 inlineClasses/checkCastToInlineClass.kt
 inlineClasses/checkCastToInlineClassGeneric.kt
-inlineClasses/constructorCallableReference.kt
 inlineClasses/constructorCallableReferenceGeneric.kt
 inlineClasses/correctBoxingForBranchExpressions.kt
 inlineClasses/correctBoxingForBranchExpressionsGeneric.kt
