@@ -360,7 +360,6 @@ coroutines/varargCallFromSuspend.kt
 cycles/cycle_for.kt
 dataClasses/components/kt49812.kt
 dataClasses/dnnInPropertyType.kt
-dataClasses/propertyOfDnnType.kt
 dataClasses/toString/arrayParams.kt
 dataClasses/toString/unitComponent.kt
 dataClasses/unitComponent.kt
