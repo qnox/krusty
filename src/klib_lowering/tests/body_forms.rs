@@ -1242,6 +1242,40 @@ fn klib_ordinary_upcast_uses_explicit_class_evidence() {
     );
 }
 
+/// A producer plugin that reassigns a declaration's `Composer?` parameter serializes the read of
+/// the nullable local at a use that expects the non-null type, with no cast. The use reads as the
+/// smart cast kotlinc-native adapts it to.
+#[test]
+fn a_nullable_read_serialized_where_its_non_null_type_is_expected_reads_as_a_smart_cast() {
+    let demo = demo(
+        &[
+            ("g", &[T::String], T::Unit),
+            ("f", &[T::NullableString], T::Unit),
+        ],
+        |name, body| {
+            if name != "f" {
+                return Some(Vec::new());
+            }
+            let value = body.param(0);
+            let call = body.call("g", vec![value], T::Unit);
+            Some(vec![KlibIrStatement::Expression(call)])
+        },
+    );
+    let mut unit = DependencyBodyUnit::default();
+    let function = unit
+        .lower_function(
+            demo.callable("f"),
+            &demo.bodies,
+            &KlibCalleeFacts::default(),
+        )
+        .expect("the use of the nullable read lowers");
+    validated(unit.ir());
+    assert_eq!(
+        lowered_body(&unit, function),
+        "scope {scope { => call g(Cast<String>(v0!: String?): String): Unit}: Unit}"
+    );
+}
+
 /// A function invocation passes a value of a subtype of the function type's parameter with no
 /// cast node, as `suspendCoroutine` passes its `SafeContinuation` to its
 /// `(Continuation<T>) -> Unit` block. The value is one of the parameter type by subsumption,
