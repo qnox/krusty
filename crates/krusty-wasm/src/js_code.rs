@@ -308,7 +308,10 @@ pub(super) struct JsFunctions {
     closure_exports: Vec<(FunctionShape, String)>,
     /// The exports that make a Kotlin function value of a JavaScript function, by the parameter and
     /// result types the function value takes.
-    function_value_exports: Vec<(FunctionShape, String)>,
+    function_value_exports: Vec<((FunctionShape, Vec<String>), String)>,
+    /// The package of the external declaration whose operands are being defined: it qualifies the
+    /// class name of a function value of a JavaScript function that declaration passes.
+    pub(super) declaring_package: Vec<String>,
 }
 
 /// The JavaScript source of a function whose body is `js(code)`, as kotlinc writes it.
@@ -333,14 +336,14 @@ impl JsFunctions {
         Self::export(
             &mut self.function_value_exports,
             "krusty_js_function_value",
-            shape,
+            (shape, self.declaring_package.clone()),
         )
     }
 
-    fn export(
-        exports: &mut Vec<(FunctionShape, String)>,
+    fn export<Key: PartialEq>(
+        exports: &mut Vec<(Key, String)>,
         prefix: &str,
-        shape: FunctionShape,
+        shape: Key,
     ) -> Result<String, String> {
         if let Some((_, name)) = exports.iter().find(|(known, _)| *known == shape) {
             return Ok(name.clone());

@@ -5,6 +5,7 @@ use crate::klib_libraries::KlibDeclarationBodies;
 use crate::libraries::{
     ExternalCallableKind, KlibAccessorRole, KlibBodyCallable, KlibDependencyCallable,
 };
+use crate::metadata::id_signature::KlibDeclarationSignature;
 use crate::metadata::klib_ir::tree::{
     KlibIrAnnotation, KlibIrArena, KlibIrFunction, KlibIrNullability, KlibIrType,
     KlibIrTypeArgument, KlibIrTypeId,
@@ -59,7 +60,7 @@ pub(crate) fn authenticate_file_private_global(
         &function.name,
     )?;
     let header = raw_function_header(None, HeaderPurpose::External, arena, function)?;
-    external_declaration(
+    let mut declaration = external_declaration(
         source,
         bodies,
         arena,
@@ -67,8 +68,9 @@ pub(crate) fn authenticate_file_private_global(
         IrJsExternalOperation::GlobalCall { name },
         &header,
         &function.name,
-    )
-    .map(Some)
+    )?;
+    declaration.operation.package = declaring_package(bodies, identity);
+    Ok(Some(declaration))
 }
 
 pub(crate) fn authenticate(
@@ -206,7 +208,7 @@ pub(crate) fn authenticate(
         return Ok(None);
     };
 
-    external_declaration(
+    let mut declaration = external_declaration(
         source,
         bodies,
         arena,
@@ -214,8 +216,27 @@ pub(crate) fn authenticate(
         operation,
         &header,
         selected.name(),
-    )
-    .map(Some)
+    )?;
+    declaration.operation.package = declaring_package(bodies, identity);
+    Ok(Some(declaration))
+}
+
+/// The package `identity` is declared in: a public signature's own, or the package of the file a
+/// declaration private to its file stands in.
+fn declaring_package(
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> Vec<String> {
+    match &identity.declaration {
+        KlibDeclarationSignature::Public(signature) => signature.package().segments().to_vec(),
+        KlibDeclarationSignature::Accessor(signature) => {
+            signature.property().package().segments().to_vec()
+        }
+        KlibDeclarationSignature::FileLocal { file, .. } => bodies
+            .module_file_package(&identity.module, *file)
+            .map(<[String]>::to_vec)
+            .unwrap_or_default(),
+    }
 }
 
 fn external_declaration(
@@ -289,6 +310,7 @@ fn external_declaration(
             parameters,
             result,
             callbacks,
+            package: Vec::new(),
         },
         receiver,
         params: params.to_vec(),

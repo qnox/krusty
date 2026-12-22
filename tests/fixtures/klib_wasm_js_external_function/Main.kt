@@ -7,6 +7,7 @@ import fixture.host.composed
 import fixture.host.counted
 import fixture.host.described
 import fixture.host.flipped
+import fixture.host.hostFunctionText
 import fixture.host.greeting
 import fixture.host.longs
 import fixture.host.mapped
@@ -39,7 +40,8 @@ fun main() {
             wide() == 18_446_744_073_709_551_615uL &&
             privateSum() == 42 && privateTick() == 3 && narrowCallback() == -1001 &&
             nullableScalars() && nullableCallback() == 1 && castCounter() == 42 && bridgedCounter() == 42 &&
-            sourceCastKeepsHostValue() && referenceCallback() == 1 && composed() == 12
+            sourceCastKeepsHostValue() && referenceCallback() == 1 && composed() == 12 &&
+            hostFunctionText() == "fixture.host.__JsClosureToKotlinClosure_((Int)->Int)"
         ) "OK" else "FAIL"
     )
 }

@@ -34,6 +34,7 @@ pub(super) fn define(
         return Err("a JavaScript external without a matching static declaration".into());
     }
     let source = source(&external.operation, &external.parameters)?;
+    runtime.js_functions.declaring_package = external.package.clone();
     let mut call = ImportCall::default();
     for (index, (&ty, &crossing)) in function.params.iter().zip(&external.parameters).enumerate() {
         call.operand(
@@ -447,11 +448,14 @@ fn function_value_export(
     objects
         .interfaces
         .implement(class, function_shape.protocol, entry)?;
-    let [_, _, to_string_ty] = runtime.objects.any_slot_types;
     let equals = runtime.objects.identity_equals;
     let hash_code = runtime.identity.hash_code;
-    // kotlinc-wasm names this value's class otherwise, or prints it otherwise.
-    let to_string = runtime.objects.trap(module, to_string_ty);
+    let class_name = crate::function_value_names::js_closure_class_name(
+        &runtime.js_functions.declaring_package,
+        signature,
+    )
+    .ok_or("a function value of a JavaScript function whose type kotlinc-wasm names otherwise")?;
+    let to_string = runtime.function_value_to_string(module, &class_name);
     let mut init = Code::default();
     for function in [equals, hash_code, to_string] {
         module.reference_function(function);
