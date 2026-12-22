@@ -2188,26 +2188,30 @@ fn assert_compose_rejects_all(
     assert_eq!(compiled.classes, Vec::<String>::new());
 }
 
-/// An `if` branch that holds another branch needs groups of its own, which the pass does not place
-/// yet, so every composable call in the statement is declined and none is left untransformed.
+/// An `else if` cascade is one `when` with a branch per condition, as kotlinc builds it, so its
+/// groups are the ones the pass places for each branch and the added empty `else`.
+#[test]
+fn an_else_if_chain_of_composable_calls_matches_kotlinc() {
+    assert_compose_classes_match_kotlinc(
+        "compose-else-if-chain",
+        "package probe\nimport androidx.compose.runtime.Composable\n@Composable fun Leaf() {}\n@Composable fun Screen(a: Boolean, b: Boolean) {\nif (a) {\nLeaf()\n} else if (b) {\nLeaf()\n}\n}\n",
+    );
+}
+
+/// An `if` branch that holds another branch, written in braces, needs groups of its own, which the
+/// pass does not place yet, so every composable call in the statement is declined and none is left
+/// untransformed.
 #[test]
 fn a_composable_call_in_a_nested_branch_is_declined() {
     assert_compose_rejects_all(
         "compose-nested-branch",
-        "@Composable fun Leaf() {}\n@Composable fun Screen(a: Boolean, b: Boolean) {\nif (a) {\nLeaf()\n} else if (b) {\nLeaf()\n}\n}\n",
+        "@Composable fun Leaf() {}\n@Composable fun Screen(a: Boolean, b: Boolean) {\nif (a) {\nif (b) {\nLeaf()\n}\n}\n}\n",
         &[],
-        &[
-            (
-                "6:1: error: krusty's Compose compiler plugin does not support a composable call \
-                 outside the statements of a composable body yet",
-                6,
-            ),
-            (
-                "8:1: error: krusty's Compose compiler plugin does not support a composable call \
-                 outside the statements of a composable body yet",
-                6,
-            ),
-        ],
+        &[(
+            "7:1: error: krusty's Compose compiler plugin does not support a composable call \
+             outside the statements of a composable body yet",
+            6,
+        )],
     );
 }
 
