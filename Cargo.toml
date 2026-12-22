@@ -12,7 +12,7 @@ categories = ["compilers", "development-tools"]
 autotests = false
 
 [workspace]
-members = ["crates/krusty-build", "crates/krusty-jvm", "crates/krusty-native", "crates/krusty-wasm", "crates/krusty-cli", "crates/krusty-lsp", "crates/krusty-core", "crates/krusty-download", "crates/krusty-plugin-allopen", "crates/krusty-plugin-assignment", "crates/krusty-plugin-noarg", "crates/krusty-plugin-sam-with-receiver", "crates/krusty-plugin-api", "crates/krusty-plugin-host", "crates/krusty-test-modules", "crates/krusty-test-support", "crates/krusty-toolchain"]
+members = ["crates/krusty-artifacts", "crates/krusty-build", "crates/krusty-jvm", "crates/krusty-native", "crates/krusty-wasm", "crates/krusty-cli", "crates/krusty-lsp", "crates/krusty-core", "crates/krusty-download", "crates/krusty-plugin-allopen", "crates/krusty-plugin-assignment", "crates/krusty-plugin-noarg", "crates/krusty-plugin-sam-with-receiver", "crates/krusty-plugin-api", "crates/krusty-plugin-host", "crates/krusty-test-modules", "crates/krusty-test-support", "crates/krusty-toolchain"]
 default-members = [".", "crates/krusty-cli"]
 resolver = "2"
 
@@ -142,9 +142,12 @@ codegen-units = 16
 opt-level = 2
 codegen-units = 16
 
-# `krusty-build` holds the hand-written SHA-256 that `krusty compilation-fingerprint` runs every
+# `krusty-artifacts` holds the hand-written SHA-256 that `krusty compilation-fingerprint` runs every
 # input through. At opt-level 0 it digested about 18 MB/s, so fingerprinting one module that names
 # a JDK image took 10 s in the gate binary against 0.7 s to compile it.
+[profile.gate.package.krusty-artifacts]
+opt-level = 2
+
 [profile.gate.package.krusty-build]
 opt-level = 2
 

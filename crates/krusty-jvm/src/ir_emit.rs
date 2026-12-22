@@ -48,6 +48,8 @@ mod captured_storage;
 mod checked_facts;
 pub(crate) use checked_facts::emit_all_with_checked_classifiers;
 mod class_lambda_reflection;
+mod class_writers;
+use class_writers::{new_registered_writer, new_registered_writer_generic};
 mod class_literals;
 mod class_mode_lambda_members;
 mod class_pool_seed;
@@ -202,7 +204,7 @@ use class_pool_seed::{
     seed_enum_constructor_locals, seed_plain_constructor_locals, seed_plain_constructor_tail,
     seed_value_class_method_locals, seed_value_ctor_after_members, PlainClassPoolSeed,
 };
-pub(super) use enclosure::{class_enclosure, property_accessor_function};
+pub(super) use enclosure::{class_enclosure, property_accessor_function, scope_enclosure};
 use primary_constructor_parameters::{
     primary_ctor_parameter_fields, primary_ctor_source_parameters,
 };
@@ -851,7 +853,8 @@ fn new_classifier_writer(
     let internal = c.fq_name();
     // kotlinc (ASM) visits `(name, signature, superName)`, so the signature VALUE interns between
     // the two class names — it must reach the writer's constructor, not only `set_signature`.
-    let mut cw = new_writer_generic(&internal, signature.full(), super_internal, opts);
+    let mut cw =
+        new_registered_writer_generic(env, &internal, signature.full(), super_internal, opts);
     signature.apply(&mut cw);
     // kotlinc publishes no nullability in a script's classes either.
     cw.set_nullability_annotations(
@@ -1058,11 +1061,10 @@ fn emit_pass(
     static_accessors::replan(ir, env, &contexts, &class_member_fids);
     drop(contexts);
     bytecode_inline_call::compile_inline_callees(ir, facade, env, opts, class_meta);
-    let mut cw = new_writer(facade, "java/lang/Object", opts);
     // The facade constructs the file's local classes, and a class that references one as a class
     // constant must list it in `InnerClasses` — reflection cross-checks the two sides and throws
     // `IncompatibleClassChangeError` when only one carries the entry. kotlinc emits it here too.
-    env.inner_classes.register(&mut cw);
+    let mut cw = new_registered_writer(env, facade, "java/lang/Object", opts);
     let mut facade_has_method = false;
     let facade_functions = ir.functions.iter().enumerate().filter_map(|(i, f)| {
         let i = i as u32;
@@ -2568,7 +2570,6 @@ fn emit_interface_class(
         c,
         opts.class_major.unwrap_or(MAJOR_JAVA8) >= 61,
     );
-    env.inner_classes.register(&mut cw);
     let mut default_impls: Option<ClassWriter> = None;
     // Whether this compilation publishes the `<Iface>$DefaultImpls` compatibility holder at all.
     let jvm_default = crate::declared_jvm_default::of_class(c, opts.jvm_default);
@@ -2875,11 +2876,6 @@ fn emit_enum_class(
     // descriptor already names `java/lang/Enum`; the Signature carries the `<Self>` type argument.
     // (The class `Signature` came with the writer, from the recorded signature — a hand-rolled one
     // here would erase the type arguments of every implemented interface.)
-    // The file's whole nest, as every other classifier path registers it: `finish` keeps only the
-    // rows this class references. Without it an enum's table was built from resolver lookups alone,
-    // which see only the classes already in the pool — so a nested enum listed its own row and its
-    // `Companion`'s, but not the ENCLOSING row kotlinc writes for the class that contains it.
-    env.inner_classes.register(&mut cw);
     // Interfaces the enum implements (`enum class E : I`) — without these the JVM rejects an
     // interface-typed call with `IncompatibleClassChangeError`.
     supertype_markers::add_interfaces(&mut cw, ir, c);

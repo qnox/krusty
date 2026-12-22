@@ -224,6 +224,9 @@ fn delegate_property_calls(
             &declaration,
             property,
         )
+        // A field overrides no interface property: `HashMap.size` never displaces the getter the
+        // forwarder forwards.
+        && property.producer != crate::libraries::PropertyProducer::Field
     });
     let (getter, setter) = effective_property(source, index, delegate, candidates)?;
     let (context_parameters, property_type) =

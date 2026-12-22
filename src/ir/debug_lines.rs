@@ -146,6 +146,12 @@ impl IrFile {
         self.generated_lines.dispatches.get(&call).copied()
     }
 
+    pub fn move_dispatch_line(&mut self, source: ExprId, target: ExprId) {
+        if let Some(line) = self.generated_lines.dispatches.remove(&source) {
+            self.generated_lines.dispatches.insert(target, line);
+        }
+    }
+
     pub fn mark_positionless(&mut self, expression: ExprId) {
         self.generated_lines.positionless.insert(expression);
     }
