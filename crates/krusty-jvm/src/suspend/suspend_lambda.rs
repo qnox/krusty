@@ -667,7 +667,7 @@ fn builds_unrealized_suspend_lambda(ir: &IrFile, body: ExprId) -> bool {
                 // A lambda an inline call places in the object it constructs is realized in that
                 // object, as its member: no lifted function or continuation class stays here.
                 let retained = recorded_placement(ir, expression)
-                    == Some(krusty::ir::InlineLambdaPlacement::Retained);
+                    .is_some_and(krusty::ir::InlineLambdaPlacement::runs_in_object);
                 if ir.suspend_funs.contains(impl_fn) && !retained {
                     return true;
                 }

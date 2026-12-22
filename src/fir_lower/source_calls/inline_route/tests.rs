@@ -282,17 +282,15 @@ suspend fun invoker(): String = invokes { "b" }
 suspend fun mixed(): String = both { "m" }
 "#;
 
-// A private suspend inline function keeps its call for the compiled-body inliner when it places
-// each suspend parameter one way: invoked in its own frame, or handed to a suspend lambda that
-// kotlinc regenerates around the call's literal. A parameter it both invokes and hands to a
-// suspend lambda has no single placement there, so that call stays an expansion.
+// Every private suspend inline function keeps its call for the compiled-body inliner, as kotlinc
+// inlines its one method: routed by its flags and visibility, whatever its body does with the
+// suspend parameter (invokes it, hands it to a suspend lambda, or both).
 #[test]
-fn a_private_suspend_callee_is_inlined_from_its_compiled_body_when_it_places_each_parameter_one_way(
-) {
+fn a_private_suspend_callee_is_inlined_from_its_compiled_body_whatever_it_does_with_a_parameter() {
     let ir = lowered_for_compiled_bodies(PRIVATE_SUSPEND_CALLEES);
     let (compiled, expanded) = routed_bodies(&ir);
     assert_eq!(
         (compiled, expanded),
-        (vec!["retainer", "invoker"], vec!["mixed"])
+        (vec!["retainer", "invoker", "mixed"], Vec::<&str>::new())
     );
 }
