@@ -66,7 +66,7 @@ impl BodyLowering<'_> {
             if accessors.setter.is_some() {
                 return unsupported("a reference to a mutable property of an emitted class");
             }
-            return self.emitted_property_reference(&emitted, &bound, ty);
+            return self.emitted_property_reference(&emitted, None, &bound, ty);
         }
         if let (KlibIrSignature::FileLocal { .. }, Some(property)) =
             (&accessors.getter.signature, reflected_property(reference))
