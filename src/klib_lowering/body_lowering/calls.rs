@@ -1160,7 +1160,9 @@ impl BodyLowering<'_> {
         }
         let singleton_dispatch = linked.singleton_dispatch;
         let expanded = match &callee {
-            Callee::Local(function) if self.ir.inline_only_fns.contains(function) => {
+            Callee::Local(function) | Callee::LocalWithDefaults { function, .. }
+                if self.ir.inline_only_fns.contains(function) =>
+            {
                 Some(*function)
             }
             _ => None,
@@ -1175,7 +1177,9 @@ impl BodyLowering<'_> {
                 .map(|slot| (slot, receiver)),
             // A member call leaving arguments to their defaults is a method call whatever the
             // member's modality, as a source call of one is: its entry decides how it dispatches.
-            (Callee::LocalWithDefaults { function, .. }, Some(receiver)) => {
+            // An inline member is expanded where it is called, defaults included, so it stays a
+            // call the expansion reads.
+            (Callee::LocalWithDefaults { function, .. }, Some(receiver)) if expanded.is_none() => {
                 self.ir.method_slot(*function).map(|slot| (slot, receiver))
             }
             _ => None,
