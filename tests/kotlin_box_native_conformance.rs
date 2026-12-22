@@ -1420,6 +1420,17 @@ fn native_official_dependency_adapted_function_references_run() {
     );
 }
 
+/// A library body returns and calls an unbound reference to an extension function.
+#[test]
+fn native_official_dependency_lowers_an_unbound_reference_to_an_extension_function() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyReferencesExtensionFunctionAsReflectiveType.kt"
+        ),
+        "DependencyReferencesExtensionFunctionAsReflectiveType",
+    );
+}
+
 /// A library member reads `name` of a bound function reference.
 #[test]
 fn native_official_dependency_reads_the_name_of_a_function_reference_runs() {

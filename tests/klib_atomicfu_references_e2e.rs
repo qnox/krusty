@@ -57,6 +57,8 @@ const OUTER: &str = include_str!("box_regressions/multimodule/atomicfuDependency
 const NOT_NULL: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNotNull.kt");
 const GENERIC_RECEIVER: &str =
     include_str!("box_regressions/multimodule/atomicfuDependencyGenericReceiver.kt");
+const EXTENSION_REFERENCE: &str =
+    include_str!("box_regressions/multimodule/DependencyReferencesExtensionFunctionAsReflectiveType.kt");
 const ARRAY_ELEMENTS: &str =
     include_str!("box_regressions/multimodule/atomicfuDependencyArrayElementsAsTypeParameter.kt");
 
@@ -253,6 +255,13 @@ fn a_dependency_maps_its_atomic_array_elements_to_its_nullable_type_parameter_in
             "-XXLanguage:-IrRichCallableReferencesInKlibs",
         ],
     );
+}
+
+/// A library returns, calls and takes an unbound reference to an extension function, typed as the
+/// reflective function class marked `@ExtensionFunctionType`.
+#[test]
+fn a_dependency_lowers_an_unbound_reference_to_an_extension_function() {
+    atomicfu_consumer_runs(EXTENSION_REFERENCE, &[]);
 }
 
 /// Produce `program`'s atomicfu library with `producer_arguments`, then compile and run its
