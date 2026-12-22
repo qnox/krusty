@@ -167,12 +167,21 @@ impl Emitter<'_> {
     pub(super) fn emit_interface_delegation_initializers(
         &mut self,
         class: krusty::ir::ClassId,
-        init_body: krusty::ir::ExprId,
         code: &mut CodeBuilder,
+        lines: &mut Vec<(u16, u32)>,
     ) -> Vec<krusty::ir::ExprId> {
+        let ir_class = &self.ir.classes[class as usize];
+        let Some(init_body) = ir_class.init_body else {
+            return Vec::new();
+        };
+        let is_static_storage = static_storage(self.ir, ir_class);
         let fields = interface_delegation_storage(self.ir, class);
         if fields.is_empty() {
-            return vec![init_body];
+            return if is_static_storage {
+                Vec::new()
+            } else {
+                vec![init_body]
+            };
         }
         let mut delegation = Vec::new();
         let mut rest = Vec::new();
@@ -184,8 +193,17 @@ impl Emitter<'_> {
             &mut delegation,
             &mut rest,
         );
+        let marks_before = code.line_marks().len();
         for statement in delegation {
             self.emit(statement, code);
+        }
+        lines.extend(
+            code.line_marks()[marks_before..]
+                .iter()
+                .map(|&(pc, line)| (pc, u32::from(line))),
+        );
+        if is_static_storage {
+            rest.clear();
         }
         rest
     }

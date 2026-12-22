@@ -218,8 +218,11 @@ impl Emitter<'_> {
                         // keeps neither the line nor the `nop`.
                         IrExpr::Const(_) if after_diverging => {}
                         IrExpr::Const(_) => {
-                            emitter.mark_expression_start(arm, code);
-                            code.nop();
+                            emitter.write_start_site(
+                                arm,
+                                crate::line_numbers::visit_discarded_const,
+                                code,
+                            );
                         }
                         IrExpr::UnitInstance => {}
                         _ => emitter.emit(arm, code),
@@ -398,10 +401,6 @@ impl Emitter<'_> {
                 .any(|(_, body)| self.ends_in_polymorphic_call(*body));
         let is_stmt = is_stmt && !keeps_value;
         let terminal_target = is_stmt.then_some(enclosing_terminal_target).flatten();
-        if self.emit_erased_any_safe_cast(expression, branches, code) {
-            discard_joined_value(discarded, result_ty, code);
-            return;
-        }
         // A `when` comparing ONE Int, Char or String local against constants is a JVM switch in kotlinc, not a chain
         // of comparisons. Everything above (the result type, the statement/value decision, the entry
         // height) applies unchanged; only the dispatch differs.
@@ -496,7 +495,6 @@ impl Emitter<'_> {
                         code.restore_stack(&entry_stack);
                         continue;
                     }
-                    self.mark_line_before_converted_arm(*body, code);
                     if !self.emit_when_arm(
                         *body,
                         is_stmt,
@@ -566,8 +564,19 @@ impl Emitter<'_> {
         } else if discarded_join && self.emit_local_update_as_arm_value(body, result_ty, code) {
             self.diverges(body)
         } else {
-            self.emit_value(body, code);
-            self.adapt_physical_operand_for(body, self.value_ty(body), result_ty, code);
+            let source =
+                if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty))
+                    && matches!(
+                        self.erased_reference_result(body),
+                        Some(super::operand_representation::ErasedResult::SharedCell { .. })
+                    )
+                {
+                    self.emit_consumed_operand(body, code)
+                } else {
+                    self.emit_value(body, code);
+                    self.value_ty(body)
+                };
+            self.adapt_physical_operand_for(body, source, result_ty, code);
             self.cast_reified_branch(body, result_ty, code);
             let diverges = self.diverges(body);
             if let (Some(target), false) = (branch_cast, diverges) {
