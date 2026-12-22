@@ -67,22 +67,44 @@ pub struct CarriedClass {
     pub ancestors: Vec<TypeName>,
 }
 
+/// A library-local class whose recorded supertypes reach it again: a declaration graph no
+/// library can state, refused rather than read as an uncarried class.
+fn library_local_cycle(ir: &IrFile, start: TypeName) -> Option<TypeName> {
+    let mut path = vec![start];
+    let mut pending = vec![(start, 0usize)];
+    while let Some((class, next)) = pending.pop() {
+        let Some(supertype) = ir
+            .library_local_class_supertypes(class)
+            .and_then(|supertypes| supertypes.get(next))
+            .copied()
+        else {
+            path.pop();
+            continue;
+        };
+        pending.push((class, next + 1));
+        if path.contains(&supertype) {
+            return Some(supertype);
+        }
+        if ir.library_local_class_supertypes(supertype).is_some() {
+            path.push(supertype);
+            pending.push((supertype, 0));
+        }
+    }
+    None
+}
+
 /// `classifier` as a carried class when its library declares it as a class `ir` names without
-/// lowering and one of its direct supertypes is carried, itself or through such a class.
+/// lowering and one of its direct supertypes is carried, itself or through such a class. The
+/// recorded hierarchy is acyclic, which `inventory_carrying` checks first.
 fn carried_through_library_local_supertypes(
     ir: &IrFile,
     carried: &dyn Fn(TypeName) -> Option<CarriedClass>,
     classifier: TypeName,
-    depth: usize,
 ) -> Option<CarriedClass> {
-    // A supertype chain this long is a cycle in the recorded hierarchy.
-    if depth > 64 {
-        return None;
-    }
     let ancestors = ir.library_local_class_supertypes(classifier)?;
     let underlying = ancestors.iter().find_map(|ancestor| {
         carried(*ancestor)
-            .or_else(|| carried_through_library_local_supertypes(ir, carried, *ancestor, depth + 1))
+            .or_else(|| carried_through_library_local_supertypes(ir, carried, *ancestor))
             .map(|class| class.underlying)
     })?;
     Some(CarriedClass {
@@ -159,9 +181,17 @@ impl ValueClassInventory {
         // A library's file-private class this file names but never lowers has no published
         // declaration; the hierarchy its library declares, recorded on the IR, says whether it
         // extends a carried class, and so is carried the same way.
+        for classifier in &pending {
+            if let Some(cycle) = library_local_cycle(ir, *classifier) {
+                return Err(format!(
+                    "the library-local class {} is its own supertype",
+                    cycle.render()
+                ));
+            }
+        }
         let carried_with_library_local = |classifier| {
             carried(classifier)
-                .or_else(|| carried_through_library_local_supertypes(ir, carried, classifier, 0))
+                .or_else(|| carried_through_library_local_supertypes(ir, carried, classifier))
         };
         Self::probe(
             pending,
@@ -392,6 +422,16 @@ mod tests {
             param_checks: Vec::new(),
         });
         ir
+    }
+
+    #[test]
+    fn a_library_local_hierarchy_that_reaches_itself_is_refused() {
+        let mut ir = referencing(&[Ty::obj("lib/A")]);
+        ir.insert_library_local_class_supertypes(type_name("lib/A"), vec![type_name("lib/B")]);
+        ir.insert_library_local_class_supertypes(type_name("lib/B"), vec![type_name("lib/A")]);
+        let error = ValueClassInventory::inventory(&ir, &Facts(Vec::new()))
+            .expect_err("a cyclic hierarchy is not an inventory");
+        assert_eq!(error, "the library-local class lib/A is its own supertype");
     }
 
     #[test]
