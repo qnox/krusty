@@ -1065,7 +1065,10 @@ fn rewrite_callee(
                         )
                         | IrVirtualTarget::PropertySetter(
                             krusty::fir::ResolvedPropertyOverrideTarget::External(_),
-                        ),
+                        )
+                        | IrVirtualTarget::DelegatedFunction { .. }
+                        | IrVirtualTarget::DelegatedPropertyGetter { .. }
+                        | IrVirtualTarget::DelegatedPropertySetter { .. },
                     ) => None,
                     _ => module_target
                         .and_then(|callable| rename.by_callable.get(&callable).cloned()),
@@ -1217,7 +1220,10 @@ fn sibling_member_is_mangled(
             ))
             | IrVirtualTarget::PropertySetter(krusty::fir::ResolvedPropertyOverrideTarget::External(
                 _,
-            )),
+            ))
+            | IrVirtualTarget::DelegatedFunction { .. }
+            | IrVirtualTarget::DelegatedPropertyGetter { .. }
+            | IrVirtualTarget::DelegatedPropertySetter { .. },
         ) => false,
         _ => module_target.is_some_and(|callable| rename.module_functions.contains(&callable)),
     }

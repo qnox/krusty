@@ -69,9 +69,8 @@ fn jvm_signature_clashes_are_not_reported_for_native() {
     };
     match common::native_objects(&[("clash.kt", CLASHING)], target, None) {
         Ok(objects) => assert!(!objects.is_empty()),
-        Err(common::native_backend::NativeBox::Declined(reason)) => {
-            panic!("Native declined the clashing sources: {reason}")
-        }
-        Err(_) => {}
+        // This build has no Native toolchain: the one environment skip.
+        Err(common::native_backend::NativeBox::Unavailable) => {}
+        Err(other) => panic!("Native did not compile the clashing sources: {other:?}"),
     }
 }

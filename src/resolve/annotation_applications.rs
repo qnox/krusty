@@ -625,7 +625,7 @@ impl Checker<'_> {
             ));
         }
         let Some(shape) = self.applied_annotation_shape(owner) else {
-            self.diags.error(
+            self.diags.internal_error(
                 annotation.span,
                 "resolved annotation has no semantic element declaration".to_string(),
             );
@@ -886,8 +886,9 @@ impl Checker<'_> {
                     None,
                 );
                 if sites.is_empty() && !self.suppresses_diagnostic("WRONG_ANNOTATION_TARGET") {
-                    self.diags.error(
+                    self.diags.error_named(
                         Span::new(annotation.at, annotation.span.hi),
+                        crate::diag::names::WRONG_ANNOTATION_TARGET,
                         wrong_annotation_target_message(description, targets),
                     );
                     self.discard_annotation_application(annotation);
@@ -985,10 +986,16 @@ impl Checker<'_> {
         let use_site = annotation.property_site.map_or_else(String::new, |site| {
             format!(" and use-site target '@{}'", site.keyword())
         });
-        self.diags.error(
+        let name = if annotation.property_site.is_some() {
+            crate::diag::names::WRONG_ANNOTATION_TARGET_WITH_USE_SITE_TARGET
+        } else {
+            crate::diag::names::WRONG_ANNOTATION_TARGET
+        };
+        self.diags.error_named(
             Span::new(annotation.at, annotation.span.hi),
+            name,
             format!(
-                "this annotation is not applicable to target '{target_description}'{use_site}. \
+                "This annotation is not applicable to target '{target_description}'{use_site}. \
                  Applicable targets: {applicable}"
             ),
         );
@@ -1227,8 +1234,9 @@ impl Checker<'_> {
             let targets = self
                 .diagnostic_annotation_targets(classifier)
                 .unwrap_or(crate::types::AnnotationTargets::DEFAULT);
-            self.diags.error(
+            self.diags.error_named(
                 Span::new(annotation.at, annotation.span.hi),
+                crate::diag::names::WRONG_ANNOTATION_TARGET,
                 wrong_annotation_target_message("initializer", targets),
             );
             self.discard_annotation_application(annotation);
@@ -1293,7 +1301,7 @@ impl Checker<'_> {
             }
             let class = class.clone();
             let Some(canonical) = active.canonical_classifier_declaration(decl_id, index) else {
-                self.diags.error(
+                self.diags.internal_error(
                     class.span,
                     format!(
                         "internal error: missing canonical classifier declaration for {stable_declaration:?}"

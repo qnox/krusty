@@ -53,11 +53,13 @@ pub(crate) fn eliminate(
     method: &mut MethodNode,
     preserved_unreachable_labels: &BTreeSet<LabelId>,
     post_coroutine: bool,
+    dead_code_removed: bool,
 ) -> Option<Elimination> {
     run(
         method,
         preserved_unreachable_labels,
         post_coroutine,
+        dead_code_removed,
         &(0..0),
     )
 }
@@ -66,13 +68,14 @@ pub(crate) fn eliminate(
 /// hold the caller's variables the body reaches in place, which the caller reads after the body,
 /// so a store to one is never a temporary.
 pub(crate) fn eliminate_before_inlining(method: &mut MethodNode, owned: &Range<u16>) {
-    run(method, &BTreeSet::new(), false, owned);
+    run(method, &BTreeSet::new(), false, false, owned);
 }
 
 fn run(
     method: &mut MethodNode,
     preserved_unreachable_labels: &BTreeSet<LabelId>,
     post_coroutine: bool,
+    dead_code_removed: bool,
     owned: &Range<u16>,
 ) -> Option<Elimination> {
     // A body with suspend inline markers waits for its state machine: kotlinc leaves it untouched.
@@ -86,6 +89,7 @@ fn run(
         method,
         preserved_unreachable_labels,
         post_coroutine,
+        dead_code_removed,
         owned,
     );
     method.nodes = match rewritten {
@@ -100,11 +104,17 @@ fn rewrite(
     method: &mut MethodNode,
     preserved_unreachable_labels: &BTreeSet<LabelId>,
     post_coroutine: bool,
+    dead_code_removed: bool,
     owned: &Range<u16>,
 ) -> Option<Elimination> {
     let mut changed = trivial_cleanup::remove_discarded_loads(body);
     changed |= trivial_cleanup::remove_nops(body);
-    let folds = null_check_folds::fold(body, preserved_unreachable_labels, post_coroutine)?;
+    let folds = null_check_folds::fold(
+        body,
+        preserved_unreachable_labels,
+        post_coroutine,
+        dead_code_removed,
+    )?;
     changed |= folds.folded;
     let mut analyzed = method.clone();
     analyzed.nodes = body.list.to_nodes();
