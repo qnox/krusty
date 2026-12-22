@@ -106,6 +106,63 @@ mod tests {
     use crate::klib_lowering::KlibBodyDeclineReason;
 
     #[test]
+    fn a_result_projects_only_its_invariant_arguments_it_has_exactly() {
+        use crate::types::{type_name, TypeVariance};
+        let holder = type_name("fixture/Holder");
+        let source = type_name("fixture/Source");
+        let variance = |owner: crate::types::TypeName, _: usize| {
+            if owner == source {
+                TypeVariance::Out
+            } else {
+                TypeVariance::Invariant
+            }
+        };
+        let exact_type = |left, right| left == right;
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let applied = Ty::obj_args_name(holder, &[any]);
+        let projected = Ty::obj_args_name(holder, &[Ty::out_projection(any)]);
+        assert_eq!(
+            out_projected_arguments(applied, projected, &variance, &exact_type),
+            Some(projected),
+        );
+        assert_eq!(
+            out_projected_arguments(
+                Ty::nullable(applied),
+                Ty::nullable(projected),
+                &variance,
+                &exact_type
+            ),
+            Some(Ty::nullable(projected)),
+        );
+        // Nothing projected, another argument, and a covariant parameter are not approximations.
+        assert_eq!(
+            out_projected_arguments(applied, applied, &variance, &exact_type),
+            None
+        );
+        assert_eq!(
+            checked_call_result(applied, &[], applied, projected, &variance, exact_type),
+            Ok(projected),
+        );
+        let other = Ty::obj_args_name(holder, &[Ty::out_projection(Ty::String)]);
+        assert_eq!(
+            out_projected_arguments(applied, other, &variance, &exact_type),
+            None
+        );
+        assert_eq!(
+            checked_call_result(applied, &[], applied, other, &variance, exact_type),
+            Err(KlibBodyDeclineReason::SignatureMismatch(
+                "a call is typed apart from its callee's result".to_owned()
+            )),
+        );
+        let covariant = Ty::obj_args_name(source, &[any]);
+        let covariant_projected = Ty::obj_args_name(source, &[Ty::out_projection(any)]);
+        assert_eq!(
+            out_projected_arguments(covariant, covariant_projected, &variance, &exact_type),
+            None,
+        );
+    }
+
+    #[test]
     fn an_erased_receiver_can_only_represent_its_declared_class_formal() {
         let class_formals = ["fixture.Cell.E".to_owned()];
         let class_formal = Ty::ty_param(&class_formals[0], Ty::String);

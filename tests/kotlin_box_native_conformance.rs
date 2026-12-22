@@ -20,6 +20,8 @@ use krusty_native::{CraneliftBackend, Entry, NativeTarget};
 use super::box_lane::{self, Lane, ModuleCase, Outcome};
 use super::box_ratchet::Platform;
 
+mod projected_library_types;
+
 /// The prefix the native backend puts on every decline; what follows names the construct.
 const DECLINE_PREFIX: &str = "krusty: the native backend does not support ";
 
@@ -1467,19 +1469,6 @@ fn native_official_dependency_builds_an_object_literal_through_a_private_setup_r
             "box_regressions/multimodule/DependencyBuildsAnObjectLiteralThroughAPrivateSetup.kt"
         ),
         "DependencyBuildsAnObjectLiteralThroughAPrivateSetup",
-    );
-}
-
-// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
-// portable Kotlin input is the shared multi-module regression.
-//
-/// A library function passes `select as Sel<*>` to a generic constructor: the official producer
-/// types the call `WithOwner<out Any?>` and the parameter takes the projected value.
-#[test]
-fn native_official_dependency_star_projected_cast_fits_a_generic_constructor_parameter() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/starProjectedCastConstructorArgument.kt"),
-        "starProjectedCastConstructorArgument",
     );
 }
 
