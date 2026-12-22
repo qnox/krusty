@@ -380,6 +380,13 @@ impl SymbolSource for DependencyPlatform {
         self.platform.runtime_export_roots()
     }
 
+    fn klib_overridden_callables(
+        &self,
+        identity: &crate::libraries::KlibDependencyCallable,
+    ) -> Vec<crate::libraries::KlibDependencyCallable> {
+        self.platform.klib_overridden_callables(identity)
+    }
+
     fn is_platform_stdlib_dependency(
         &self,
         identity: &crate::libraries::KlibDependencyCallable,
@@ -835,6 +842,7 @@ mod tests {
             annotation_targets: None,
             mapped_collection: None,
             mapped_builtin: false,
+            is_external: false,
             annotation_element_defaults: Vec::new(),
             deprecation: None,
         }

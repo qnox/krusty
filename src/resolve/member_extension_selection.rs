@@ -482,6 +482,8 @@ impl MemberExtensionFunctionCandidate {
             name: self.physical_name.clone(),
             params: self.params.clone(),
             physical_params: self.physical_params.clone(),
+            declared_params: self.declared_params.clone().into_boxed_slice(),
+            inline_modifiers: self.call_sig.inline_modifiers.clone().into_boxed_slice(),
             context_args: self.context_args.clone(),
             ret: self.ret,
             physical_ret: self.physical_ret,
@@ -627,7 +629,18 @@ impl Checker<'_> {
                 args,
                 arg_tys,
             },
-            SelectedParameters::new(&validation_params, &validation_params, None),
+            SelectedParameters::new(
+                CalleeDeclaration::Signature(CalleeSignature {
+                    name,
+                    params: &validation_params,
+                    call_sig: &candidate.call_sig,
+                    context_count: 0,
+                    ret: candidate.ret,
+                }),
+                &validation_params,
+                &validation_params,
+                None,
+            ),
             &candidate.call_sig,
             None,
         ) {
