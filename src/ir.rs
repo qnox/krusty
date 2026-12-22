@@ -2058,7 +2058,7 @@ pub struct IrFile {
     pub(crate) enum_initializers: crate::fx_hash::HashMap<ClassId, FunId>,
     /// Bodyless dependency functions the target imports from its host ([`IrHostImport`]).
     pub host_imports: crate::fx_hash::HashMap<FunId, IrHostImport>,
-    /// JavaScript host implementations of dependency declarations.
+    /// JavaScript host implementations of checked source and dependency declarations.
     pub js_externals: crate::fx_hash::HashMap<FunId, IrJsExternal>,
     /// Compiler-generated functions that guard and run dependency files' top-level initialization.
     pub dependency_file_initializers: crate::fx_hash::HashSet<FunId>,

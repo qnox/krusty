@@ -415,17 +415,7 @@ fn function_crossing(
         parameters: components,
         result,
     };
-    let index = callbacks
-        .iter()
-        .position(|existing| *existing == callback)
-        .unwrap_or_else(|| {
-            callbacks.push(callback);
-            callbacks.len() - 1
-        });
-    Ok(IrJsExternalType::Function {
-        nullable: value != ty,
-        callback: index as u32,
-    })
+    Ok(callback.register(callbacks, value != ty))
 }
 
 fn external_global_name(

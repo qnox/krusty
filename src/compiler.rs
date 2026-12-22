@@ -513,7 +513,12 @@ fn emit_analyzed_into<B: Backend>(
         ir.record_body_constant_folding(target);
         ir.source_debug =
             crate::ir::SourceDebug::from_map(&source_map, source_id, &source_line_counts);
-        let mut sink = match crate::fir_lower::CommonIrBodySink::new(&index, source_id, &mut ir) {
+        let mut sink = match crate::fir_lower::CommonIrBodySink::new_for_target(
+            &index,
+            source_id,
+            &mut ir,
+            Some(target),
+        ) {
             Ok(sink) => sink,
             Err(error) => {
                 diags.internal_error(

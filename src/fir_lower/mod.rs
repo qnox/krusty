@@ -90,6 +90,7 @@ mod sam_target_tests;
 mod shared_cells;
 mod sink;
 mod source_calls;
+mod source_js_externals;
 mod statement;
 mod string_concatenation;
 mod tailrec;
