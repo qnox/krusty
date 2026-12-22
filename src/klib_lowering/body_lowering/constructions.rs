@@ -172,13 +172,14 @@ impl BodyLowering<'_> {
             match argument {
                 Some(argument) => {
                     let (declared, formals) = declaration.capture_formals();
-                    let site = declared
-                        .get(ordinal)
-                        .map(|&declared_parameter| super::CaptureSite {
-                            declared: declared_parameter,
-                            parameters: &declared,
-                            formals: &formals,
-                        });
+                    let site =
+                        declared
+                            .get(ordinal)
+                            .map(|&declared_parameter| super::CaptureSite {
+                                declared: declared_parameter,
+                                parameters: &declared,
+                                formals: &formals,
+                            });
                     args.push(self.operand_capturing(argument, *parameter, site)?)
                 }
                 // A default's ordinal counts the value parameters, after an outer instance.
