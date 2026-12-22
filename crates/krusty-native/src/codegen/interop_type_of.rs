@@ -9,18 +9,13 @@
 //! body reads. A use whose type argument is still a reified parameter of an inline template stays
 //! for its call site's specialization.
 
-use krusty::backend::{BackendClassifierSource, DependencyCallableSignature};
+use krusty::backend::target_calls::TargetCallFacts;
 use krusty::fx_hash::HashSet;
 use krusty::ir::{Callee, IrExpr, IrFile};
-use krusty::libraries::SemanticPlatform;
 
 /// Replace each call of `typeOf` whose type argument is a class with a companion object by that
 /// companion. A class without one is a diagnostic: the stdlib body only throws.
-pub fn realize(
-    ir: &mut IrFile,
-    provider: &dyn SemanticPlatform,
-    classifiers: &dyn BackendClassifierSource,
-) -> Result<(), String> {
+pub fn realize(ir: &mut IrFile, facts: &TargetCallFacts<'_>) -> Result<(), String> {
     let mut seen = HashSet::default();
     let mut roots = krusty::ir::emitted_body_roots(ir);
     roots.extend(krusty::backend::enums::emitted_use_roots(ir));
@@ -44,22 +39,7 @@ pub fn realize(
             let [substitution] = substitutions.as_slice() else {
                 continue;
             };
-            if !provider
-                .external_callable(*target)
-                .is_some_and(|realization| {
-                    realization.declaration_owner.is_some_and(|owner| {
-                        DependencyCallableSignature {
-                            owner,
-                            name: &realization.callable.name,
-                            kind: realization.kind,
-                            parameters: &realization.callable.params,
-                            result: realization.callable.ret,
-                            declaration: realization.declaration_signature.as_ref(),
-                        }
-                        .is_cvariable_type_of()
-                    })
-                })
-            {
+            if !facts.type_of_targets.contains(target) {
                 continue;
             }
             let (ret, argument) = (*ret, substitution.value);
@@ -69,7 +49,7 @@ pub fn realize(
             }
             let Some(companion) = class
                 .obj_internal()
-                .and_then(|name| classifiers.classifier(name))
+                .and_then(|name| facts.classifiers.classifier(name))
                 .and_then(|fact| {
                     fact.companion
                         .as_ref()

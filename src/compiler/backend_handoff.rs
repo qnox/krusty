@@ -322,8 +322,15 @@ pub(super) fn prepare_common_ir(
     )
     .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     if let Some(realize) = preparation.target_calls {
-        realize(&mut file.ir, provider, &file.classifiers)
-            .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
+        let type_of_targets = crate::backend::target_calls::type_of_targets(&file.ir, provider);
+        realize(
+            &mut file.ir,
+            &crate::backend::target_calls::TargetCallFacts {
+                type_of_targets: &type_of_targets,
+                classifiers: &file.classifiers,
+            },
+        )
+        .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     }
     let classifiers = file.classifiers.module();
     let module_name = file.module_name;
