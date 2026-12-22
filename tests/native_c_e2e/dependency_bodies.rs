@@ -907,3 +907,43 @@ fn a_source_call_of_size_of_reads_the_companion_of_its_type_argument() {
          interop lowering resolves `typeOf<T>()`"
     );
 }
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop` exists only in the Kotlin/Native stdlib.
+const MEM_SCOPED_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.IntVar
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.value
+
+fun box(): String = memScoped {
+    val x = alloc<IntVar>()
+    x.value = 42
+    if (x.value == 42) \"OK\" else \"fail: ${x.value}\"
+}
+";
+
+#[test]
+fn a_source_mem_scoped_allocates_and_reads_native_memory() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", MEM_SCOPED_CONSUMER),
+        "OK\n"
+    );
+    let objects = compile_consumer(target, &[stdlib], MEM_SCOPED_CONSUMER)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`memScoped {{ alloc<IntVar>() }}` allocates, writes and reads native memory"
+    );
+}
