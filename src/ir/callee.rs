@@ -328,11 +328,15 @@ pub enum IrVirtualTarget {
     DelegatedPropertyGetter {
         member: crate::fir::ResolvedDelegatedMemberId,
         overridden: crate::fir::ResolvedPropertyOverrideTarget,
+        /// Checked type arguments for the forwarder's own declared type parameters.
+        type_arguments: Box<[crate::types::Ty]>,
     },
     /// The setter of an interface-delegation property forwarder selected for a concrete receiver.
     DelegatedPropertySetter {
         member: crate::fir::ResolvedDelegatedMemberId,
         overridden: crate::fir::ResolvedPropertyOverrideTarget,
+        /// Checked type arguments for the forwarder's own declared type parameters.
+        type_arguments: Box<[crate::types::Ty]>,
     },
 }
 

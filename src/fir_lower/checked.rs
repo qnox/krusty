@@ -1399,7 +1399,12 @@ impl BodyLowering<'_> {
         delegated_forwarder: Option<crate::fir::ResolvedDelegatedMemberId>,
     ) -> Result<ExprId, FirLoweringFailure> {
         if let Some(forwarder_id) = delegated_forwarder {
-            return self.checked_delegated_property_access(forwarder_id, receivers, None);
+            return self.checked_delegated_property_access(
+                forwarder_id,
+                receivers,
+                None,
+                substitutions,
+            );
         }
         let CheckedPropertyReceivers {
             dispatch_receiver,
@@ -1492,6 +1497,7 @@ impl BodyLowering<'_> {
                 forwarder_id,
                 receivers,
                 Some((value, conversion)),
+                substitutions,
             );
         }
         let CheckedPropertyReceivers {

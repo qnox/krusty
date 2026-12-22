@@ -113,31 +113,9 @@ impl BodyLowering<'_> {
             .first()
             .map(|edge| edge.target)
             .ok_or_else(missing)?;
-        let declared = forwarder
-            .type_parameters
-            .iter()
-            .map(|parameter| parameter.semantic_name.as_ref())
-            .collect::<Vec<&str>>();
-        let list = super::source_calls::bind_declared_type_arguments(
-            self.index,
-            &declared,
-            call.substitutions.iter().map(|substitution| {
-                (
-                    substitution.parameter,
-                    substitution.value.get(),
-                    substitution
-                        .additional_bounds
-                        .iter()
-                        .map(|bound| bound.get()),
-                )
-            }),
-        )
-        .map_err(|_| missing())?
-        .into_iter()
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(missing)?
-        .into_boxed_slice();
-        let type_arguments = list;
+        let type_arguments = self
+            .delegated_type_arguments(&forwarder.type_parameters, &call.substitutions)
+            .ok_or_else(missing)?;
         let call_expr = self.ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::Virtual {
                 owner: owner_fq,
@@ -173,11 +151,46 @@ impl BodyLowering<'_> {
         Ok(self.wrap_call_statements(statements, call_expr))
     }
 
+    /// The checked type arguments the call's substitutions bind to a forwarder's own declared type
+    /// parameters, in declaration order; `None` when one is unbound.
+    fn delegated_type_arguments(
+        &self,
+        type_parameters: &[crate::fir::ResolvedDelegatedTypeParameter],
+        substitutions: &[crate::fir::FirTypeSubstitution],
+    ) -> Option<Box<[Ty]>> {
+        let declared = type_parameters
+            .iter()
+            .map(|parameter| parameter.semantic_name.as_ref())
+            .collect::<Vec<&str>>();
+        let bound = super::source_calls::bind_declared_type_arguments(
+            self.index,
+            &declared,
+            substitutions.iter().map(|substitution| {
+                (
+                    substitution.parameter,
+                    substitution.value.get(),
+                    substitution
+                        .additional_bounds
+                        .iter()
+                        .map(|bound| bound.get()),
+                )
+            }),
+        )
+        .ok()?;
+        Some(
+            bound
+                .into_iter()
+                .collect::<Option<Vec<_>>>()?
+                .into_boxed_slice(),
+        )
+    }
+
     pub(super) fn checked_delegated_property_access(
         &mut self,
         forwarder_id: ResolvedDelegatedMemberId,
         receivers: CheckedPropertyReceivers<'_>,
         write_value: Option<(FirExprId, Option<FirConversion>)>,
+        substitutions: &[crate::fir::FirTypeSubstitution],
     ) -> Result<ExprId, FirLoweringFailure> {
         let missing = || FirLoweringFailure::MissingDelegatedForwarder(forwarder_id);
         let property = self
@@ -215,6 +228,9 @@ impl BodyLowering<'_> {
             .first()
             .map(|edge| edge.target)
             .ok_or_else(missing)?;
+        let type_arguments = self
+            .delegated_type_arguments(&property.type_parameters, substitutions)
+            .ok_or_else(missing)?;
         let (accessor_ret, accessor_name, target) = if write {
             (
                 Ty::Unit,
@@ -222,6 +238,7 @@ impl BodyLowering<'_> {
                 Some(IrVirtualTarget::DelegatedPropertySetter {
                     member: forwarder_id,
                     overridden,
+                    type_arguments,
                 }),
             )
         } else {
@@ -231,6 +248,7 @@ impl BodyLowering<'_> {
                 Some(IrVirtualTarget::DelegatedPropertyGetter {
                     member: forwarder_id,
                     overridden,
+                    type_arguments,
                 }),
             )
         };
@@ -324,8 +342,14 @@ pub(super) fn rewrite_same_file_delegated_calls(
             continue;
         };
         let type_arguments = match target {
-            IrVirtualTarget::DelegatedFunction { type_arguments, .. } => type_arguments.clone(),
-            _ => Box::default(),
+            IrVirtualTarget::DelegatedFunction { type_arguments, .. }
+            | IrVirtualTarget::DelegatedPropertyGetter { type_arguments, .. }
+            | IrVirtualTarget::DelegatedPropertySetter { type_arguments, .. } => {
+                type_arguments.clone()
+            }
+            IrVirtualTarget::Function(_)
+            | IrVirtualTarget::PropertyGetter(_)
+            | IrVirtualTarget::PropertySetter(_) => Box::default(),
         };
         let receiver = *receiver;
         let args = std::mem::take(args).into_iter().map(Some).collect();
