@@ -1370,6 +1370,17 @@ fn native_official_dependency_post_increments_a_captured_variable_runs() {
     );
 }
 
+/// A library inline member bounded by a nested interface of a private sealed interface.
+#[test]
+fn native_official_dependency_inline_bound_of_a_private_nested_classifier_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyInlineBoundOfAPrivateNestedClassifier.kt"
+        ),
+        "DependencyInlineBoundOfAPrivateNestedClassifier",
+    );
+}
+
 /// A library body holds function references that kotlinc adapts to their expected function type.
 #[test]
 fn native_official_dependency_adapted_function_references_run() {
