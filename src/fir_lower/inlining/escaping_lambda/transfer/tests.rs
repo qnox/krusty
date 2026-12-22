@@ -1409,6 +1409,7 @@ fn inline_call_site_fixture(
     let forwarded_read = ir.add_expr(IrExpr::GetValue(0));
     let call = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
+            delegated_forwarder: None,
             target: crate::fir::ExternalCallableId::from_raw(0),
             default_provider: None,
             params: vec![fn_ty],

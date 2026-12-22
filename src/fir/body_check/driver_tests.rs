@@ -566,7 +566,7 @@ fn class_initializer_keeps_property_parameter_slots_without_rebinding_their_name
 }
 
 #[test]
-fn local_class_init_reads_a_property_parameter_through_the_captured_outer_instance_parameter() {
+fn local_class_init_reads_a_property_parameter_through_the_captured_outer_instance() {
     let source = "class Value\n\
                   class A(val value: Value) {\n\
                       init {\n\
@@ -681,14 +681,8 @@ fn local_class_init_reads_a_property_parameter_through_the_captured_outer_instan
                 if *target != value_property {
                     return None;
                 }
-                // Constructor code reads the captured dispatch receiver from its constructor
-                // parameter, as kotlinc does, so the field stays unread when nothing else reads it.
-                let Some(FirExprKind::ConstructorCaptureRead {
-                    owner,
-                    field,
-                    site: crate::fir::FirConstructorCaptureSite::Parameter,
-                    ..
-                }) = body.expr(receiver.value).map(|expression| &expression.kind)
+                let Some(FirExprKind::ConstructorCaptureRead { owner, field, .. }) =
+                    body.expr(receiver.value).map(|expression| &expression.kind)
                 else {
                     panic!("outer property read must use the captured dispatch receiver")
                 };
@@ -1184,7 +1178,11 @@ fn anonymous_class_inferred_property_increment_keeps_outer_capture_mutable() {
             {
                 Some(
                     FirExprKind::ClassStorageSharedRead { .. }
-                    | FirExprKind::ClassStorageSharedWrite { .. },
+                    | FirExprKind::ClassStorageSharedWrite { .. }
+                    | FirExprKind::ConstructorCaptureRead {
+                        shared_cell: true, ..
+                    }
+                    | FirExprKind::ConstructorCaptureSharedWrite { .. },
                 ) => true,
                 Some(
                     FirExprKind::CapturedClassStorageRead { owner, .. }

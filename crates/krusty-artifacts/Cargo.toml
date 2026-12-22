@@ -1,0 +1,12 @@
+[package]
+name = "krusty-artifacts"
+version = "0.0.1"
+edition = "2021"
+description = "Shared content identities and publication manifests for Krusty compiler artifacts"
+license = "Apache-2.0"
+
+[features]
+file-digests = []
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage_nightly)"] }
