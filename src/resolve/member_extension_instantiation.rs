@@ -489,7 +489,13 @@ pub(super) fn instantiate_member_extension_with(
             score,
             preference: result_preference,
             declaration: DeclarationShape {
-                params: declared_params.into(),
+                params: supplied_declaration_parameters(
+                    declared_params,
+                    &parameter_indices,
+                    &argument_parameters,
+                    full_call_sig.vararg_index,
+                    &is_spread_arg,
+                ),
                 generic: generic.is_some(),
             },
         },
@@ -581,4 +587,32 @@ pub(super) struct RankedMemberExtension {
     pub(super) score: (usize, std::cmp::Reverse<usize>, bool),
     pub(super) preference: ResultPreference,
     pub(super) declaration: DeclarationShape,
+}
+
+/// The declared parameters the call's arguments map to, in argument order: a parameter the call
+/// omits (a default) takes no part in specificity, and a vararg parameter stands for the element
+/// its one argument supplies, unless that argument is a spread, which keeps the array shape.
+fn supplied_declaration_parameters(
+    declared_params: &[Ty],
+    parameter_indices: &[usize],
+    argument_parameters: &[(usize, usize)],
+    vararg_index: Option<usize>,
+    is_spread_arg: &dyn Fn(usize) -> bool,
+) -> Box<[Ty]> {
+    let mut mapped = argument_parameters.to_vec();
+    mapped.sort_by_key(|&(_, source)| source);
+    mapped
+        .into_iter()
+        .filter_map(|(visible_parameter, source)| {
+            let parameter = *parameter_indices.get(visible_parameter)?;
+            let declared = *declared_params.get(parameter)?;
+            Some(
+                if vararg_index == Some(parameter) && !is_spread_arg(source) {
+                    declared.array_read_elem().unwrap_or(declared)
+                } else {
+                    declared
+                },
+            )
+        })
+        .collect()
 }
