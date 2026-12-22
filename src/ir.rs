@@ -179,8 +179,8 @@ pub use bridges::{
     CollectionBarrierCheck, CollectionBarrierParameter, CollectionBarrierPlan,
 };
 pub use callee::{
-    Callee, DependencySupportEntry, IrCallOperator, IrSuperCallKind, IrVirtualTarget,
-    ValueClassAdapter,
+    Callee, DependencySupportEntry, IrCallOperator, IrDelegatedForwarder, IrSuperCallKind,
+    IrVirtualTarget, ValueClassAdapter,
 };
 pub use catches::IrCatch;
 pub use class_activation::{IrActivationTriggers, IrClassActivation, IrClassActivationStep};
