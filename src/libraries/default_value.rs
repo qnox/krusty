@@ -33,9 +33,11 @@ pub enum DefaultValue {
     },
     /// A nested annotation instance whose every member value is present.
     Annotation {
+        constructor: Option<crate::fir::DeclarationId>,
         classifier: TypeName,
         members: Vec<(String, Ty)>,
         values: Vec<DefaultValue>,
+        defaults: Vec<Option<DefaultValue>>,
         arguments: super::AnnotationArgumentProvenance,
     },
 }

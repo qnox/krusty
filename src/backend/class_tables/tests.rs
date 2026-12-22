@@ -328,6 +328,23 @@ fn an_installed_interface_extending_another_installed_one_is_refused() {
 }
 
 #[test]
+fn an_installed_interface_extending_an_installed_one_without_members_is_numbered() {
+    let mut ir = IrFile::default();
+    let (_, _) = installed_interface(&mut ir, "Base", &[]);
+    let (derived, members) = installed_interface(&mut ir, "Derived", &["take"]);
+    ir.classes[derived as usize]
+        .interfaces
+        .push_name(crate::types::type_name("Base"));
+    let numbered = tables(&ir).expect("a base without members shares no number");
+    assert_eq!(
+        numbered
+            .numbers
+            .number(super::module_slots::PlanKey::Installed(members[0])),
+        Some(0)
+    );
+}
+
+#[test]
 fn a_value_classs_own_member_that_overrides_nothing_takes_no_table_slot() {
     // Every support unit that emits some of a value class's members must lay its table out
     // alike, so a member no one overrides is called directly and carries no slot.

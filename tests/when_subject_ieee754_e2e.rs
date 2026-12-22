@@ -1,7 +1,7 @@
 //! A `when` subject smart-cast by an earlier `is`/`!is` arm compares later values as that
 //! primitive. `-0.0 == 0.0` is true for IEEE equality and false for boxed `equals`.
 
-use super::common::expect_box_same_as_kotlinc;
+use super::common::{byte_diff_against_kotlinc_cp, expect_box_same_as_kotlinc, stdlib_jar};
 
 /// `ieee754/smartCastOnWhenSubjectAfterCheckInBranch_properIeeeComparisons.kt`.
 #[test]
@@ -70,4 +70,16 @@ fun <T: Double> testDoubleAsUpperBound(v: T): Boolean {
 "#,
         "WhenSubjectIeeeWiden",
     );
+}
+
+#[test]
+fn ieee754_smart_cast_and_promoted_equality_is_byte_identical_to_kotlinc() {
+    byte_diff_against_kotlinc_cp(
+        "Ieee754SmartCastAndPromotedEquality",
+        include_str!("box_regressions/ieee754SmartCastAndPromotedEquality.kt"),
+        "Ieee754SmartCastAndPromotedEqualityKt",
+        &[stdlib_jar()],
+    )
+    .expect("reference kotlinc is provisioned")
+    .unwrap_or_else(|diff| panic!("Ieee754SmartCastAndPromotedEqualityKt differs: {diff}"));
 }

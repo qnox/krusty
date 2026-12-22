@@ -479,6 +479,12 @@ pub(super) fn declarations(
             state.declarations.push((declaration_target, realization));
             continue;
         }
+        // `isInitialized` of a `lateinit` property is lowered to a null check of its field, so
+        // its own body is never emitted or reached.
+        if crate::klib_lowering::is_lateinit_initialization(selected) {
+            state.declarations.push((declaration_target, realization));
+            continue;
+        }
         // A counted loop over a collection's or text's indices reads the receiver's size, which
         // the loop's lowering calls in its place.
         if let Some(member) = crate::klib_lowering::indices_bound_member(selected, bodies)
@@ -1857,6 +1863,7 @@ mod tests {
         let call = |ir: &mut IrFile, target| {
             ir.add_expr(IrExpr::Call {
                 callee: Box::new(Callee::External {
+                    delegated_forwarder: None,
                     target,
                     default_provider: None,
                     params: Vec::new(),

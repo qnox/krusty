@@ -10,6 +10,10 @@
 
 use crate::fx_hash::HashSet;
 
+use super::realizers::{
+    can_realize_interface_member, can_realize_interface_property,
+    can_realize_interface_property_setter,
+};
 use crate::fir::{
     DeclarationFlags, DeclarationId, DeclarationKind, ExternalCallableId,
     InheritedDefaultAnnotationOrigin, InheritedDefaultBody, InheritedMemberName,
@@ -263,20 +267,15 @@ fn annotation_origin(
             .overloads
             .into_iter()
             .filter(member_function)
-            .filter(|function| function.visibility != Visibility::Private)
+            .filter(|function| can_realize_interface_member(function.visibility))
             .map(|function| Slot::Function(Box::new(function)))
             .collect::<Vec<_>>(),
         Slot::Property(_) => properties
             .overloads
             .into_iter()
             .filter(member_property)
-            .filter(|property| property.visibility != Visibility::Private)
-            .filter(|property| property.producer != crate::libraries::PropertyProducer::Field)
-            .filter(|property| {
-                !setter
-                    || property.setter.is_some()
-                        && property.setter_visibility != Visibility::Private
-            })
+            .filter(can_realize_interface_property)
+            .filter(|property| !setter || can_realize_interface_property_setter(property))
             .map(|property| Slot::Property(Box::new(property)))
             .collect(),
     }

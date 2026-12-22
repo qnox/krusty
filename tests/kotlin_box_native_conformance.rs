@@ -394,6 +394,36 @@ fn native_dependency_interface_aliases_join_by_identity() {
     );
 }
 
+fn assert_native_library_abi_case(source: &str, stem: &str, message: &str) {
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, stem),
+        Outcome::Pass,
+        "{message}"
+    );
+}
+
+#[test]
+fn native_library_class_calls_super_of_a_method_of_its_own_library() {
+    assert_native_library_abi_case(
+        include_str!("box_regressions/multimodule/DependencyBodySuperCallsMethodOfLibraryClass.kt"),
+        "DependencyBodySuperCallsMethodOfLibraryClass",
+        "a library class must call the base method of its own library through super",
+    );
+}
+
+#[test]
+fn native_library_class_calls_super_of_open_and_final_members_of_its_own_library() {
+    assert_native_library_abi_case(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodySuperCallsOpenAndFinalMembersOfLibraryClass.kt"
+        ),
+        "DependencyBodySuperCallsOpenAndFinalMembersOfLibraryClass",
+        "a library class must call open and final base members of its own library through super",
+    );
+}
+
 #[test]
 fn native_library_private_class_delegation_leaves_superclass_defaults() {
     let source =
@@ -432,6 +462,15 @@ fn native_library_constructor_reads_a_companion_property_runs() {
         ),
         Outcome::Pass,
         "a constructor argument read from a companion must be lowered from its KLIB"
+    );
+}
+
+/// A library member tests a `lateinit` property of its class through `::property.isInitialized`.
+#[test]
+fn native_official_dependency_tests_whether_a_lateinit_property_is_initialized_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyTestsLateinitInitialization.kt"),
+        "DependencyTestsLateinitInitialization",
     );
 }
 
@@ -1334,6 +1373,44 @@ fn native_official_dependency_template_folds_constants_of_other_types_runs() {
     );
 }
 
+/// A library suspend member of a generic class bounded by an interface and its nested class.
+#[test]
+fn native_official_dependency_continuation_bound_of_a_class_formal_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyContinuationBoundOfAClassFormal.kt"),
+        "DependencyContinuationBoundOfAClassFormal",
+    );
+}
+
+/// A library `when` over a nullable parameter proves it non-null in its `else` branch.
+#[test]
+fn native_official_dependency_when_subject_proves_non_null_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyWhenSubjectProvesNonNull.kt"),
+        "DependencyWhenSubjectProvesNonNull",
+    );
+}
+
+/// A library lambda post-increments a variable it captures.
+#[test]
+fn native_official_dependency_post_increments_a_captured_variable_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyPostfixIncrementOfACapturedVar.kt"),
+        "DependencyPostfixIncrementOfACapturedVar",
+    );
+}
+
+/// A library inline member bounded by a nested interface of a private sealed interface.
+#[test]
+fn native_official_dependency_inline_bound_of_a_private_nested_classifier_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyInlineBoundOfAPrivateNestedClassifier.kt"
+        ),
+        "DependencyInlineBoundOfAPrivateNestedClassifier",
+    );
+}
+
 /// A library body holds function references that kotlinc adapts to their expected function type.
 #[test]
 fn native_official_dependency_adapted_function_references_run() {
@@ -1358,6 +1435,18 @@ fn native_official_dependency_references_a_generic_class_constructor_runs() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyReferencesGenericConstructor.kt"),
         "DependencyReferencesGenericConstructor",
+    );
+}
+
+/// A library's file-private factory builds an object literal extending a generic builder and
+/// passes a builder-receiver lambda to a file-private generic setup extension.
+#[test]
+fn native_official_dependency_builds_an_object_literal_through_a_private_setup_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBuildsAnObjectLiteralThroughAPrivateSetup.kt"
+        ),
+        "DependencyBuildsAnObjectLiteralThroughAPrivateSetup",
     );
 }
 
@@ -2877,5 +2966,14 @@ fn native_official_dependency_body_reads_annotation_property_runs() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyBodyReadsAnnotationProperty.kt"),
         "DependencyBodyReadsAnnotationProperty",
+    );
+}
+
+/// A library function passes a reference to a suspend function as a suspend function value.
+#[test]
+fn native_official_dependency_references_a_suspend_function_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyReferencesASuspendFunction.kt"),
+        "DependencyReferencesASuspendFunction",
     );
 }
