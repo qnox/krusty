@@ -262,14 +262,16 @@ impl super::super::Emitter<'_> {
                 access_bridges::emit_private_member_extension_call(self.cw, code, &call);
                 return;
             }
-            access_bridges::emit_selected_member_call(
+            if let Some(method) = access_bridges::emit_selected_member_call(
                 self.ir,
                 self.run,
                 self.static_owner,
                 self.cw,
                 code,
                 &call,
-            );
+            ) {
+                self.record_callee_inner_descriptor_for(e, method, &descriptor, 0);
+            }
             if ret == Ty::Unit && invoke_ret != Ty::Unit {
                 super::super::discard(invoke_ret, code);
             } else if let Some(internal) = result_narrow {
@@ -322,6 +324,7 @@ impl super::super::Emitter<'_> {
             }
             let aw: i32 = physical_params.iter().map(|t| slot_words(*t) as i32).sum();
             let m = self.cw.methodref(&outer.render(), &name, &descriptor);
+            self.record_callee_inner_descriptor_for(e, m, &descriptor, 0);
             self.mark_call_start(e, code);
             code.invokestatic(m, aw, slot_words(ret) as i32);
             return;
@@ -358,6 +361,7 @@ impl super::super::Emitter<'_> {
             }
             let aw: i32 = physical_params.iter().map(|t| slot_words(*t) as i32).sum();
             let m = self.cw.methodref(&owner, &name, &descriptor);
+            self.record_callee_inner_descriptor_for(e, m, &descriptor, 0);
             self.mark_call_start(e, code);
             code.invokestatic(m, aw, slot_words(ret) as i32);
             return;
@@ -378,6 +382,7 @@ impl super::super::Emitter<'_> {
             }
             let aw: i32 = physical_params.iter().map(|t| slot_words(*t) as i32).sum();
             let m = self.cw.methodref(&owner, &name, &descriptor);
+            self.record_callee_inner_descriptor_for(e, m, &descriptor, 1);
             self.mark_call_start(e, code);
             code.invokestatic(m, aw, slot_words(ret) as i32);
             return;
@@ -436,10 +441,12 @@ impl super::super::Emitter<'_> {
             code.invokestatic(method, aw + 1, slot_words(ret) as i32);
         } else if interface {
             let m = self.cw.interface_methodref(&owner, &name, &descriptor);
+            self.record_callee_inner_descriptor_for(e, m, &descriptor, 0);
             self.mark_call_start(e, code);
             code.invokeinterface(m, aw, slot_words(ret) as i32);
         } else {
             let m = self.cw.methodref(&owner, &name, &descriptor);
+            self.record_callee_inner_descriptor_for(e, m, &descriptor, 0);
             self.mark_call_start(e, code);
             code.invokevirtual(m, aw, slot_words(ret) as i32);
         }
