@@ -28,8 +28,8 @@ fun <T> badGeneric(t: T): Int {
     assert_eq!(
         messages,
         [
-            "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Any?'.",
-            "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Any?'.",
+            "Unsafe call on receiver of nullable type 'Any?'. Consider using a safe call '?.' or non-null asserted call '!!.'." ;
+            2
         ]
     );
 }
