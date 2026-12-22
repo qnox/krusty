@@ -71,6 +71,7 @@ pub use plugin_function::module_function_signature;
 pub use plugin_function::{klib_function, ExternalCallees, KlibFunction};
 pub use program_redeclarations::ProgramRedeclarations;
 pub(crate) use receiver_members::{emits_represented_final_member, is_receiver_member};
+pub(crate) use same_library_class::declared_supertypes;
 
 /// The classifier a serialized object symbol names, when its signature names a class.
 pub(crate) fn object_classifier(

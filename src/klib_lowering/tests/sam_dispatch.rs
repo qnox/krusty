@@ -102,7 +102,7 @@ fn official_sam_dispatch_families_preserve_headers_frames_and_copy_without_body_
             &libraries,
         )
         .unwrap();
-        let mut ir = unit.into_ir(libraries.declaration_bodies()).unwrap();
+        let mut ir = unit.into_ir();
         let (expression, target) = sam(&ir);
         assert_eq!(target.requires_object_dispatch, name == "printable");
         assert_eq!(

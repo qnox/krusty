@@ -407,7 +407,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         declared_class_self_types: _,
         lowered_class_signatures: _,
         field_signatures: _,
-        external_classifiers: _,
+        external_value_classes: _,
         external_value_class_declarations: _,
         classifier_roles: _,
         serialization_cache_methods: _,

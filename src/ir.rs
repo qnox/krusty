@@ -2468,8 +2468,8 @@ pub struct IrFile {
     /// extend it while inventorying the rest of the file. A value class the type model carries as a
     /// native scalar (the unsigned integers) is recorded like any other; its representation is the
     /// backend's question.
-    external_classifiers: value_class_facts::ExternalClassifierFacts,
-    /// The declarations of [`Self::external_classifiers`] as their providers published them: the
+    external_value_classes: crate::fx_hash::HashMap<TypeName, Ty>,
+    /// The declarations of [`Self::external_value_classes`] as their providers published them: the
     /// underlying type over the declaration's own type parameters.
     external_value_class_declarations:
         crate::fx_hash::HashMap<TypeName, crate::types::DeclaredValueClass>,

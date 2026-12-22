@@ -3,58 +3,23 @@
 //! (for example the JVM's native unsigned carriers) is the target's own question.
 
 use super::IrFile;
-use crate::fx_hash::HashMap;
 use crate::types::{Ty, TypeName};
-
-/// What an [`IrFile`] knows by name about classifiers declared elsewhere: the value classes among
-/// them, and the hierarchy of a library's class that no provider publishes.
-#[derive(Clone, Debug, Default)]
-pub(super) struct ExternalClassifierFacts {
-    /// Each value class's declared underlying type.
-    pub(super) value_classes: HashMap<TypeName, Ty>,
-    /// The direct supertypes of each non-public class of a library that this file names but does
-    /// not lower, as the library declares them (a class private to its file, used only as a type
-    /// argument). A backend that carries a class by its ancestors reads the hierarchy here.
-    library_local_supertypes: HashMap<TypeName, Box<[TypeName]>>,
-}
 
 impl IrFile {
     pub fn insert_external_value_class_name(&mut self, internal: TypeName, underlying: Ty) {
-        if let Some(recorded) = self.external_classifiers.value_classes.get(&internal) {
+        if let Some(recorded) = self.external_value_classes.get(&internal) {
             assert_eq!(
                 *recorded, underlying,
                 "checked providers disagreed about one value-class declaration"
             );
             return;
         }
-        self.external_classifiers
-            .value_classes
-            .insert(internal, underlying);
-    }
-
-    /// Record the direct supertypes of `class`, a non-public class of a library that no provider
-    /// publishes and this file does not lower.
-    pub fn insert_library_local_class_supertypes(
-        &mut self,
-        class: TypeName,
-        supertypes: Vec<TypeName>,
-    ) {
-        self.external_classifiers
-            .library_local_supertypes
-            .insert(class, supertypes.into_boxed_slice());
-    }
-
-    /// The direct supertypes recorded for the library-local class `class`.
-    pub fn library_local_class_supertypes(&self, class: TypeName) -> Option<&[TypeName]> {
-        self.external_classifiers
-            .library_local_supertypes
-            .get(&class)
-            .map(|supertypes| &**supertypes)
+        self.external_value_classes.insert(internal, underlying);
     }
 
     /// Forget the underlying type recorded for the value class `internal`.
     pub fn remove_external_value_class_name(&mut self, internal: TypeName) {
-        self.external_classifiers.value_classes.remove(&internal);
+        self.external_value_classes.remove(&internal);
     }
 
     pub fn insert_external_value_class_declaration(
@@ -81,12 +46,7 @@ impl IrFile {
     }
 
     pub fn external_value_class_name(&self, internal: TypeName) -> Option<&Ty> {
-        self.external_classifiers.value_classes.get(&internal)
-    }
-
-    /// The underlying type each external value class declares.
-    pub(super) fn external_value_class_underlying_types(&self) -> impl Iterator<Item = Ty> + '_ {
-        self.external_classifiers.value_classes.values().copied()
+        self.external_value_classes.get(&internal)
     }
 
     pub fn has_external_value_class_name(&self, internal: TypeName) -> bool {
@@ -99,7 +59,7 @@ impl IrFile {
             .iter()
             .filter(|class| class.is_value)
             .map(|class| class.fq_name)
-            .chain(self.external_classifiers.value_classes.keys().copied())
+            .chain(self.external_value_classes.keys().copied())
     }
 
     /// Return a value class's declared, one-level underlying semantic type without making callers

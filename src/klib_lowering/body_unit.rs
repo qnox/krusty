@@ -739,24 +739,10 @@ impl DependencyBodyUnit {
 
     /// Consume the closed dependency-body unit after its roots and all reachable callees have
     /// lowered successfully, with what each KLIB platform checks recorded on its operations.
-    pub fn into_ir(self, bodies: &KlibDeclarationBodies) -> Result<IrFile, KlibBodyDeclineReason> {
+    pub fn into_ir(self) -> IrFile {
         let mut ir = self.ir;
         ir.record_klib_checks();
-        // A library's file-private class this unit names without lowering has no published
-        // declaration; its hierarchy is recorded here, from the library's own declaration.
-        let named = crate::ir::referenced_classifiers::referenced_classifier_names(&ir);
-        let lowered: crate::fx_hash::HashSet<TypeName> =
-            ir.classes.iter().map(|class| class.fq_name).collect();
-        for class in named {
-            if lowered.contains(&class) {
-                continue;
-            }
-            if let Some(supertypes) = super::same_library_class::declared_supertypes(bodies, class)?
-            {
-                ir.insert_library_local_class_supertypes(class, supertypes);
-            }
-        }
-        Ok(ir)
+        ir
     }
 
     /// Whether `identity` is a member of a class this unit installed with all of its members.

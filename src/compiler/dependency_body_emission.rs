@@ -1174,23 +1174,42 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             anchor.module_name,
             anchor.source.raw()
         );
-        let unit_ir = match unit.into_ir(bodies) {
-            Ok(ir) => ir,
-            Err(error) => {
-                diags.internal_error(
-                    Span::new(0, 0),
-                    format!(
-                        "internal error: a library class this KLIB support unit names cannot be authenticated: {error:?}"
-                    ),
-                );
-                return Vec::new();
+        // A non-public class of a library that the unit names without lowering has no published
+        // declaration; the library's own declaration of it supplies the header a backend reads.
+        let mut library_local = crate::fx_hash::HashMap::default();
+        for name in crate::ir::referenced_classifiers::referenced_classifier_names(unit.ir()) {
+            if unit.ir().class_id_by_name(name).is_some()
+                || crate::backend::BackendClassifierSource::classifier(&classifiers, name).is_some()
+            {
+                continue;
             }
-        };
+            match crate::klib_lowering::declared_supertypes(bodies, name) {
+                Ok(Some(supertypes)) => {
+                    library_local.insert(
+                        name,
+                        std::sync::Arc::new(
+                            crate::backend::BackendClassifierFact::library_local_class(supertypes),
+                        ),
+                    );
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    diags.internal_error(
+                        Span::new(0, 0),
+                        format!(
+                            "internal error: a library class this KLIB support unit names cannot be authenticated: {error:?}"
+                        ),
+                    );
+                    return Vec::new();
+                }
+            }
+        }
         let mut support = CheckedIrFile {
-            ir: unit_ir,
+            ir: unit.into_ir(),
             kind: CheckedIrUnitKind::DependencySupport,
             source: anchor.source,
-            classifiers: CheckedBackendClassifiers::new(module_facts, platform),
+            classifiers: CheckedBackendClassifiers::new(module_facts, platform)
+                .with_library_local_classes(library_local),
             callables,
             klib_first_stage_inlining: false,
             klib_dependency_inline_bodies: None,
