@@ -385,3 +385,18 @@ fn a_dependency_references_a_suspend_function() {
 fn an_uninlined_dependency_references_a_suspend_function() {
     atomicfu_consumer_runs(SUSPEND_REFERENCE, &["-Xklib-ir-inliner=disabled"]);
 }
+
+const PRIVATE_INTERFACE_MEMBER: &str = include_str!(
+    "box_regressions/multimodule/DependencyOverrideOfAPrivateNestedInterfaceMember.kt"
+);
+/// A library class implements a member of a class-private interface that an inline member calls.
+#[test]
+fn a_dependency_overrides_a_member_of_a_private_nested_interface() {
+    atomicfu_consumer_runs(PRIVATE_INTERFACE_MEMBER, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_overrides_a_member_of_a_private_nested_interface() {
+    atomicfu_consumer_runs(PRIVATE_INTERFACE_MEMBER, &["-Xklib-ir-inliner=disabled"]);
+}
