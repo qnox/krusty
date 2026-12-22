@@ -2855,7 +2855,9 @@ fn native_calls_a_member_a_library_class_inherits_by_interface_delegation() {
 #[test]
 fn native_official_dependency_body_reads_parameter_after_require_not_null_runs() {
     run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencyBodyReadsParameterAfterRequireNotNull.kt"),
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyReadsParameterAfterRequireNotNull.kt"
+        ),
         "DependencyBodyReadsParameterAfterRequireNotNull",
     );
 }

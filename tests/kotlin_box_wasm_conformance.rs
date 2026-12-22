@@ -2931,7 +2931,9 @@ fn wasm_links_a_library_s_value_classes_from_its_klib() {
 
 #[test]
 fn wasm_library_dependency_body_reads_parameter_after_require_not_null_runs() {
-    let source = include_str!("box_regressions/multimodule/DependencyBodyReadsParameterAfterRequireNotNull.kt");
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyReadsParameterAfterRequireNotNull.kt"
+    );
     let stem = "DependencyBodyReadsParameterAfterRequireNotNull";
     super::box_reference_classes::checked_box(source, stem)
         .expect("pinned kotlinc must run the program");
@@ -2971,7 +2973,8 @@ fn wasm_library_dependency_body_constructs_annotation_runs() {
 
 #[test]
 fn wasm_library_dependency_body_reads_annotation_property_runs() {
-    let source = include_str!("box_regressions/multimodule/DependencyBodyReadsAnnotationProperty.kt");
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodyReadsAnnotationProperty.kt");
     let stem = "DependencyBodyReadsAnnotationProperty";
     super::box_reference_classes::checked_box(source, stem)
         .expect("pinned kotlinc must run the program");
