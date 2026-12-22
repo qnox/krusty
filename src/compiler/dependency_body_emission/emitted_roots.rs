@@ -707,21 +707,25 @@ pub(super) fn declarations(
         {
             return Err(format!("a transitive KLIB body has no supported ordinary declaration contract: {identity:?}"));
         }
+        // A member of an ordinary class is called on an instance one of the constructors that
+        // initialize the class created, which materializes the class. A call of a member no
+        // program instance can receive, such as one read after a type test of a class nothing
+        // constructs, still names the class, so its materialization is as much a dependency as
+        // the member's own body.
+        if let Some(class) = selected.class_contract().filter(|class| {
+            !class.is_value
+                && !class.declares_instances()
+                && selected.kind() == ExternalCallableKind::Member
+                && !represented_final_member
+                && (emits_body || !member)
+        }) {
+            state.pending.extend(
+                ordinary_class_constructors(platform, bodies, &facts, class)?
+                    .into_iter()
+                    .map(|constructor| (constructor, None)),
+            );
+        }
         if emits_body {
-            // A member of an ordinary class is called on an instance one of the constructors
-            // that initialize the class created, which materializes the class.
-            if let Some(class) = selected.class_contract().filter(|class| {
-                !class.is_value
-                    && !class.declares_instances()
-                    && selected.kind() == ExternalCallableKind::Member
-                    && !represented_final_member
-            }) {
-                state.pending.extend(
-                    ordinary_class_constructors(platform, bodies, &facts, class)?
-                        .into_iter()
-                        .map(|constructor| (constructor, None)),
-                );
-            }
             // A member of a value class materializes the class, whose boxed instances dispatch to
             // its overrides.
             if selected.class_contract().is_some_and(|class| {
