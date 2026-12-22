@@ -227,9 +227,14 @@ pub fn constructor_operand_tys(descriptor: &str, checked: Option<&[Ty]>) -> Opti
 /// Each component is erased on its own. One shared carrier is that carrier (`Box<String> &
 /// Box<Int>` is `Box`; two `Function1`s stay `Function1`). Incompatible carriers, including
 /// unrelated classes and interfaces, are `java/lang/Object`.
-pub fn intersection_jvm_carrier(parts: &[Ty]) -> Ty {
+pub fn intersection_jvm_carrier(intersection: crate::types::IntersectionParts) -> Ty {
+    // An intersection that records the type a declaration publishes (a capture's own projection)
+    // has that type's carrier: kotlinc's `W & X & Z` of `out W` is a `W`.
+    if let Some(published) = intersection.approximation() {
+        return ir_ty_to_jvm(&published);
+    }
     let mut carrier = None;
-    for part in parts {
+    for part in intersection.as_slice() {
         let erased = ir_ty_to_jvm(&part.non_null());
         match carrier {
             None => carrier = Some(erased),
@@ -354,7 +359,7 @@ pub fn ir_ty_to_jvm(t: &Ty) -> Ty {
         // concrete JVM type.
         // A nullable occurrence keeps its `?` on the bound, as kotlinc's type mapper does: `T?` over
         // `T : Int` is `Integer`, never `int`.
-        TyKind::TyParam(_, bound) if t.is_nullable() => ir_ty_to_jvm(&Ty::nullable(bound)),
+        TyKind::TyParam(_, bound) if t.admits_null() => ir_ty_to_jvm(&Ty::nullable(bound)),
         TyKind::TyParam(_, bound) => ir_ty_to_jvm(&bound),
         // `T & Any` is non-null semantically, but its JVM representation is still the type
         // parameter's erased bound. Keep the original `T` intact until this backend boundary so a
@@ -362,7 +367,10 @@ pub fn ir_ty_to_jvm(t: &Ty) -> Ty {
         TyKind::DefinitelyNotNull(inner) => ir_ty_to_jvm(&inner),
         // A bound that already determines one carrier is published as that bound, not an
         // intersection. What remains shares one erased class, or it is `Object`.
-        TyKind::Intersection(parts) => ir_ty_to_jvm(&intersection_jvm_carrier(parts.as_slice())),
+        TyKind::Intersection(parts) if t.admits_null() => {
+            ir_ty_to_jvm(&Ty::nullable(intersection_jvm_carrier(parts)))
+        }
+        TyKind::Intersection(parts) => ir_ty_to_jvm(&intersection_jvm_carrier(parts)),
         _ => Ty::Error,
     }
 }
@@ -570,5 +578,23 @@ mod tests {
             crate::jvm::names::type_descriptor(unrelated),
             "Ljava/lang/Object;"
         );
+    }
+
+    #[test]
+    fn nullable_and_platform_erased_bounds_match_type_descriptor() {
+        let cases = [
+            Ty::nullable(Ty::ty_param("T", Ty::Int)),
+            Ty::platform_nullable(Ty::ty_param("T", Ty::Int)),
+            Ty::nullable(Ty::ty_param("T", Ty::UInt)),
+            Ty::nullable(Ty::intersection(&[Ty::Int, Ty::Int])),
+        ];
+        for ty in cases {
+            let jvm = super::ir_ty_to_jvm(&ty);
+            assert_eq!(
+                crate::jvm::names::type_descriptor(jvm),
+                crate::jvm::names::type_descriptor(ty),
+                "{ty:?}"
+            );
+        }
     }
 }

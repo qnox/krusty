@@ -224,14 +224,53 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             if self.terminated {
                 return Ok(None);
             }
-            let Some(value) = self.dispatch_through(
-                object,
-                model::Dispatch::Class(slot),
-                &slot_parameters,
-                slot_result,
-                &arguments,
-            )?
-            else {
+            // A class the runtime also makes objects of answers an object it made through the
+            // runtime entry point the exact declaration binds, and any other through the table.
+            let signature = super::super::super::intrinsics::FunctionSignature::new(
+                super::super::super::intrinsics::DeclarationOwner::classifier(owner),
+                &fact.name,
+                &frame.declared_parameters,
+                frame.declared_result,
+            );
+            let runtime = self.runtime_member_entry(owner, Ty::obj_name(owner), signature);
+            let produced = match runtime {
+                Some((symbol, carried, answer)) if carried.len() == arguments.len() + 1 => {
+                    let descriptor = self.file.import_data(&record.descriptor)?;
+                    let operands: Vec<(Value, Option<Ty>)> = arguments
+                        .iter()
+                        .zip(&slot_parameters)
+                        .map(|(value, ty)| (*value, Some(*ty)))
+                        .collect();
+                    self.class_or_runtime_split(
+                        descriptor,
+                        object,
+                        &operands,
+                        slot_result,
+                        super::lists::RuntimeEntry {
+                            symbol,
+                            carried: &carried,
+                            answer,
+                        },
+                        |body, object| {
+                            body.dispatch_through(
+                                object,
+                                model::Dispatch::Class(slot),
+                                &slot_parameters,
+                                slot_result,
+                                &arguments,
+                            )
+                        },
+                    )?
+                }
+                _ => self.dispatch_through(
+                    object,
+                    model::Dispatch::Class(slot),
+                    &slot_parameters,
+                    slot_result,
+                    &arguments,
+                )?,
+            };
+            let Some(value) = produced else {
                 return Ok(None);
             };
             if physical_result == Ty::Unit {
@@ -256,6 +295,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         receiver: u32,
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
+        if let Some(class) = self.file.ir.class_id_by_name(owner) {
+            if let Some(realized) =
+                self.class_or_runtime_member(class, class, function, receiver, args)
+            {
+                return realized;
+            }
+        }
         if self.file.model.is_direct(function) {
             return self.direct_method_call(function, receiver, args);
         }
@@ -417,9 +463,15 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         // names no module function or property (one a plugin synthesized, or a dependency member
         // the class overrides) is matched among the owner's methods by its signature.
         let fid = match target {
-            Some(krusty::ir::IrVirtualTarget::Function(
-                krusty::fir::ResolvedFunctionOverrideTarget::Module(callable),
-            )) => ir
+            Some(
+                krusty::ir::IrVirtualTarget::Function(
+                    krusty::fir::ResolvedFunctionOverrideTarget::Module(callable),
+                )
+                | krusty::ir::IrVirtualTarget::DelegatedFunction {
+                    overridden: krusty::fir::ResolvedFunctionOverrideTarget::Module(callable),
+                    ..
+                },
+            ) => ir
                 .checked_callable_functions
                 .get(&callable)
                 .copied()
@@ -430,9 +482,23 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 )
                 | krusty::ir::IrVirtualTarget::PropertySetter(
                     krusty::fir::ResolvedPropertyOverrideTarget::Module(property),
-                ),
+                )
+                | krusty::ir::IrVirtualTarget::DelegatedPropertyGetter {
+                    overridden: krusty::fir::ResolvedPropertyOverrideTarget::Module(property),
+                    ..
+                }
+                | krusty::ir::IrVirtualTarget::DelegatedPropertySetter {
+                    overridden: krusty::fir::ResolvedPropertyOverrideTarget::Module(property),
+                    ..
+                },
             ) => {
-                let setter = matches!(target, Some(krusty::ir::IrVirtualTarget::PropertySetter(_)));
+                let setter = matches!(
+                    target,
+                    Some(
+                        krusty::ir::IrVirtualTarget::PropertySetter(_)
+                            | krusty::ir::IrVirtualTarget::DelegatedPropertySetter { .. }
+                    )
+                );
                 let accessor = match ir.local_property_layouts.get(&property) {
                     Some(krusty::ir::IrLocalPropertyLayout::Member {
                         getter,
@@ -493,6 +559,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             .dispatch_receiver
             .and_then(|receiver| ir.class_id_by_name(receiver))
             .ok_or_else(unknown)?;
+        if let Some(realized) = self.class_or_runtime_member(class, declaring, fid, receiver, args)
+        {
+            return realized;
+        }
         let key = model::function_key(ir, declaring, fid);
         let Some(slot) = self.file.dispatch_of(class, &key) else {
             return Err(declined!("a virtual call with no dispatch slot (`{name}`)"));
@@ -623,7 +693,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             ));
         };
         let ty = self.file.ir.classes[class as usize].fields[field as usize].ty;
-        self.load_field(object, class, field, ty).map(Some)
+        self.load_field(object, class, field, ty)
     }
 
     fn direct_property_write(
@@ -949,6 +1019,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let selected_parameters = selected_parameters.ok_or_else(outside)?;
                 let selected_result = selected_result.ok_or_else(outside)?;
                 let checked = krusty::ir::Callee::External {
+                    delegated_forwarder: None,
                     target,
                     default_provider: None,
                     params: selected_parameters.to_vec(),

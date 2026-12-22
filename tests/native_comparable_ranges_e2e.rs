@@ -51,16 +51,6 @@ fn two_comparable_ranges_are_equal_by_their_bounds_or_by_being_empty() {
     expect_native_box(source, "ComparableRangeEquality", "OK");
 }
 
-/// The runtime's comparable range is a `ClosedRange` to an erased test too, as every other closed
-/// range it builds is, and nothing else it holds is. The whole program is shared with every other
-/// lane in `tests/box_regressions`.
-#[test]
-fn a_comparable_range_is_a_closed_range_to_an_erased_test() {
-    let source = include_str!("box_regressions/comparableRangeIsClosedRange.kt");
-    expect_box_ok_with_stdlib(source, "ComparableRangeIsClosedRange");
-    expect_native_box(source, "ComparableRangeIsClosedRange", "OK");
-}
-
 /// An INTEGRAL range held under `ClosedRange<T>`: the member names the interface, the object is
 /// still the range the literal built, and a bound comes back at the element's own width.
 #[test]

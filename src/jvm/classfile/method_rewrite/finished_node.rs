@@ -17,7 +17,10 @@ use super::super::{ClassWriter, MethodInfo};
 use super::RewriteSource;
 use crate::jvm::bytecode::instruction_len;
 use crate::jvm::classreader::{ExcEntry, MethodLocal};
-use crate::jvm::method_node::{CodeAttribute, InlineLocalRange, Insn, LabelId, MethodNode, Node};
+use crate::jvm::method_node::{
+    place_dead_lines, split_dead_lines, CodeAttribute, InlineLocalRange, Insn, LabelId, MethodNode,
+    Node,
+};
 
 /// A finished method's body and the label of its implicit `return`, if it has one.
 pub(in crate::jvm::classfile) struct FinishedNode {
@@ -63,10 +66,11 @@ impl ClassWriter {
                 })
             })
             .collect::<Option<_>>()?;
-        let (lines, dead_lines) = split_dead_lines(
-            &method.lnt,
-            (bytes == source.builder.bytes).then_some(&source.builder),
-        );
+        let (lines, dead_lines) = split_dead_lines(&method.lnt, |index| {
+            (bytes == source.builder.bytes)
+                .then(|| source.builder.revived_dead_line_pc(index))
+                .flatten()
+        });
         let code = CodeAttribute {
             max_stack: method.max_stack,
             max_locals: method.max_locals,
@@ -74,6 +78,8 @@ impl ClassWriter {
             handlers: &handlers,
             lines: &lines,
             locals: &locals,
+            jumps_after_line: &[],
+            dead_lines: &[],
         };
         let mut node =
             MethodNode::read_code(source.access, &source.name, &source.desc, &code, pool).ok()?;
@@ -99,6 +105,22 @@ impl ClassWriter {
         }
         let mut builder_labels = builder_labels(&mut node, source, &offsets, code_len);
         open_regions_after_their_lines(&mut node, source, &offsets, code_len, &mut builder_labels);
+        if bytes == source.builder.bytes {
+            // A label a table already names stands there and needs no twin: kotlinc's local-range
+            // start is the very label `visitVariable` marks.
+            let named: crate::fx_hash::HashSet<usize> = reader_labels.values().copied().collect();
+            for &offset in source.builder.unnamed_labels.iter() {
+                if named.contains(&offset) {
+                    continue;
+                }
+                let label = node.new_label();
+                builder_labels
+                    .entry(offset)
+                    .or_default()
+                    .insert(0, (Node::Label(label), false));
+                node.unnamed_labels.push(label);
+            }
+        }
         for (range, first_local) in source.builder.inline_local_ranges() {
             let mut add_boundary = |offset| {
                 let label = node.new_label();
@@ -161,6 +183,22 @@ impl ClassWriter {
         }
         nodes.extend(extra(index, true));
         node.nodes = nodes;
+        if bytes == source.builder.bytes {
+            // The offsets are the builder's: say where it dropped no dead instruction.
+            let mut index = 0;
+            for entry in &node.nodes {
+                match entry {
+                    Node::Insn(_) => index += 1,
+                    Node::Label(label) => {
+                        let offset = offsets.get(index).copied().unwrap_or(code_len);
+                        if !source.builder.dropped_dead_instruction_at(offset) {
+                            node.labels_without_dropped_dead_code.insert(*label);
+                        }
+                    }
+                    Node::Line { .. } => {}
+                }
+            }
+        }
         place_dead_lines(&mut node, &dead_lines, &offsets);
         if bytes == source.builder.bytes && source.builder.has_copied_line_starts(&method.lnt) {
             source
@@ -237,70 +275,6 @@ fn open_regions_after_their_lines(
     }
 }
 
-/// A line of removed dead code: how many other entries of the table precede it, the line, and the
-/// bytecode offset where reachable code resumed (when known from the builder).
-type DeadLineEntry = (usize, u16, Option<u16>);
-
-/// `lnt` without its entries for lines of removed dead code, and those entries. The builder
-/// writes its table in offset order; such an entry stands at offset 0 after an entry at a later
-/// offset (see `line_numbers::DeadLine`).
-fn split_dead_lines(
-    lnt: &[(u16, u16)],
-    builder: Option<&super::super::CodeBuilder>,
-) -> (Vec<(u16, u16)>, Vec<DeadLineEntry>) {
-    let mut lines = Vec::with_capacity(lnt.len());
-    let mut dead = Vec::new();
-    for (index, &(pc, line)) in lnt.iter().enumerate() {
-        if pc == 0 && lines.last().is_some_and(|&(last, _)| last > 0) {
-            let resume_pc = builder.and_then(|builder| builder.revived_dead_line_pc(index));
-            dead.push((lines.len(), line, resume_pc));
-        } else {
-            lines.push((pc, line));
-        }
-    }
-    (lines, dead)
-}
-
-/// Put each line of removed dead code back where it stood in `node`, starting at a label no
-/// instruction stands at, as kotlinc's line number keeps the label its dead-code pass removed. It
-/// is written at offset 0 in this place.
-fn place_dead_lines(node: &mut MethodNode, dead: &[DeadLineEntry], offsets: &[usize]) {
-    for &(before, line, resume_pc) in dead.iter().rev() {
-        let at = if let Some(pc) = resume_pc {
-            let insn_index = offsets.partition_point(|&at| at < usize::from(pc));
-            if insn_index == 0 {
-                0
-            } else {
-                let mut seen_insns = 0;
-                node.nodes
-                    .iter()
-                    .position(|entry| {
-                        if matches!(entry, Node::Insn(_)) {
-                            seen_insns += 1;
-                            seen_insns == insn_index
-                        } else {
-                            false
-                        }
-                    })
-                    .map_or(node.nodes.len(), |pos| pos + 1)
-            }
-        } else {
-            let mut seen = 0;
-            node.nodes
-                .iter()
-                .position(|entry| {
-                    if matches!(entry, Node::Line { .. }) {
-                        seen += 1;
-                    }
-                    seen == before
-                })
-                .map_or(0, |at| at + 1)
-        };
-        let start = node.new_label();
-        node.nodes.insert(at, Node::Line { line, start });
-    }
-}
-
 /// Retarget each jump the builder linked to a label of its own, one per builder label, and return
 /// those labels by the offset they stand at, in the order the builder bound them.
 fn builder_labels(
@@ -369,8 +343,7 @@ fn builder_labels(
     let mut standing: BTreeMap<usize, Vec<(Node, bool)>> = BTreeMap::new();
     for label in fresh {
         let offset = builder.labels[label as usize];
-        let after_line =
-            u16::try_from(offset).is_ok_and(|pc| builder.bound_after_line(label as usize, pc));
+        let after_line = builder.bound_after_its_line(label as usize).is_some();
         standing
             .entry(offset)
             .or_default()

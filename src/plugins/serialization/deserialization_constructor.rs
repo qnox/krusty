@@ -1,9 +1,10 @@
 //! Construction of the synthetic constructor used by serialization deserialization.
 
+use super::runtime_bindings::{self, SerializationRuntime};
 use super::serial_elements::{SerialElements, SerialParent, WireElement};
-use super::{class_ty, declare_runtime_call, value_class_underlying};
+use super::{class_ty, value_class_underlying};
 use crate::ir::{
-    Callee, ClassId, CtorDelegateTarget, DeclarationAnnotations, IrConst, IrExpr, IrFile,
+    ClassId, CtorDelegateTarget, DeclarationAnnotations, IrConst, IrExpr, IrFile,
     IrSecondaryConstructorRole, IrSecondaryCtor, IrStatic,
 };
 use crate::kt_string::KtString;
@@ -33,14 +34,20 @@ pub(super) fn add_cached_descriptor(
     (line, end_line): (u32, u32),
 ) -> u32 {
     let descriptor_ty = class_ty("kotlinx/serialization/descriptors/SerialDescriptor");
-    let implementation_ty =
-        class_ty("kotlinx/serialization/internal/PluginGeneratedSerialDescriptor");
+    let runtime_bindings = ir
+        .plugin_facts
+        .get::<SerializationRuntime>()
+        .cloned()
+        .expect("a file with a serializable class bound its descriptor runtime at the handoff");
+    let pgsd_internal = runtime_bindings::PLUGIN_GENERATED_DESCRIPTOR;
+    let implementation_ty = class_ty(pgsd_internal);
     let name = ir.add_expr(IrExpr::Const(IrConst::String(serial_name)));
     let generated_serializer = ir.add_expr(IrExpr::Const(IrConst::Null));
     let count = ir.add_expr(IrExpr::Const(IrConst::Int(elements.len() as i32)));
-    let descriptor = ir.new_external(
-        "kotlinx/serialization/internal/PluginGeneratedSerialDescriptor",
-        "(Ljava/lang/String;Lkotlinx/serialization/internal/GeneratedSerializer;I)V",
+    let descriptor = SerializationRuntime::construct(
+        ir,
+        type_name(pgsd_internal),
+        &runtime_bindings.descriptor,
         vec![name, generated_serializer, count],
     );
     let descriptor_value = 0;
@@ -54,19 +61,13 @@ pub(super) fn add_cached_descriptor(
         let receiver = ir.add_expr(IrExpr::GetValue(descriptor_value));
         let name = ir.add_expr(IrExpr::Const(IrConst::String(name.clone())));
         let optional = ir.add_expr(IrExpr::Const(IrConst::Boolean(*optional)));
-        statements.push(ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::realized_virtual(
-                type_name("kotlinx/serialization/internal/PluginGeneratedSerialDescriptor"),
-                "addElement".to_string(),
-                "(Ljava/lang/String;Z)V".to_string(),
-                None,
-                false,
-            )),
-            dispatch_receiver: Some(receiver),
-            args: vec![name, optional],
-        }));
-        let added = statements[statements.len() - 1];
-        declare_runtime_call(ir, added, &[Ty::String, Ty::Boolean]);
+        statements.push(runtime_bindings.add_element_call(
+            ir,
+            type_name(pgsd_internal),
+            receiver,
+            name,
+            optional,
+        ));
     }
     let value = ir.add_expr(IrExpr::GetValue(descriptor_value));
     let value = ir.add_expr(IrExpr::type_op(
@@ -313,6 +314,7 @@ pub(super) fn declare_deserialization_constructor(
             crate::ir::IrConstructorTarget::UNRESTRICTED_PRIMARY
         }
     };
+    let is_local_class = ir.classes[class_id as usize].is_local_class;
     let owner_start_line = ir.classes[class_id as usize].decl_start_line;
     let visibility = super::write_self_visibility(&ir.classes[class_id as usize]);
     let ordinal = u32::try_from(ir.classes[class_id as usize].secondary_ctors.len())
@@ -341,7 +343,7 @@ pub(super) fn declare_deserialization_constructor(
                 .collect(),
             // Public on an inheritable class, whose subclass's constructor in another module calls
             // it, as its `write$Self` is.
-            metadata_visibility: Some(visibility),
+            metadata_visibility: (!is_local_class).then_some(visibility),
             return_value_status: Default::default(),
             generated_debug: crate::ir::IrGeneratedDeclarationDebug::declaration_line(
                 owner_start_line,

@@ -49,6 +49,7 @@ pub(super) struct CanonicalParents {
     /// Ordinal of a written superclass without a constructor call, among the source operands.
     pub(super) listed_superclass: Option<usize>,
     pub(super) interfaces: Vec<Ty>,
+    pub(super) source_superclass: Option<Ty>,
     pub(super) source_supertypes: Vec<Ty>,
     pub(super) declared: Vec<Ty>,
 }
@@ -265,9 +266,11 @@ pub(super) fn compact_classifier_parents(
     // compact applied arguments above; compare by resolved identity rather than relying on an
     // ordinal, because cycle removal can shrink the validated source-interface list.
     for (ordinal, owner) in classifier.interfaces.iter_ids().enumerate() {
-        if interfaces
-            .iter()
-            .any(|parent| parent.non_null().kotlin_class_internal() == Some(owner))
+        if superclass
+            .is_some_and(|parent| parent.ty.non_null().kotlin_class_internal() == Some(owner))
+            || interfaces
+                .iter()
+                .any(|parent| parent.non_null().kotlin_class_internal() == Some(owner))
         {
             continue;
         }
@@ -295,6 +298,7 @@ pub(super) fn compact_classifier_parents(
         superclass,
         listed_superclass: source_superclass.filter(|_| written_superclass.is_some()),
         interfaces,
+        source_superclass: explicit_base,
         source_supertypes: resolved_source_supertypes,
         declared,
     })
