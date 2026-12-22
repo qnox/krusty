@@ -4,31 +4,31 @@
 //! specialization, which binds its type argument like any other call's. kotlinc's interop
 //! lowering replaces it with the companion object of `T`, the `CVariable.Type` that
 //! `sizeOf<T>()`, `alignOf<T>()` and `alloc<T>()` read. A target that asks for this
-//! ([`super::CommonIrPreparation::interop_type_of`]) replaces each emitted call of that exact
+//! ([`krusty::backend::CommonIrPreparation::target_calls`]) replaces each emitted call of that exact
 //! declaration in place, so the dependency inventory roots the companion like any other object a
 //! body reads. A use whose type argument is still a reified parameter of an inline template stays
 //! for its call site's specialization.
 
-use super::BackendClassifierSource;
-use crate::fx_hash::HashSet;
-use crate::ir::{Callee, IrExpr, IrFile};
-use crate::libraries::SemanticPlatform;
-use crate::types::TypeName;
+use krusty::backend::{BackendClassifierSource, DependencyCallableSignature};
+use krusty::fx_hash::HashSet;
+use krusty::ir::{Callee, IrExpr, IrFile};
+use krusty::libraries::SemanticPlatform;
+use krusty::types::TypeName;
 
 /// One emitted call of `typeOf`: the expression, its result type and its type argument.
 struct TypeOfCall {
-    expression: crate::ir::ExprId,
-    ret: crate::types::Ty,
-    argument: crate::types::Ty,
+    expression: krusty::ir::ExprId,
+    ret: krusty::types::Ty,
+    argument: krusty::types::Ty,
 }
 
 fn type_of_calls(ir: &IrFile, provider: &dyn SemanticPlatform) -> Vec<TypeOfCall> {
     let mut seen = HashSet::default();
-    let mut roots = crate::ir::emitted_body_roots(ir);
-    roots.extend(super::enums::emitted_use_roots(ir));
+    let mut roots = krusty::ir::emitted_body_roots(ir);
+    roots.extend(krusty::backend::enums::emitted_use_roots(ir));
     let mut calls = Vec::new();
     for root in roots {
-        for expression in crate::ir::value_namespace_expressions(ir, root) {
+        for expression in krusty::ir::value_namespace_expressions(ir, root) {
             if !seen.insert(expression) {
                 continue;
             }
@@ -51,7 +51,7 @@ fn type_of_calls(ir: &IrFile, provider: &dyn SemanticPlatform) -> Vec<TypeOfCall
                 .external_callable(*target)
                 .is_some_and(|realization| {
                     realization.declaration_owner.is_some_and(|owner| {
-                        super::DependencyCallableSignature {
+                        DependencyCallableSignature {
                             owner,
                             name: &realization.callable.name,
                             kind: realization.kind,
@@ -85,7 +85,7 @@ fn type_of_calls(ir: &IrFile, provider: &dyn SemanticPlatform) -> Vec<TypeOfCall
 /// that owns it builds from its qualified `@CStruct.VarType`.
 fn companion_of(
     classifiers: &dyn BackendClassifierSource,
-    argument: crate::types::Ty,
+    argument: krusty::types::Ty,
 ) -> Result<TypeName, String> {
     let class = argument.non_null();
     class
