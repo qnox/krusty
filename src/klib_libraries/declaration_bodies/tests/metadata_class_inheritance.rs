@@ -16,21 +16,26 @@ fn getter(property: KlibPublicIdSignature, mask: u64) -> KlibAccessorIdSignature
 
 /// A module serializing the class `fixture/Base` with its `rawPtr` property and getter.
 fn base_module() -> KlibIrDeclarationTree {
+    declaring_module("Base")
+}
+
+/// A module serializing the class `fixture/<name>` with its `rawPtr` property and getter.
+fn declaring_module(name: &str) -> KlibIrDeclarationTree {
     let mut arena = KlibIrArena::default();
-    let owner = class_symbol("fixture", "Base");
+    let owner = class_symbol("fixture", name);
     let mut constructor = empty_constructor(
         &mut arena,
         owner.clone(),
         constructor_symbol("kotlin", "Any"),
     );
-    constructor.base.symbol = constructor_symbol("fixture", "Base");
+    constructor.base.symbol = constructor_symbol("fixture", name);
     let mut accessor = constructor.clone();
     let constructor = arena.push_function(constructor);
     accessor.constructor = false;
     accessor.base.symbol = KlibIrSymbol {
         kind: KlibIrSymbolKind::Function,
         signature: KlibIrSignature::Accessor(getter(
-            rendered("fixture/Base.rawPtr|rawPtr{}[0]"),
+            rendered(&format!("fixture/{name}.rawPtr|rawPtr{{}}[0]")),
             0,
         )),
     };
@@ -39,7 +44,9 @@ fn base_module() -> KlibIrDeclarationTree {
         base: KlibIrDeclarationBase {
             symbol: KlibIrSymbol {
                 kind: KlibIrSymbolKind::Property,
-                signature: KlibIrSignature::Public(rendered("fixture/Base.rawPtr|rawPtr{}[0]")),
+                signature: KlibIrSignature::Public(rendered(&format!(
+                    "fixture/{name}.rawPtr|rawPtr{{}}[0]"
+                ))),
             },
             origin: "DEFINED".into(),
             flags: 0,
@@ -57,7 +64,7 @@ fn base_module() -> KlibIrDeclarationTree {
             flags: 0,
             annotations: Vec::new(),
         },
-        name: "Base".into(),
+        name: name.into(),
         this_receiver: None,
         type_parameters: Vec::new(),
         supertypes: Vec::new(),
@@ -97,7 +104,7 @@ fn bodies(
         KlibBodyLibrary::new(
             "stdlib".to_owned(),
             Vec::<String>::new(),
-            KlibIrModuleTrees::from_trees(vec![base_module()]).unwrap(),
+            KlibIrModuleTrees::from_trees(vec![base_module(), declaring_module("Other")]).unwrap(),
         ),
     ])
     .expect("the fixture has unique modules")
@@ -142,4 +149,42 @@ fn a_body_whose_producer_graph_omits_the_declaring_library_inherits_nothing() {
         bodies.linked_origin("consumer", &inherited_getter()),
         KlibCalleeOrigin::Missing
     ));
+}
+
+#[test]
+fn a_member_a_class_inherits_from_two_supertypes_stands_for_the_declaration_of_each() {
+    let bodies = bodies(
+        vec![
+            rendered("fixture/Base|null[0]"),
+            rendered("fixture/Other|null[0]"),
+        ],
+        true,
+    );
+    let declared = |name: &str| KlibDependencyCallable {
+        module: "stdlib".to_owned(),
+        declaration: KlibDeclarationSignature::Accessor(getter(
+            rendered(&format!("fixture/{name}.rawPtr|rawPtr{{}}[0]")),
+            0,
+        )),
+    };
+    assert_eq!(
+        bodies.inherited_declarations("consumer", &inherited_getter()),
+        Ok(vec![declared("Base"), declared("Other")])
+    );
+}
+
+#[test]
+fn a_member_one_supertype_declares_stands_for_that_declaration_alone() {
+    let bodies = bodies(vec![rendered("fixture/Base|null[0]")], true);
+    let declared = KlibDependencyCallable {
+        module: "stdlib".to_owned(),
+        declaration: KlibDeclarationSignature::Accessor(getter(
+            rendered("fixture/Base.rawPtr|rawPtr{}[0]"),
+            0,
+        )),
+    };
+    assert_eq!(
+        bodies.inherited_declarations("consumer", &inherited_getter()),
+        Ok(vec![declared])
+    );
 }

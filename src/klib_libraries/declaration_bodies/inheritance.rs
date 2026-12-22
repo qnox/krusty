@@ -183,6 +183,16 @@ impl KlibDeclarationBodies {
         Ok(())
     }
 
+    /// Every serialized declaration the member `declaration` stands for: itself when a module
+    /// serializes it, else each declaration its fake override inherits.
+    pub(crate) fn inherited_declarations(
+        &self,
+        body_module: &str,
+        declaration: &KlibDeclarationSignature,
+    ) -> Result<Vec<KlibDependencyCallable>, ()> {
+        self.inherited(body_module, declaration)
+    }
+
     /// Every serialized declaration the fake override `declaration` inherits, through each
     /// direct supertype of its declaring class until a serialized declaration is reached.
     fn inherited(
