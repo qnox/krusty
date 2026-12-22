@@ -473,6 +473,7 @@ mod tests {
         ResolvedInterfaceDelegation {
             interface: iface_ty,
             source: ResolvedInterfaceDelegateSource::ConstructorBodyInitializer,
+            delegate_line: None,
             actual_surface_source: None,
             members: Box::new([ResolvedDelegatedMember::Property(prop)]),
             error_signature_declarations: Box::new([]),
