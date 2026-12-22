@@ -395,22 +395,6 @@ fn emit_default_store_narrowing(
     code.checkcast(class);
 }
 
-/// Name and descriptor of `function`'s `$default` bridge, the method a default lambda's
-/// `EnclosingMethod` names. `owner` is that bridge's class.
-pub(super) fn default_stub_method(ir: &IrFile, function: u32, owner: &str) -> (String, String) {
-    let declaration = &ir.functions[function as usize];
-    let result = jvm_declared_ty(&declaration.ret);
-    let parameters = if declaration.is_static {
-        static_default_stub_params(ir, function)
-    } else {
-        default_stub_params(ir, function, Ty::obj(owner))
-    };
-    (
-        format!("{}$default", declaration.name),
-        method_descriptor(&parameters, result),
-    )
-}
-
 pub(super) fn emit_omitted_default_placeholder(
     ir: &IrFile,
     cw: &mut ClassWriter,
@@ -813,6 +797,44 @@ pub(super) fn default_call_name(
 ///
 /// The default prefix has used the mask, and kotlinc's inlined body allocates its first local in
 /// that slot. The temporary leases stay: stack maps at the prefix still describe the entry locals.
+fn unbox_stub_parameters(
+    emitter: &mut Emitter<'_>,
+    code: &mut CodeBuilder,
+    copied: &CopiedInlineBody<'_>,
+) {
+    let ir = emitter.ir;
+    let boxed = default_stub_boxed_parameters(ir, copied.fid);
+    let mut indices = boxed.keys().copied().collect::<Vec<_>>();
+    indices.sort_unstable();
+    // A member stub's values follow its receiver in the slot map; a facade stub's lead it.
+    let receiver = usize::from(copied.receiver_value);
+    for index in indices {
+        let (Some(real), Some(&(slot, stub))) = (
+            copied.parameters.get(index),
+            emitter.slots.get(&((index + receiver) as u32)),
+        ) else {
+            panic!(
+                "a stub's boxed parameter {index} of function {} has no parameter slot",
+                copied.fid
+            );
+        };
+        let real = krusty::jvm::physical_type::ir_ty_to_jvm(real);
+        if real == stub {
+            continue;
+        }
+        load(stub, slot, code);
+        emit_adapted_unbox(ir, emitter.cw, &boxed, index, real, stub, code);
+        let target = emitter
+            .frame
+            .enter_temp(super::frame_map::TempRole::InlineArgument, real)
+            .slot();
+        store(real, target, code);
+        emitter
+            .slots
+            .insert((index + receiver) as u32, (target, real));
+    }
+}
+
 fn release_default_stub_suffix(
     emitter: &mut Emitter<'_>,
     parameter_count: usize,
@@ -889,6 +911,10 @@ fn emit_copied_inline_body(
     // The mask and marker parameters sit in the slots the body reuses. The default prefix has
     // already recorded its stack map against the method's entry locals, so the frame cursor can
     // return to the first of those slots.
+    // A parameter the stub takes boxed (a value class, or a primitive-bounded type parameter with
+    // a default) is unboxed into a fresh local the body reads, as kotlinc's inlined call binds its
+    // argument.
+    unbox_stub_parameters(emitter, code, &copied);
     release_default_stub_suffix(emitter, copied.stub_parameter_count, copied.mask_count);
     // A default expression may have moved the current line into its own body. The ordinary
     // method-entry checks resume at the declaration signature; `mark_line` naturally deduplicates

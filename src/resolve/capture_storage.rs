@@ -877,8 +877,13 @@ impl Checker<'_> {
             }
         }
         // The enclosing instance goes FIRST: lowering identifies it by POSITION (field 0), which is
-        // what both an outer member read and a `this@Outer` go through.
-        if needs_outer {
+        // what both an outer member read and a `this@Outer` go through. A named singleton enclosing
+        // class is materialized directly as a singleton, so nested local classes never capture `this$0`.
+        if needs_outer
+            && !enclosing_receiver
+                .as_ref()
+                .is_some_and(|receiver| self.is_singleton_class_receiver(receiver))
+        {
             match (enclosing_instance, enclosing_instance_role) {
                 (Some(outer), Some(role)) => result.values.push(AnonymousObjectCapture {
                     enum_entry_storage: None,
@@ -1074,7 +1079,7 @@ impl Checker<'_> {
             return;
         }
         self.diags
-            .error(span, "anonymous super argument has no resolved type");
+            .internal_error(span, "anonymous super argument has no resolved type");
     }
 
     /// Publish super-constructor arguments of an expression-position anonymous object after its

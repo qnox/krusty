@@ -3,7 +3,7 @@
 use super::*;
 
 impl BodyFirChecker<'_> {
-    fn record_expression_suspension(&mut self, source: ExprId) {
+    pub(super) fn record_expression_suspension(&mut self, source: ExprId) {
         let invoke = match self.info.expr_lowers.get(&source) {
             Some(
                 ExprLowering::Invoke { kind, .. } | ExprLowering::SafePropertyInvoke { kind, .. },
@@ -260,6 +260,14 @@ impl BodyFirChecker<'_> {
         self.record_generated_class_provenance(source, expression);
         if let Some(form) = form {
             self.body.record_source_form(expression, form);
+        }
+        if self.info.enhanced_values.contains(&source)
+            && matches!(
+                self.body.expr(expression).map(|e| &e.kind),
+                Some(FirExprKind::Call(_))
+            )
+        {
+            self.body.mark_enhanced_result(expression);
         }
         Ok(expression)
     }
