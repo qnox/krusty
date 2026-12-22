@@ -1090,6 +1090,24 @@ impl<'s> CallLinker for Linker<'_, 's> {
             .and_then(|identity| self.sources.intrinsics.atomic_field(&identity)))
     }
 
+    fn lateinit_initialization(
+        &self,
+        callee: &KlibDeclarationSignature,
+    ) -> Result<bool, KlibBodyDeclineReason> {
+        Ok(
+            match self
+                .sources
+                .bodies
+                .linked_origin(&self.active_module, callee)
+            {
+                KlibCalleeOrigin::Exact(identity) => {
+                    self.sources.callees.lateinit_initialization(&identity)
+                }
+                KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => false,
+            },
+        )
+    }
+
     fn atomic_array_element(
         &self,
         callee: &KlibPublicIdSignature,
@@ -1498,6 +1516,25 @@ impl<'s> CallLinker for Linker<'_, 's> {
             || super::callable_references::function_supertype(sub, sup)
     }
 
+    fn is_subtype_over(
+        &self,
+        parameters: &super::klib_types::KlibTypeParameters,
+        sub: Ty,
+        sup: Ty,
+        local: &dyn Fn(Ty) -> Option<Vec<Ty>>,
+    ) -> bool {
+        // Without the calling compilation's model no relation is proven beyond identity.
+        if self.sources.callees.class_type_oracle().is_none() {
+            return self.is_subtype(parameters, sub, sup);
+        }
+        let classes = self.declared_classes();
+        let model = super::same_library_class::BodyDeclaredClassModel {
+            local,
+            inner: &classes,
+        };
+        super::type_evidence::ordinary_subtype(Some(&model), parameters, sub, sup)
+    }
+
     fn link_reference(
         &mut self,
         ir: &mut IrFile,
@@ -1890,6 +1927,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                 header.linked_signature();
             return Ok(LinkedCallee {
                 callee: Callee::External {
+                    delegated_forwarder: None,
                     target: emitted.target(),
                     default_provider: None,
                     params: params.to_vec(),
@@ -2130,6 +2168,7 @@ impl<'s> Linker<'_, 's> {
         let (params, ret, context_count, extension_receiver, receiver) = header.linked_signature();
         Ok(LinkedCallee {
             callee: Callee::External {
+                delegated_forwarder: None,
                 target,
                 default_provider: None,
                 params: params.to_vec(),
@@ -2386,6 +2425,7 @@ impl<'s> Linker<'_, 's> {
         };
         Ok(LinkedCallee {
             callee: Callee::External {
+                delegated_forwarder: None,
                 target: emitted.target(),
                 default_provider: None,
                 params: intrinsic.params().to_vec(),
