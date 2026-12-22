@@ -509,9 +509,8 @@ impl Expansion {
             // A parameter the body hands to another inline function's crossinline parameter, which
             // that function keeps as a value, is created here as well.
             let spliced = mode == InlineExpansionMode::Splice
-                && !(crossinline
-                    && (used_as_value(ir, body, slot_in_body)
-                        || lambda_captures(ir, body, slot_in_body)))
+                && !((crossinline && used_as_value(ir, body, slot_in_body))
+                    || lambda_captures(ir, body, slot_in_body))
                 && !passed_to_retained_crossinline(ir, body, slot_in_body, &mut Vec::new());
             let slot = if omitted.contains(&ordinal_id) {
                 let default = defaults.get(ordinal).copied().flatten().ok_or_else(|| {
@@ -990,10 +989,10 @@ fn passed_to_retained_crossinline(
                                 == Some(&InlineExpansionMode::Splice);
                             let parameter = (base + position) as u32;
                             passed
-                                && ((modifiers.get(position)
+                                && (((modifiers.get(position)
                                     == Some(&crate::types::InlineParameterModifier::Crossinline)
-                                    && (used_as_value(ir, callee_body, parameter)
-                                        || lambda_captures(ir, callee_body, parameter)))
+                                    && used_as_value(ir, callee_body, parameter))
+                                    || lambda_captures(ir, callee_body, parameter))
                                     || passed_to_retained_crossinline(
                                         ir,
                                         callee_body,
@@ -1065,8 +1064,39 @@ fn used_as_value(ir: &IrFile, body: ExprId, slot: u32) -> bool {
     false
 }
 
-/// Whether an evaluated lambda captures the frame's slot. A lambda body has its own slots.
+/// Whether a lambda the expansion keeps captures the frame's slot. A lambda body has its own
+/// slots. A lambda handed to an inline function's inlined parameter is expanded in place, so what
+/// it captures is read from the frame there and does not make the slot a value; one a published,
+/// already expanded template creates for a value (a comparator's selector) does.
 fn lambda_captures(ir: &IrFile, root: ExprId, slot: u32) -> bool {
+    let mut inlined = HashSet::default();
+    let mut pending = vec![root];
+    let mut seen = HashSet::default();
+    while let Some(expression) = pending.pop() {
+        if !seen.insert(expression) {
+            continue;
+        }
+        if let IrExpr::Call { args, .. } = ir.expr(expression) {
+            if let Ok(Some(callee)) = inline_callee(ir, expression) {
+                let modes = ir.inline_expansion_modes(callee).unwrap_or_default();
+                for (position, argument) in args.iter().enumerate() {
+                    if modes.get(position) == Some(&InlineExpansionMode::Splice) {
+                        let mut value = *argument;
+                        while let IrExpr::TypeOp {
+                            op: IrTypeOp::ImplicitCoercion,
+                            arg,
+                            ..
+                        } = ir.expr(value)
+                        {
+                            value = *arg;
+                        }
+                        inlined.insert(value);
+                    }
+                }
+            }
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
     let mut pending = vec![(root, false)];
     let mut seen = HashSet::default();
     while let Some((expression, in_capture)) = pending.pop() {
@@ -1075,6 +1105,7 @@ fn lambda_captures(ir: &IrFile, root: ExprId, slot: u32) -> bool {
         }
         match ir.expr(expression) {
             IrExpr::GetValue(read) if in_capture && *read == slot => return true,
+            IrExpr::Lambda { .. } if inlined.contains(&expression) => {}
             IrExpr::Lambda { captures, .. } => {
                 pending.extend(captures.iter().map(|&capture| (capture, true)));
             }
