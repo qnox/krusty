@@ -1429,6 +1429,17 @@ fn native_official_dependency_bound_adapter_binds_the_extension_receiver_runs() 
     );
 }
 
+/// A library body calls an abstract member of an internal class of its own library.
+#[test]
+fn native_official_dependency_calls_an_abstract_member_of_an_internal_class_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyCallsAbstractMemberOfInternalClass.kt"
+        ),
+        "DependencyBodyCallsAbstractMemberOfInternalClass",
+    );
+}
+
 /// A library member reads `name` of a bound function reference.
 #[test]
 fn native_official_dependency_reads_the_name_of_a_function_reference_runs() {
