@@ -683,7 +683,11 @@ fn emit_bridge(
             &erased_desc,
             header.signature.as_deref(),
             &header.annotation_types(),
-            &krusty::ir::DeclarationAnnotations::default(),
+            // The entry is the member seen through the box, so it carries the member's own
+            // declaration annotations (an inherited `@IgnorableReturnValue` among them).
+            b.target_function
+                .and_then(|function| ir.function_annotations.get(&function))
+                .unwrap_or(&krusty::ir::DeclarationAnnotations::default()),
             &header.reflected,
         );
     }
@@ -922,7 +926,13 @@ fn emit_bridge(
             owner_is_interface: c.is_interface,
         },
     );
-    if let Some(annotations) = target_annotations.flatten() {
+    let declared = target_annotations.flatten().or_else(|| {
+        entry.and_then(|_| {
+            b.target_function
+                .and_then(|function| ir.function_annotations.get(&function))
+        })
+    });
+    if let Some(annotations) = declared {
         super::function_annotations::emit_declared(cw, annotations, &b.name, &erased_desc);
     }
     if !parameter_annotations.is_empty() {
