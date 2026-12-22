@@ -20,11 +20,15 @@ use crate::fir::{
     ResolvedDelegatedProperty, ResolvedDelegatedPropertyDeclaration,
     ResolvedDelegatedTypeParameter, ResolvedFunctionOverrideTarget,
     ResolvedInterfaceDelegateSource, ResolvedInterfaceDelegation, ResolvedModuleIndex, ResolvedTy,
+    ResolvedTypeParameterBound,
 };
 use crate::libraries::{FnKind, FunctionInfo, PropKind, PropertyInfo};
 use crate::symbol_source::{CompositeSource, SymbolSource};
 use crate::types::{Ty, TypeName};
 
+use super::override_plans::realizers::{
+    can_realize_interface_property, can_realize_interface_property_setter,
+};
 use super::SymbolTable;
 
 fn applied_function_parameters(function: &FunctionInfo) -> Vec<Ty> {
@@ -90,8 +94,10 @@ fn interface_owners(source: &dyn SymbolSource, root: Ty) -> Option<HashSet<TypeN
 }
 
 fn is_delegated_function(function: &FunctionInfo, interface_owners: &HashSet<TypeName>) -> bool {
-    function.kind == FnKind::Member
-        || function.kind == FnKind::Extension && interface_owners.contains(&function.callable.owner)
+    crate::symbol_resolver::member_is_inheritable(function.visibility)
+        && (function.kind == FnKind::Member
+            || function.kind == FnKind::Extension
+                && interface_owners.contains(&function.callable.owner))
 }
 
 fn effective_function<'a>(
@@ -191,7 +197,9 @@ fn effective_property<'a>(
     }
     let mut setters = nearest
         .into_iter()
-        .filter(|(candidate, ty)| candidate.setter.is_some() && equivalent(*ty, getter_ty))
+        .filter(|(candidate, ty)| {
+            can_realize_interface_property_setter(candidate) && equivalent(*ty, getter_ty)
+        })
         .map(|(candidate, _)| candidate);
     let setter = setters
         .clone()
@@ -302,6 +310,30 @@ fn applied_property_signature(
                 .collect(),
             property.ty,
         )),
+    }
+}
+
+pub(super) fn applied_property_receiver(
+    source: &dyn SymbolSource,
+    index: &ResolvedModuleIndex,
+    root: Ty,
+    property: &PropertyInfo,
+) -> Option<Ty> {
+    if property.kind != PropKind::MemberExtension {
+        return None;
+    }
+    match property.stable_declaration {
+        Some(declaration) => {
+            let property_id = index.property_for_declaration(declaration)?;
+            let receiver = index.property(property_id)?.extension_receiver?.get();
+            let applied_owner = applied_owner_type(source, root, property.owner)?;
+            let classifier = source.classifier(property.owner)?;
+            let bindings = crate::symbol_resolver::classifier_bindings(&classifier, applied_owner);
+            Some(crate::symbol_resolver::specialize_signature_receiver_type(
+                source, receiver, &bindings,
+            ))
+        }
+        None => property.receiver,
     }
 }
 
@@ -686,6 +718,7 @@ fn delegated_property_declaration(
 ) -> Option<ResolvedDelegatedPropertyDeclaration> {
     Some(ResolvedDelegatedPropertyDeclaration {
         target: declared.target,
+        external_property: property.getter.external_property_identity,
         owner: property.owner,
         ty: ResolvedTy::new(declared.ty).ok()?,
         applied_ty: ResolvedTy::new(applied_ty).ok()?,
@@ -823,7 +856,7 @@ fn delegated_property(
                 module_type_parameters(index, declaration.stable_declaration?)?
             }
             crate::fir::ResolvedPropertyOverrideTarget::External(_) => {
-                delegated_type_parameters(getter.getter.generic_sig.as_deref())?
+                delegated_type_parameters(source, getter.getter.generic_sig.as_deref())?
             }
         },
         ty: ResolvedTy::new(property_type).ok()?,
@@ -872,12 +905,7 @@ fn module_type_parameters(
             Some(ResolvedDelegatedTypeParameter {
                 name: index.type_parameter_name(parameter)?.into(),
                 semantic_name: index.type_parameter_semantic_name(parameter)?.into(),
-                bounds: index
-                    .type_parameter_header(parameter)?
-                    .bounds
-                    .iter()
-                    .map(|bound| bound.ty)
-                    .collect(),
+                bounds: index.type_parameter_header(parameter)?.bounds.clone(),
             })
         })
         .collect()
@@ -885,6 +913,7 @@ fn module_type_parameters(
 
 /// A delegated declaration's own type parameters, as its forwarder redeclares them.
 pub(super) fn delegated_type_parameters(
+    source: &dyn SymbolSource,
     signature: Option<&crate::libraries::GenericSig>,
 ) -> Option<Box<[ResolvedDelegatedTypeParameter]>> {
     let Some(signature) = signature else {
@@ -901,7 +930,23 @@ pub(super) fn delegated_type_parameters(
             Some(ResolvedDelegatedTypeParameter {
                 name: crate::types::type_parameter_source_name(semantic_name).into(),
                 semantic_name: semantic_name.as_str().into(),
-                bounds: resolved_types(bounds.iter().copied())?,
+                bounds: bounds
+                    .iter()
+                    .map(|&bound| {
+                        Some(ResolvedTypeParameterBound {
+                            ty: ResolvedTy::new(bound).ok()?,
+                            is_interface: ResolvedTypeParameterBound::is_interface_type(
+                                bound,
+                                |owner| {
+                                    source
+                                        .classifier(owner)
+                                        .is_some_and(|shape| shape.is_interface())
+                                },
+                            ),
+                        })
+                    })
+                    .collect::<Option<Vec<_>>>()?
+                    .into_boxed_slice(),
             })
         })
         .collect::<Option<Vec<_>>>()
@@ -1032,6 +1077,7 @@ fn delegation_members(
             .iter()
             .filter(|function| {
                 function.receiver_rank == 0
+                    && crate::symbol_resolver::member_is_inheritable(function.visibility)
                     && (function.kind == FnKind::Member
                         || function.kind == FnKind::Extension
                             && function.callable.owner == delegating_classifier)
@@ -1040,7 +1086,10 @@ fn delegation_members(
         let own_property_slots = own_callables
             .properties()
             .iter()
-            .filter(|property| property.receiver_rank == 0)
+            .filter(|property| {
+                property.receiver_rank == 0
+                    && crate::symbol_resolver::member_is_inheritable(property.visibility)
+            })
             .filter_map(property_slot)
             .collect::<Vec<_>>();
 
@@ -1091,7 +1140,7 @@ fn delegation_members(
             let primary = delegated_function_declaration(source, index, interface, function)?;
             let parameter_identities =
                 delegated_forwarder_parameter_identities(&primary.parameter_identities);
-            let type_parameters = delegated_type_parameters(function.generic_sig.as_ref())?;
+            let type_parameters = delegated_type_parameters(source, function.generic_sig.as_ref())?;
             let mut overridden = vec![primary];
             // An override view coalesces slots. Retain every exact direct declaration,
             // including superclass declarations whose existing slots this body replaces.
@@ -1194,7 +1243,10 @@ fn delegation_members(
             // method, not another interface declaration. The function slot already forwards that
             // exact external identity (`CharSequence.isEmpty`/`length`); emitting a Kotlin property
             // accessor as well would duplicate or rename the physical method.
-            .filter(|property| !property.accessor_derived())
+            .filter(|property| {
+                !property.accessor_derived()
+                    && crate::symbol_resolver::member_is_inheritable(property.visibility)
+            })
         {
             let Some(slot) = property_slot(property) else {
                 continue;
@@ -1223,6 +1275,7 @@ fn delegation_members(
                 .iter()
                 .filter(|property| property.receiver_rank != 0)
                 .filter(|property| property_slot(property) == Some(slot))
+                .filter(|property| can_realize_interface_property(property))
                 .filter(|property| {
                     source
                         .classifier(property.owner)
@@ -1246,25 +1299,50 @@ fn delegation_members(
     })
 }
 
+/// Checked resolution input for one `Interface by delegate` edge on a classifier.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct InterfaceDelegationInput {
+    pub interface: Ty,
+    pub source: ResolvedInterfaceDelegateSource,
+    pub delegate_line: Option<u32>,
+}
+
+impl InterfaceDelegationInput {
+    pub(super) fn from_header(
+        interface: Ty,
+        delegation: crate::fir::HeaderInterfaceDelegation,
+    ) -> Self {
+        let source = match delegation.source {
+            crate::fir::HeaderInterfaceDelegateSource::ConstructorParameter(parameter) => {
+                ResolvedInterfaceDelegateSource::ConstructorParameter(parameter)
+            }
+            crate::fir::HeaderInterfaceDelegateSource::ConstructorProperty(parameter) => {
+                ResolvedInterfaceDelegateSource::ConstructorProperty(parameter)
+            }
+            crate::fir::HeaderInterfaceDelegateSource::ConstructorBodyInitializer => {
+                ResolvedInterfaceDelegateSource::ConstructorBodyInitializer
+            }
+        };
+        Self {
+            interface,
+            source,
+            delegate_line: delegation.line,
+        }
+    }
+}
+
 /// Close the forwarding surface of one classifier once its callable identities are published: its
 /// interface delegations, then the superclass members it inherits as interface implementations.
 pub(super) fn publish_forwarding_surface(
     table: &SymbolTable,
     index: &mut ResolvedModuleIndex,
     (declaration, source_file, classifier): (crate::fir::DeclarationId, u32, TypeName),
-    delegations: Vec<(Ty, ResolvedInterfaceDelegateSource)>,
+    delegations: Vec<InterfaceDelegationInput>,
 ) -> Result<(), &'static str> {
     let delegations = delegations
         .into_iter()
-        .map(|(interface, delegate_source)| {
-            resolve_interface_delegation(
-                table,
-                index,
-                source_file,
-                classifier,
-                interface,
-                delegate_source,
-            )
+        .map(|delegation| {
+            resolve_interface_delegation(table, index, source_file, classifier, delegation)
         })
         .collect::<Option<Vec<_>>>()
         .ok_or("interface-delegation closure did not resolve")?;
@@ -1309,8 +1387,7 @@ pub(super) fn resolve_interface_delegation(
     index: &ResolvedModuleIndex,
     source_file: u32,
     delegating_classifier: TypeName,
-    interface: Ty,
-    source: ResolvedInterfaceDelegateSource,
+    delegation: InterfaceDelegationInput,
 ) -> Option<ResolvedInterfaceDelegation> {
     resolve_delegation(
         index,
@@ -1318,7 +1395,7 @@ pub(super) fn resolve_interface_delegation(
         table.libraries.as_ref(),
         source_file,
         delegating_classifier,
-        (interface, source),
+        delegation,
         |file| crate::module_symbols::ModuleSymbols::for_file(table, file),
     )
 }
@@ -1328,8 +1405,7 @@ pub(super) fn resolve_streamed_interface_delegation(
     index: &ResolvedModuleIndex,
     source_file: u32,
     delegating_classifier: TypeName,
-    interface: Ty,
-    source: ResolvedInterfaceDelegateSource,
+    delegation: InterfaceDelegationInput,
 ) -> Option<ResolvedInterfaceDelegation> {
     resolve_delegation(
         index,
@@ -1337,7 +1413,7 @@ pub(super) fn resolve_streamed_interface_delegation(
         platform,
         source_file,
         delegating_classifier,
-        (interface, source),
+        delegation,
         |file| crate::fir::StreamedModuleSymbols::for_file(index, file),
     )
 }
@@ -1348,13 +1424,17 @@ fn resolve_delegation<Module: SymbolSource>(
     platform: &dyn crate::libraries::SemanticPlatform,
     source_file: u32,
     delegating_classifier: TypeName,
-    (interface, source): (Ty, ResolvedInterfaceDelegateSource),
+    delegation: InterfaceDelegationInput,
     module_for_file: impl Fn(u32) -> Module,
 ) -> Option<ResolvedInterfaceDelegation> {
     let source_module = module_for_file(source_file);
     let source_symbols = CompositeSource::new(vec![&source_module, platform]);
-    let actual_surface_source =
-        actual_interface_surface_source(&source_symbols, fragments, source_file, interface);
+    let actual_surface_source = actual_interface_surface_source(
+        &source_symbols,
+        fragments,
+        source_file,
+        delegation.interface,
+    );
     let actual_module = actual_surface_source.map(module_for_file);
     let actual_symbols = actual_module
         .as_ref()
@@ -1363,11 +1443,12 @@ fn resolve_delegation<Module: SymbolSource>(
         actual_symbols.as_ref().unwrap_or(&source_symbols),
         index,
         delegating_classifier,
-        interface,
+        delegation.interface,
     )?;
     Some(ResolvedInterfaceDelegation {
-        interface: ResolvedTy::new(interface).ok()?,
-        source,
+        interface: ResolvedTy::new(delegation.interface).ok()?,
+        source: delegation.source,
+        delegate_line: delegation.delegate_line,
         actual_surface_source,
         members: plan.members,
         error_signature_declarations: plan.error_signature_declarations,

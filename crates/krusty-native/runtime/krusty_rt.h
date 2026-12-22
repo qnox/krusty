@@ -593,6 +593,7 @@ KRef kt_mutable_list_of(KRef elements);
 KRef kt_mutable_list_copy_of(KRef elements);
 kt_boolean kt_mutable_list_add(KRef self, KRef value);
 void kt_mutable_list_add_at(KRef self, kt_int index, KRef value);
+void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum);
 /* Answers the element that was there, as Kotlin's `set` does. */
 KRef kt_mutable_list_set(KRef self, kt_int index, KRef value);
 KRef kt_mutable_list_remove_at(KRef self, kt_int index);
@@ -601,11 +602,7 @@ kt_boolean kt_mutable_list_remove(KRef self, KRef value);
 kt_boolean kt_mutable_list_remove_all(KRef self, KRef elements);
 kt_boolean kt_mutable_list_retain_all(KRef self, KRef elements);
 void kt_mutable_list_clear(KRef self);
-/* `list += element` and `list += elements`: Kotlin's `plusAssign`, which is `add`/`addAll` and
-   answers `Unit`. */
-void kt_mutable_list_plus_assign(KRef self, KRef value);
 void kt_mutable_list_add_all(KRef self, KRef elements);
-void kt_mutable_list_add_all_reading_first(KRef self, KRef elements);
 /* `addAll(index, elements)`: whether the argument held any element. */
 kt_boolean kt_mutable_list_add_all_at(KRef self, kt_int index, KRef elements);
 kt_boolean kt_mutable_list_add_all_at_reading_first(KRef self, kt_int index, KRef elements);
@@ -831,6 +828,7 @@ KRef kt_any_to_string(KRef self);
 /* `a.equals(b)` and `a.hashCode()` through the receiver's vtable; null-safe in Kotlin's sense
    (`null` equals only `null`, and hashes to 0). */
 kt_boolean kt_equals(KRef a, KRef b);
+kt_boolean kt_equals_of_receiver(KRef a, KRef b);
 kt_int kt_hash_code(KRef value);
 
 /* `obj is type`: false for null, else true when `type` is on the object's superclass chain. */
@@ -1083,6 +1081,7 @@ extern const KType kt_type_hash_map;
 extern const KType kt_type_hash_set;
 /* `Map.Entry` and `MutableMap.MutableEntry`, the interfaces an entry implements. */
 extern const KType kt_type_map_entry;
+extern const KType kt_type_map_entry_ref;
 extern const KType kt_type_mutable_map_entry;
 
 /* A `HashMap` or `EmptyMap`. */

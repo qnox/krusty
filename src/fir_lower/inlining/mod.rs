@@ -332,6 +332,7 @@ impl BodyLowering<'_> {
                 None
                 | Some(
                     crate::ir::IrEnclosure::Constructor { .. }
+                    | crate::ir::IrEnclosure::DefaultConstructor { .. }
                     | crate::ir::IrEnclosure::File
                     | crate::ir::IrEnclosure::ClassInitializer(_)
                     | crate::ir::IrEnclosure::Classifier(_)
@@ -344,6 +345,7 @@ impl BodyLowering<'_> {
                 // retain its source spelling. Never invent one when that provenance is absent.
                 Some(
                     crate::ir::IrEnclosure::Function(_)
+                    | crate::ir::IrEnclosure::DefaultFunction(_)
                     | crate::ir::IrEnclosure::VersionWrapper { .. }
                     | crate::ir::IrEnclosure::Lambda(_),
                 ) => return None,
@@ -709,6 +711,8 @@ impl BodyLowering<'_> {
             };
             default_lambda_implementations.push(impl_fn);
             default_lambda_origin.insert(impl_fn, declared);
+            // The lambda is the expansion's copy of the declaration's default.
+            frame.record_copy(self.ir, lambda, function);
             // The lambda's body is the callee's code of the lambda's own class.
             if let IrExpr::Lambda {
                 inline_body: Some(body),

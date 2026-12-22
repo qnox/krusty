@@ -695,7 +695,14 @@ fn specialize_checked_operation(
             specialize_ty(end_type, bindings);
             specialize_ty(result, bindings);
         }
-        IrCheckedOperation::RangeLoop { counter, .. } => specialize_ty(counter, bindings),
+        IrCheckedOperation::RangeLoop {
+            variable_ty,
+            counter,
+            ..
+        } => {
+            specialize_ty(variable_ty, bindings);
+            specialize_ty(counter, bindings);
+        }
         IrCheckedOperation::AtomicField { .. }
         // A designated field's storage type is its class's, which no inline binding names.
         | IrCheckedOperation::FieldDesignation { .. }

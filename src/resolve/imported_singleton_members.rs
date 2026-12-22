@@ -41,7 +41,7 @@ impl Checker<'_> {
                         extension_receiver: None,
                         class_receiver: false,
                         current: false,
-                        receiver_depth: 0,
+                        receiver_depth: usize::MAX,
                         dsl_shadowed: false,
                     },
                     declared_name,

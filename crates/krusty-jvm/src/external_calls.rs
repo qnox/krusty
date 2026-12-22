@@ -29,8 +29,7 @@ pub(super) fn realize(
     )
 }
 
-/// Realize the calls native plugins generated, from expression `first` on, to the runtime
-/// declarations they selected at the handoff, and the file's calls to declarations a plugin's
+/// Realize the calls native plugins generated to the runtime declarations they selected at the handoff, and the file's calls to declarations a plugin's
 /// transform appended parameters to, which the plugin has now passed. The file's other dependency
 /// calls were realized at lowering; any other expression a plugin appended keeps its own
 /// realization path.
@@ -40,7 +39,6 @@ pub(super) fn realize_plugin_runtime_calls(
     classpath: &Classpath,
     callables: &krusty::backend::CheckedBackendCallables,
     default_call_operands: &mut DefaultCallOperands,
-    first: usize,
 ) -> Result<(), ExternalRealizationError> {
     realize_expressions(
         ir,
@@ -48,7 +46,7 @@ pub(super) fn realize_plugin_runtime_calls(
         classpath,
         callables,
         default_call_operands,
-        Realized::PluginRuntimeCalls { first },
+        Realized::PluginRuntimeCalls,
     )
 }
 
@@ -57,18 +55,17 @@ pub(super) fn realize_plugin_runtime_calls(
 enum Realized {
     /// Every dependency call and construction of the file.
     File,
-    /// The calls to plugin-selected runtime declarations among the expressions from `first` on,
-    /// and every call to a declaration with appended parameters.
-    PluginRuntimeCalls { first: usize },
+    /// The calls to plugin-selected runtime declarations that earlier passes left unrealized, and
+    /// every call to a declaration with appended parameters.
+    PluginRuntimeCalls,
 }
 
 impl Realized {
-    /// Whether this pass realizes `expression`, the one at `index`. A call to a declaration a
+    /// Whether this pass realizes `expression`. A call to a declaration a
     /// plugin's transform appended parameters to waits for the plugin pass, which runs after the
     /// plugin has passed them.
     fn includes(
         self,
-        index: usize,
         expression: &IrExpr,
         callables: &krusty::backend::CheckedBackendCallables,
     ) -> bool {
@@ -86,11 +83,9 @@ impl Realized {
             target.is_some_and(|target| !callables.plugin_runtime_appended(target).is_empty());
         match self {
             Self::File => !appended,
-            Self::PluginRuntimeCalls { first } => {
+            Self::PluginRuntimeCalls => {
                 appended
-                    || (index >= first
-                        && target
-                            .is_some_and(|target| callables.is_plugin_runtime_callable(target)))
+                    || target.is_some_and(|target| callables.is_plugin_runtime_callable(target))
             }
         }
     }
@@ -113,7 +108,7 @@ fn realize_expressions(
     let polymorphic_casts = super::signature_polymorphic_calls::cast_targets(ir);
     let mut realized_calls = Vec::new();
     for index in 0..expression_count {
-        if !realized.includes(index, &ir.exprs[index], callables) {
+        if !realized.includes(&ir.exprs[index], callables) {
             continue;
         }
         let expression = u32::try_from(index).expect("too many common IR expressions");
@@ -473,6 +468,7 @@ fn realize_expressions(
             });
             ir.exprs[index] = IrExpr::Call {
                 callee: Box::new(Callee::External {
+                    delegated_forwarder: None,
                     target,
                     default_provider: None,
                     params: parameters.to_vec(),
@@ -498,6 +494,7 @@ fn realize_expressions(
             substitutions,
             defaults,
             extension_receiver_parameter,
+            delegated_forwarder,
         ) = match &ir.exprs[index] {
             IrExpr::Call {
                 callee: call_callee,
@@ -510,6 +507,7 @@ fn realize_expressions(
                 substitutions,
                 defaults,
                 extension_receiver_parameter,
+                delegated_forwarder,
                 ..
             } = &**call_callee =>
             {
@@ -521,6 +519,7 @@ fn realize_expressions(
                     substitutions.clone(),
                     defaults.clone(),
                     *extension_receiver_parameter,
+                    delegated_forwarder.clone(),
                 )
             }
             _ => continue,
@@ -1130,6 +1129,15 @@ fn realize_expressions(
             } => super::annotation_constructions::construction_interface(ir, *receiver),
             _ => None,
         };
+        let forwarder = delegated_forwarder
+            .as_deref()
+            .map(|bound| {
+                (
+                    krusty::jvm::names::method_descriptor(&bound.parameters, bound.result),
+                    bound.result,
+                )
+            })
+            .filter(|_| kind == ExternalCallableKind::Member);
         let IrExpr::Call {
             callee,
             dispatch_receiver,
@@ -1441,10 +1449,19 @@ fn realize_expressions(
                                 classifier: missing.0,
                             }
                         })?;
+                        // A call on a class delegating the interface binds to the class's own
+                        // forwarder, which signs the member as the class sees it.
+                        let dispatched_descriptor = match &forwarder {
+                            Some((forwarded, result)) => {
+                                physical_result = *result;
+                                forwarded.clone()
+                            }
+                            None => descriptor.clone(),
+                        };
                         let dispatch = Callee::Virtual {
                             owner,
                             name: physical_name.clone(),
-                            descriptor: descriptor.clone(),
+                            descriptor: dispatched_descriptor,
                             params: None,
                             interface,
                             module_target: None,
