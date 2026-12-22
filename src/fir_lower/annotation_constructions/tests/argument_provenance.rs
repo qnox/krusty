@@ -9,15 +9,22 @@ fn closed_default_replay_preserves_written_order_and_omitted_members() {
         "ClosedDefaults",
     );
     let inner = type_name("Inner");
+    let expected = include_str!(
+        "../../../../tests/fixtures/annotation_default_provenance/inner.annotation.hex"
+    )
+    .trim();
+    assert!(!ir.annotation_constructions.iter().any(|(expression, construction)| {
+        construction.interface == inner
+            && matches!(ir.expr(*expression), IrExpr::New { defaults, .. } if defaults.is_empty())
+    }));
     let payloads = ir
         .annotation_constructions
         .iter()
-        .filter(|(_, construction)| construction.interface == inner)
+        .filter(|(expression, construction)| {
+            construction.interface == inner
+                && matches!(ir.expr(**expression), IrExpr::New { defaults, .. } if defaults.as_ref() == [0])
+        })
         .map(|(expression, _)| {
-            assert!(
-                matches!(ir.expr(*expression), IrExpr::New { defaults, .. } if defaults.as_ref() == [0]),
-                "nested annotation default keeps runtime omission on both declaration and replay"
-            );
             let Some(AnnoValue::Annotation(annotation)) =
                 element_value(&ir, *expression, Ty::obj_name(inner))
             else {
@@ -47,9 +54,5 @@ fn closed_default_replay_preserves_written_order_and_omitted_members() {
                 .collect::<String>()
         })
         .collect::<Vec<_>>();
-    let expected = include_str!(
-        "../../../../tests/fixtures/annotation_default_provenance/inner.annotation.hex"
-    )
-    .trim();
     assert_eq!(payloads, [expected, expected]);
 }

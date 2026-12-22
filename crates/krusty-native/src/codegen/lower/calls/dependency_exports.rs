@@ -5,6 +5,16 @@ use super::super::implementor_dispatch::DependencyInterfaceMember;
 use super::*;
 
 impl BodyLowering<'_, '_, '_> {
+    /// Whether the callable's declaring classifier is an annotation class. Its members are reached
+    /// through the declaring module's exported accessors: an annotation has no implementor in
+    /// source, so there is no interface table to look an override up in.
+    fn owner_is_annotation(&self, realization: &krusty::backend::BackendCallableFact) -> bool {
+        self.file
+            .classifiers
+            .classifier(realization.physical_owner)
+            .is_some_and(|fact| fact.is_annotation())
+    }
+
     /// An interface property without a concrete accessor export still dispatches through the
     /// exact property identity its declaring module and every implementor published. Runtime
     /// property operations have already had priority when this fallback is reached.
@@ -16,6 +26,7 @@ impl BodyLowering<'_, '_, '_> {
         let realization = access.callable;
         if !access.dispatches()
             || !realization.owner_is_interface
+            || self.owner_is_annotation(realization)
             || !realization.is_member_function()
         {
             return None;
@@ -123,18 +134,14 @@ impl BodyLowering<'_, '_, '_> {
                 return Some(result);
             }
         }
-        // A read through a library interface some class of this file implements may reach that
-        // class's getter, so it is not the interface's own default getter called directly: the
-        // member arms that follow answer it, as they do a call of a member function.
+        // A call through a dependency interface's property accessor is virtual: the receiver's
+        // class may override it, even when the receiver is typed by a subinterface or lives in
+        // another unit. The exported default body is what a class that inherits the default
+        // reaches from its dispatch record, so a virtual access never enters it directly.
         if access.dispatches()
-            && !access.writes()
-            && realization.owner_is_interface
-            && access
-                .receiver
-                .and_then(|receiver| self.checked_type(receiver))
-                .map(Ty::non_null)
-                .and_then(|ty| ty.obj_internal())
-                .is_some_and(|internal| self.file.implements_dependency(internal))
+            && access.receiver.is_some()
+            && super::is_virtual_interface_member(realization)
+            && !self.owner_is_annotation(realization)
         {
             return None;
         }

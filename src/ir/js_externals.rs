@@ -6,11 +6,54 @@ use crate::types::Ty;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IrJsExternalType {
     Kotlin(Ty),
-    /// A Kotlin function value invoked by the JavaScript host.
-    Callback(Ty),
     Reference {
         nullable: bool,
     },
+    /// A Kotlin function value the host calls as a JavaScript function. `callback` indexes the
+    /// declaration's `callbacks`, which say how each parameter and the result of the function
+    /// cross.
+    Function {
+        nullable: bool,
+        callback: u32,
+    },
+}
+
+/// How the parameters and the result of a Kotlin function value cross when the host calls it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IrJsExternalCallback {
+    pub parameters: Vec<IrJsExternalType>,
+    pub result: IrJsExternalType,
+}
+
+impl IrJsExternalType {
+    /// Whether a value of `ty` crosses by value, as Kotlin/Wasm's JavaScript interop passes it: a
+    /// number, `Char` (its code), `Long` (a `BigInt`), the unsigned integers (their unsigned value),
+    /// `Boolean`, `String`, or a `Unit` result. Each but `Unit` also crosses when nullable, as its
+    /// value or `null`.
+    pub fn crosses_by_value(ty: Ty) -> bool {
+        ty == Ty::Unit
+            || matches!(
+                ty.non_null(),
+                Ty::String
+                    | Ty::Boolean
+                    | Ty::Byte
+                    | Ty::Short
+                    | Ty::Char
+                    | Ty::Int
+                    | Ty::Long
+                    | Ty::Float
+                    | Ty::Double
+                    | Ty::UByte
+                    | Ty::UShort
+                    | Ty::UInt
+                    | Ty::ULong
+            )
+    }
+
+    /// Whether `ty` is a nullable scalar, which crosses as a presence flag and its value.
+    pub fn is_nullable_scalar(ty: Ty) -> bool {
+        ty.is_nullable() && ty.non_null() != Ty::String && Self::crosses_by_value(ty)
+    }
 }
 
 /// The operation the JavaScript host implements for an external Kotlin declaration.
@@ -28,4 +71,6 @@ pub struct IrJsExternal {
     pub operation: IrJsExternalOperation,
     pub parameters: Vec<IrJsExternalType>,
     pub result: IrJsExternalType,
+    /// The function values the operands cross as, by `Function::callback`.
+    pub callbacks: Vec<IrJsExternalCallback>,
 }

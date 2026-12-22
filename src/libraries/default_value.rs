@@ -31,15 +31,12 @@ pub enum DefaultValue {
         array_type: Ty,
         elements: Vec<DefaultValue>,
     },
-    /// A nested annotation instance, along with the nested annotation declaration's own parameter
-    /// defaults so its default constructor stub preserves them. A member the instance writes
-    /// carries its value; an omitted member is `None` and takes its entry in `defaults`.
+    /// A nested annotation instance whose every member value is present.
     Annotation {
-        classifier: TypeName,
-        /// The source annotation constructor the instance selects, when this module declares it.
         constructor: Option<crate::fir::DeclarationId>,
+        classifier: TypeName,
         members: Vec<(String, Ty)>,
-        values: Vec<Option<DefaultValue>>,
+        values: Vec<DefaultValue>,
         defaults: Vec<Option<DefaultValue>>,
         arguments: super::AnnotationArgumentProvenance,
     },

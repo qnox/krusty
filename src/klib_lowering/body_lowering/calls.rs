@@ -417,8 +417,9 @@ impl BodyLowering<'_> {
     /// `operand!!`, lowered as checked FIR lowers the source assertion: the operand, checked for
     /// `null`, typed as its non-null type and widened to `ty` when `ty` is a non-null supertype.
     ///
-    /// The intrinsic is `CHECK_NOT_NULL<T0 : Any>(arg0: T0?): T0`: the call is normally typed by
-    /// its type argument, or by a non-null supertype of `T0`, and its operand is an argument of
+    /// The intrinsic is `CHECK_NOT_NULL<T0 : Any>(arg0: T0?): T0`: kotlinc types the call by what
+    /// consumes it, so it is typed by its type argument or by any supertype of `T0`, nullable or
+    /// not (`last = array[i]!!` into a `String?` property), and its operand is an argument of
     /// `T0?`, converted as any call's argument is. A compiler plugin may rewrite the operand after
     /// the type argument was inferred, as atomicfu replaces a reference atomic's read with the
     /// `Any?` read of its field.
@@ -433,7 +434,7 @@ impl BodyLowering<'_> {
         };
         let asserted = self.semantic(asserted)?;
         let operand = self.operand(operand, Ty::nullable(asserted))?;
-        if asserted.is_nullable() || ty.is_nullable() {
+        if asserted.is_nullable() {
             return Err(mismatch(
                 "`CHECK_NOT_NULL` is typed apart from its type argument",
             ));
@@ -672,13 +673,12 @@ impl BodyLowering<'_> {
             }
             Some("NOT_IN") => {
                 let expression = self.arena.expr(operand);
-                // A `!in` negates the `contains` call the membership is.
+                // A `!in` negates the `contains` call the membership is. Earlier producers mark that nested
+                // call `IN`, with `NOT_IN` on the outer negation.
                 // A prepared body has an inline `contains` already inlined: the membership is then
                 // the value of the inline-arguments block that holds the inlined call.
                 let negates_membership = match &expression.kind {
-                    KlibIrExprKind::Call { access, .. } => {
-                        access.origin.as_deref() == Some("NOT_IN")
-                    }
+                    KlibIrExprKind::Call { access, .. } => is_membership_call(access),
                     KlibIrExprKind::Block {
                         origin, statements, ..
                     } => {
@@ -818,13 +818,16 @@ impl BodyLowering<'_> {
             KlibIrSignature::Accessor(accessor) => {
                 qualifier_declares(member_owner(accessor.property())?)?;
                 let LinkedAccessorCall::Function(linked) =
-                    self.linker.link_accessor(self.ir, accessor)?
+                    self.linker.link_super_accessor(self.ir, accessor)?
                 else {
                     return unsupported(
                         "a `super` call of an accessor this unit does not implement",
                     );
                 };
-                (KlibDeclarationSignature::Accessor(accessor.clone()), linked)
+                (
+                    KlibDeclarationSignature::Accessor(accessor.clone()),
+                    *linked,
+                )
             }
             KlibIrSignature::FileLocal { .. } | KlibIrSignature::TypeParameter { .. } => {
                 return unsupported("a `super` call of a member without a public signature")
@@ -855,30 +858,34 @@ impl BodyLowering<'_> {
 
     /// The call without dispatch of `function`, the method this unit emits for the `qualifier`'s
     /// member, on `receiver`: the dependency member it implements is the `super` call's
-    /// declaration.
+    /// declaration. A method that implements none has no such call, which is `None`.
     fn super_callee(
         &self,
         function: crate::ir::FunId,
         qualifier: crate::types::TypeName,
         receiver: ExprId,
-    ) -> Lowered<Callee> {
+    ) -> Lowered<Option<Callee>> {
         let mut implemented = self
             .ir
             .dependency_methods
             .iter()
             .filter(|(_, &method)| method == function)
             .map(|(&declaration, _)| declaration);
-        let (Some(declaration), None) = (implemented.next(), implemented.next()) else {
-            return Err(mismatch(
-                "a `super` call's member is not exactly one method of its class",
-            ));
+        let declaration = match (implemented.next(), implemented.next()) {
+            (None, _) => return Ok(None),
+            (Some(declaration), None) => declaration,
+            (Some(_), Some(_)) => {
+                return Err(mismatch(
+                    "a `super` call's member implements more than one dependency member",
+                ));
+            }
         };
         let dispatch_owner = self
             .lowered_type(receiver)
             .kotlin_class_internal()
             .ok_or_else(|| mismatch("a `super` call's receiver is not a class instance"))?;
         let declared = &self.ir.functions[function as usize];
-        Ok(Callee::Super {
+        Ok(Some(Callee::Super {
             qualifier,
             owner: qualifier,
             dispatch_owner,
@@ -895,7 +902,7 @@ impl BodyLowering<'_> {
             )),
             defaults: Vec::new(),
             source_member: None,
-        })
+        }))
     }
 
     /// The call without dispatch of the dependency member `target`, which the unit realizes
@@ -1014,11 +1021,46 @@ impl BodyLowering<'_> {
                 context_count: linked.context_count,
                 class_type_parameters: &linked.class_type_parameters,
                 parameter_defaults: &linked.parameter_defaults,
-                vararg: None,
+                vararg: linked.vararg,
                 declaration: Some((&declared_parameters, &declared_formals)),
             },
         )?;
         self.linked_call_with_operands(linked, operands, dispatch, Some(access))
+    }
+
+    /// Check that a reference's explicit type arguments satisfy the complete declared bounds of
+    /// the generic declaration `linked` it forwards to.
+    pub(super) fn check_declared_bounds(
+        &self,
+        linked: &LinkedCallee,
+        access: &KlibIrMemberAccess,
+    ) -> Lowered<()> {
+        let formals = &linked.type_parameters;
+        let Some(bounds) = linked.type_parameter_bounds.as_ref().filter(|bounds| {
+            bounds.len() == formals.len() && formals.len() == access.type_arguments.len()
+        }) else {
+            return Err(mismatch(
+                "a reference has no complete declaration type application",
+            ));
+        };
+        let bindings = self
+            .bind_type_arguments(formals, access, &crate::fx_hash::HashMap::default(), None)?
+            .bindings;
+        for (formal, bounds) in formals.iter().zip(bounds) {
+            for bound in bounds {
+                let expected = crate::types::ty_subst_formals(*bound, formals, &bindings);
+                if !self.linker.constructor_bound(
+                    self.header.type_parameters(),
+                    bindings[formal],
+                    expected,
+                ) {
+                    return Err(mismatch(
+                        "a reference's type argument violates its declaration bound",
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// A call of `linked` with the operands its call site supplies, dispatched as `dispatch`.
@@ -1042,15 +1084,21 @@ impl BodyLowering<'_> {
             (*params, *ret) = (operands.params, operands.ret);
             // The `contains` call an `in` or `!in` wrote keeps its serialized operator origin, as
             // checked FIR lowering gives the source's.
-            if matches!(
-                access.and_then(|access| access.origin.as_deref()),
-                Some("IN" | "NOT_IN")
-            ) {
+            if access.is_some_and(is_membership_call) {
                 *operator = Some(crate::ir::IrCallOperator::In);
             }
         }
         let suspend_result = match &callee {
             Callee::External { target, .. } if self.linker.is_suspend_callable(*target) => {
+                Some(operands.ret)
+            }
+            // A suspend function this unit declares keeps its call's source result too: the
+            // declaration's own result is not the call's where it names a type parameter. An
+            // inline one is expanded in place, so the call is no suspension point of its own.
+            Callee::Local(function) | Callee::LocalWithDefaults { function, .. }
+                if self.ir.suspend_funs.contains(function)
+                    && !self.ir.inline_only_fns.contains(function) =>
+            {
                 Some(operands.ret)
             }
             _ => None,
@@ -1089,8 +1137,15 @@ impl BodyLowering<'_> {
         // names the dependency member the method implements, which is called without dispatch.
         if let (CallDispatch::Direct(direct), Some(receiver)) = (&dispatch, dispatch_receiver) {
             match &callee {
+                // A method of the unit's own class that implements no dependency member, open or
+                // not, has no member to name: its `super` call is the direct call of the method
+                // that the unit's own call of it already is.
                 Callee::Local(function) if self.ir.overridable_method(*function).is_some() => {
-                    callee = self.super_callee(*function, direct.qualifier, receiver)?;
+                    if let Some(super_callee) =
+                        self.super_callee(*function, direct.qualifier, receiver)?
+                    {
+                        callee = super_callee;
+                    }
                 }
                 Callee::External {
                     target,
@@ -1483,6 +1538,9 @@ impl BodyLowering<'_> {
         if let Some((classifier, member)) = self.linker.implicit_enum_member(self.ir, &signature)? {
             return self.implicit_enum_member(classifier, member, access, ty);
         }
+        if self.linker.lateinit_initialization(&signature)? {
+            return self.lateinit_initialization(access, ty);
+        }
         if access.type_arguments.is_empty() {
             if let Some(primitive) = self.linker.common_primitive(&signature)? {
                 return self.primitive_call(primitive, access, ty);
@@ -1492,7 +1550,7 @@ impl BodyLowering<'_> {
             LinkedAccessorCall::Property(linked) => linked,
             // An accessor the unit emits is called as any function of the unit is, binding its
             // own type parameters at the access's type arguments.
-            LinkedAccessorCall::Function(linked) => return self.linked_call(linked, access, ty),
+            LinkedAccessorCall::Function(linked) => return self.linked_call(*linked, access, ty),
             LinkedAccessorCall::Program {
                 property,
                 write,
@@ -1859,7 +1917,12 @@ impl BodyLowering<'_> {
     /// The generic class `declared` names, applied to the type arguments the dispatch receiver
     /// `lowered` applies to it through its hierarchy.
     fn class_arguments(&self, lowered: ExprId, declared: Ty) -> Lowered<Ty> {
-        let actual = self.lowered_type(lowered);
+        self.dispatch_class_application(self.lowered_type(lowered), declared)
+    }
+
+    /// The class `declared` names, applied to the type arguments the dispatch receiver
+    /// `actual` applies to it through its hierarchy.
+    pub(super) fn dispatch_class_application(&self, actual: Ty, declared: Ty) -> Lowered<Ty> {
         let owner = declared
             .kotlin_class_internal()
             .ok_or_else(|| mismatch("a generic member's receiver is not a class"))?;
@@ -2308,6 +2371,10 @@ pub(super) fn arguments(access: &KlibIrMemberAccess) -> Vec<Option<KlibIrExprId>
             .chain(values.iter().copied())
             .collect(),
     }
+}
+
+fn is_membership_call(access: &KlibIrMemberAccess) -> bool {
+    matches!(access.origin.as_deref(), Some("IN" | "NOT_IN"))
 }
 
 /// The two operands of a built-in binary operator answering `ty`, which must be `Boolean`.

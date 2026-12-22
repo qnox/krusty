@@ -16,12 +16,11 @@ impl Checker<'_> {
         argument: ExprId,
         element_hint: Option<Ty>,
     ) -> Ty {
-        let spread_array = |element| Ty::obj_args("kotlin/Array", &[Ty::out_projection(element)]);
         let expected = element_hint
             .filter(|hint| !matches!(hint.kind(), TyKind::InProjection(_)))
             .map(|hint| {
                 if matches!(hint.kind(), TyKind::OutProjection(_)) {
-                    spread_array(hint.projection_read_ty())
+                    Ty::spread_array(hint.projection_read_ty())
                 } else {
                     Ty::obj_args("kotlin/Array", &[hint])
                 }
@@ -40,7 +39,7 @@ impl Checker<'_> {
             return Ty::Error;
         };
         self.expect_assignable(
-            spread_array(contributed),
+            Ty::spread_array(contributed),
             actual,
             self.span(argument),
             "array spread",

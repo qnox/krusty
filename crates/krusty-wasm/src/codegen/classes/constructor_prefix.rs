@@ -156,7 +156,17 @@ fn callable_receiver(argument: &IrCtorArg) -> bool {
     matches!(
         argument.capture_identity,
         None | Some(ClassCaptureIdentity::Receiver(_))
-    ) && matches!(argument.ty.kind(), TyKind::Obj(_, _) | TyKind::Fun(_))
+    ) && reference_carried(argument.ty)
+}
+
+// An object, a function value, or a type parameter. `lower::carrier` carries every one of them as a
+// reference: a type parameter's value is erased, boxed where its bound is a scalar class, and read
+// at that scalar where it is used (see `boxes::scalar_class_bound`).
+fn reference_carried(ty: Ty) -> bool {
+    matches!(
+        ty.kind(),
+        TyKind::Obj(_, _) | TyKind::Fun(_) | TyKind::TyParam(..)
+    )
 }
 
 // The classifier of an enclosing receiver that has no checked declaration and no capture

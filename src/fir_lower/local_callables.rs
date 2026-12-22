@@ -866,21 +866,20 @@ impl BodyLowering<'_> {
                     [realization.physical_parameter(realization.context_parameter_count as usize)],
             );
         }
-        parameters.extend(reference.params.iter().copied());
-        let adapter_parameter_count = parameters.len();
-        let wrapper = self.ir.add_fun(IrFunction {
-            name: format!(
-                "$fir_local_ref_{}_{}",
-                self.body.owner().raw(),
-                self.ir.functions.len()
-            ),
-            param_checks: vec![None; parameters.len()],
-            params: parameters,
-            ret: crate::types::stored_value_ty(reference.ret),
-            body: Some(body),
-            is_static: true,
-            dispatch_receiver: None,
-        });
+        let wrapper = self
+            .add_callable_reference_adapter(
+                super::callable_reference_adapters::CallableReferenceAdapterSpec {
+                    prefix: "$fir_local_ref",
+                    captures: parameters,
+                    params: &reference.params,
+                    ret: reference.ret,
+                    suspend: reference_suspend,
+                    body,
+                },
+            )
+            .function;
+        let adapter_parameter_count = self.ir.functions[wrapper as usize].params.len();
+        self.ir.functions[wrapper as usize].param_checks = vec![None; adapter_parameter_count];
         let positions = realization.in_capture_order((0..realization.capture_count()).collect());
         for (capture, captured) in realization.captures.iter().enumerate() {
             if captured.shared_cell {
@@ -898,11 +897,6 @@ impl BodyLowering<'_> {
                 );
             }
         }
-        if reference_suspend {
-            self.ir.suspend_funs.push(wrapper);
-        }
-        self.ir
-            .set_method_visibility(wrapper, crate::types::Visibility::Private);
         self.attach_generated_static_to_lexical_class(wrapper);
         self.ir.lambda_own_params_from.insert(
             wrapper,
@@ -986,6 +980,15 @@ impl BodyLowering<'_> {
                             field,
                             crate::fir::FirConstructorCaptureSite::Parameter,
                         );
+                    }
+                }
+                // A class-storage capture at depth 0 is supplied by the member body reading its
+                // own instance's field; deeper it is a callable's captured copy of that value.
+                if depth == 0 {
+                    if let crate::fir::FirCaptureSource::ClassStorage { owner, field } =
+                        capture.source
+                    {
+                        return self.class_storage_read(owner, field);
                     }
                 }
                 let slot = if depth == 0 {
@@ -1292,9 +1295,11 @@ impl BodyLowering<'_> {
             (None, crate::fir::FirCaptureSource::Value(value)) => {
                 Ok(self.crossinline_parameter_slot(value))
             }
-            (None, crate::fir::FirCaptureSource::ConstructorPrefix { owner, field }) => {
-                self.class_capture_crossinline_parameter(owner, field)
-            }
+            (
+                None,
+                crate::fir::FirCaptureSource::ConstructorPrefix { owner, field }
+                | crate::fir::FirCaptureSource::ClassStorage { owner, field },
+            ) => self.class_capture_crossinline_parameter(owner, field),
             (Some(depth), source) => self
                 .capture_slots
                 .get(&(depth, source))
@@ -1423,6 +1428,9 @@ impl BodyLowering<'_> {
         nested.realize_local_functions()?;
         let mut defaults = vec![None; local_function_parameters(body).len()];
         nested.in_default_argument = true;
+        if !body.default_values().is_empty() {
+            nested.enclosure = super::default_enclosure(declaration_enclosure);
+        }
         for default in body.default_values() {
             let mut logical = default.parameter as usize;
             if body.receiver_type().is_some()
@@ -1443,6 +1451,7 @@ impl BodyLowering<'_> {
             };
             *slot = Some(nested.expression(default.value)?);
         }
+        nested.enclosure = declaration_enclosure;
         nested.in_default_argument = false;
         if defaults.iter().any(Option::is_some) {
             let parameters = nested
@@ -1720,7 +1729,8 @@ fn captured_declaration(
                 },
             }
         }
-        crate::fir::FirCaptureSource::ConstructorPrefix { owner, field } => {
+        crate::fir::FirCaptureSource::ConstructorPrefix { owner, field }
+        | crate::fir::FirCaptureSource::ClassStorage { owner, field } => {
             let class = ir
                 .checked_classifier_classes
                 .get(&owner)

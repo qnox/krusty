@@ -1,7 +1,6 @@
 //! Closed annotation defaults and the declaration-owned shape a checked construction retains.
 
 use super::{FirConstant, ResolvedTy, Ty, TypeName};
-use crate::fir::DeclarationId;
 use crate::libraries::AnnotationArgumentProvenance;
 
 /// Compact declaration default retained only for an annotation-construction plan. Ordinary source
@@ -20,12 +19,10 @@ pub enum FirAnnotationDefaultValue {
         elements: Vec<Self>,
     },
     Annotation {
+        constructor: Option<crate::fir::DeclarationId>,
         classifier: TypeName,
-        /// The source annotation constructor the instance selects, when this module declares it.
-        constructor: Option<DeclarationId>,
         members: Vec<(String, Ty)>,
-        /// The written members; an omitted one is `None` and takes its entry in `defaults`.
-        values: Vec<Option<Self>>,
+        values: Vec<Self>,
         defaults: Vec<Option<Self>>,
         arguments: AnnotationArgumentProvenance,
     },
@@ -81,10 +78,9 @@ impl FirAnnotationDefaultValue {
             } => {
                 members.len() * std::mem::size_of::<(String, Ty)>()
                     + members.iter().map(|(name, _)| name.len()).sum::<usize>()
-                    + values.len() * std::mem::size_of::<Option<Self>>()
+                    + values.len() * std::mem::size_of::<Self>()
                     + values
                         .iter()
-                        .flatten()
                         .map(Self::storage_payload_bytes)
                         .sum::<usize>()
                     + defaults.len() * std::mem::size_of::<Option<Self>>()

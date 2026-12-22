@@ -470,7 +470,9 @@ pub(super) fn selected_builtin_unary_integer_constant(
 pub(super) fn call_arg_kind(file: &File, expression: ExprId, ty: Ty) -> CallArgKind {
     if file.is_spread_arg(expression) {
         CallArgKind::Spread(ty)
-    } else if matches!(file.expr(expression), Expr::Lambda { .. }) {
+    } else if matches!(file.expr(expression), Expr::Lambda { .. })
+        && !file.anon_fun_lambdas.contains(&expression.0)
+    {
         CallArgKind::LambdaLiteral(ty)
     } else if let Some(constant) = folded_integer_literal(file, expression) {
         CallArgKind::integer_constant(ty, constant)
