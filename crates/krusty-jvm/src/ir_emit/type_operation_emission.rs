@@ -42,47 +42,6 @@ struct TypeOperation<'a> {
     internal: &'a str,
 }
 impl Emitter<'_> {
-    /// An unbounded parameter's safe cast only tests the nullness of its erased Object operand.
-    /// kotlinc retains the original stack value at the join, replacing a null with its constant.
-    pub(super) fn emit_erased_any_safe_cast(
-        &mut self,
-        expression: ExprId,
-        branches: &[(Option<ExprId>, ExprId)],
-        code: &mut CodeBuilder,
-    ) -> bool {
-        if !self.ir.whens.safe_casts.contains_key(&expression) {
-            return false;
-        }
-        let [(Some(guard), _), (None, _)] = branches else {
-            return false;
-        };
-        let IrExpr::TypeOp {
-            op: IrTypeOp::InstanceOf,
-            arg,
-            erased: Some(erased),
-            ..
-        } = self.ir.expr(*guard)
-        else {
-            return false;
-        };
-        let object = krusty::types::wk::java_object();
-        if erased.non_null().obj_internal() != Some(krusty::types::wk::any())
-            || self.value_ty(*arg).non_null().obj_internal() != Some(object)
-            || self.when_value_ty(expression).non_null().obj_internal() != Some(object)
-        {
-            return false;
-        }
-        self.mark_line_before_operands(expression, code);
-        self.emit_value(*arg, code);
-        let present = code.new_label();
-        code.dup();
-        code.ifnonnull(present);
-        code.pop();
-        code.aconst_null();
-        self.bind(present, code);
-        true
-    }
-
     pub(super) fn emit_type_operation(
         &mut self,
         expression: ExprId,
@@ -282,13 +241,16 @@ impl Emitter<'_> {
                 // and casts to `java/lang/Object` from narrower types, matching kotlinc. Compiler-
                 // inserted narrowings (`!written_casts.contains(&expression)`, e.g. `as?` after
                 // `is` or smart casts) skip `checkcast` when the operand already has the target
-                // class.
+                // class or when the target is `java/lang/Object` (except an inlined type-parameter
+                // local whose slot may hold a boxed scalar).
                 let redundant = if self.ir.written_casts.contains(&expression)
                     || (internal == "java/lang/Object"
                         && semantic_arg.non_null().is_ty_param()
                         && matches!(self.ir.expr(self.slot_operand(arg)), IrExpr::GetValue(_)))
                 {
                     false
+                } else if internal == "java/lang/Object" {
+                    true
                 } else if physical_arg.is_jvm_scalar() {
                     semantic_arg.non_null().boxed_ref().is_some_and(|source| {
                         krusty::jvm::names::instanceof_internal_name(source) == internal
@@ -1182,6 +1144,62 @@ mod tests {
     use krusty::ir::{IrExpr, IrFile, IrFunction, IrTypeOp};
     use krusty::jvm::classreader::read_method_code;
     use krusty::types::{type_name, Ty};
+
+    fn emit_coerced_cell_bytecode(target: Ty) -> Vec<u8> {
+        let mut ir = IrFile::default();
+        let holder = ir.add_expr(IrExpr::GetValue(0));
+        let cell_read = ir.add_expr(IrExpr::RefGet {
+            holder,
+            elem: Ty::nullable(Ty::String),
+        });
+        let coerced = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            cell_read,
+            target,
+        ));
+        let returned = ir.add_expr(IrExpr::Return(Some(coerced)));
+        ir.add_fun(IrFunction {
+            name: "read".into(),
+            params: vec![Ty::obj("kotlin/jvm/internal/Ref$ObjectRef")],
+            ret: target,
+            body: Some(returned),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![None],
+        });
+        let run = EmitRun::default();
+        let classes = emit_for_test(&ir, "TestKt", &run).expect("emitted class");
+        let (_, bytes) = classes
+            .iter()
+            .find(|(name, _)| name == "TestKt")
+            .expect("facade class");
+        let desc = format!(
+            "(Lkotlin/jvm/internal/Ref$ObjectRef;){}",
+            crate::ir_emit::declaration_types::ir_type_desc(&target)
+        );
+        krusty::jvm::classreader::read_method_code(bytes, "read", &desc)
+            .expect("read code")
+            .code
+    }
+
+    #[test]
+    fn shared_reference_cell_coerced_to_any_emits_no_checkcast() {
+        let code = emit_coerced_cell_bytecode(Ty::nullable(Ty::obj("kotlin/Any")));
+        assert!(
+            !code.contains(&0xc0),
+            "widening Ref$ObjectRef<String?> to Any? must not emit checkcast: {code:?}"
+        );
+    }
+
+    #[test]
+    fn shared_reference_cell_coerced_to_supertype_emits_only_one_checkcast() {
+        let code = emit_coerced_cell_bytecode(Ty::nullable(Ty::obj("java/lang/CharSequence")));
+        let casts = code.iter().filter(|&&op| op == 0xc0).count();
+        assert_eq!(
+            casts, 1,
+            "widening Ref$ObjectRef<String?> to CharSequence? should cast once: {code:?}"
+        );
+    }
 
     #[test]
     fn written_cast_emits_checkcast_and_lets_redundant_pass_keep_this_and_prune_param() {

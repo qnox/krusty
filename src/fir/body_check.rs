@@ -30,6 +30,8 @@ mod constructors;
 mod control_flow_tests;
 #[cfg(test)]
 mod delegate_tests;
+#[cfg(test)]
+mod delegated_forwarder_tests;
 mod delegates;
 mod destructure;
 #[cfg(test)]
@@ -380,6 +382,20 @@ fn check_body_unit_with_parameters_and_defaults(
         });
     }
     let mut checker = BodyFirChecker::new(unit, owner, root_span, origins, session);
+    if let Some(root) = root {
+        let declaration = DeclarationId::from_raw(owner.raw());
+        checker.property_reference_delegate =
+            crate::resolve::capture_field_order::is_property_reference_delegate(
+                file,
+                &checker.info.context_args,
+                root,
+            ) && index.declaration_anchor(declaration).is_some_and(|anchor| {
+                anchor.kind == DeclarationKind::Property
+                    && index.declaration_header(declaration).is_some_and(|header| {
+                        header.flags.has(crate::fir::DeclarationFlags::DELEGATED)
+                    })
+            });
+    }
     if let Some(storage) = property_storage_type {
         checker
             .body
@@ -441,6 +457,7 @@ fn check_body_unit_with_parameters_and_defaults(
         checker.body.push_root(statement);
     }
     checker.body.finalize_capture_forwarding();
+    checker.body.resolve_delegated_forwarders(index);
     checker
         .body
         .order_nested_capture_parameters(checker.origins);
@@ -605,6 +622,9 @@ struct BodyFirChecker<'a> {
     /// Constructor delegation and constructor-owned defaults execute before local-class capture
     /// fields are readable from `this`; capture accesses in those regions use prefix parameters.
     constructor_prefix_capture_access: bool,
+    /// Whether this body is a `by receiver::prop` delegate expression, whose receiver is copied
+    /// into generated member accessors and therefore cannot stay constructor-parameter-only.
+    property_reference_delegate: bool,
     /// Whether an anonymous-super argument is being evaluated in its enclosing scope.
     hoist_anonymous_super_argument: bool,
     construction_site_receiver_frames: Vec<crate::ast::DeclId>,
@@ -993,6 +1013,7 @@ impl BodyFirChecker<'_> {
             owned_receiver_count: u32::from(has_dispatch_receiver),
             outer_receiver_frames: Vec::new(),
             constructor_prefix_capture_access: false,
+            property_reference_delegate: false,
             hoist_anonymous_super_argument: false,
             construction_site_receiver_frames: Vec::new(),
             operator_selection: None,
@@ -1621,10 +1642,11 @@ impl BodyFirChecker<'_> {
                                         cause,
                                         SyntheticOriginKind::GeneratedControlFlow,
                                     );
+                                    let string_ty = ResolvedTy::new(Ty::String)
+                                        .expect("String is a publishable FIR type");
                                     self.body.add_expr(FirExpr {
                                         origin,
-                                        ty: ResolvedTy::new(Ty::String)
-                                            .expect("String is a publishable FIR type"),
+                                        ty: string_ty,
                                         kind: FirExprKind::Call(FirCall {
                                             target: FirCallTarget::Intrinsic {
                                                 operation: FirIntrinsic::UnsignedToString {
@@ -1632,8 +1654,7 @@ impl BodyFirChecker<'_> {
                                                 },
                                                 receiver: Some(value_type),
                                                 parameters: Box::new([]),
-                                                result: ResolvedTy::new(Ty::String)
-                                                    .expect("String is a publishable FIR type"),
+                                                result: string_ty,
                                             },
                                             dispatch_receiver: Some(FirReceiver {
                                                 value,
@@ -1643,6 +1664,7 @@ impl BodyFirChecker<'_> {
                                             parameter_types: Box::new([]),
                                             arguments: Box::new([]),
                                             substitutions: Box::new([]),
+                                            delegated_forwarder: None,
                                         }),
                                     })
                                 } else {
@@ -2494,43 +2516,29 @@ impl BodyFirChecker<'_> {
                     // A deferred `val` assigned from an `init` block or a constructor body. The
                     // checker already committed the owner and type; the write is a direct backing
                     // field store, exactly as an initializer would have been.
+                    let span = self.file.stmt_spans.get(statement.0 as usize).copied();
                     let target = match enum_entry_property {
                         Some(selected) => self.selected_enum_entry_property(*selected),
                         None => self.classifier_property_named(name),
                     }
                     .ok_or_else(|| {
-                        self.failure(
-                            self.file.stmt_spans.get(statement.0 as usize).copied(),
-                            BodyCheckFailureKind::MissingStablePropertyTarget,
-                        )
+                        self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget)
                     })?;
                     // The resolver selects no receiver for this write: it runs in the owner's own
                     // constructor or `init` frame (an inline lambda there stays in that frame), so
                     // the owner is the current `this`, never a receiver captured across a callable
                     // boundary that could name the object value instead.
-                    let dispatch_receiver = self.backing_field_dispatch_receiver(
-                        target,
-                        origin,
-                        self.file.stmt_spans.get(statement.0 as usize).copied(),
-                        None,
-                    )?;
-                    let header = self.index.property(target).ok_or_else(|| {
-                        self.failure(
-                            self.file.stmt_spans.get(statement.0 as usize).copied(),
-                            BodyCheckFailureKind::MissingStablePropertyTarget,
-                        )
-                    })?;
+                    let dispatch_receiver =
+                        self.backing_field_dispatch_receiver(target, origin, span, None)?;
+                    let missing_target =
+                        || self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget);
+                    let header = self.index.property(target).ok_or_else(missing_target)?;
                     if enum_entry_property.is_some() && header.mutable {
                         let value_target = self
                             .index
                             .signature(header.declaration)
                             .map(|signature| signature.result)
-                            .ok_or_else(|| {
-                                self.failure(
-                                    self.file.stmt_spans.get(statement.0 as usize).copied(),
-                                    BodyCheckFailureKind::MissingStablePropertyTarget,
-                                )
-                            })?;
+                            .ok_or_else(missing_target)?;
                         let checked_value = self.expression(*value)?;
                         let conversion = self.selected_value_conversion(
                             *value,
@@ -2546,6 +2554,7 @@ impl BodyFirChecker<'_> {
                             value: checked_value,
                             conversion,
                             substitutions: Box::new([]),
+                            delegated_forwarder: None,
                         }
                     } else {
                         FirExprKind::BackingFieldWrite {

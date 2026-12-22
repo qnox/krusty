@@ -295,3 +295,17 @@ fun test() {
     }
     let _ = std::fs::remove_dir_all(work);
 }
+
+#[test]
+fn a_selected_reified_factory_still_rejects_a_non_reified_type_argument() {
+    assert_same(
+        "reified-factory",
+        "class Items<T> {\n\
+         \x20   companion object {\n\
+         \x20       inline operator fun <reified T> of(vararg xs: T): Items<T> = Items()\n\
+         \x20   }\n\
+         }\n\
+         fun <T> wrap(x: T): Items<T> = [x]\n",
+        1,
+    );
+}

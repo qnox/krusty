@@ -566,6 +566,7 @@ impl Record {
             crate::libraries::KlibBodyCallableShape {
                 class_contract: None,
                 accessor: None,
+                contract: None,
                 name: self.name,
                 kind: ExternalCallableKind::TopLevel,
                 visibility: crate::types::Visibility::Public,
@@ -1577,6 +1578,7 @@ fn stdlib_records(
             let mut ir = crate::ir::IrFile::default();
             ir.add_expr(crate::ir::IrExpr::Call {
                 callee: Box::new(crate::ir::Callee::External {
+                    delegated_forwarder: None,
                     target,
                     default_provider: None,
                     params: function.callable.params.clone(),

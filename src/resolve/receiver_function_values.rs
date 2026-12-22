@@ -384,7 +384,7 @@ impl Checker<'_> {
             ) {
                 Some(callee) => Some(callee),
                 None => {
-                    self.diags.error(
+                    self.diags.internal_error(
                         self.call_callee_name_span(call),
                         "selected enum-entry property has no declaring receiver",
                     );
@@ -431,7 +431,7 @@ impl Checker<'_> {
             ) {
                 Some(callee) => Some(callee),
                 None => {
-                    self.diags.error(
+                    self.diags.internal_error(
                         self.call_callee_name_span(call),
                         "selected enum-entry property has no declaring receiver",
                     );

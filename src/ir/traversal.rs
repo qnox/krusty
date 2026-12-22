@@ -257,6 +257,7 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
         }
         IrExpr::PluginPlaceholder { exprs: kids, .. } => kids.iter().for_each(|&k| f(k)),
         IrExpr::KClassLiteral { value, .. } => value.iter().for_each(|&value| f(value)),
+        IrExpr::EnumEntry { self_receiver, .. } => self_receiver.iter().for_each(|&value| f(value)),
         IrExpr::LocalDelegateAccess(access) => {
             f(access.delegate);
             access.dispatch_receiver.iter().for_each(|&value| f(value));
@@ -271,7 +272,6 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
         | IrExpr::GetStatic(_)
         | IrExpr::Break { .. }
         | IrExpr::Continue { .. }
-        | IrExpr::EnumEntry { .. }
         | IrExpr::ExternalStaticField { .. }
         | IrExpr::ExternalStaticInstance { .. }
         | IrExpr::StaticInstance { .. }
