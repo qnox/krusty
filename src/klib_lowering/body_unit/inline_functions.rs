@@ -389,6 +389,19 @@ fn inline_callee(ir: &IrFile, site: ExprId) -> Result<Option<FunId>, KlibBodyDec
     }
 }
 
+/// The expansion modes of the inline function `callee`: a callee that records none cannot be
+/// walked, which is a decline, not an absence of inlined arguments.
+fn recorded_expansion_modes(
+    ir: &IrFile,
+    callee: FunId,
+) -> Result<&[InlineExpansionMode], KlibBodyDeclineReason> {
+    ir.inline_expansion_modes(callee).ok_or_else(|| {
+        KlibBodyDeclineReason::SignatureMismatch(
+            "an inline function records no expansion mode for its parameters".to_owned(),
+        )
+    })
+}
+
 /// A lambda passed for an inlined parameter: its implementation and the caller's locals holding
 /// the values it captured.
 #[derive(Clone)]
@@ -512,8 +525,8 @@ impl Expansion {
             // that function keeps as a value, is created here as well.
             let spliced = mode == InlineExpansionMode::Splice
                 && !((crossinline && used_as_value(ir, body, slot_in_body))
-                    || lambda_captures(ir, body, slot_in_body))
-                && !passed_to_retained_crossinline(ir, body, slot_in_body, &mut Vec::new());
+                    || lambda_captures(ir, body, slot_in_body)?)
+                && !passed_to_retained_crossinline(ir, body, slot_in_body, &mut Vec::new())?;
             let slot = if omitted.contains(&ordinal_id) {
                 let default = defaults.get(ordinal).copied().flatten().ok_or_else(|| {
                     KlibBodyDeclineReason::SignatureMismatch(
@@ -973,7 +986,7 @@ fn passed_to_retained_crossinline(
     body: ExprId,
     slot: u32,
     visiting: &mut Vec<FunId>,
-) -> bool {
+) -> Result<bool, KlibBodyDeclineReason> {
     let mut pending = vec![body];
     let mut seen = HashSet::default();
     while let Some(expression) = pending.pop() {
@@ -986,9 +999,9 @@ fn passed_to_retained_crossinline(
             ..
         } = ir.expr(expression)
         {
-            if let Ok(Some(callee)) = inline_callee(ir, expression) {
+            if let Some(callee) = inline_callee(ir, expression)? {
                 if !visiting.contains(&callee) {
-                    let modes = ir.inline_expansion_modes(callee).unwrap_or_default();
+                    let modes = recorded_expansion_modes(ir, callee)?;
                     let modifiers = ir
                         .facts(callee)
                         .params
@@ -996,49 +1009,49 @@ fn passed_to_retained_crossinline(
                         .map(|info| info.inline_modifiers.clone())
                         .unwrap_or_default();
                     let base = usize::from(dispatch_receiver.is_some());
-                    if let Ok(callee_body) = Expansion::body(ir, callee) {
-                        visiting.push(callee);
-                        let retained = args.iter().enumerate().any(|(position, argument)| {
-                            // A published body passes the lambda under an implicit coercion to its
-                            // function type.
-                            let mut value = *argument;
-                            while let IrExpr::TypeOp {
-                                op: IrTypeOp::ImplicitCoercion,
-                                arg,
-                                ..
-                            } = ir.expr(value)
-                            {
-                                value = *arg;
-                            }
-                            let passed = matches!(
-                                ir.expr(value),
-                                IrExpr::GetValue(read) if *read == slot
-                            ) && modes.get(position)
-                                == Some(&InlineExpansionMode::Splice);
-                            let parameter = (base + position) as u32;
-                            passed
-                                && (((modifiers.get(position)
-                                    == Some(&crate::types::InlineParameterModifier::Crossinline)
-                                    && used_as_value(ir, callee_body, parameter))
-                                    || lambda_captures(ir, callee_body, parameter))
-                                    || passed_to_retained_crossinline(
-                                        ir,
-                                        callee_body,
-                                        parameter,
-                                        visiting,
-                                    ))
-                        });
-                        visiting.pop();
-                        if retained {
-                            return true;
+                    let callee_body = Expansion::body(ir, callee)?;
+                    visiting.push(callee);
+                    let mut retained = false;
+                    for (position, argument) in args.iter().enumerate() {
+                        // A published body passes the lambda under an implicit coercion to its
+                        // function type.
+                        let mut value = *argument;
+                        while let IrExpr::TypeOp {
+                            op: IrTypeOp::ImplicitCoercion,
+                            arg,
+                            ..
+                        } = ir.expr(value)
+                        {
+                            value = *arg;
                         }
+                        let passed = matches!(
+                            ir.expr(value),
+                            IrExpr::GetValue(read) if *read == slot
+                        ) && modes.get(position) == Some(&InlineExpansionMode::Splice);
+                        if !passed {
+                            continue;
+                        }
+                        let parameter = (base + position) as u32;
+                        let crossinline = modifiers.get(position)
+                            == Some(&crate::types::InlineParameterModifier::Crossinline);
+                        if (crossinline && used_as_value(ir, callee_body, parameter))
+                            || lambda_captures(ir, callee_body, parameter)?
+                            || passed_to_retained_crossinline(ir, callee_body, parameter, visiting)?
+                        {
+                            retained = true;
+                            break;
+                        }
+                    }
+                    visiting.pop();
+                    if retained {
+                        return Ok(true);
                     }
                 }
             }
         }
         crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
     }
-    false
+    Ok(false)
 }
 
 /// Whether `body` reads the parameter `slot` as a value: anywhere but the callee of an invocation
@@ -1114,7 +1127,7 @@ fn suspension_lambda(ir: &IrFile, site: ExprId) -> Option<(FunId, &[ExprId], &[E
 /// slots. A lambda handed to an inline function's inlined parameter is expanded in place, so what
 /// it captures is read from the frame there and does not make the slot a value; one a published,
 /// already expanded template creates for a value (a comparator's selector) does.
-fn lambda_captures(ir: &IrFile, root: ExprId, slot: u32) -> bool {
+fn lambda_captures(ir: &IrFile, root: ExprId, slot: u32) -> Result<bool, KlibBodyDeclineReason> {
     let mut inlined = HashSet::default();
     let mut pending = vec![root];
     let mut seen = HashSet::default();
@@ -1123,8 +1136,8 @@ fn lambda_captures(ir: &IrFile, root: ExprId, slot: u32) -> bool {
             continue;
         }
         if let IrExpr::Call { args, .. } = ir.expr(expression) {
-            if let Ok(Some(callee)) = inline_callee(ir, expression) {
-                let modes = ir.inline_expansion_modes(callee).unwrap_or_default();
+            if let Some(callee) = inline_callee(ir, expression)? {
+                let modes = recorded_expansion_modes(ir, callee)?;
                 for (position, argument) in args.iter().enumerate() {
                     if modes.get(position) == Some(&InlineExpansionMode::Splice) {
                         let mut value = *argument;
@@ -1161,7 +1174,7 @@ fn lambda_captures(ir: &IrFile, root: ExprId, slot: u32) -> bool {
             continue;
         }
         match ir.expr(expression) {
-            IrExpr::GetValue(read) if in_capture && *read == slot => return true,
+            IrExpr::GetValue(read) if in_capture && *read == slot => return Ok(true),
             IrExpr::Lambda { .. } if inlined.contains(&expression) => {}
             IrExpr::Lambda { captures, .. } => {
                 pending.extend(captures.iter().map(|&capture| (capture, true)));
@@ -1171,7 +1184,7 @@ fn lambda_captures(ir: &IrFile, root: ExprId, slot: u32) -> bool {
             }),
         }
     }
-    false
+    Ok(false)
 }
 
 /// Whether the tree under `root` reads the local `slot`.
