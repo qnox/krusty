@@ -175,16 +175,10 @@ impl FileLowering<'_> {
                 vtable_length: self.model.layout(class).vtable.len() as u32,
             });
         }
-        let Some(fact) = self.classifiers.classifier(name) else {
-            // A class of its library that no provider publishes has no descriptor of its own;
-            // it boxes as the carried class it extends.
-            let superclass = self
-                .values
-                .carried_superclasses(name)
-                .next()
-                .ok_or_else(|| declined!("a carried pointed class with no declaration facts"))?;
-            return self.address_box_descriptor(superclass);
-        };
+        let fact = self
+            .classifiers
+            .classifier(name)
+            .ok_or_else(|| declined!("a carried pointed class with no declaration facts"))?;
         let identity = fact
             .klib_identity
             .clone()
