@@ -496,7 +496,6 @@ funInterface/suspendFunctionAndFunInterfaceSharedClassSplit.kt
 funInterface/typealiasedFunInterface.kt
 function/localFunction2.kt
 functions/functionExpression/functionExpression.kt
-functions/functionExpression/functionLiteralExpression.kt
 functions/functionNtoString.kt
 functions/invoke/invoke.kt
 functions/invoke/kt3190.kt
