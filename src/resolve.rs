@@ -6631,7 +6631,7 @@ impl<'a> Checker<'a> {
         let mut arguments = Vec::with_capacity(class.type_params.len());
         for parameter in class.type_params.iter() {
             let Some((ty, _, _)) = scope.tparam_binding(parameter) else {
-                self.diags.error(
+                self.diags.internal_error(
                     class.span,
                     format!(
                         "internal error: anonymous object type parameter '{parameter}' is not in its lexical scope"
@@ -6652,7 +6652,7 @@ impl<'a> Checker<'a> {
                     .tparam_binding(source_name)
                     .map(|(binding, _, _)| binding);
                 let Some(binding) = exact.or(lexical) else {
-                    self.diags.error(
+                    self.diags.internal_error(
                         class.span,
                         format!(
                             "internal error: anonymous classifier '{}' has no lexical binding for captured type parameter '{}'",
@@ -7003,7 +7003,7 @@ impl<'a> Checker<'a> {
                     ) {
                         property_shadows.insert(name.to_string());
                         if !self.enum_entry_storage_has_declaring_receiver(scope, local) {
-                            self.diags.error(
+                            self.diags.internal_error(
                                 span,
                                 "selected enum-entry property has no declaring receiver",
                             );
@@ -7112,7 +7112,7 @@ impl<'a> Checker<'a> {
                         let captured_field = match captured_field {
                             Some((declaration, field)) => {
                                 let Some(owner) = self.body_class_storage_owner(declaration) else {
-                                    self.diags.error(
+                                    self.diags.internal_error(
                                         span,
                                         "class storage has no checked classifier owner",
                                     );
@@ -7124,7 +7124,7 @@ impl<'a> Checker<'a> {
                                     .and_then(|captures| captures.get(field as usize))
                                     .and_then(|capture| capture.logical_identity(owner))
                                 else {
-                                    self.diags.error(
+                                    self.diags.internal_error(
                                         span,
                                         "class storage has no selected logical capture identity",
                                     );
@@ -7316,7 +7316,7 @@ impl<'a> Checker<'a> {
                         forwarded: &forwarded_uses,
                     },
                 ) {
-                    self.diags.error(
+                    self.diags.internal_error(
                         span,
                         "anonymous capture storage identity was removed during finalization",
                     );
@@ -7332,7 +7332,7 @@ impl<'a> Checker<'a> {
                 .cloned()
             else {
                 self.diags
-                    .error(span, "anonymous object capture selection was not published");
+                    .internal_error(span, "anonymous object capture selection was not published");
                 return Ty::Error;
             };
             {
@@ -12167,7 +12167,7 @@ impl<'a> Checker<'a> {
                         .all(|candidate| !self.source_callable_visible(candidate))
                 {
                     let span = self.call_callee_name_span(call);
-                    self.diags.error(
+                    self.report_invisible_reference(
                         span,
                         format!("cannot access '{fname}': it is private in its file"),
                     );
@@ -13491,7 +13491,7 @@ impl<'a> Checker<'a> {
             scoped.filter(|local| local.enum_entry_storage().is_some())
         {
             let Some((storage, selected)) = self.selected_enum_entry_receiver(scope, local) else {
-                self.diags.error(
+                self.diags.internal_error(
                     self.assignment_target_span(s),
                     "selected enum-entry property has no declaring receiver",
                 );
@@ -14643,6 +14643,7 @@ mod tests {
     mod annotation_identity;
     mod explicit_backing_fields;
     mod function_receiver_variance;
+    mod inherited_nested_qualified_signature;
     mod range_membership;
     mod unknown_named_argument;
 
@@ -17541,6 +17542,7 @@ fun box(): String {
                     annotation_targets: None,
                     mapped_collection: None,
                     mapped_builtin: false,
+                    is_external: false,
                     annotation_element_defaults: Vec::new(),
                     deprecation: None,
                 }));
@@ -17688,6 +17690,7 @@ fun box(): String {
                     annotation_targets: None,
                     mapped_collection: None,
                     mapped_builtin: false,
+                    is_external: false,
                     annotation_element_defaults: Vec::new(),
                     deprecation: None,
                 })
@@ -18813,9 +18816,9 @@ fun box(): String {
             fun extension(): Int = \"\".mixExt(a = 1, 2, 3)";
         let (_, _, diagnostics) = retained_platform_analysis(source, Box::new(FakeMemberPlatform));
         let expected = [
-            "too many arguments for 'fun knownPair(a: Int, b: Int): Int'.",
-            "too many arguments for 'fun known(a: Int, b: Int = ...): String'.",
-            "too many arguments for 'fun mixExt(a: Int, b: Int): Int'.",
+            "Too many arguments for 'fun knownPair(a: Int, b: Int): Int'.",
+            "Too many arguments for 'fun known(a: Int, b: Int = ...): String'.",
+            "Too many arguments for 'fun String.mixExt(a: Int, b: Int): Int'.",
         ];
         assert_eq!(
             diagnostics
@@ -23816,7 +23819,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     let builtin_implementations = match builtin_implementation::for_checked_unit(&c) {
         Ok(implementations) => implementations,
         Err(error) => {
-            c.diags.error(
+            c.diags.internal_error(
                 Span::new(0, 0),
                 format!(
                     "internal error: selected external member has incomplete builtin implementation facts: {error:?}"
@@ -25997,7 +26000,7 @@ impl<'a> Checker<'a> {
             (None, Some(_), Origin::Module { .. }) => {}
             (None, None, Origin::Library) if target.external_identity.is_some() => {}
             _ => {
-                self.diags.error(
+                self.diags.internal_error(
                     self.member_name_span(expression, name),
                     format!(
                         "cannot reference '{name}': the selected callable has no stable identity"
@@ -26075,7 +26078,7 @@ impl<'a> Checker<'a> {
                 Some(Ty::Error)
             }
             ExtensionRefSelection::Inaccessible => {
-                self.diags.error(
+                self.report_invisible_reference(
                     self.member_name_span(expression, name),
                     format!("cannot access '{name}': it is private in its file"),
                 );
@@ -32413,7 +32416,7 @@ impl<'a> Checker<'a> {
                         self.declared_default_provider_constructor_shapes(scope, cl)
                     }
                     None => {
-                        self.diags.error(
+                        self.diags.internal_error(
                             cl.span,
                             "internal error: Pass-2 class has no finalized constructor signatures",
                         );
@@ -33804,7 +33807,7 @@ impl<'a> Checker<'a> {
         if !vararg && got > value_count {
             if let Some(display) = source_display.as_deref() {
                 self.diags
-                    .error(span, format!("too many arguments for '{display}'."));
+                    .report_error(span, crate::diagnostic_wording::too_many_arguments(display));
                 return;
             }
         }
@@ -33837,12 +33840,12 @@ impl<'a> Checker<'a> {
                 format!("context({}) ", render_params(0, context_count))
             };
             let values = render_params(context_count, params.len());
-            self.diags.error(
+            self.diags.report_error(
                 span,
-                format!(
-                    "too many arguments for '{context}fun {name}({values}): {}'.",
+                crate::diagnostic_wording::too_many_arguments(&format!(
+                    "{context}fun {name}({values}): {}",
                     ret.source_name()
-                ),
+                )),
             );
             return;
         }
@@ -38990,7 +38993,7 @@ impl<'a> Checker<'a> {
                     if self.publish_enum_entry_storage_read(scope, e, l) {
                         return self.set(e, self.local_narrowing(scope, &n).unwrap_or(l.ty));
                     }
-                    self.diags.error(
+                    self.diags.internal_error(
                         self.span(e),
                         "selected enum-entry property has no declaring receiver",
                     );
@@ -39025,7 +39028,7 @@ impl<'a> Checker<'a> {
                         ) {
                             return self.set(e, self.local_narrowing(scope, &n).unwrap_or(l.ty));
                         }
-                        self.diags.error(
+                        self.diags.internal_error(
                             self.span(e),
                             "selected enum-entry property has no declaring receiver",
                         );
@@ -40045,7 +40048,7 @@ impl<'a> Checker<'a> {
                             ) {
                                 return self.set(e, binding.ty);
                             }
-                            self.diags.error(
+                            self.diags.internal_error(
                                 self.span(e),
                                 "selected enum-entry property receiver is unavailable",
                             );
@@ -41844,7 +41847,8 @@ impl<'a> Checker<'a> {
                             vararg_index: candidate.call_sig.vararg_index,
                             context_count: candidate.context_count,
                             ret: candidate.callable.ret,
-                            source_display: None,
+                            source_display: self
+                                .module_source_display(&candidate, candidate.callable.ret),
                         },
                         failure,
                     );
@@ -42062,7 +42066,7 @@ impl<'a> Checker<'a> {
                     selected.call_sig,
                     selected.callable,
                 );
-                self.diags.error(
+                self.diags.internal_error(
                     self.call_callee_name_span(e),
                     format!("selected extension '{name}' has no callable realization"),
                 );
@@ -42117,7 +42121,7 @@ impl<'a> Checker<'a> {
                     | crate::libraries::InlineBodyPlan::InvokeLambda { .. } => Some(()),
                 };
                 if publishable.is_none() {
-                    self.diags.error(
+                    self.diags.internal_error(
                         self.call_callee_name_span(e),
                         "selected inline body has an unpublishable declaration dependency"
                             .to_string(),
@@ -42140,8 +42144,7 @@ impl<'a> Checker<'a> {
             // forcing the dependency-linkage branch.
             resolved.stable_declaration = selected.stable_declaration;
             resolved.context_args = context_args;
-            self.resolved_calls
-                .insert(e, ResolvedCall::Extension(Box::new(resolved)));
+            self.insert_extension_call(e, resolved, rt);
             self.record_selected_sam_mapped_arguments(scope, e, args, argument_names, &shape);
             return Some(ret);
         }
@@ -44124,7 +44127,7 @@ impl<'a> Checker<'a> {
                         None
                     });
                 let Some(applied_outer) = applied_outer else {
-                    self.diags.error(
+                    self.diags.internal_error(
                         self.span(call),
                         format!(
                             "internal error: construction of inner classifier '{}' has no enclosing '{}' receiver",
@@ -44151,7 +44154,7 @@ impl<'a> Checker<'a> {
                         binding.ty_param_name().is_some_and(|name| name == semantic)
                     });
                     let Some(binding) = binding else {
-                        self.diags.error(
+                        self.diags.internal_error(
                             self.span(call),
                             format!(
                                 "internal error: local classifier '{}' has no lexical binding for captured type parameter '{}'",
@@ -44165,7 +44168,7 @@ impl<'a> Checker<'a> {
                 }
             }
             if arguments.len() != parameters.len() {
-                self.diags.error(
+                self.diags.internal_error(
                     self.span(call),
                     format!(
                         "internal error: classifier '{}' captured {} type arguments but {} were required",
@@ -44259,7 +44262,7 @@ impl<'a> Checker<'a> {
                         .find_map(|(owner, applied, _)| (owner == outer_owner).then_some(applied))
                 });
             let Some(outer) = outer else {
-                self.diags.error(
+                self.diags.internal_error(
                     self.span(call),
                     format!(
                         "internal error: construction of inner classifier '{}' has no enclosing '{}' receiver",
@@ -44277,7 +44280,7 @@ impl<'a> Checker<'a> {
                     .binding_types()
                     .find(|binding| binding.ty_param_name().is_some_and(|name| name == captured));
                 let Some(binding) = binding else {
-                    self.diags.error(
+                    self.diags.internal_error(
                         self.span(call),
                         format!(
                             "internal error: local classifier '{}' has no lexical binding for captured type parameter '{}'",
@@ -44291,7 +44294,7 @@ impl<'a> Checker<'a> {
             }
         }
         if arguments.len() != own_count + captured_count {
-            self.diags.error(
+            self.diags.internal_error(
                 self.span(call),
                 format!(
                     "internal error: classifier '{}' captured {} type arguments but {} were required",
@@ -44367,7 +44370,7 @@ impl<'a> Checker<'a> {
             let display = self
                 .classifier_access_display(classifier)
                 .unwrap_or_else(|| classifier.render().replace(['/', '$'], "."));
-            self.diags.error(
+            self.report_invisible_reference(
                 self.span(receiver),
                 format!("cannot access '{display}': it is package-private in file."),
             );
@@ -44380,7 +44383,7 @@ impl<'a> Checker<'a> {
             selected.callable.owner,
             "package-private",
         );
-        self.diags.error(self.call_callee_name_span(call), message);
+        self.report_invisible_reference(self.call_callee_name_span(call), message);
     }
 
     /// kotlinc's descriptor rendering of a classifier for an access diagnostic: `class Helper : Any`.

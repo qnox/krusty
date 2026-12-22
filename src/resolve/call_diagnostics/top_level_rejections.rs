@@ -42,8 +42,9 @@ fn report_inapplicable_callable_candidates(
         .filter(|candidate| checker.source_callable_visible(candidate))
         .collect::<Vec<_>>();
     if candidates.is_empty() && inaccessible_private {
-        checker.diags.error(
+        checker.diags.error_named(
             checker.call_callee_name_span(call),
+            crate::diag::names::INVISIBLE_REFERENCE,
             format!("cannot access '{name}': it is private in its file"),
         );
         return Some(Ty::Error);

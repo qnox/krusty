@@ -769,8 +769,12 @@ fn emit_bridge(
             emit_value_class_unbox_adapter(cw, &mut code, plan.owner, *ct, plan.null_preserving);
         } else if et != ct {
             if et.is_reference() && ct.is_reference() {
-                let ci = cw.class_ref(&krusty::jvm::names::instanceof_internal_name(*ct));
-                code.checkcast(ci);
+                if !krusty::jvm::names::same_type_descriptor(*et, *ct)
+                    && krusty::jvm::names::instanceof_internal_name(*ct) != "java/lang/Object"
+                {
+                    let ci = cw.class_ref(&krusty::jvm::names::instanceof_internal_name(*ct));
+                    code.checkcast(ci);
+                }
             } else if et.is_reference() && ct.is_jvm_scalar() {
                 unbox_prim_from(cw, &mut code, *et, *ct);
             } else if et.is_jvm_scalar() && ct.is_reference() {
@@ -810,7 +814,11 @@ fn emit_bridge(
             code.invokevirtual(m, argw, slot_words(tr) as i32);
         }
     }
-    if b.target_ret.is_some() && tr != cr {
+    if b.target_ret.is_some()
+        && tr != cr
+        && !krusty::jvm::names::same_type_descriptor(tr, cr)
+        && krusty::jvm::names::instanceof_internal_name(cr) != "java/lang/Object"
+    {
         // A CPS target returns Object while this bridge must recover a reference value-class
         // carrier before `box-impl`. Scalar carriers arrive already boxed and never take this path.
         debug_assert!(tr.is_reference() && cr.is_reference());
@@ -893,18 +901,23 @@ fn emit_bridge(
             }
             unbox_prim_from(cw, &mut code, cr, er);
         } else if er.is_reference()
-            && (!er.is_array() || !cr.is_array())
             && cr_is_ref
             && !krusty::jvm::names::same_type_descriptor(cr, er)
-            && krusty::jvm::names::instanceof_internal_name(er) != "java/lang/Object"
+            && match krusty::jvm::names::instanceof_internal_name(er).as_str() {
+                "java/lang/Object" => false,
+                // An array already is an `Object[]`; `Nothing`'s `Void` is not.
+                "[Ljava/lang/Object;" => !cr.is_array(),
+                _ => true,
+            }
         {
             // kotlinc's bridge materializes the delegated result at its own return type, and
             // `StackValue.coerce` casts between two different reference types unless the target is
             // `Object`: it does not consult the class hierarchy. So a `String` override bridged to
             // a `CharSequence` declaration is cast, as is the erased `Object` of a generic getter
             // bridged to a narrower declaration and `Nothing`/`Nothing?`'s `Void` bridged to a
-            // narrower class/interface/array. A bridge returning `Object` or an array
-            // (`Array<String>` over `Array<out Any>`) takes the result as it is.
+            // narrower class/interface/array. A bridge returning `Object`, or an array result
+            // returned as `Object[]` (`Array<String>` over `Array<out Any>`), takes it as it is; an array of
+            // another class (`HolderSlot[]` over `AbstractSlot[]`) is cast.
             let ci = cw.class_ref(&krusty::jvm::names::instanceof_internal_name(er));
             code.checkcast(ci);
         }

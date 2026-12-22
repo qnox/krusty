@@ -601,6 +601,7 @@ impl BodyFirChecker<'_> {
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
             substitutions: convention.substitutions.clone(),
+            delegated_forwarder: None,
         }))
     }
 

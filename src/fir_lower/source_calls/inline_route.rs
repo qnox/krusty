@@ -31,9 +31,12 @@ pub(in super::super) enum ExpansionReason {
     /// The backend expands every same-module inline call in IR.
     BackendExpandsInIr,
     /// The call is in an inline function and a literal lambda argument reads one of that
-    /// function's inline parameters. A caller that expands the function's template splices its
-    /// own literal for that parameter, which reaches the literal only through an expanded body.
-    InlineParameterInLiteral,
+    /// function's inline parameters and holds a lambda or callable reference of its own. The
+    /// backend regenerates a literal that only reads the parameter into the callee's object, but
+    /// it does not yet regenerate the class of a lambda nested in that literal. A caller that
+    /// expands the function's template splices its own literal for that parameter, which reaches
+    /// the literal only through an expanded body.
+    InlineParameterInNestedLiteral,
     /// The callee is a suspend function, or the call is written in a suspend inline function.
     /// Such a function's template is expanded in IR at its call sites, and the calls it holds are
     /// expanded with it.
@@ -72,6 +75,24 @@ impl BodyLowering<'_> {
             }
             None => InlineCallRoute::CompiledBody,
         }
+    }
+
+    /// Whether the body of `function` holds a lambda or callable reference of its own.
+    fn holds_nested_callable(&self, function: FunId) -> bool {
+        let Some(body) = self.ir.functions[function as usize].body else {
+            return false;
+        };
+        let mut pending = vec![body];
+        while let Some(expression) = pending.pop() {
+            if matches!(
+                self.ir.expr(expression),
+                IrExpr::Lambda { .. } | IrExpr::CallableReference(_)
+            ) {
+                return true;
+            }
+            crate::ir::for_each_child(&self.ir.exprs, expression, &mut |child| pending.push(child));
+        }
+        false
     }
 
     fn compiled_body_exclusion(
@@ -114,11 +135,12 @@ impl BodyLowering<'_> {
                     self.ir.expr(lambda),
                     IrExpr::Lambda { impl_fn, .. }
                         if self.callables_reading_inline_parameters.contains(impl_fn)
+                            && self.holds_nested_callable(*impl_fn)
                 ) && parameter_modifiers.and_then(|modifiers| modifiers.get(index).copied())
                     != Some(InlineParameterModifier::Crossinline)
             })
         }) {
-            return Some(ExpansionReason::InlineParameterInLiteral);
+            return Some(ExpansionReason::InlineParameterInNestedLiteral);
         }
         let Some(callable) = self.index.callable(target) else {
             return Some(ExpansionReason::NoTemplate);

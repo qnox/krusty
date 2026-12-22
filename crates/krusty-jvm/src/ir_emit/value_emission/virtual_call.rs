@@ -63,9 +63,6 @@ impl super::super::Emitter<'_> {
             .borrow()
             .contains_key(&key);
         let realized = self.descriptor_override(key, has_protected_bridge)?;
-        if realized.kind == krusty::libraries::OverriddenCallKind::DelegatedForwarder {
-            return None;
-        }
         let slot = ty_from_descriptor_ret(&realized.descriptor);
         (slot.is_reference()
             && declared.is_reference()
@@ -192,8 +189,7 @@ impl super::super::Emitter<'_> {
                     invoke_ret = realized_ret;
                     name = realization.physical_name.clone();
                     descriptor = realization.descriptor.clone();
-                    (realization.kind != krusty::libraries::OverriddenCallKind::DelegatedForwarder
-                        && realized_ret != ret
+                    (realized_ret != ret
                         && ret.is_reference()
                         && realized_ret.is_reference()
                         && !super::is_unit_or_void_result(ret)
@@ -304,31 +300,6 @@ impl super::super::Emitter<'_> {
             realized_result = ty_from_descriptor_ret(&realization.descriptor)
                 != ty_from_descriptor_ret(&descriptor);
             descriptor = realization.descriptor.clone();
-        }
-        // A class that forwards the member to an interface delegate declares it itself, with the
-        // supertype's type arguments applied, and kotlinc calls that declaration.
-        let mut forwarded = false;
-        if protected_bridge.is_none() && !self.ir.jvm_overridden_call_realizations.contains_key(&e)
-        {
-            if let Some(krusty::ir::IrVirtualTarget::Function(target)) = target {
-                let forwarder =
-                    self.value_ty(recv)
-                        .non_null()
-                        .obj_internal()
-                        .and_then(|receiver| {
-                            crate::overridden_calls::delegated_forwarder_realization(
-                                self.ir,
-                                self.override_results,
-                                receiver,
-                                *target,
-                            )
-                        });
-                if let Some(forwarder) = forwarder {
-                    name = forwarder.physical_name;
-                    descriptor = forwarder.descriptor;
-                    forwarded = true;
-                }
-            }
         }
         if self.emit_primitive_inc_dec_virtual(&owner, &name, &descriptor, recv, args, code) {
             return;
@@ -477,7 +448,6 @@ impl super::super::Emitter<'_> {
         if declared_ret == Ty::Unit && widened_ret != Ty::Unit {
             super::super::discard(widened_ret, code);
         } else if declared_ret != widened_ret
-            && !forwarded
             && declared_ret.is_reference()
             && !super::is_unit_or_void_result(declared_ret)
             && !(realized_result && self.erased_results.contains(&e))

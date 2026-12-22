@@ -48,6 +48,8 @@ mod captured_storage;
 mod checked_facts;
 pub(crate) use checked_facts::emit_all_with_checked_classifiers;
 mod class_lambda_reflection;
+mod class_writers;
+use class_writers::{new_registered_writer, new_registered_writer_generic};
 mod class_literals;
 mod class_mode_lambda_members;
 mod class_pool_seed;
@@ -202,7 +204,7 @@ use class_pool_seed::{
     seed_enum_constructor_locals, seed_plain_constructor_locals, seed_plain_constructor_tail,
     seed_value_class_method_locals, seed_value_ctor_after_members, PlainClassPoolSeed,
 };
-pub(super) use enclosure::{class_enclosure, property_accessor_function};
+pub(super) use enclosure::{class_enclosure, property_accessor_function, scope_enclosure};
 use primary_constructor_parameters::{
     primary_ctor_parameter_fields, primary_ctor_source_parameters,
 };
@@ -250,10 +252,10 @@ use type_parameter_signatures::{jvm_class_signature, jvm_type_params};
 use super::method_parameters::OwnerConstructorPrefix;
 pub(crate) use checked_facts::{CheckedEmitFacts, EmitMetadata};
 pub(super) use declaration_types::function_descriptor;
-use declaration_types::ir_method_desc;
 pub(crate) use declaration_types::jvm_tys;
 pub(super) use declaration_types::{class_ctor_jvm_tys, secondary_prefix_jvm_tys};
 use declaration_types::{field_jvm_tys, jvm_declared_ty, jvm_value_ty, signature_function_params};
+use declaration_types::{instance_jvm_ty, ir_method_desc};
 use declaration_types::{
     ir_type_desc, jvm_function_params, jvm_is_erased_top, local_variable_desc,
 };
@@ -847,14 +849,13 @@ fn new_classifier_writer(
     } else {
         recorded.and_then(|signature| jvm_class_signature(&formatter, signature))
     };
-    let signature = supertype_markers::with_markers(signature, ir, c);
+    let signature = supertype_markers::ClassSignature::new(signature, ir, c);
     let internal = c.fq_name();
     // kotlinc (ASM) visits `(name, signature, superName)`, so the signature VALUE interns between
     // the two class names — it must reach the writer's constructor, not only `set_signature`.
-    let mut cw = new_writer_generic(&internal, signature.as_deref(), super_internal, opts);
-    if let Some(signature) = &signature {
-        cw.set_signature(signature);
-    }
+    let mut cw =
+        new_registered_writer_generic(env, &internal, signature.full(), super_internal, opts);
+    signature.apply(&mut cw);
     // kotlinc publishes no nullability in a script's classes either.
     cw.set_nullability_annotations(
         !krusty::metadata::local_classifiers::is_local(ir, c) && !ir.is_script(),
@@ -1060,11 +1061,10 @@ fn emit_pass(
     static_accessors::replan(ir, env, &contexts, &class_member_fids);
     drop(contexts);
     bytecode_inline_call::compile_inline_callees(ir, facade, env, opts, class_meta);
-    let mut cw = new_writer(facade, "java/lang/Object", opts);
     // The facade constructs the file's local classes, and a class that references one as a class
     // constant must list it in `InnerClasses` — reflection cross-checks the two sides and throws
     // `IncompatibleClassChangeError` when only one carries the entry. kotlinc emits it here too.
-    env.inner_classes.register(&mut cw);
+    let mut cw = new_registered_writer(env, facade, "java/lang/Object", opts);
     let mut facade_has_method = false;
     let facade_functions = ir.functions.iter().enumerate().filter_map(|(i, f)| {
         let i = i as u32;
@@ -1787,12 +1787,7 @@ fn emit_class(
     // A LOCAL or ANONYMOUS class carries kotlinc's `EnclosingMethod` attribute: without it
     // reflection reads the class as top-level and `simpleName` reports the whole `owner$Local` name.
     // Lowering records the exact semantic scope; the backend realizes its owner and descriptor.
-    if let Some((owner, method)) = class_enclosure(ir, env.override_results, c, facade) {
-        match method {
-            Some((name, descriptor)) => cw.set_enclosing_method(&owner, &name, &descriptor),
-            None => cw.set_enclosing_class(&owner),
-        }
-    }
+    enclosure::enclose_class(ir, env, c, facade, &mut cw);
     if ir.specialized_anonymous_classes.contains_key(&class_id) {
         start_regenerated_anonymous_source_map(ir, class_id, &mut cw);
     } else {
@@ -1818,7 +1813,6 @@ fn emit_class(
         c,
         opts.class_major.unwrap_or(MAJOR_JAVA8) >= 61,
     );
-    env.inner_classes.register(&mut cw);
     // The class HEADER's interface refs intern BEFORE any member entry (kotlinc visits the header
     // first — `object Fast : Factory` pool: this, super, `lib/Factory`, then `<init>`), so add them
     // ahead of the pool seeding below.
@@ -2147,6 +2141,7 @@ fn emit_class(
             e.this_uninitialized = true;
             e.regeneration_site = Some(bytecode_inline_call::RegenerationSite::constructor(
                 &ctor_desc,
+                metadata_policy::in_public_inline_scope(ir, c.enclosure),
                 env.signature_symbols,
             ));
             e.record_locals = byte_parity;
@@ -2575,7 +2570,6 @@ fn emit_interface_class(
         c,
         opts.class_major.unwrap_or(MAJOR_JAVA8) >= 61,
     );
-    env.inner_classes.register(&mut cw);
     let mut default_impls: Option<ClassWriter> = None;
     // Whether this compilation publishes the `<Iface>$DefaultImpls` compatibility holder at all.
     let jvm_default = crate::declared_jvm_default::of_class(c, opts.jvm_default);
@@ -2882,11 +2876,6 @@ fn emit_enum_class(
     // descriptor already names `java/lang/Enum`; the Signature carries the `<Self>` type argument.
     // (The class `Signature` came with the writer, from the recorded signature — a hand-rolled one
     // here would erase the type arguments of every implemented interface.)
-    // The file's whole nest, as every other classifier path registers it: `finish` keeps only the
-    // rows this class references. Without it an enum's table was built from resolver lookups alone,
-    // which see only the classes already in the pool — so a nested enum listed its own row and its
-    // `Companion`'s, but not the ENCLOSING row kotlinc writes for the class that contains it.
-    env.inner_classes.register(&mut cw);
     // Interfaces the enum implements (`enum class E : I`) — without these the JVM rejects an
     // interface-typed call with `IncompatibleClassChangeError`.
     supertype_markers::add_interfaces(&mut cw, ir, c);
@@ -5514,7 +5503,7 @@ impl<'a> Emitter<'a> {
             // A write is a statement: it leaves nothing on the stack, so nothing is discarded after it.
             IrExpr::PropertyWrite { .. } => Ty::Unit,
             IrExpr::GetStatic(i) => ir_ty_to_jvm(&self.ir.statics[*i as usize].ty),
-            IrExpr::New { internal, .. } => Ty::obj_name(*internal),
+            IrExpr::New { internal, .. } => instance_jvm_ty(self.ir, e, *internal),
             IrExpr::MethodCall { class, index, .. } => {
                 let fid = self.ir.classes[*class as usize].methods[*index as usize];
                 call_ret_ty(&self.ir.functions[fid as usize].ret)
@@ -5582,14 +5571,14 @@ impl<'a> Emitter<'a> {
                 },
             },
             IrExpr::PrimitiveNeg { ty, .. } => ir_ty_to_jvm(ty),
-            IrExpr::When { .. } => self.when_value_ty(e),
+            IrExpr::When { .. } => self.when_emitted_value_ty(e),
             IrExpr::EnumEntry { classifier, .. } => Ty::obj_name(*classifier),
             IrExpr::EnumValueOf { classifier, .. } => Ty::obj_name(*classifier),
             IrExpr::StaticInstance { ty, .. } => {
                 Ty::obj_name(self.ir.classes[*ty as usize].fq_name)
             }
-            IrExpr::SingletonValue { classifier } => Ty::obj_name(*classifier),
-            IrExpr::ExternalStaticInstance { ty, .. } => Ty::obj_name(*ty),
+            IrExpr::SingletonValue { classifier } => instance_jvm_ty(self.ir, e, *classifier),
+            IrExpr::ExternalStaticInstance { ty, .. } => instance_jvm_ty(self.ir, e, *ty),
             // The static field's JVM type, from its descriptor.
             IrExpr::ExternalStaticField { descriptor, .. } => {
                 krusty::jvm::physical_type::descriptor_operand_ty(descriptor)

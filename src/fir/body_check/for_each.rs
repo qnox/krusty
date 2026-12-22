@@ -112,6 +112,14 @@ impl BodyFirChecker<'_> {
         {
             body = consumed;
             header
+        } else if let Some(indexing) = self.unsigned_array_indexing(span, iteration_ty)? {
+            FirLoopHeader::Iterable {
+                variable,
+                element_ty,
+                variable_ty,
+                kind: FirBuiltinIterableKind::UnsignedArray(Box::new(indexing)),
+                iterable: iterable_expression,
+            }
         } else if iteration_ty.array_elem().is_some() || iteration_ty == Ty::String {
             FirLoopHeader::Iterable {
                 variable,
@@ -126,7 +134,7 @@ impl BodyFirChecker<'_> {
             }
         } else if indexes_char_sequence {
             let indexing = self
-                .char_sequence_indexing(span, Ty::obj_name(crate::types::wk::char_sequence()))?
+                .indexed_members(span, Ty::obj_name(crate::types::wk::char_sequence()))?
                 .ok_or_else(|| {
                     self.failure(
                         Some(span),

@@ -33,10 +33,21 @@ const INIT_BLOCK: &str =
     include_str!("box_regressions/multimodule/DependencyObjectLiteralWithInitBlock.kt");
 const NULLABLE_ASSERTION: &str =
     include_str!("box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt");
+const CONTINUATION_BOUND: &str =
+    include_str!("box_regressions/multimodule/DependencyContinuationBoundOfAClassFormal.kt");
+const LATEINIT_INITIALIZATION: &str =
+    include_str!("box_regressions/multimodule/DependencyTestsLateinitInitialization.kt");
+const WHEN_SUBJECT_PROOF: &str =
+    include_str!("box_regressions/multimodule/DependencyWhenSubjectProvesNonNull.kt");
+const CAPTURED_POSTFIX: &str =
+    include_str!("box_regressions/multimodule/DependencyPostfixIncrementOfACapturedVar.kt");
 const FUNCTION_REFERENCE_NAME: &str =
     include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt");
 const GENERIC_CONSTRUCTOR_REFERENCE: &str =
     include_str!("box_regressions/multimodule/DependencyReferencesGenericConstructor.kt");
+const PRIVATE_SETUP: &str = include_str!(
+    "box_regressions/multimodule/DependencyBuildsAnObjectLiteralThroughAPrivateSetup.kt"
+);
 const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
 const NESTED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNestedLambdas.kt");
@@ -105,6 +116,39 @@ fn a_dependency_template_folds_constants_of_other_types() {
     atomicfu_consumer_runs(TEMPLATE_CONSTANTS, &[]);
 }
 
+/// A library suspend member of a generic class bounded by an interface and its nested class.
+#[test]
+fn a_dependency_suspend_member_of_a_class_bounded_by_an_interface_runs() {
+    atomicfu_consumer_runs(CONTINUATION_BOUND, &[]);
+}
+
+/// A library member tests a `lateinit` property of its class through `::property.isInitialized`,
+/// which kotlinc compiles to a null check of the field; the reference is never a value.
+#[test]
+fn a_dependency_tests_whether_a_lateinit_property_is_initialized() {
+    atomicfu_consumer_runs(LATEINIT_INITIALIZATION, &[]);
+}
+
+/// An older producer, or `-Xklib-ir-inliner=disabled`, serializes the `isInitialized` call with
+/// its property reference, as ktor's KLIBs do; a current one has already lowered it to a field
+/// read.
+#[test]
+fn a_dependency_tests_whether_a_lateinit_property_is_initialized_in_an_uninlined_producer() {
+    atomicfu_consumer_runs(LATEINIT_INITIALIZATION, &["-Xklib-ir-inliner=disabled"]);
+}
+
+/// A library `when` over a nullable parameter proves it non-null in its `else` branch.
+#[test]
+fn a_dependency_when_subject_proves_a_parameter_non_null() {
+    atomicfu_consumer_runs(WHEN_SUBJECT_PROOF, &[]);
+}
+
+/// A library lambda post-increments a variable it captures.
+#[test]
+fn a_dependency_post_increments_a_captured_variable() {
+    atomicfu_consumer_runs(CAPTURED_POSTFIX, &["-Xklib-ir-inliner=disabled"]);
+}
+
 #[test]
 fn a_dependency_reads_the_name_of_a_function_reference() {
     atomicfu_consumer_runs(FUNCTION_REFERENCE_NAME, &[]);
@@ -113,6 +157,11 @@ fn a_dependency_reads_the_name_of_a_function_reference() {
 #[test]
 fn a_dependency_references_a_generic_class_constructor() {
     atomicfu_consumer_runs(GENERIC_CONSTRUCTOR_REFERENCE, &[]);
+}
+
+#[test]
+fn a_dependency_builds_an_object_literal_through_a_private_setup() {
+    atomicfu_consumer_runs(PRIVATE_SETUP, &[]);
 }
 
 #[test]
@@ -312,4 +361,19 @@ fn atomicfu_consumer_runs(program: &str, producer_arguments: &[&str]) {
     );
     assert_eq!(output.stderr, Vec::<u8>::new());
     std::fs::remove_dir_all(work).unwrap();
+}
+
+const SUSPEND_REFERENCE: &str =
+    include_str!("box_regressions/multimodule/DependencyReferencesASuspendFunction.kt");
+
+/// A library function passes a reference to a suspend function as a suspend function value.
+#[test]
+fn a_dependency_references_a_suspend_function() {
+    atomicfu_consumer_runs(SUSPEND_REFERENCE, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_references_a_suspend_function() {
+    atomicfu_consumer_runs(SUSPEND_REFERENCE, &["-Xklib-ir-inliner=disabled"]);
 }

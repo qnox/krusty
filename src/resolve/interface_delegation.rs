@@ -308,6 +308,30 @@ fn applied_property_signature(
     }
 }
 
+pub(super) fn applied_property_receiver(
+    source: &dyn SymbolSource,
+    index: &ResolvedModuleIndex,
+    root: Ty,
+    property: &PropertyInfo,
+) -> Option<Ty> {
+    if property.kind != PropKind::MemberExtension {
+        return None;
+    }
+    match property.stable_declaration {
+        Some(declaration) => {
+            let property_id = index.property_for_declaration(declaration)?;
+            let receiver = index.property(property_id)?.extension_receiver?.get();
+            let applied_owner = applied_owner_type(source, root, property.owner)?;
+            let classifier = source.classifier(property.owner)?;
+            let bindings = crate::symbol_resolver::classifier_bindings(&classifier, applied_owner);
+            Some(crate::symbol_resolver::specialize_signature_receiver_type(
+                source, receiver, &bindings,
+            ))
+        }
+        None => property.receiver,
+    }
+}
+
 pub(super) fn function_call(
     source: &dyn SymbolSource,
     index: &ResolvedModuleIndex,
@@ -689,6 +713,7 @@ fn delegated_property_declaration(
 ) -> Option<ResolvedDelegatedPropertyDeclaration> {
     Some(ResolvedDelegatedPropertyDeclaration {
         target: declared.target,
+        external_property: property.getter.external_property_identity,
         owner: property.owner,
         ty: ResolvedTy::new(declared.ty).ok()?,
         applied_ty: ResolvedTy::new(applied_ty).ok()?,
