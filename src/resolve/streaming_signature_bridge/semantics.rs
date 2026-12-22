@@ -881,8 +881,8 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                         );
                     }
                 }
-                if let Ok((declaration, parameter_by_argument, selected_argument_types)) = self
-                    .with_resolver(scope, |resolver| {
+                if let Ok((declaration, selected_argument_types)) =
+                    self.with_resolver(scope, |resolver| {
                         Self::selected_constructor_arguments(
                             resolver,
                             internal,
@@ -890,13 +890,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                             trailing_lambda,
                             &resolved_type_arguments,
                         )
-                        .map(|(declaration, arguments)| {
-                            (
-                                declaration,
-                                arguments.parameter_by_argument(),
-                                arguments.types,
-                            )
-                        })
+                        .map(|(declaration, arguments)| (declaration, arguments.types))
                     })
                 {
                     let result = self.constructor_result(
@@ -907,23 +901,14 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                         &resolved_type_arguments,
                         expected.map(crate::fir::ResolvedTy::get),
                     )?;
-                    let result = self.named_construction_result(
+                    return self.named_construction_result(
                         scope,
                         origin,
                         AppliedSourceAlias::selected(alias.as_ref(), &resolved_type_arguments),
                         result.get(),
                         None,
                         expected,
-                    )?;
-                    self.record_selected_constructor_publication(
-                        origin,
-                        &declaration,
-                        result.get(),
-                        parameter_by_argument,
-                        arguments,
-                        &resolved_type_arguments,
                     );
-                    return Ok(result);
                 }
                 // Constructor applicability is one rung, not a terminal interpretation of the
                 // classifier spelling. A class with a companion also denotes that singleton in
