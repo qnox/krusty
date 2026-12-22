@@ -28,23 +28,14 @@ pub(super) fn recipe(
     {
         return Ok(None);
     }
-    let module_annotation = |name: TypeName| {
-        [
-            "kotlin/js/JsModule",
-            "kotlin/js/JsQualifier",
-            "kotlin/js/JsNonModule",
-        ]
-        .into_iter()
-        .any(|annotation| name == type_name(annotation))
-    };
     if index
         .file_applied_annotations(declaration.source.source)
         .iter()
-        .any(|annotation| module_annotation(annotation.annotation))
+        .any(|annotation| requires_separate_host_contract(annotation.annotation))
         || declaration
             .annotations
             .iter()
-            .any(|annotation| module_annotation(annotation.identity))
+            .any(|annotation| requires_separate_host_contract(annotation.identity))
     {
         return Ok(None);
     }
@@ -79,6 +70,20 @@ pub(super) fn recipe(
     }))
 }
 
+/// The provider or target owns these explicit host contracts. Treating their declarations
+/// as ordinary global bindings would lose the selected annotation's calling convention.
+fn requires_separate_host_contract(identity: TypeName) -> bool {
+    identity.starts_with("kotlin/wasm/")
+        || [
+            "kotlin/js/JsFun",
+            "kotlin/js/JsModule",
+            "kotlin/js/JsQualifier",
+            "kotlin/js/JsNonModule",
+        ]
+        .into_iter()
+        .any(|annotation| identity == type_name(annotation))
+}
+
 fn by_value(ty: Ty) -> Option<IrJsExternalType> {
     IrJsExternalType::crosses_by_value(ty).then_some(IrJsExternalType::Kotlin(ty))
 }
@@ -99,4 +104,24 @@ fn crossing(ty: Ty, callbacks: &mut Vec<IrJsExternalCallback>) -> Option<IrJsExt
         .collect::<Option<_>>()?;
     let result = by_value(signature.ret)?;
     Some(IrJsExternalCallback { parameters, result }.register(callbacks, value != ty))
+}
+
+#[test]
+fn host_annotations_use_the_resolved_qualified_identity() {
+    assert!(requires_separate_host_contract(type_name(
+        "kotlin/js/JsFun"
+    )));
+    assert!(requires_separate_host_contract(type_name(
+        "kotlin/wasm/internal/WasmOp"
+    )));
+    assert!(requires_separate_host_contract(type_name(
+        "kotlin/wasm/WasmImport"
+    )));
+    assert!(!requires_separate_host_contract(type_name("example/JsFun")));
+    assert!(!requires_separate_host_contract(type_name(
+        "kotlin/wasmOther/Intrinsic"
+    )));
+    assert!(!requires_separate_host_contract(type_name(
+        "kotlin/js/JsName"
+    )));
 }
