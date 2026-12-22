@@ -80,7 +80,8 @@ pub(super) fn declaration_reference<'a>(
     }
     let classifier_name = super::klib_types::classifier_name(classifier_signature).ok()?;
     let family = function_classifiers::classifier(classifier_name)?;
-    if !family.is_reflective() || arguments.len() != family.arity() + 1 {
+    // A plain function family is a function type already; only its suspend form is not upgraded.
+    if (family.is_suspend() && !family.is_reflective()) || arguments.len() != family.arity() + 1 {
         return None;
     }
     let KlibIrSignature::Public(invocation) = &overridden.signature else {
@@ -88,8 +89,11 @@ pub(super) fn declaration_reference<'a>(
     };
     if overridden.kind != KlibIrSymbolKind::Function
         || super::klib_types::member_owner(invocation).ok()? != classifier_name
-        || super::klib_types::reference_invocation_arity(invocation, family.is_suspend())
-            != Some(family.arity())
+        || (if family.is_reflective() {
+            super::klib_types::reference_invocation_arity(invocation, family.is_suspend())
+        } else {
+            super::klib_types::function_invocation_arity(invocation)
+        }) != Some(family.arity())
     {
         return None;
     }
