@@ -42,16 +42,19 @@ pub(super) fn write_enclosure(
     );
 }
 
-/// Give a generated class its `EnclosingMethod`: the one scope the class is declared in.
+/// A class's realized enclosure: its owner class and, when a method immediately encloses it, that
+/// method's `(name, descriptor)`.
+pub(crate) type RealizedEnclosure = (String, Option<(String, String)>);
+
+/// Give a class its `EnclosingMethod`: the one scope the class is declared in, as the file's
+/// nest computed it once for the `InnerClasses` declaration paths too.
 pub(super) fn enclose_class(
-    ir: &IrFile,
     env: &super::EmitEnv,
     class: &krusty::ir::IrClass,
-    facade: &str,
     writer: &mut krusty::jvm::classfile::ClassWriter,
 ) {
-    if let Some((owner, method)) = class_enclosure(ir, env.override_results, class, facade) {
-        write_enclosure(writer, &owner, method.as_ref());
+    if let Some((owner, method)) = env.inner_classes.enclosure_of(class) {
+        write_enclosure(writer, owner, method.as_ref());
     }
 }
 
