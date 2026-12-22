@@ -826,15 +826,15 @@ mod tests {
         let left = Ty::platform_nullable(Ty::obj("demo/Left"));
         let any = Ty::obj("kotlin/Any");
         assert_eq!(
-            common_super_type(&EmptySource, left, Ty::Unit),
+            common_super_types(&EmptySource, &[left, Ty::Unit]),
             Ty::platform_nullable(any)
         );
         assert_eq!(
-            common_super_type(&EmptySource, Ty::Unit, left),
+            common_super_types(&EmptySource, &[Ty::Unit, left]),
             Ty::platform_nullable(any)
         );
         assert_eq!(
-            common_super_type(&EmptySource, left, Ty::nullable(Ty::Unit)),
+            common_super_types(&EmptySource, &[left, Ty::nullable(Ty::Unit)]),
             Ty::nullable(any)
         );
     }
