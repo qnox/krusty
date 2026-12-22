@@ -1,26 +1,39 @@
-//! The `kotlin.native.Platform` process facts, mapped to the runtime functions in
-//! `krusty_start.c` and `krusty_posix_process.c`.
+//! The stdlib's bodyless `kotlin.native` and `kotlin.native.internal` declarations, mapped to the
+//! runtime functions that answer them.
 //!
-//! `Platform.availableProcessors` reads two bodyless stdlib declarations: the
-//! `KOTLIN_NATIVE_AVAILABLE_PROCESSORS` override, which is absent unless set, and the count of
-//! processors the process may use.
+//! `Platform.availableProcessors` reads two of them (`krusty_start.c`, `krusty_posix_process.c`):
+//! the `KOTLIN_NATIVE_AVAILABLE_PROCESSORS` override, which is absent unless set, and the count of
+//! processors the process may use. The number parsers are `krusty_rt.c`'s.
 
 use super::{classifier_is, FunctionSignature};
 use krusty::types::Ty;
 
 pub(super) fn runtime_function(signature: FunctionSignature<'_>) -> Option<String> {
+    let in_internal = signature.owner.package_matches("kotlin/native/internal");
     match (
         signature.name,
         signature.params,
         signature.ret.canonical_semantic(),
     ) {
         ("Platform_getAvailableProcessorsEnv", [], text)
-            if text.is_nullable() && classifier_is(text.non_null(), "kotlin/String") =>
+            if !in_internal
+                && text.is_nullable()
+                && classifier_is(text.non_null(), "kotlin/String") =>
         {
             Some("kt_platform_available_processors_env".to_string())
         }
-        ("Platform_getAvailableProcessors", [], Ty::Int) => {
+        ("Platform_getAvailableProcessors", [], Ty::Int) if !in_internal => {
             Some("kt_platform_available_processors".to_string())
+        }
+        ("parseDoubleImpl", [digits, Ty::Int], Ty::Double)
+            if in_internal && classifier_is(*digits, "kotlin/String") =>
+        {
+            Some("kt_parse_double_impl".to_string())
+        }
+        ("parseFloatImpl", [digits, Ty::Int], Ty::Float)
+            if in_internal && classifier_is(*digits, "kotlin/String") =>
+        {
+            Some("kt_parse_float_impl".to_string())
         }
         _ => None,
     }
