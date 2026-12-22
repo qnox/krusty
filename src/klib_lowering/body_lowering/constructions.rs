@@ -312,7 +312,7 @@ impl BodyLowering<'_> {
         let declaration = match (
             operands.external_target,
             operands.program,
-            operands.local_access,
+            operands.local_target,
         ) {
             (Some(declaration), None, None) => {
                 crate::ir::IrConstructorReferenceDeclaration::External(declaration)
@@ -322,9 +322,9 @@ impl BodyLowering<'_> {
             }
             // A class private to its library has no declaration a provider publishes; its
             // constructor is the one the construction itself selects by place.
-            (None, None, Some(access)) => crate::ir::IrConstructorReferenceDeclaration::Local(
-                super::super::same_library_class::construction_target(access),
-            ),
+            (None, None, Some(target)) => {
+                crate::ir::IrConstructorReferenceDeclaration::Local(target)
+            }
             _ => {
                 return unsupported(
                     "a constructor reference without a checked declaration identity",
