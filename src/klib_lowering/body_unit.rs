@@ -37,6 +37,7 @@ use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol};
 use crate::types::{Ty, TypeName};
 
 mod class_construction;
+pub(super) use class_construction::OUTER_INSTANCE_FIELD;
 mod constructor_linking;
 mod enum_materialization;
 mod fake_overrides;
@@ -60,6 +61,7 @@ mod program_linking;
 mod replacement;
 mod sam_placement;
 mod static_properties;
+pub use static_properties::{ExternalStaticField, MaterializedStaticEntry};
 mod unit_checkpoint;
 
 use unit_checkpoint::UnitCheckpoint;
@@ -276,10 +278,14 @@ pub struct DependencyBodyUnit {
     /// Member functions of those classes, keyed by the same library and their file-local signature.
     local_functions: HashMap<super::same_library_class::LocalIdentity, LocalFunction>,
     /// The static each top-level property's backing field is stored in, by that field.
-    statics: HashMap<static_properties::StaticIdentity, u32>,
+    statics: HashMap<static_properties::StaticIdentity, static_properties::MaterializedStatic>,
+    /// Dependency top-level properties already materialized in earlier support units.
+    external_statics: HashMap<static_properties::StaticIdentity, ExternalStaticField>,
     /// The initialization of each library file whose top-level functions this unit emits and whose
     /// initialization runs code, by its library and serialized file.
     file_initializations: HashMap<static_properties::FileIdentity, FunId>,
+    /// Library files whose initialization entry was already emitted by an earlier support unit.
+    external_file_initializations: HashSet<static_properties::FileIdentity>,
     /// The functions that already run their file's initialization first, or need none.
     initialized_functions: HashSet<FunId>,
     /// Whether the target stores constant top-level initializers before any code of their file
@@ -331,7 +337,9 @@ impl Default for DependencyBodyUnit {
             local_classes: HashMap::default(),
             local_functions: HashMap::default(),
             statics: HashMap::default(),
+            external_statics: HashMap::default(),
             file_initializations: HashMap::default(),
+            external_file_initializations: HashSet::default(),
             initialized_functions: HashSet::default(),
             presets_constant_statics: false,
             builtins: IrBuiltinOperators::new(),
@@ -844,16 +852,6 @@ impl DependencyBodyUnit {
         self
     }
 
-    /// The library and backing field of each top-level property this unit stores.
-    pub(crate) fn materialized_statics(&self) -> impl Iterator<Item = (&str, &KlibIrSymbol)> + '_ {
-        // In slot order, for the reason `callable_functions` is in function order.
-        let mut statics = self.statics.iter().collect::<Vec<_>>();
-        statics.sort_unstable_by_key(|(_, slot)| **slot);
-        statics
-            .into_iter()
-            .map(|((module, field), _)| (module.as_str(), field))
-    }
-
     /// Classes owned by this closed unit, keyed by their authenticated constructor.
     pub(crate) fn materialized_classes(
         &self,
@@ -976,7 +974,9 @@ impl DependencyBodyUnit {
             local_classes: &mut self.local_classes,
             local_functions: &mut self.local_functions,
             statics: &mut self.statics,
+            external_statics: &self.external_statics,
             file_initializations: &mut self.file_initializations,
+            external_file_initializations: &self.external_file_initializations,
             initialized_functions: &mut self.initialized_functions,
             presets_constant_statics: self.presets_constant_statics,
             pending: &mut pending,
@@ -1031,8 +1031,11 @@ struct Linker<'u, 's> {
         super::same_library_class::MaterializedLocalClass,
     >,
     local_functions: &'u mut HashMap<super::same_library_class::LocalIdentity, LocalFunction>,
-    statics: &'u mut HashMap<static_properties::StaticIdentity, u32>,
+    statics:
+        &'u mut HashMap<static_properties::StaticIdentity, static_properties::MaterializedStatic>,
+    external_statics: &'u HashMap<static_properties::StaticIdentity, ExternalStaticField>,
     file_initializations: &'u mut HashMap<static_properties::FileIdentity, FunId>,
+    external_file_initializations: &'u HashSet<static_properties::FileIdentity>,
     initialized_functions: &'u mut HashSet<FunId>,
     presets_constant_statics: bool,
     pending: &'u mut VecDeque<PendingBody<'s>>,
@@ -1085,6 +1088,24 @@ impl<'s> CallLinker for Linker<'_, 's> {
         Ok(self
             .linked_identity(callee)
             .and_then(|identity| self.sources.intrinsics.atomic_field(&identity)))
+    }
+
+    fn lateinit_initialization(
+        &self,
+        callee: &KlibDeclarationSignature,
+    ) -> Result<bool, KlibBodyDeclineReason> {
+        Ok(
+            match self
+                .sources
+                .bodies
+                .linked_origin(&self.active_module, callee)
+            {
+                KlibCalleeOrigin::Exact(identity) => {
+                    self.sources.callees.lateinit_initialization(&identity)
+                }
+                KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => false,
+            },
+        )
     }
 
     fn atomic_array_element(
@@ -1495,6 +1516,25 @@ impl<'s> CallLinker for Linker<'_, 's> {
             || super::callable_references::function_supertype(sub, sup)
     }
 
+    fn is_subtype_over(
+        &self,
+        parameters: &super::klib_types::KlibTypeParameters,
+        sub: Ty,
+        sup: Ty,
+        local: &dyn Fn(Ty) -> Option<Vec<Ty>>,
+    ) -> bool {
+        // Without the calling compilation's model no relation is proven beyond identity.
+        if self.sources.callees.class_type_oracle().is_none() {
+            return self.is_subtype(parameters, sub, sup);
+        }
+        let classes = self.declared_classes();
+        let model = super::same_library_class::BodyDeclaredClassModel {
+            local,
+            inner: &classes,
+        };
+        super::type_evidence::ordinary_subtype(Some(&model), parameters, sub, sup)
+    }
+
     fn link_reference(
         &mut self,
         ir: &mut IrFile,
@@ -1887,6 +1927,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                 header.linked_signature();
             return Ok(LinkedCallee {
                 callee: Callee::External {
+                    delegated_forwarder: None,
                     target: emitted.target(),
                     default_provider: None,
                     params: params.to_vec(),
@@ -1910,6 +1951,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                     .map(|signature| signature.formal_bounds.clone()),
                 class_type_parameters,
                 parameter_defaults: parameter_defaults(declaration),
+                vararg: parameter_vararg(declaration),
                 edge: if emitted.is_target_member() {
                     self.external_member_edge(&identity)
                         .map_err(callee_declined)?
@@ -2014,6 +2056,7 @@ impl<'s> Linker<'_, 's> {
         let selected = selected_callable_for_header(selected, None, arena, declaration)?;
         let function = self.top_level_callee(ir, identity, selected, arena, declaration)?;
         let parameter_defaults = parameter_defaults(declaration);
+        let vararg = parameter_vararg(declaration);
         let declaration = &ir.functions[function as usize];
         Ok(LinkedCallee {
             callee: Callee::Local(function),
@@ -2030,6 +2073,7 @@ impl<'s> Linker<'_, 's> {
                 .map(|signature| signature.formal_bounds.clone()),
             class_type_parameters: Vec::new(),
             parameter_defaults,
+            vararg,
             edge: super::CallEdge::default(),
         })
     }
@@ -2124,6 +2168,7 @@ impl<'s> Linker<'_, 's> {
         let (params, ret, context_count, extension_receiver, receiver) = header.linked_signature();
         Ok(LinkedCallee {
             callee: Callee::External {
+                delegated_forwarder: None,
                 target,
                 default_provider: None,
                 params: params.to_vec(),
@@ -2146,6 +2191,7 @@ impl<'s> Linker<'_, 's> {
                 .map(|signature| signature.formal_bounds.clone()),
             class_type_parameters,
             parameter_defaults: Vec::new(),
+            vararg: None,
             edge: self.external_member_edge(identity)?,
         })
     }
@@ -2287,6 +2333,7 @@ impl<'s> Linker<'_, 's> {
                 .map(|signature| signature.formal_bounds.clone()),
             class_type_parameters: self.class_type_parameters(Some(selected))?,
             parameter_defaults: parameter_defaults(declaration),
+            vararg: parameter_vararg(declaration),
             edge: super::CallEdge::default(),
         })
     }
@@ -2378,6 +2425,7 @@ impl<'s> Linker<'_, 's> {
         };
         Ok(LinkedCallee {
             callee: Callee::External {
+                delegated_forwarder: None,
                 target: emitted.target(),
                 default_provider: None,
                 params: intrinsic.params().to_vec(),
@@ -2396,6 +2444,7 @@ impl<'s> Linker<'_, 's> {
             type_parameter_bounds: Some(Vec::new()),
             class_type_parameters: self.class_type_parameters(selected)?,
             parameter_defaults: Vec::new(),
+            vararg: None,
             edge: super::CallEdge::default(),
         })
     }
@@ -2715,6 +2764,17 @@ fn selected_callable_for_header_purpose<'callable>(
             )
         })
     })
+}
+
+/// The position of `declaration`'s vararg parameter among the parameters its lowered function
+/// declares, in the order [`parameter_defaults`] lists them.
+fn parameter_vararg(declaration: &KlibIrFunction) -> Option<usize> {
+    declaration
+        .context_parameters
+        .iter()
+        .chain(&declaration.extension_receiver)
+        .chain(&declaration.regular_parameters)
+        .position(|parameter| parameter.vararg_element_type.is_some())
 }
 
 /// Whether each value parameter of `declaration`, in the order its lowered function declares

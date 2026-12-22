@@ -16,8 +16,12 @@
 //! kotlinc-wasm does, a constant is stored in its place in its file's initialization order, so an
 //! earlier initializer reading it sees the default.
 
+use super::super::body_lowering::StaticStorage;
 use super::*;
-use crate::ir::{IrConst, IrExpr, IrStatic, IrStaticAccessor, IrStaticAccessors};
+use crate::ir::{
+    DependencySupportEntry, IrConst, IrExpr, IrParameterIdentity, IrStatic, IrStaticAccessor,
+    IrStaticAccessors,
+};
 use crate::klib_libraries::LocatedStaticField;
 use crate::metadata::klib_ir::tree::{KlibIrExprKind, KlibIrProperty};
 
@@ -26,6 +30,88 @@ pub(super) type StaticIdentity = (String, KlibIrSymbol);
 
 /// A library and one of its serialized files.
 pub(super) type FileIdentity = (String, u32);
+
+/// A materialized dependency top-level property owned by an earlier support unit.
+#[derive(Clone, Debug)]
+pub struct ExternalStaticField {
+    pub file: u32,
+    pub slot: u32,
+    pub ty: Ty,
+    pub writable: bool,
+}
+
+/// Cross-unit description of one materialized static field owned by a support unit.
+#[derive(Clone, Debug)]
+pub struct MaterializedStaticEntry {
+    pub identity: (String, KlibIrSymbol),
+    pub field: ExternalStaticField,
+    pub reader: FunId,
+    pub writer: Option<FunId>,
+}
+
+/// One top-level property's backing field materialized inside this unit, along with the reader (and
+/// writer when mutable or runtime-initialized) entries later units link to.
+pub(super) struct MaterializedStatic {
+    pub(super) index: u32,
+    pub(super) file: u32,
+    pub(super) slot: u32,
+    pub(super) ty: Ty,
+    pub(super) reader: FunId,
+    pub(super) writer: Option<FunId>,
+}
+
+impl DependencyBodyUnit {
+    /// Reuse dependency statics already materialized in earlier support units instead of allocating
+    /// duplicate storage.
+    pub(crate) fn reading_external_statics(
+        mut self,
+        statics: HashMap<(String, KlibIrSymbol), ExternalStaticField>,
+    ) -> Self {
+        self.external_statics = statics;
+        self
+    }
+
+    /// Reuse file-initialization entries already emitted by earlier support units.
+    pub(crate) fn with_initialized_files(mut self, files: HashSet<(String, u32)>) -> Self {
+        self.external_file_initializations = files;
+        self
+    }
+
+    /// Materialized statics owned by this unit and their cross-unit accessor entries, in slot order.
+    pub(crate) fn materialized_static_entries(&self) -> Vec<MaterializedStaticEntry> {
+        let mut entries = self
+            .statics
+            .iter()
+            .map(|(identity, entry)| {
+                let writable = self.ir.statics[entry.index as usize].is_var;
+                MaterializedStaticEntry {
+                    identity: identity.clone(),
+                    field: ExternalStaticField {
+                        file: entry.file,
+                        slot: entry.slot,
+                        ty: entry.ty,
+                        writable,
+                    },
+                    reader: entry.reader,
+                    writer: entry.writer,
+                }
+            })
+            .collect::<Vec<_>>();
+        entries.sort_unstable_by_key(|entry| (entry.reader, entry.field.file, entry.field.slot));
+        entries
+    }
+
+    /// File-initialization entries owned by this unit, in function order.
+    pub(crate) fn file_initialization_entries(&self) -> Vec<((String, u32), FunId)> {
+        let mut entries = self
+            .file_initializations
+            .iter()
+            .map(|(file, initialization)| (file.clone(), *initialization))
+            .collect::<Vec<_>>();
+        entries.sort_unstable_by_key(|&(_, function)| function);
+        entries
+    }
+}
 
 impl<'s> Linker<'_, 's> {
     /// The accessor `identity` of a top-level property this unit lowers from its body, linked as
@@ -109,12 +195,23 @@ impl Linker<'_, '_> {
         field: &KlibIrSymbol,
     ) -> Result<Option<StaticField>, KlibBodyDeclineReason> {
         let identity = (self.active_module.clone(), field.clone());
-        if let Some(&index) = self.statics.get(&identity) {
-            let declared = &ir.statics[index as usize];
+        if let Some(entry) = self.statics.get(&identity) {
+            let declared = &ir.statics[entry.index as usize];
             return Ok(Some(StaticField {
-                index,
+                storage: StaticStorage::Local(entry.index),
                 ty: declared.ty,
                 writable: declared.is_var,
+            }));
+        }
+        if let Some(external) = self.external_statics.get(&identity) {
+            return Ok(Some(StaticField {
+                storage: StaticStorage::External {
+                    module: identity.0.into_boxed_str(),
+                    file: external.file,
+                    slot: external.slot,
+                },
+                ty: external.ty,
+                writable: external.writable,
             }));
         }
         let (arena, property, backing) = match self
@@ -140,7 +237,7 @@ impl Linker<'_, '_> {
                 .ok_or(KlibBodyDeclineReason::UnsupportedDeclaration(
                     "an external or unknown static field storage flag",
                 ))?;
-        let KlibIrSignature::FileLocal { file, .. } = backing.base.symbol.signature else {
+        let KlibIrSignature::FileLocal { file, slot } = backing.base.symbol.signature else {
             return Err(KlibBodyDeclineReason::SignatureMismatch(
                 "a top-level backing field without a file-local identity".to_owned(),
             ));
@@ -173,6 +270,7 @@ impl Linker<'_, '_> {
                     .bodies
                     .module_file_initialization_is_inert(&self.active_module, file)
         });
+        let has_constant_init = init.is_some();
         let index = u32::try_from(ir.statics.len()).expect("a static list fits u32");
         ir.statics.push(IrStatic {
             name: backing.name.clone(),
@@ -192,9 +290,22 @@ impl Linker<'_, '_> {
             deferred: false,
             phase: crate::ir::IrStaticPhases::default(),
         });
-        self.statics.insert(identity, index);
+        let reader = static_reader_function(ir, &backing.name, index, ty);
+        let writer = (!flags.is_final || !has_constant_init)
+            .then(|| static_writer_function(ir, &backing.name, index, ty));
+        self.statics.insert(
+            identity,
+            MaterializedStatic {
+                index,
+                file,
+                slot,
+                ty,
+                reader,
+                writer,
+            },
+        );
         Ok(Some(StaticField {
-            index,
+            storage: StaticStorage::Local(index),
             ty,
             writable: !flags.is_final,
         }))
@@ -235,13 +346,18 @@ impl Linker<'_, '_> {
             {
                 continue;
             }
-            let initialization = self.file_initialization(ir, (identity.module, file))?;
+            let file_key = (identity.module, file);
+            let call = if self.external_file_initializations.contains(&file_key) {
+                external_initialization_call(ir, file_key.0, file_key.1)
+            } else {
+                let initialization = self.file_initialization(ir, file_key)?;
+                initialization_call(ir, initialization)
+            };
             let Some(body) = ir.functions[function as usize].body else {
                 return Err(KlibBodyDeclineReason::SignatureMismatch(
                     "a top-level function of the unit has no lowered body".to_owned(),
                 ));
             };
-            let call = initialization_call(ir, initialization);
             let IrExpr::Block { stmts, .. } = &mut ir.exprs[body as usize] else {
                 return Err(KlibBodyDeclineReason::SignatureMismatch(
                     "a lowered body is not a block".to_owned(),
@@ -366,6 +482,67 @@ fn initialization_call(ir: &mut IrFile, function: FunId) -> crate::ir::ExprId {
     });
     ir.set_logical_type(call, Ty::Unit);
     call
+}
+
+/// A call of another support unit's file-initialization entry.
+fn external_initialization_call(ir: &mut IrFile, module: String, file: u32) -> crate::ir::ExprId {
+    let call = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::DependencySupportEntry {
+            entry: DependencySupportEntry::FileInitializer {
+                module: module.into_boxed_str(),
+                file,
+            },
+            params: Vec::new(),
+            ret: Ty::Unit,
+        }),
+        dispatch_receiver: None,
+        args: Vec::new(),
+    });
+    ir.set_logical_type(call, Ty::Unit);
+    call
+}
+
+fn static_reader_function(ir: &mut IrFile, name: &str, index: u32, ty: Ty) -> FunId {
+    let header = super::super::function_lowering::support_entry_header(
+        &format!("readStatic{name}"),
+        Vec::new(),
+        Vec::new(),
+        ty,
+    );
+    let function = super::super::function_lowering::declare_function(ir, &header);
+    let read = ir.add_expr(IrExpr::GetStatic(index));
+    ir.set_logical_type(read, ty);
+    let returned = ir.add_expr(IrExpr::Return(Some(read)));
+    ir.checked_return_depths.insert(returned, 0);
+    ir.set_logical_type(returned, Ty::Nothing);
+    let body = ir.add_expr(IrExpr::Block {
+        stmts: vec![returned],
+        value: None,
+    });
+    ir.callable_scopes.insert(body);
+    ir.functions[function as usize].body = Some(body);
+    function
+}
+
+fn static_writer_function(ir: &mut IrFile, name: &str, index: u32, ty: Ty) -> FunId {
+    let header = super::super::function_lowering::support_entry_header(
+        &format!("writeStatic{name}"),
+        vec![ty],
+        vec![IrParameterIdentity::property_setter_value()],
+        Ty::Unit,
+    );
+    let function = super::super::function_lowering::declare_function(ir, &header);
+    let value = ir.add_expr(IrExpr::GetValue(0));
+    ir.set_logical_type(value, ty);
+    let store = ir.add_expr(IrExpr::SetStatic { index, value });
+    ir.set_logical_type(store, Ty::Unit);
+    let body = ir.add_expr(IrExpr::Block {
+        stmts: vec![store],
+        value: None,
+    });
+    ir.callable_scopes.insert(body);
+    ir.functions[function as usize].body = Some(body);
+    function
 }
 
 /// The declaration a backing field's initialization reports a decline as: the field itself.

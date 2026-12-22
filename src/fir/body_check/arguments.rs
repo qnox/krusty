@@ -88,6 +88,7 @@ impl BodyFirChecker<'_> {
             | FirExprKind::When { .. }
             | FirExprKind::Try { .. } => true,
             FirExprKind::ClassStorageSharedWrite { .. }
+            | FirExprKind::ClassStorageCaptureSharedWrite { .. }
             | FirExprKind::ConstructorCaptureSharedWrite { .. }
             | FirExprKind::CapturedClassStorageSharedWrite { .. }
             | FirExprKind::CapturedValueWrite { .. }
@@ -1220,6 +1221,7 @@ impl BodyFirChecker<'_> {
                     | FirExprKind::ClassStorageRead { .. }
                     | FirExprKind::ClassStorageSharedRead { .. }
                     | FirExprKind::ConstructorCaptureRead { .. }
+                    | FirExprKind::ClassStorageCaptureRead { .. }
                     | FirExprKind::EnclosingClassStorageRead { .. }
                     | FirExprKind::CapturedClassStorageRead { .. }
             )
@@ -1281,6 +1283,13 @@ impl BodyFirChecker<'_> {
             Expr::Member { name, .. } | Expr::Name(name) => Some(name.clone()),
             _ => None,
         };
+        if let Some(target) = self.info.resolved_super_call(source) {
+            let producer = target.property_producer?;
+            let property = spelled.as_deref()?;
+            return Some(
+                property_platform_check_name(property, Some(&target.name), producer).into(),
+            );
+        }
         let message = match self.info.expr_lowers.get(&source)? {
             ExprLowering::MemberPropertyRead {
                 name,

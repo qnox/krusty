@@ -25,6 +25,7 @@ pub(super) fn classifier_record(
 ) -> Option<LibraryType> {
     let loaded = inventory.classifier(identity)?;
     let mut shape = loaded.shape.clone();
+    shape.is_external = loaded.is_external;
     shape.klib_identity =
         loaded
             .module

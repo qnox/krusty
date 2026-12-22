@@ -105,6 +105,22 @@ impl ClassWriter {
         }
         let mut builder_labels = builder_labels(&mut node, source, &offsets, code_len);
         open_regions_after_their_lines(&mut node, source, &offsets, code_len, &mut builder_labels);
+        if bytes == source.builder.bytes {
+            // A label a table already names stands there and needs no twin: kotlinc's local-range
+            // start is the very label `visitVariable` marks.
+            let named: crate::fx_hash::HashSet<usize> = reader_labels.values().copied().collect();
+            for &offset in source.builder.unnamed_labels.iter() {
+                if named.contains(&offset) {
+                    continue;
+                }
+                let label = node.new_label();
+                builder_labels
+                    .entry(offset)
+                    .or_default()
+                    .insert(0, (Node::Label(label), false));
+                node.unnamed_labels.push(label);
+            }
+        }
         for (range, first_local) in source.builder.inline_local_ranges() {
             let mut add_boundary = |offset| {
                 let label = node.new_label();
@@ -167,6 +183,22 @@ impl ClassWriter {
         }
         nodes.extend(extra(index, true));
         node.nodes = nodes;
+        if bytes == source.builder.bytes {
+            // The offsets are the builder's: say where it dropped no dead instruction.
+            let mut index = 0;
+            for entry in &node.nodes {
+                match entry {
+                    Node::Insn(_) => index += 1,
+                    Node::Label(label) => {
+                        let offset = offsets.get(index).copied().unwrap_or(code_len);
+                        if !source.builder.dropped_dead_instruction_at(offset) {
+                            node.labels_without_dropped_dead_code.insert(*label);
+                        }
+                    }
+                    Node::Line { .. } => {}
+                }
+            }
+        }
         place_dead_lines(&mut node, &dead_lines, &offsets);
         if bytes == source.builder.bytes && source.builder.has_copied_line_starts(&method.lnt) {
             source

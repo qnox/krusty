@@ -118,7 +118,7 @@ void kt_program_entry(void) {
 
     KRef t34[] = {tag(3, ""), tag(4, "")};
     kt_mutable_list_add_all(m, kt_list_of(array_of(t34, 2)));
-    kt_mutable_list_plus_assign(m, tag(6, ""));
+    (void)kt_mutable_list_add(m, tag(6, ""));
     KRef t2346[] = {tag(2, ""), tag(3, ""), tag(4, ""), tag(6, "")};
     say_value(m);
     sp();

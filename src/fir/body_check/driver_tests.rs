@@ -681,7 +681,7 @@ fn local_class_init_reads_a_property_parameter_through_the_captured_outer_instan
                 if *target != value_property {
                     return None;
                 }
-                let Some(FirExprKind::ClassStorageRead { owner, field }) =
+                let Some(FirExprKind::ConstructorCaptureRead { owner, field, .. }) =
                     body.expr(receiver.value).map(|expression| &expression.kind)
                 else {
                     panic!("outer property read must use the captured dispatch receiver")
@@ -1683,6 +1683,7 @@ fn enum_entry_property_initializers_stream_with_the_entry_receiver() {
                     extension_receiver,
                     context_arguments,
                     substitutions,
+                    ..
                 } => Some((
                     target,
                     dispatch_receiver,
@@ -1844,7 +1845,7 @@ fn enum_entry_inner_class_reads_entry_property_through_outer_enum_receiver() {
             })
         })
         .collect::<Vec<_>>();
-    assert_eq!(receiver_paths, [(Ty::obj("A"), 3)]);
+    assert_eq!(receiver_paths, [(Ty::obj("A$X"), 3)]);
     assert!(sink.0.iter().any(|(_, body)| {
         (0..body.expression_count()).any(|raw| {
             let Some(FirExprKind::ConstructorCall(call)) = body
@@ -2910,4 +2911,75 @@ fn imported_nested_typealiases_publish_bound_constructions_and_unbound_construct
         reference_shape.params[0],
         Ty::obj_args("test/Foo", &[Ty::String])
     );
+}
+
+#[test]
+fn production_stream_checks_enum_entry_inline_defaults_init_and_inner_class() {
+    let source = r#"
+enum class FeatureEnum(val ctorArg: Int) {
+    FIRST(10) {
+        val base = 3
+        val deferredInit: Int
+
+        init {
+            deferredInit = base + ctorArg
+        }
+
+        inner class Inner {
+            fun read(): Int = base + deferredInit
+            inline fun inlineInner(): Int = base * 2
+        }
+
+        fun defaulted(y: Int = base * 2): Int = y + deferredInit
+
+        val getterProp: Int
+            get() = base + 1
+
+        private inline val inlineEntryProp: Int
+            get() = base * 3
+
+        private inline fun inlineEntryFun(): Int = base + ctorArg + siblingFun()
+
+        fun siblingFun(): Int = 7
+
+        override fun shared(): Int =
+            defaulted() + getterProp + inlineEntryProp + inlineEntryFun() + Inner().read() + Inner().inlineInner()
+    },
+    SECOND(20) {
+        override fun shared(): Int = ctorArg + 2
+    };
+
+    open fun shared(): Int = ctorArg
+    inline fun inlineEnumFun(): Int = ctorArg + 5
+}
+
+class SafeIndexBox(var v: Int) {
+    operator fun get(i: Int): Int = v + i
+    operator fun set(i: Int, value: Int) {
+        v = value
+    }
+}
+
+class SafeIndexHolder(val box: SafeIndexBox)
+
+inline fun bumpSafeIndex(holder: SafeIndexHolder?): Int {
+    holder?.box[0]++
+    val afterPost = holder?.box?.get(0) ?: -1
+    ++holder?.box[0]
+    return afterPost + (holder?.box?.get(0) ?: -1)
+}
+"#;
+    let mut diagnostics = DiagSink::new();
+    let analysis = crate::frontend::analyze_source_set_streaming(
+        &[SourceInput::kotlin(source).with_file_stem("EnumEntryStreaming")],
+        crate::frontend::PlatformProvider::jvm(super::test_support::jvm_stdlib_semantics()),
+        &Session::default(),
+        &mut diagnostics,
+    );
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+    assert!(analysis.streamed.is_some(), "signatures must finalize");
+
+    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    assert!(census.is_conformant(), "{:?}", census.failures);
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
