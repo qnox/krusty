@@ -25,6 +25,7 @@ mod composable_types;
 mod declarations;
 mod inline_library_calls;
 mod property_reads;
+mod static_values;
 pub(super) use branches::{BranchGroup, BranchGroups};
 use branches::{Branched, GroupPlacement};
 use call_values::{argument_state, capture_kind, CallValues, CaptureKind};
@@ -36,6 +37,7 @@ use declarations::{
 use inline_library_calls::{
     file_reference, has_result, unexpanded_marker_refusals, InlineCallMarker, LambdaPlacement,
 };
+use static_values::StaticValues;
 
 /// The Compose facts of one file.
 pub struct ComposeFileFacts {
@@ -2271,6 +2273,11 @@ impl BodyScope<'_> {
         let IrExpr::Lambda { captures, .. } = &ir.exprs[argument.lambda as usize] else {
             unreachable!("a lambda argument is a lambda");
         };
+        let static_values = StaticValues {
+            ir,
+            source: self.source,
+            runtime: self.runtime,
+        };
         let local_captures = captures
             .iter()
             .map(
@@ -2284,7 +2291,7 @@ impl BodyScope<'_> {
                         }
                     }
                     (&IrExpr::GetValue(index), Memoization::Instance { caller }) => {
-                        capture_kind(ir, caller, index)
+                        capture_kind(&static_values, caller, capture, index)
                     }
                     _ => CaptureKind::Parameter,
                 },
