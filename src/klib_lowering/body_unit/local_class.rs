@@ -511,6 +511,34 @@ impl<'s> Linker<'_, 's> {
                     formals: member.formals.clone(),
                 },
             );
+            if !member.is_abstract {
+                // A default implementation reads no field: an interface stores none.
+                self.pending.push_back(PendingBody {
+                    identity: self.active_identity.clone(),
+                    arena: prepared.arena,
+                    symbol: member.symbol,
+                    statements: member.statements,
+                    header: member.header,
+                    function,
+                    initialization: None,
+                    value_member: None,
+                    local_body: Some(super::super::same_library_class::LocalBody::Member(
+                        super::super::same_library_class::LocalMemberFields {
+                            class: class_id,
+                            declaring: prepared.declaring,
+                            receiver: prepared.self_type,
+                            fields: Vec::new(),
+                            properties: Vec::new(),
+                            outer: None,
+                            enclosing: None,
+                            value: false,
+                        },
+                    )),
+                    static_initialization: None,
+                    constructor_instance: None,
+                    abstract_slot: false,
+                });
+            }
             publish_overrides(
                 ir,
                 prepared.classifier,

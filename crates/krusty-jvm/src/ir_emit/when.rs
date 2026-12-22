@@ -564,8 +564,19 @@ impl Emitter<'_> {
         } else if discarded_join && self.emit_local_update_as_arm_value(body, result_ty, code) {
             self.diverges(body)
         } else {
-            self.emit_value(body, code);
-            self.adapt_physical_operand_for(body, self.value_ty(body), result_ty, code);
+            let source =
+                if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty))
+                    && matches!(
+                        self.erased_reference_result(body),
+                        Some(super::operand_representation::ErasedResult::SharedCell { .. })
+                    )
+                {
+                    self.emit_consumed_operand(body, code)
+                } else {
+                    self.emit_value(body, code);
+                    self.value_ty(body)
+                };
+            self.adapt_physical_operand_for(body, source, result_ty, code);
             self.cast_reified_branch(body, result_ty, code);
             let diverges = self.diverges(body);
             if let (Some(target), false) = (branch_cast, diverges) {

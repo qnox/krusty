@@ -3228,6 +3228,27 @@ fn wasm_library_overrides_a_member_of_a_private_nested_interface_runs() {
 }
 
 #[test]
+fn wasm_library_calls_a_default_body_of_a_private_nested_interface_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyPrivateNestedInterfaceDefaultBody.kt");
+    let stem = "DependencyPrivateNestedInterfaceDefaultBody";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library default body of a private nested interface on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn wasm_library_dependency_body_reads_parameter_after_require_not_null_runs() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyReadsParameterAfterRequireNotNull.kt"
