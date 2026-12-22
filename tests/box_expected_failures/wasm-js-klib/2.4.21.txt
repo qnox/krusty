@@ -4,7 +4,6 @@
 # Regenerate both exact inventories with KRUSTY_BLESS_BOX_EXPECTATIONS=1 on a full local
 # wasm-js-klib run. The lists only shrink.
 annotations/instances/AnnotationInstantiationWithArray.kt
-annotations/instances/annotationFromStdlib.kt
 annotations/instances/annotationInstancesEmptyDefaultLowered.kt
 annotations/instances/inInlineFunction.kt
 annotations/instances/multimoduleTypeParams.kt
@@ -21,13 +20,11 @@ basics/unchecked_cast5.kt
 basics/unchecked_cast6x.kt
 binaryOp/eqNullableDoublesWithTP.kt
 binaryOp/kt44402.kt
-bridges/delegationComplexWithList.kt
 bridges/genericProperty.kt
 bridges/internalMethodOverrideInFriendModule.kt
 bridges/internalMethodOverrideMultipleInheritance.kt
 bridges/internalMethodOverridePublishedApi.kt
 bridges/overridesTwoDeclarations/abstractDeclarationOverridesAbstractAndConcreteDeclarations.kt
-bridges/propertyDiamondFakeOverride.kt
 bridges/test15.kt
 bridges/test19.kt
 bridges/test22.kt
@@ -42,18 +39,10 @@ callableReference/generticReferences.kt
 casts/asForConstants.kt
 casts/asToNothing.kt
 casts/kt65197.kt
-casts/mutableCollections/asWithMutable.kt
-casts/mutableCollections/isWithMutable.kt
-casts/mutableCollections/reifiedAsWithMutable.kt
-casts/mutableCollections/reifiedIsWithMutable.kt
-casts/mutableCollections/reifiedSafeAsWithMutable.kt
-casts/mutableCollections/safeAsWithMutable.kt
 casts/wasmCastMessages.kt
 casts/wasmCastMessagesWasmJs.kt
-classDelegation/multipleModules.kt
 classes/kt2566_2.kt
 classes/nestedInitBlocksWithLambda.kt
-closures/captureInSuperConstructorCall/kt4174a.kt
 closures/closuresAsSingleton.kt
 collections/clashWithInternalMapMethod.kt
 constants/kt9532.kt
@@ -92,7 +81,6 @@ delegatedProperty/genericDelegateUncheckedCast1.kt
 delegatedProperty/genericDelegateUncheckedCast2.kt
 delegatedProperty/local/localDelegatedPropertyCall.kt
 delegatedProperty/valByMapDelegatedProperty.kt
-delegation/delegationDifferentModule.kt
 delegation/kt30102_comparable.kt
 enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntriesNameClashes.kt
@@ -131,9 +119,6 @@ ktype/nonReified_recursionInReified.kt
 ktype/nonReified_reifiedUpperBound.kt
 literals/strdedup1.kt
 localClass/noPrimaryConstructor.kt
-localClasses/closureWithSelfInstantiation.kt
-localClasses/kt4174.kt
-localClasses/kt45383.kt
 multiplatform/k2/hmpp/inheritanceFromLibraryExpectClass.kt
 multiplatform/k2/hmpp/kt83572.kt
 multiplatform/k2/hmpp/mutlipleExpectsForOneActual.kt
@@ -142,7 +127,6 @@ multiplatform/k2/hmpp/propertyAlias3-3.kt
 multiplatform/k2/hmpp/propertyAliasTwoLibs.kt
 multiplatform/k2/internalOverride2.kt
 nothingValue/nothingValueException.kt
-objects/objectInLocalAnonymousObject.kt
 operatorConventions/kt44647.kt
 primitiveTypes/kt46864_double.kt
 primitiveTypes/kt6590_identityEquals.kt

@@ -67,6 +67,58 @@ impl Emitter<'_> {
         })
     }
 
+    /// Flatten a chained `if ... else if ... else ...` into sequential `(condition, body)`
+    /// branches, matching kotlinc's `SwitchGenerator` (`if` chains without intervening blocks or
+    /// `when` expressions).
+    fn flattened_if_branches(
+        &self,
+        expression: u32,
+        branches: &[(Option<u32>, u32)],
+    ) -> Option<Vec<(Option<u32>, u32)>> {
+        if !matches!(
+            self.ir.expr(expression),
+            IrExpr::When {
+                origin: krusty::ir::IrWhenOrigin::If,
+                ..
+            }
+        ) {
+            return None;
+        }
+        let mut flat = Vec::new();
+        let mut current = branches;
+        let mut chained = false;
+        loop {
+            let Some((None, last_body)) = current.last().copied() else {
+                flat.extend_from_slice(current);
+                break;
+            };
+            flat.extend_from_slice(&current[..current.len() - 1]);
+            let mut next = last_body;
+            while let IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } = self.ir.expr(next)
+            {
+                next = *arg;
+            }
+            if !self.machine_suspensions.contains_key(&next) {
+                if let IrExpr::When {
+                    branches: inner,
+                    origin: krusty::ir::IrWhenOrigin::If,
+                } = self.ir.expr(next)
+                {
+                    current = inner;
+                    chained = true;
+                    continue;
+                }
+            }
+            flat.push((None, last_body));
+            break;
+        }
+        chained.then_some(flat)
+    }
+
     /// Every clause compares the same subject against a constant. Duplicate keys and branches
     /// with no remaining keys are unreachable. Local strings switch with at least three hash
     /// buckets, while literal strings switch with any non-empty bucket set.
@@ -75,6 +127,8 @@ impl Emitter<'_> {
         expression: u32,
         branches: &[(Option<u32>, u32)],
     ) -> Option<SwitchPlan> {
+        let flattened = self.flattened_if_branches(expression, branches);
+        let branches = flattened.as_deref().unwrap_or(branches);
         let mut subject = None;
         let mut cases: Vec<(Key, u32, usize)> = Vec::new();
         let mut bodies = Vec::new();
