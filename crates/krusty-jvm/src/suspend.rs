@@ -81,6 +81,7 @@ use value_class_results::{boxed_carrier, boxed_on_resume, resumed_box, resumed_c
 mod value_liveness;
 
 use call_operand_realization::append_continuation;
+pub(crate) use call_operand_realization::cps_descriptor;
 use debug_metadata::capture_suspension_lines;
 use get_or_create::build_get_or_create;
 use krusty::backend::coroutines::desugar_value_try;

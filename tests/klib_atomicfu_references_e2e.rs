@@ -41,6 +41,8 @@ const WHEN_SUBJECT_PROOF: &str =
     include_str!("box_regressions/multimodule/DependencyWhenSubjectProvesNonNull.kt");
 const CAPTURED_POSTFIX: &str =
     include_str!("box_regressions/multimodule/DependencyPostfixIncrementOfACapturedVar.kt");
+const PRIVATE_BOUND: &str =
+    include_str!("box_regressions/multimodule/DependencyInlineBoundOfAPrivateNestedClassifier.kt");
 const FUNCTION_REFERENCE_NAME: &str =
     include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt");
 const GENERIC_CONSTRUCTOR_REFERENCE: &str =
@@ -55,6 +57,8 @@ const OUTER: &str = include_str!("box_regressions/multimodule/atomicfuDependency
 const NOT_NULL: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNotNull.kt");
 const GENERIC_RECEIVER: &str =
     include_str!("box_regressions/multimodule/atomicfuDependencyGenericReceiver.kt");
+const BOUND_ADAPTER: &str =
+    include_str!("box_regressions/multimodule/DependencyBoundAdapterOverExtensionReceiver.kt");
 const ARRAY_ELEMENTS: &str =
     include_str!("box_regressions/multimodule/atomicfuDependencyArrayElementsAsTypeParameter.kt");
 
@@ -149,6 +153,12 @@ fn a_dependency_post_increments_a_captured_variable() {
     atomicfu_consumer_runs(CAPTURED_POSTFIX, &["-Xklib-ir-inliner=disabled"]);
 }
 
+/// A library inline member bounded by a nested interface of a private sealed interface.
+#[test]
+fn a_dependency_inline_member_bounded_by_a_private_nested_interface_runs() {
+    atomicfu_consumer_runs(PRIVATE_BOUND, &[]);
+}
+
 #[test]
 fn a_dependency_reads_the_name_of_a_function_reference() {
     atomicfu_consumer_runs(FUNCTION_REFERENCE_NAME, &[]);
@@ -240,6 +250,31 @@ fn a_dependency_maps_its_atomic_array_elements_to_its_nullable_type_parameter_in
 ) {
     atomicfu_consumer_runs(
         ARRAY_ELEMENTS,
+        &[
+            "-Xklib-ir-inliner=disabled",
+            "-XXLanguage:-IrRichCallableReferencesInKlibs",
+        ],
+    );
+}
+
+/// A bound reference adapted over an extension function's receiver is serialized by a producer
+/// without rich callable references as an adapter that declares the bound value as its extension
+/// receiver.
+#[test]
+fn a_dependency_adapts_a_bound_reference_over_an_extension_receiver() {
+    atomicfu_consumer_runs(BOUND_ADAPTER, &[]);
+}
+
+#[test]
+fn a_dependency_adapts_a_bound_reference_over_an_extension_receiver_in_an_uninlined_producer() {
+    atomicfu_consumer_runs(BOUND_ADAPTER, &["-Xklib-ir-inliner=disabled"]);
+}
+
+#[test]
+fn a_dependency_adapts_a_bound_reference_over_an_extension_receiver_in_a_plain_reference_producer()
+{
+    atomicfu_consumer_runs(
+        BOUND_ADAPTER,
         &[
             "-Xklib-ir-inliner=disabled",
             "-XXLanguage:-IrRichCallableReferencesInKlibs",
@@ -376,6 +411,35 @@ fn a_dependency_references_a_suspend_function() {
 #[test]
 fn an_uninlined_dependency_references_a_suspend_function() {
     atomicfu_consumer_runs(SUSPEND_REFERENCE, &["-Xklib-ir-inliner=disabled"]);
+}
+
+const PRIVATE_INTERFACE_MEMBER: &str = include_str!(
+    "box_regressions/multimodule/DependencyOverrideOfAPrivateNestedInterfaceMember.kt"
+);
+/// A library class implements a member of a class-private interface that an inline member calls.
+#[test]
+fn a_dependency_overrides_a_member_of_a_private_nested_interface() {
+    atomicfu_consumer_runs(PRIVATE_INTERFACE_MEMBER, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_overrides_a_member_of_a_private_nested_interface() {
+    atomicfu_consumer_runs(PRIVATE_INTERFACE_MEMBER, &["-Xklib-ir-inliner=disabled"]);
+}
+
+const PRIVATE_DEFAULT: &str =
+    include_str!("box_regressions/multimodule/DependencyPrivateNestedInterfaceDefaultBody.kt");
+/// A library calls a default body of an interface private to its enclosing class.
+#[test]
+fn a_dependency_calls_a_default_body_of_a_private_nested_interface() {
+    atomicfu_consumer_runs(PRIVATE_DEFAULT, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_calls_a_default_body_of_a_private_nested_interface() {
+    atomicfu_consumer_runs(PRIVATE_DEFAULT, &["-Xklib-ir-inliner=disabled"]);
 }
 
 const LOCAL_SUSPEND_FUNCTION: &str =
