@@ -241,10 +241,11 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         |classifier| backend.represents_dependency_classifier(classifier);
     let dispatched_classes = backend.dispatched_dependency_classes();
     // The compilation's checked graph answers for the classes every file reaches; a program of
-    // several files extends it with every selected root, so its facts cover them all.
+    // several files, or with runtime exports no file selects, extends it with every selected
+    // root, so its facts cover them all.
     let program_facts;
     let checked_facts = match uses {
-        [only] => only.file.callables.klib_dependency_facts(),
+        [only] if runtime.is_empty() => only.file.callables.klib_dependency_facts(),
         _ => {
             let mut read_objects: Vec<crate::types::TypeName> = Vec::new();
             for use_ in uses.iter().filter(|use_| use_.is_source) {
