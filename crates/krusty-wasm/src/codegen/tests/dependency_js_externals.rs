@@ -63,3 +63,45 @@ fn run_fixture(directory: &str, main: &str) {
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "OK\n");
     assert_eq!(output.stderr, b"");
 }
+
+#[test]
+fn source_external_functions_run_against_the_javascript_host() {
+    let target = WasmTarget::Js;
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/wasm_source_js_external");
+    let source = include_str!("../../../../../tests/fixtures/wasm_source_js_external/Main.kt");
+    let (outputs, diagnostics) = compile_program_with_provider(
+        target,
+        Entry::Main,
+        &[source],
+        super::reference_stdlib(target),
+    );
+    assert_eq!(diagnostics, Vec::<String>::new());
+    let directory =
+        std::env::temp_dir().join(format!("krusty-source-js-externals-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    for (name, bytes) in &outputs {
+        std::fs::write(directory.join(name), bytes).unwrap();
+    }
+    let loader = outputs
+        .iter()
+        .find(|(name, _)| name.ends_with(".mjs"))
+        .expect("JavaScript loader");
+    let output = std::process::Command::new("node")
+        .arg("--import")
+        .arg(fixture.join("Host.mjs"))
+        .arg(directory.join(&loader.0))
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        output.stdout,
+        include_bytes!("../../../../../tests/fixtures/wasm_source_js_external/expected.stdout")
+    );
+    assert!(output.stderr.is_empty());
+}
