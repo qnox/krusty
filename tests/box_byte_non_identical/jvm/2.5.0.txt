@@ -256,7 +256,6 @@ coroutines/crossInlineWithCapturedOuterReceiver.kt
 coroutines/deepRecursiveFunction.kt
 coroutines/defaultParameterLambdaInSuspend.kt
 coroutines/delegatedSuspendMember.kt
-coroutines/deserializedSuspendFunctionProperty.kt
 coroutines/dispatchResume.kt
 coroutines/doubleColonExpressionsGenerationInBuilderInference.kt
 coroutines/emptyCommonConstraintSystemForCoroutineInferenceCall.kt
