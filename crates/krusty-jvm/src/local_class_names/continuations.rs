@@ -41,6 +41,16 @@ fn same_name_ordinal(ir: &IrFile, fid: u32) -> usize {
 /// not its own identity: its continuation keeps the implementation name it was lifted under, so it
 /// cannot take the `<owner>$<enclosing>$N` name of the enclosing function's own classes.
 pub(crate) fn continuation_source_name(ir: &IrFile, fid: u32) -> &str {
+    if let Some((_, site)) = ir.lifted_functions.get(&fid) {
+        // A local function's continuation is named after the method it is lifted into
+        // (`outer$step`), which lifting has numbered but not yet applied to the function.
+        let local = site.path.last().is_some_and(|step| {
+            step.kind == krusty::lifting_provenance::LiftingCallableKind::LocalFunction
+        });
+        if let Some(lifted) = ir.lifted_names.get(&fid).filter(|_| local) {
+            return lifted;
+        }
+    }
     if ir.lambda_origins.contains_key(&fid) || ir.lifted_functions.contains_key(&fid) {
         return &ir.functions[fid as usize].name;
     }

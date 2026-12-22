@@ -116,6 +116,7 @@ pub(super) fn method_signature_parts(
         ir.suspend_declared_sigs.get(&fid),
     ) {
         let params = wrapped_type_variable_parameters(ir, fid, params);
+        let params = shared_capture_cells(ir, fid, &params);
         return suspend_method_sig(formatter, &params, ret, vararg);
     }
     if let Some((params, ret)) = value_class_signatures::physical_member_signature(ir, fid) {
@@ -133,7 +134,8 @@ pub(super) fn method_signature_parts(
             .get(&fid)
             .map(|(_, _, value_class_ret)| value_class_ret)
             .unwrap_or(declared_ret);
-        return suspend_method_sig(formatter, params, ret, vararg);
+        let params = shared_capture_cells(ir, fid, params);
+        return suspend_method_sig(formatter, &params, ret, vararg);
     }
     if let Some((params, ret)) = value_class_signatures::declared_value_class_signature(ir, fid) {
         return formatter.method_positions_parts(&params, &ret, vararg);
@@ -167,6 +169,28 @@ fn wrapper_for_type_variable_parameters<'a>(
 
 /// `parameters` with each type-variable position of the copy `fid` spelled by the wrapper class of
 /// its primitive.
+/// `parameters` with each shared mutable capture typed as its cell, as the descriptor declares it.
+fn shared_capture_cells<'a>(
+    ir: &IrFile,
+    fid: u32,
+    parameters: &'a [Ty],
+) -> std::borrow::Cow<'a, [Ty]> {
+    let cell = |ordinal: usize| {
+        let ordinal = u32::try_from(ordinal).expect("too many JVM function parameters");
+        ir.shared_capture_parameters.get(&(fid, ordinal))
+    };
+    if !(0..parameters.len()).any(|ordinal| cell(ordinal).is_some()) {
+        return std::borrow::Cow::Borrowed(parameters);
+    }
+    std::borrow::Cow::Owned(
+        parameters
+            .iter()
+            .enumerate()
+            .map(|(ordinal, ty)| cell(ordinal).map_or(*ty, crate::shared_captures::holder_ty))
+            .collect(),
+    )
+}
+
 fn wrapped_type_variable_parameters<'a>(
     ir: &IrFile,
     fid: u32,

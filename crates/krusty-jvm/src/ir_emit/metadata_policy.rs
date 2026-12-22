@@ -86,12 +86,22 @@ pub(super) fn continuation_class_xi(ir: &krusty::ir::IrFile, class: &krusty::ir:
     let class = ir
         .class_id_by_name(class.fq_name_id())
         .expect("a written continuation class is in the file");
+    let function = ir.jvm_continuation_functions.get(&class).copied();
+    // A continuation of a local function is itself declared inside that function.
+    let in_local_function = function.is_some_and(|function| {
+        ir.lifted_functions.get(&function).is_some_and(|(_, site)| {
+            site.path.last().is_some_and(|step| {
+                step.kind == krusty::lifting_provenance::LiftingCallableKind::LocalFunction
+            })
+        })
+    });
     let visibility = if crate::suspend_inline_functions::constructed_by_method_copy(ir, class) {
         SYNTHETIC_PUBLIC
+    } else if in_local_function {
+        SYNTHETIC_LOCAL
     } else {
         SYNTHETIC_PROTECTED
     };
-    let function = ir.jvm_continuation_functions.get(&class).copied();
     let enclosure = function.map(krusty::ir::IrEnclosure::Function);
     if enclosure.is_some() && in_public_inline_scope(ir, enclosure) {
         synthetic_class_xi(visibility) | METADATA_PUBLIC_ABI_FLAG

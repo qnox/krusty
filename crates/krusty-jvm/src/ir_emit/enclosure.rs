@@ -166,9 +166,18 @@ pub(super) fn write_continuation_enclosure(
     metadata: Option<&crate::suspend::ContinuationMetadata>,
 ) {
     let Some(metadata) = metadata else { return };
+    // A local function is lifted into its method after the continuation was described, so the
+    // method that encloses the continuation is named as lifting finally named it.
+    let lifted = metadata
+        .enclosing_function
+        .filter(|function| ir.lifted_names.contains_key(function))
+        .map(|function| ir.functions[function as usize].name.as_str());
     writer.set_enclosure(
         &metadata.enclosing_class,
-        Some((&metadata.enclosing_method, &metadata.enclosing_descriptor)),
+        Some((
+            lifted.unwrap_or(&metadata.enclosing_method),
+            &metadata.enclosing_descriptor,
+        )),
     );
     // Inlining copies a continuation of an inline function and maps its lines through this class.
     if metadata
