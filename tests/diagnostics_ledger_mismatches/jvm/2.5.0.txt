@@ -4336,7 +4336,6 @@ compiler/testData/diagnostics/tests/regressions/OutProjections.kt
 compiler/testData/diagnostics/tests/regressions/SpecififcityByReceiver.kt
 compiler/testData/diagnostics/tests/regressions/TypeMismatchOnUnaryOperations.kt
 compiler/testData/diagnostics/tests/regressions/TypeParameterAsASupertype.kt
-compiler/testData/diagnostics/tests/regressions/UnavaliableQualifiedThis.kt
 compiler/testData/diagnostics/tests/regressions/correctResultSubstitutorForErrorCandidate.kt
 compiler/testData/diagnostics/tests/regressions/crashWithStarProjection.kt
 compiler/testData/diagnostics/tests/regressions/ea40964.kt
@@ -5080,14 +5079,12 @@ compiler/testData/diagnostics/tests/testsWithJava21/newListMethodsNullabilityLin
 compiler/testData/diagnostics/tests/testsWithJava21/newListMethodsNullabilityOverridesLatest.kt
 compiler/testData/diagnostics/tests/testsWithJava21/newListMethodsNullabilityOverridesLinkedListLatest.kt
 compiler/testData/diagnostics/tests/testsWithJava21/otherHiddenInDeclaring.kt
-compiler/testData/diagnostics/tests/thisAndSuper/QualifiedThis.kt
 compiler/testData/diagnostics/tests/thisAndSuper/Super.kt
 compiler/testData/diagnostics/tests/thisAndSuper/implicitInvokeOnSuper.kt
 compiler/testData/diagnostics/tests/thisAndSuper/notAccessibleSuperInTrait.kt
 compiler/testData/diagnostics/tests/thisAndSuper/superInExtensionFunction.kt
 compiler/testData/diagnostics/tests/thisAndSuper/superInToplevelFunction.kt
 compiler/testData/diagnostics/tests/thisAndSuper/superIsNotAnExpression.kt
-compiler/testData/diagnostics/tests/thisAndSuper/thisInFunctionLiterals.kt
 compiler/testData/diagnostics/tests/thisAndSuper/thisInPropertyInitializer.kt
 compiler/testData/diagnostics/tests/thisAndSuper/thisInToplevelFunction.kt
 compiler/testData/diagnostics/tests/thisAndSuper/unqualifiedSuper/ambiguousSuperWithGenerics.kt
