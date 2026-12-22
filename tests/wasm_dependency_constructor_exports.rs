@@ -978,6 +978,34 @@ fn wasm_official_dependency_interface_default_accessor_dispatches() {
     );
 }
 
+fn run_with_oracle_and_official_producer(source: &str, stem: &str) {
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    run_against_official_producer(source, stem);
+}
+
+/// An official producer's library class overrides a member of another class of the same library and
+/// calls a final member of that base through `super`.
+#[test]
+fn wasm_official_dependency_library_class_calls_super_of_final_member() {
+    run_with_oracle_and_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodySuperCallsMethodOfLibraryClass.kt"),
+        "DependencyBodySuperCallsMethodOfLibraryClass",
+    );
+}
+
+/// An official producer's library class overrides an open member of another class of the same
+/// library and calls both that open member and a final member through `super`.
+#[test]
+fn wasm_official_dependency_library_class_calls_super_of_open_and_final_members() {
+    run_with_oracle_and_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodySuperCallsOpenAndFinalMembersOfLibraryClass.kt"
+        ),
+        "DependencyBodySuperCallsOpenAndFinalMembersOfLibraryClass",
+    );
+}
+
 /// Kotlin/Wasm 2.0.0 writes negated range membership as a negation of positive membership.
 #[test]
 fn wasm_legacy_dependency_negates_a_positive_membership_call() {
@@ -1129,6 +1157,27 @@ fn wasm_library_reads_a_file_private_delegated_property() {
             lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
             Outcome::Pass,
             "a library body reading a file-private delegated property on {}",
+            target.name()
+        );
+    }
+}
+
+/// A library body references a suspend member another library's class overrides.
+#[test]
+fn wasm_library_references_a_suspend_member_another_library_overrides() {
+    let source = include_str!("box_regressions/multimodule/DependencyBodyReferencesASuspendMemberAnotherLibraryOverrides.kt");
+    let stem = "DependencyBodyReferencesASuspendMemberAnotherLibraryOverrides";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library body referencing a suspend member another library overrides on {}",
             target.name()
         );
     }
