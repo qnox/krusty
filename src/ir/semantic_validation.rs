@@ -797,7 +797,7 @@ impl IrFile {
         }
         reject_all(
             "external value-class storage",
-            self.external_value_classes.values().copied(),
+            self.external_value_class_underlying_types(),
         )?;
         reject_all(
             "erased value construction",
