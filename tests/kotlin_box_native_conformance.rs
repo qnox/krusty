@@ -2969,6 +2969,35 @@ fn native_calls_a_member_a_library_class_inherits_by_interface_delegation() {
     );
 }
 
+/// A library body of the `DependencyBodyReadsParameterAfterRequireNotNull` shape runs from its KLIB on Native.
+#[test]
+fn native_official_dependency_body_reads_parameter_after_require_not_null_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyReadsParameterAfterRequireNotNull.kt"
+        ),
+        "DependencyBodyReadsParameterAfterRequireNotNull",
+    );
+}
+
+/// A library body of the `DependencyBodyConstructsAnnotation` shape runs from its KLIB on Native.
+#[test]
+fn native_official_dependency_body_constructs_annotation_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyConstructsAnnotation.kt"),
+        "DependencyBodyConstructsAnnotation",
+    );
+}
+
+/// A library body of the `DependencyBodyReadsAnnotationProperty` shape runs from its KLIB on Native.
+#[test]
+fn native_official_dependency_body_reads_annotation_property_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyReadsAnnotationProperty.kt"),
+        "DependencyBodyReadsAnnotationProperty",
+    );
+}
+
 /// A library function passes a reference to a suspend function as a suspend function value.
 #[test]
 fn native_official_dependency_references_a_suspend_function_runs() {

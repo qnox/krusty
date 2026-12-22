@@ -3270,6 +3270,69 @@ fn wasm_library_calls_a_default_body_of_a_private_nested_interface_runs() {
 }
 
 #[test]
+fn wasm_library_dependency_body_reads_parameter_after_require_not_null_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyReadsParameterAfterRequireNotNull.kt"
+    );
+    let stem = "DependencyBodyReadsParameterAfterRequireNotNull";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the program");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "DependencyBodyReadsParameterAfterRequireNotNull on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_library_dependency_body_constructs_annotation_runs() {
+    let source = include_str!("box_regressions/multimodule/DependencyBodyConstructsAnnotation.kt");
+    let stem = "DependencyBodyConstructsAnnotation";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the program");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "DependencyBodyConstructsAnnotation on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_library_dependency_body_reads_annotation_property_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodyReadsAnnotationProperty.kt");
+    let stem = "DependencyBodyReadsAnnotationProperty";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the program");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "DependencyBodyReadsAnnotationProperty on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn wasm_library_references_a_private_nested_class_constructor_runs() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyReferencesAPrivateNestedClassConstructor.kt"
