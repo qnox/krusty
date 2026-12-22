@@ -362,3 +362,18 @@ fn atomicfu_consumer_runs(program: &str, producer_arguments: &[&str]) {
     assert_eq!(output.stderr, Vec::<u8>::new());
     std::fs::remove_dir_all(work).unwrap();
 }
+
+const SUSPEND_REFERENCE: &str =
+    include_str!("box_regressions/multimodule/DependencyReferencesASuspendFunction.kt");
+
+/// A library function passes a reference to a suspend function as a suspend function value.
+#[test]
+fn a_dependency_references_a_suspend_function() {
+    atomicfu_consumer_runs(SUSPEND_REFERENCE, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_references_a_suspend_function() {
+    atomicfu_consumer_runs(SUSPEND_REFERENCE, &["-Xklib-ir-inliner=disabled"]);
+}

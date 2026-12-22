@@ -18812,7 +18812,7 @@ fun box(): String {
         let expected = [
             "Too many arguments for 'fun knownPair(a: Int, b: Int): Int'.",
             "Too many arguments for 'fun known(a: Int, b: Int = ...): String'.",
-            "Too many arguments for 'fun mixExt(a: Int, b: Int): Int'.",
+            "Too many arguments for 'fun String.mixExt(a: Int, b: Int): Int'.",
         ];
         assert_eq!(
             diagnostics
@@ -41843,7 +41843,8 @@ impl<'a> Checker<'a> {
                             vararg_index: candidate.call_sig.vararg_index,
                             context_count: candidate.context_count,
                             ret: candidate.callable.ret,
-                            source_display: None,
+                            source_display: self
+                                .module_source_display(&candidate, candidate.callable.ret),
                         },
                         failure,
                     );
