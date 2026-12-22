@@ -57,6 +57,8 @@ const OUTER: &str = include_str!("box_regressions/multimodule/atomicfuDependency
 const NOT_NULL: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNotNull.kt");
 const GENERIC_RECEIVER: &str =
     include_str!("box_regressions/multimodule/atomicfuDependencyGenericReceiver.kt");
+const BOUND_ADAPTER: &str =
+    include_str!("box_regressions/multimodule/DependencyBoundAdapterOverExtensionReceiver.kt");
 const ARRAY_ELEMENTS: &str =
     include_str!("box_regressions/multimodule/atomicfuDependencyArrayElementsAsTypeParameter.kt");
 
@@ -248,6 +250,31 @@ fn a_dependency_maps_its_atomic_array_elements_to_its_nullable_type_parameter_in
 ) {
     atomicfu_consumer_runs(
         ARRAY_ELEMENTS,
+        &[
+            "-Xklib-ir-inliner=disabled",
+            "-XXLanguage:-IrRichCallableReferencesInKlibs",
+        ],
+    );
+}
+
+/// A bound reference adapted over an extension function's receiver is serialized by a producer
+/// without rich callable references as an adapter that declares the bound value as its extension
+/// receiver.
+#[test]
+fn a_dependency_adapts_a_bound_reference_over_an_extension_receiver() {
+    atomicfu_consumer_runs(BOUND_ADAPTER, &[]);
+}
+
+#[test]
+fn a_dependency_adapts_a_bound_reference_over_an_extension_receiver_in_an_uninlined_producer() {
+    atomicfu_consumer_runs(BOUND_ADAPTER, &["-Xklib-ir-inliner=disabled"]);
+}
+
+#[test]
+fn a_dependency_adapts_a_bound_reference_over_an_extension_receiver_in_a_plain_reference_producer()
+{
+    atomicfu_consumer_runs(
+        BOUND_ADAPTER,
         &[
             "-Xklib-ir-inliner=disabled",
             "-XXLanguage:-IrRichCallableReferencesInKlibs",

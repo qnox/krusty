@@ -643,6 +643,120 @@ fun box(): String {
     );
 }
 
+/// A conversion inside an anonymous object, declared where it stands or regenerated at an inline
+/// call, belongs to the container kotlinc-wasm calls `<no name provided>`, whatever file holds the
+/// call. The expected names are kotlinc-wasm's for this program (2.4.21), taken by running it
+/// there.
+#[test]
+fn wasm_sam_conversions_inside_anonymous_objects_print_their_class_names() {
+    expect_wasm_box(
+        r##"fun interface F { fun go(x: Int): Int }
+interface Maker { fun make(): Any }
+
+val anon: Maker = object : Maker { override fun make(): Any = F { it } }
+
+inline fun inl(): Maker = object : Maker { override fun make(): Any = F { it + 1 } }
+
+fun name(value: Any): String {
+    val text = "$value"
+    val at = text.indexOf('@')
+    if (at < 0) return "no hash: $text"
+    for (c in text.substring(at + 1)) if (c !in '0'..'9') return "bad hash: $text"
+    return text.substring(0, at)
+}
+
+fun box(): String {
+    val result = name(anon.make()) + " " + name(inl().make())
+    val expected = "<no name provided>.sam\$F$0 <no name provided>.sam\$F$0"
+    return if (result == expected) "OK" else result
+}
+"##,
+        "wasmSamConversionAnonymousContainerNames",
+    );
+}
+
+/// SAM conversions inside local classes, anonymous objects, and inlined anonymous objects print
+/// their enclosing container plus `sam$<interface>$0` on Wasm (measured against kotlinc-wasm 2.4.21
+/// and 2.5.0).
+#[test]
+fn wasm_local_and_anonymous_sam_conversions_print_their_class_names() {
+    expect_wasm_box(
+        r##"package p.q
+
+fun interface F { fun go(x: Int): Int }
+interface Host { fun make(): Any }
+
+fun topAnon(): Any = (object : Host { override fun make(): Any = F { it } }).make()
+fun topLocal(): Any {
+    class Local { fun make(): Any = F { it } }
+    return Local().make()
+}
+fun topLocalAnon(): Any {
+    class Local {
+        fun make(): Any = (object : Host { override fun make(): Any = F { it } }).make()
+    }
+    return Local().make()
+}
+class C {
+    class N {
+        fun nestedAnon(): Any = (object : Host { override fun make(): Any = F { it } }).make()
+        fun nestedLocal(): Any {
+            class Local { fun make(): Any = F { it } }
+            return Local().make()
+        }
+    }
+    fun memberAnon(): Any = (object : Host { override fun make(): Any = F { it } }).make()
+}
+inline fun inlAnon(x: Int, crossinline b: (Int) -> Int): Host = object : Host {
+    override fun make(): Any {
+        val v = b(x)
+        return F { it + v }
+    }
+}
+class Caller {
+    fun callInl(): Any = inlAnon(3) { it + 1 }.make()
+}
+
+fun name(value: Any): String {
+    val text = "$value"
+    var prefix = ""
+    var digits = -1
+    for (c in text) {
+        if (digits >= 0) {
+            if (c !in '0'..'9') return "bad hash: $text"
+            digits++
+        } else if (c == '@') {
+            digits = 0
+        } else {
+            prefix += c
+        }
+    }
+    return if (digits > 0) prefix else "no hash: $text"
+}
+
+fun box(): String {
+    val names = arrayOf(
+        name(topAnon()),
+        name(topLocal()),
+        name(topLocalAnon()),
+        name(C().memberAnon()),
+        name(C.N().nestedAnon()),
+        name(C.N().nestedLocal()),
+        name(inlAnon(3) { it + 1 }.make()),
+        name(Caller().callInl()),
+    )
+    var got = ""
+    for (n in names) got += if (got.isEmpty()) n else " $n"
+    val expected = "p.q.<no name provided>.sam\$p_q_F$0 p.q.Local.sam\$p_q_F$0 " +
+        "p.q.Local.sam\$p_q_F$0 p.q.C.sam\$p_q_F$0 p.q.C.N.sam\$p_q_F$0 " +
+        "p.q.C.N.sam\$p_q_F$0 p.q.<no name provided>.sam\$p_q_F$0 p.q.Caller.sam\$p_q_F$0"
+    return if (got == expected) "OK" else got
+}
+"##,
+        "wasmLocalAndAnonymousSamConversionNames",
+    );
+}
+
 /// A lambda another file converts to its own `fun interface` at its top level, one the box
 /// converts, and a `var` erased to `Any` holding one print kotlinc-wasm's class names, whichever
 /// file comes first.
@@ -1629,6 +1743,27 @@ fn wasm_library_adapted_function_references_run() {
             lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
             Outcome::Pass,
             "adapted function references on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_library_bound_adapter_binds_the_extension_receiver_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBoundAdapterOverExtensionReceiver.kt");
+    let stem = "DependencyBoundAdapterOverExtensionReceiver";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the bound adapter over an extension receiver");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a bound adapter over an extension receiver on {}",
             target.name()
         );
     }
