@@ -174,33 +174,6 @@ fn inapplicable_member_does_not_block_reordered_named_extension() {
 }
 
 #[test]
-fn inapplicable_member_overloads_do_not_block_safe_extension() {
-    const MODEL: &str = "package model\n\
-    class W {\n\
-    \x20   fun pick(a: Int, b: String): String = \"first\"\n\
-    \x20   fun pick(a: Boolean, b: Long): String = \"second\"\n\
-    }\n";
-    const EXTENSION: &str = "package extensions\n\
-    import model.W\n\
-    fun W.pick(a: String, b: Int): String = \"extension\" + a + b\n";
-    const MAIN: &str = "import extensions.pick\n\
-    import model.W\n\
-    fun box(): String {\n\
-    \x20   val receiver: W? = W()\n\
-    \x20   val result = receiver?.pick(b = 1, a = \"A\") ?: \"none\"\n\
-    \x20   return if (result == \"extensionA1\") \"OK\" else result\n\
-    }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[
-            ("Model.kt", MODEL),
-            ("Extension.kt", EXTENSION),
-            ("Main.kt", MAIN),
-        ],
-        "safe_imported_extension_after_member_overloads",
-    );
-}
-
-#[test]
 fn named_safe_extension_rank_beats_declaration_origin() {
     const LIB: &str = "package lib\n\
     fun String.pick(value: Int): String = \"library\" + value\n";

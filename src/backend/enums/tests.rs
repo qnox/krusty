@@ -51,6 +51,7 @@ fn read(ir: &mut IrFile, classifier: &str, name: &str) -> ExprId {
     ir.add_expr(IrExpr::EnumEntry {
         classifier: type_name(classifier),
         name: name.into(),
+        self_receiver: None,
     })
 }
 

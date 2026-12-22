@@ -34,11 +34,17 @@ impl BodyLowering<'_> {
                 "a declaration reference with an inconsistent type application",
             ));
         }
-        let function_type = Ty::fun(
+        let function = self.arena.function(reference.invoke);
+        let suspend = function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0;
+        let (parameters, result) = (
             arguments[..reference.arity].to_vec(),
             arguments[reference.arity],
         );
-        let function = self.arena.function(reference.invoke);
+        let function_type = if suspend {
+            Ty::fun_suspend(parameters, result)
+        } else {
+            Ty::fun(parameters, result)
+        };
         let bound_count = usize::from(reference.receiver.is_some());
         let header =
             super::super::function_lowering::reference_header(self.arena, &reference, self.header)?;
@@ -136,7 +142,7 @@ impl BodyLowering<'_> {
                 function_type,
                 declaration_parameters,
                 declaration_result,
-                declaration_suspend: false,
+                declaration_suspend: suspend,
                 adaptation: None,
                 adapter_input_types: Box::default(),
                 reflection_owner: None,

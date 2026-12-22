@@ -37,6 +37,8 @@ mod class_capture_discovery;
 mod file_check;
 use file_check::{CheckerDeclarationIndex, IndexedFileCheck};
 mod class_names;
+mod diagnostic_function;
+use diagnostic_function::DiagnosticFunction;
 mod common_supertype;
 use class_capture_discovery::*;
 mod argument_mapping_site;
@@ -230,6 +232,7 @@ use provider_constructor_selection::{
 mod script_receivers;
 pub(crate) use delegated_properties::DelegateGetValueTarget;
 mod call_argument_position;
+mod checkers;
 mod contract_declarations;
 mod contract_effects;
 mod declaration_rendering;
@@ -237,6 +240,7 @@ mod declaration_rules;
 mod declaration_usage;
 mod dependency_platform;
 mod deprecation_phase;
+mod expression_rules;
 mod java_class_property_reference;
 use deprecation_phase::DeprecationNames;
 mod classifier_access_diagnostics;
@@ -460,8 +464,8 @@ mod selected_result_aliases;
 mod selected_result_publication;
 pub(crate) use selected_argument_commitment::SelectedArgumentCommitment;
 use selected_argument_commitment::{
-    indexed_operator_argument_parameters, indexed_operator_argument_slots, SelectedArgumentBinding,
-    SelectedParameters,
+    indexed_operator_argument_parameters, indexed_operator_argument_slots, CalleeDeclaration,
+    CalleeSignature, SelectedArgumentBinding, SelectedParameters,
 };
 mod erased_overload_keys;
 mod signature_collection;
@@ -4951,7 +4955,12 @@ impl<'a> Checker<'a> {
                     args,
                     arg_tys: &argument_types,
                 },
-                SelectedParameters::new(&shape.params, &shape.params, site_params.as_deref()),
+                SelectedParameters::new(
+                    CalleeDeclaration::Function(&selected.info),
+                    &shape.params,
+                    &shape.params,
+                    site_params.as_deref(),
+                ),
                 &shape.call_sig,
                 None,
             ) {
@@ -6139,7 +6148,12 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys,
             },
-            SelectedParameters::new(&params, &params, None),
+            SelectedParameters::new(
+                CalleeDeclaration::member(&fi.name, &fi),
+                &params,
+                &params,
+                None,
+            ),
             &cs,
             None,
         ) {
@@ -6634,7 +6648,7 @@ impl<'a> Checker<'a> {
         let mut arguments = Vec::with_capacity(class.type_params.len());
         for parameter in class.type_params.iter() {
             let Some((ty, _, _)) = scope.tparam_binding(parameter) else {
-                self.diags.error(
+                self.diags.internal_error(
                     class.span,
                     format!(
                         "internal error: anonymous object type parameter '{parameter}' is not in its lexical scope"
@@ -6655,7 +6669,7 @@ impl<'a> Checker<'a> {
                     .tparam_binding(source_name)
                     .map(|(binding, _, _)| binding);
                 let Some(binding) = exact.or(lexical) else {
-                    self.diags.error(
+                    self.diags.internal_error(
                         class.span,
                         format!(
                             "internal error: anonymous classifier '{}' has no lexical binding for captured type parameter '{}'",
@@ -6688,6 +6702,12 @@ impl<'a> Checker<'a> {
         let expected = expected
             .filter(|expected| *expected != Ty::Error)
             .map(Ty::non_null);
+        // With the feature off, `[…]` outside an annotation is an array literal whatever it is
+        // expected to be: its elements build an array, and a mismatch with the expectation is the
+        // ordinary one. The expression checks report the literal itself.
+        if self.file.language.unsupported_collection_literals.is_some() {
+            return self.check_disabled_collection_literal(scope, call, args, span, expected);
+        }
         let Some(expected) = self.collection_literal_expectation(call, span, expected) else {
             return Ty::Error;
         };
@@ -6696,24 +6716,8 @@ impl<'a> Checker<'a> {
         // classifier rather than from the provisional parser spelling. Primitive and unsigned
         // arrays use their specialized vararg operation; `Array<T>` uses the reference one.
         if let Some((expected, element)) = expected.zip(expected.and_then(Ty::array_elem)) {
-            let kind = if expected.is_reference_array() {
-                crate::synthetics::SyntheticKind::ReferenceVararg
-            } else {
-                crate::synthetics::SyntheticKind::PrimitiveVararg(element)
-            };
-            let Some(result) = self.check_array_builtin(
-                scope,
-                call,
-                ArrayBuiltin::of(kind),
-                args,
-                span,
-                Some(element),
-            ) else {
-                return Ty::Error;
-            };
-            self.expr_lowers
-                .insert(call, ExprLowering::CompilerSynthetic(kind));
-            return result;
+            let kind = expression_rules::ArrayVarargKind::from_expected(expected, element);
+            return self.check_array_literal(scope, call, kind, args, span, Some(element));
         }
 
         let classifier = expected.and_then(Ty::kotlin_class_internal);
@@ -6819,7 +6823,12 @@ impl<'a> Checker<'a> {
                         args,
                         arg_tys: &argument_types,
                     },
-                    SelectedParameters::new(&shape.params, &shape.params, site_params.as_deref()),
+                    SelectedParameters::new(
+                        CalleeDeclaration::Function(&selected),
+                        &shape.params,
+                        &shape.params,
+                        site_params.as_deref(),
+                    ),
                     &shape.call_sig,
                     None,
                 ) {
@@ -7006,7 +7015,7 @@ impl<'a> Checker<'a> {
                     ) {
                         property_shadows.insert(name.to_string());
                         if !self.enum_entry_storage_has_declaring_receiver(scope, local) {
-                            self.diags.error(
+                            self.diags.internal_error(
                                 span,
                                 "selected enum-entry property has no declaring receiver",
                             );
@@ -7115,7 +7124,7 @@ impl<'a> Checker<'a> {
                         let captured_field = match captured_field {
                             Some((declaration, field)) => {
                                 let Some(owner) = self.body_class_storage_owner(declaration) else {
-                                    self.diags.error(
+                                    self.diags.internal_error(
                                         span,
                                         "class storage has no checked classifier owner",
                                     );
@@ -7127,7 +7136,7 @@ impl<'a> Checker<'a> {
                                     .and_then(|captures| captures.get(field as usize))
                                     .and_then(|capture| capture.logical_identity(owner))
                                 else {
-                                    self.diags.error(
+                                    self.diags.internal_error(
                                         span,
                                         "class storage has no selected logical capture identity",
                                     );
@@ -7319,7 +7328,7 @@ impl<'a> Checker<'a> {
                         forwarded: &forwarded_uses,
                     },
                 ) {
-                    self.diags.error(
+                    self.diags.internal_error(
                         span,
                         "anonymous capture storage identity was removed during finalization",
                     );
@@ -7335,7 +7344,7 @@ impl<'a> Checker<'a> {
                 .cloned()
             else {
                 self.diags
-                    .error(span, "anonymous object capture selection was not published");
+                    .internal_error(span, "anonymous object capture selection was not published");
                 return Ty::Error;
             };
             {
@@ -7826,7 +7835,7 @@ impl<'a> Checker<'a> {
                                         args,
                                         arg_tys: &arg_tys,
                                     },
-                                    SelectedParameters::new(&m.params, &m.params, None),
+                                    SelectedParameters::of_member(&name, &m),
                                     &m.call_sig,
                                     None,
                                 ) {
@@ -7902,7 +7911,7 @@ impl<'a> Checker<'a> {
                                     args,
                                     arg_tys: &arg_tys,
                                 },
-                                SelectedParameters::new(&member.params, &member.params, None),
+                                SelectedParameters::of_member(&name, &member),
                                 &member.call_sig,
                                 None,
                             ) {
@@ -8098,6 +8107,7 @@ impl<'a> Checker<'a> {
                                 arg_tys: &arg_tys,
                             },
                             SelectedParameters::new(
+                                CalleeDeclaration::Function(&selected),
                                 &shape.params,
                                 &shape.declared_params(&selected.semantic_signature().params),
                                 None,
@@ -12203,7 +12213,7 @@ impl<'a> Checker<'a> {
                         .all(|candidate| !self.source_callable_visible(candidate))
                 {
                     let span = self.call_callee_name_span(call);
-                    self.diags.error(
+                    self.report_invisible_reference(
                         span,
                         format!("cannot access '{fname}': it is private in its file"),
                     );
@@ -12769,7 +12779,18 @@ impl<'a> Checker<'a> {
                                 },
                                 trailing_lambda,
                             ) {
-                                self.report_call_arg_mapping_error(call, args, error);
+                                let callee = DiagnosticFunction::of_signature(
+                                    &fname,
+                                    signature,
+                                    context_count,
+                                )
+                                .declaration();
+                                self.report_call_arg_mapping_error(
+                                    call,
+                                    args,
+                                    error,
+                                    callee.as_deref(),
+                                );
                                 return Ty::Error;
                             }
                         }
@@ -13527,7 +13548,7 @@ impl<'a> Checker<'a> {
             scoped.filter(|local| local.enum_entry_storage().is_some())
         {
             let Some((storage, selected)) = self.selected_enum_entry_receiver(scope, local) else {
-                self.diags.error(
+                self.diags.internal_error(
                     self.assignment_target_span(s),
                     "selected enum-entry property has no declaring receiver",
                 );
@@ -14679,6 +14700,7 @@ mod tests {
     mod annotation_identity;
     mod explicit_backing_fields;
     mod function_receiver_variance;
+    mod inherited_nested_qualified_signature;
     mod range_membership;
     mod unknown_named_argument;
 
@@ -17577,6 +17599,7 @@ fun box(): String {
                     annotation_targets: None,
                     mapped_collection: None,
                     mapped_builtin: false,
+                    is_external: false,
                     annotation_element_defaults: Vec::new(),
                     deprecation: None,
                 }));
@@ -17724,6 +17747,7 @@ fun box(): String {
                     annotation_targets: None,
                     mapped_collection: None,
                     mapped_builtin: false,
+                    is_external: false,
                     annotation_element_defaults: Vec::new(),
                     deprecation: None,
                 })
@@ -18849,9 +18873,9 @@ fun box(): String {
             fun extension(): Int = \"\".mixExt(a = 1, 2, 3)";
         let (_, _, diagnostics) = retained_platform_analysis(source, Box::new(FakeMemberPlatform));
         let expected = [
-            "too many arguments for 'fun knownPair(a: Int, b: Int): Int'.",
-            "too many arguments for 'fun known(a: Int, b: Int = ...): String'.",
-            "too many arguments for 'fun mixExt(a: Int, b: Int): Int'.",
+            "Too many arguments for 'fun knownPair(a: Int, b: Int): Int'.",
+            "Too many arguments for 'fun known(a: Int, b: Int = ...): String'.",
+            "Too many arguments for 'fun String.mixExt(a: Int, b: Int): Int'.",
         ];
         assert_eq!(
             diagnostics
@@ -21152,11 +21176,11 @@ fun use() {
         // Rejected: unknown parameter name.
         err_contains(
             "fun f(a: Int): Int = a\nfun g(): Int = f(z = 1)",
-            "no parameter with name 'z' found.",
+            "No parameter with name 'z' found.",
         );
         err_contains(
             "fun f(a: Int): Int = a\nfun g(): Int = f(a = 1, a = 2)",
-            "argument already passed for this parameter.",
+            "Argument already passed for this parameter.",
         );
     }
 
@@ -23852,7 +23876,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     let builtin_implementations = match builtin_implementation::for_checked_unit(&c) {
         Ok(implementations) => implementations,
         Err(error) => {
-            c.diags.error(
+            c.diags.internal_error(
                 Span::new(0, 0),
                 format!(
                     "internal error: selected external member has incomplete builtin implementation facts: {error:?}"
@@ -24261,19 +24285,6 @@ pub(crate) fn check_signature_default_declarations_at_with_index(
             streamed_cache: None,
         })
     })
-}
-
-#[derive(Clone)]
-struct DiagnosticFunction<'a> {
-    name: &'a str,
-    params: &'a [Ty],
-    param_names: &'a [String],
-    param_defaults: &'a [bool],
-    required: usize,
-    vararg_index: Option<usize>,
-    context_count: usize,
-    ret: Ty,
-    source_display: Option<String>,
 }
 
 struct InapplicableTopLevelCall<'a> {
@@ -26033,7 +26044,7 @@ impl<'a> Checker<'a> {
             (None, Some(_), Origin::Module { .. }) => {}
             (None, None, Origin::Library) if target.external_identity.is_some() => {}
             _ => {
-                self.diags.error(
+                self.diags.internal_error(
                     self.member_name_span(expression, name),
                     format!(
                         "cannot reference '{name}': the selected callable has no stable identity"
@@ -26111,7 +26122,7 @@ impl<'a> Checker<'a> {
                 Some(Ty::Error)
             }
             ExtensionRefSelection::Inaccessible => {
-                self.diags.error(
+                self.report_invisible_reference(
                     self.member_name_span(expression, name),
                     format!("cannot access '{name}': it is private in its file"),
                 );
@@ -27547,7 +27558,8 @@ impl<'a> Checker<'a> {
         ) {
             self.report_function_arity(call, function, args);
         } else {
-            self.report_call_arg_mapping_error(call, args, failure);
+            let callee = function.source_display.as_deref();
+            self.report_call_arg_mapping_error(call, args, failure, callee);
         }
     }
 
@@ -27773,6 +27785,7 @@ impl<'a> Checker<'a> {
                         arg_tys,
                     },
                     SelectedParameters::new(
+                        CalleeDeclaration::Function(&selected),
                         &shape.params,
                         &declared_params,
                         site_params.as_deref(),
@@ -32426,7 +32439,7 @@ impl<'a> Checker<'a> {
                         self.declared_default_provider_constructor_shapes(scope, cl)
                     }
                     None => {
-                        self.diags.error(
+                        self.diags.internal_error(
                             cl.span,
                             "internal error: Pass-2 class has no finalized constructor signatures",
                         );
@@ -33780,8 +33793,7 @@ impl<'a> Checker<'a> {
             required,
             vararg_index,
             context_count,
-            ret,
-            source_display,
+            ..
         } = function;
         let context_count = context_count.min(params.len());
         let value_count = params.len() - context_count;
@@ -33815,49 +33827,13 @@ impl<'a> Checker<'a> {
             }
         }
         if !vararg && got > value_count {
-            if let Some(display) = source_display.as_deref() {
-                self.diags
-                    .error(span, format!("too many arguments for '{display}'."));
+            if let Some(display) = function.declaration() {
+                self.diags.report_error(
+                    span,
+                    crate::diagnostic_wording::too_many_arguments(&display),
+                );
                 return;
             }
-        }
-        if !vararg && got > value_count && names_complete {
-            let render_params = |start: usize, end: usize| {
-                param_names[start..end]
-                    .iter()
-                    .zip(&params[start..end])
-                    .enumerate()
-                    .map(|(offset, (parameter, ty))| {
-                        let index = start + offset;
-                        let default = if param_defaults.get(index).copied().unwrap_or(false) {
-                            " = ..."
-                        } else {
-                            ""
-                        };
-                        let vararg = if vararg_index == Some(index) {
-                            "vararg "
-                        } else {
-                            ""
-                        };
-                        format!("{vararg}{parameter}: {}{default}", ty.source_name())
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            let context = if context_count == 0 {
-                String::new()
-            } else {
-                format!("context({}) ", render_params(0, context_count))
-            };
-            let values = render_params(context_count, params.len());
-            self.diags.error(
-                span,
-                format!(
-                    "too many arguments for '{context}fun {name}({values}): {}'.",
-                    ret.source_name()
-                ),
-            );
-            return;
         }
         self.diags.error(
             span,
@@ -39010,7 +38986,7 @@ impl<'a> Checker<'a> {
                     if self.publish_enum_entry_storage_read(scope, e, l) {
                         return self.set(e, self.local_narrowing(scope, &n).unwrap_or(l.ty));
                     }
-                    self.diags.error(
+                    self.diags.internal_error(
                         self.span(e),
                         "selected enum-entry property has no declaring receiver",
                     );
@@ -39045,7 +39021,7 @@ impl<'a> Checker<'a> {
                         ) {
                             return self.set(e, self.local_narrowing(scope, &n).unwrap_or(l.ty));
                         }
-                        self.diags.error(
+                        self.diags.internal_error(
                             self.span(e),
                             "selected enum-entry property has no declaring receiver",
                         );
@@ -40065,7 +40041,7 @@ impl<'a> Checker<'a> {
                             ) {
                                 return self.set(e, binding.ty);
                             }
-                            self.diags.error(
+                            self.diags.internal_error(
                                 self.span(e),
                                 "selected enum-entry property receiver is unavailable",
                             );
@@ -41864,7 +41840,8 @@ impl<'a> Checker<'a> {
                             vararg_index: candidate.call_sig.vararg_index,
                             context_count: candidate.context_count,
                             ret: candidate.callable.ret,
-                            source_display: None,
+                            source_display: self
+                                .module_source_display(&candidate, candidate.callable.ret),
                         },
                         failure,
                     );
@@ -41980,7 +41957,12 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys,
             },
-            SelectedParameters::new(&shape.params, &declared_params, site_params.as_deref()),
+            SelectedParameters::new(
+                CalleeDeclaration::Function(&selected.info),
+                &shape.params,
+                &declared_params,
+                site_params.as_deref(),
+            ),
             &shape.call_sig,
             None,
         ) {
@@ -42082,7 +42064,7 @@ impl<'a> Checker<'a> {
                     selected.call_sig,
                     selected.callable,
                 );
-                self.diags.error(
+                self.diags.internal_error(
                     self.call_callee_name_span(e),
                     format!("selected extension '{name}' has no callable realization"),
                 );
@@ -42137,7 +42119,7 @@ impl<'a> Checker<'a> {
                     | crate::libraries::InlineBodyPlan::InvokeLambda { .. } => Some(()),
                 };
                 if publishable.is_none() {
-                    self.diags.error(
+                    self.diags.internal_error(
                         self.call_callee_name_span(e),
                         "selected inline body has an unpublishable declaration dependency"
                             .to_string(),
@@ -42160,8 +42142,7 @@ impl<'a> Checker<'a> {
             // forcing the dependency-linkage branch.
             resolved.stable_declaration = selected.stable_declaration;
             resolved.context_args = context_args;
-            self.resolved_calls
-                .insert(e, ResolvedCall::Extension(Box::new(resolved)));
+            self.insert_extension_call(e, resolved, rt);
             self.record_selected_sam_mapped_arguments(scope, e, args, argument_names, &shape);
             return Some(ret);
         }
@@ -42480,86 +42461,33 @@ impl<'a> Checker<'a> {
             kind,
             initializer_label,
         } = builtin;
-        let argument_names = self.file.call_arg_names.get(&call.0);
-        let whole_array_arguments = args
-            .iter()
-            .enumerate()
-            .map(|(index, &argument)| {
-                self.file.is_spread_arg(argument)
-                    || argument_names
-                        .and_then(|names| names.get(index))
-                        .is_some_and(Option::is_some)
-            })
-            .collect::<Vec<_>>();
-        for (&argument, &whole_array) in args.iter().zip(&whole_array_arguments) {
-            if whole_array && !self.file.is_spread_arg(argument) {
-                self.resolved_whole_array_vararg_args.insert(argument);
+        match kind {
+            SyntheticKind::ReferenceVararg => {
+                return Some(self.check_vararg_array_builtin(
+                    scope,
+                    call,
+                    expression_rules::ArrayVarargKind::Reference,
+                    args,
+                    span,
+                    element_hint,
+                ));
             }
+            SyntheticKind::PrimitiveVararg(elem) => {
+                return Some(self.check_vararg_array_builtin(
+                    scope,
+                    call,
+                    expression_rules::ArrayVarargKind::Primitive(elem),
+                    args,
+                    span,
+                    element_hint,
+                ));
+            }
+            _ => {}
         }
         // `Array<out Bound>` / `Array<in Bound>` constrains the produced array (and bounds a spread
         // array) but does not select its invariant element type. Infer that type from the arguments,
         // then let the enclosing assignability check validate `Array<T>` against the projection.
-        let raw_hint = element_hint;
-        let element_hint = raw_hint.filter(|element| element.projection_inner().is_none());
-        if let SyntheticKind::PrimitiveVararg(elem) = kind {
-            for (&argument, &whole_array) in args.iter().zip(&whole_array_arguments) {
-                let expected = if whole_array { Ty::array(elem) } else { elem };
-                let actual = self.expr_expected(scope, argument, expected);
-                self.expect_assignable(expected, actual, self.span(argument), "array element");
-            }
-            return Some(Ty::array(elem));
-        }
-        if kind == SyntheticKind::ReferenceVararg {
-            // An explicit type argument (`arrayOf<Byte>(1)`) or contextual `Array<T>` expectation fixes
-            // the element type; otherwise infer it as the common type of the arguments.
-            let mut elem: Option<Ty> = element_hint;
-            let arg_tys = args
-                .iter()
-                .zip(&whole_array_arguments)
-                .map(|(&argument, &whole_array)| {
-                    if !whole_array {
-                        return match element_hint {
-                            Some(expected) => self.expr_expected(scope, argument, expected),
-                            None => self.expr(scope, argument),
-                        };
-                    }
-                    self.reference_array_spread_element(scope, argument, raw_hint)
-                })
-                .collect::<Vec<_>>();
-            self.commit_checked_single_vararg_arguments(
-                scope,
-                call,
-                args,
-                &arg_tys,
-                &whole_array_arguments,
-            );
-            if element_hint.is_none() {
-                for &t in &arg_tys {
-                    elem = Some(match elem {
-                        Some(prev) => self.join(prev, t, span),
-                        None => t,
-                    });
-                }
-            }
-            if let Some(e) = elem {
-                for (&argument, &actual) in args.iter().zip(&arg_tys) {
-                    self.expect_assignable(e, actual, self.span(argument), "array element");
-                }
-            }
-            match elem {
-                // `arrayOf` always produces the semantic reference-array type `Array<T>`. Whether
-                // `T` needs a wrapper, value-class carrier, or another physical representation is
-                // exclusively a backend decision and cannot make a source element inapplicable.
-                Some(e) => return Some(Ty::obj_args("kotlin/Array", &[e])),
-                None => {
-                    self.diags.error(
-                        span,
-                        "krusty: empty arrayOf() needs an explicit type (unsupported)".to_string(),
-                    );
-                    return Some(Ty::Error);
-                }
-            }
-        }
+        let element_hint = element_hint.filter(|element| element.projection_inner().is_none());
         // Size constructor: `IntArray(n)`, or `IntArray(n, init)` where `init` is any expression
         // assignable to `(Int) -> Element`. Lambda literals and callable references are not different
         // call shapes; both receive the selected initializer parameter type here.
@@ -42790,15 +42718,20 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys: &arg_tys,
             },
-            SelectedParameters::new(&visible_params, &declared_params, None)
-                .with_callback_declarations(
-                    selected
-                        .member
-                        .declared_params
-                        .as_deref()
-                        .filter(|params| params.len() == semantic_params.len())
-                        .map(|params| (params, shape.parameter_indices.as_slice())),
-                ),
+            SelectedParameters::new(
+                CalleeDeclaration::member(&selected.member.name, &selected.member),
+                &visible_params,
+                &declared_params,
+                None,
+            )
+            .with_callback_declarations(
+                selected
+                    .member
+                    .declared_params
+                    .as_deref()
+                    .filter(|params| params.len() == semantic_params.len())
+                    .map(|params| (params, shape.parameter_indices.as_slice())),
+            ),
             &shape.call_sig,
             None,
         );
@@ -43654,6 +43587,7 @@ impl<'a> Checker<'a> {
                 arg_tys: &arg_tys,
             },
             SelectedParameters::new(
+                CalleeDeclaration::Constructor(member),
                 &contextual.params,
                 &contextual.declared_params(declared.unwrap_or(&member.params)),
                 None,
@@ -44144,7 +44078,7 @@ impl<'a> Checker<'a> {
                         None
                     });
                 let Some(applied_outer) = applied_outer else {
-                    self.diags.error(
+                    self.diags.internal_error(
                         self.span(call),
                         format!(
                             "internal error: construction of inner classifier '{}' has no enclosing '{}' receiver",
@@ -44171,7 +44105,7 @@ impl<'a> Checker<'a> {
                         binding.ty_param_name().is_some_and(|name| name == semantic)
                     });
                     let Some(binding) = binding else {
-                        self.diags.error(
+                        self.diags.internal_error(
                             self.span(call),
                             format!(
                                 "internal error: local classifier '{}' has no lexical binding for captured type parameter '{}'",
@@ -44185,7 +44119,7 @@ impl<'a> Checker<'a> {
                 }
             }
             if arguments.len() != parameters.len() {
-                self.diags.error(
+                self.diags.internal_error(
                     self.span(call),
                     format!(
                         "internal error: classifier '{}' captured {} type arguments but {} were required",
@@ -44279,7 +44213,7 @@ impl<'a> Checker<'a> {
                         .find_map(|(owner, applied, _)| (owner == outer_owner).then_some(applied))
                 });
             let Some(outer) = outer else {
-                self.diags.error(
+                self.diags.internal_error(
                     self.span(call),
                     format!(
                         "internal error: construction of inner classifier '{}' has no enclosing '{}' receiver",
@@ -44297,7 +44231,7 @@ impl<'a> Checker<'a> {
                     .binding_types()
                     .find(|binding| binding.ty_param_name().is_some_and(|name| name == captured));
                 let Some(binding) = binding else {
-                    self.diags.error(
+                    self.diags.internal_error(
                         self.span(call),
                         format!(
                             "internal error: local classifier '{}' has no lexical binding for captured type parameter '{}'",
@@ -44311,7 +44245,7 @@ impl<'a> Checker<'a> {
             }
         }
         if arguments.len() != own_count + captured_count {
-            self.diags.error(
+            self.diags.internal_error(
                 self.span(call),
                 format!(
                     "internal error: classifier '{}' captured {} type arguments but {} were required",
@@ -44387,7 +44321,7 @@ impl<'a> Checker<'a> {
             let display = self
                 .classifier_access_display(classifier)
                 .unwrap_or_else(|| classifier.render().replace(['/', '$'], "."));
-            self.diags.error(
+            self.report_invisible_reference(
                 self.span(receiver),
                 format!("cannot access '{display}': it is package-private in file."),
             );
@@ -44400,7 +44334,7 @@ impl<'a> Checker<'a> {
             selected.callable.owner,
             "package-private",
         );
-        self.diags.error(self.call_callee_name_span(call), message);
+        self.report_invisible_reference(self.call_callee_name_span(call), message);
     }
 
     /// kotlinc's descriptor rendering of a classifier for an access diagnostic: `class Helper : Any`.

@@ -526,20 +526,6 @@ impl BodyLowering<'_, '_, '_> {
                 }) {
                     return self.invoke_function(receiver, args, params, *ret);
                 }
-                if let Some(result) =
-                    self.published_dependency_member_call(dispatch::PublishedDependencyCall {
-                        site,
-                        target: *target,
-                        key: PlanKey::DependencyCallable(*target),
-                        slot_identity: *target,
-                        fact: realization.clone(),
-                        callee: Ok(callee.clone()),
-                        receiver: dispatch_receiver,
-                        args,
-                    })
-                {
-                    return result;
-                }
                 let owner = super::super::super::intrinsics::DeclarationOwner::callable(
                     realization.physical_owner,
                     realization.declaration_owner,
@@ -551,8 +537,11 @@ impl BodyLowering<'_, '_, '_> {
                 // from the spelling, and neither has to be: the contract carries the Kotlin name
                 // beside it. Where it does not, the member declines rather than being guessed at.
                 let name = realization
-                    .reflection_name
-                    .clone()
+                    .klib_body_accessor
+                    .as_ref()
+                    .filter(|accessor| !accessor.is_setter())
+                    .map(|accessor| accessor.property_name().to_string())
+                    .or_else(|| realization.reflection_name.clone())
                     .unwrap_or_else(|| realization.name.clone());
                 // Intrinsic identity is the declaration's signature, not the types produced by
                 // call-site substitution. `compareTo<String>(...)`, for example, still names the
@@ -590,6 +579,31 @@ impl BodyLowering<'_, '_, '_> {
                 .with_receiver(declared_receiver)
                 .with_context_count(realization.context_count)
                 .with_overridden(&realization.overridden_declarations);
+                // A member the runtime's own iteration protocol answers: the receiver may be an
+                // object the runtime made, which has neither an emitted body nor a class table of
+                // the declaring class. The protocol reaches a program class's slots as well.
+                let runtime_protocol_member = dispatch_receiver.is_some_and(|receiver| {
+                    realization.is_member_function()
+                        && self.checked_type(receiver).is_some_and(|ty| {
+                            self.iteration_protocol_member(ty, signature).is_some()
+                        })
+                });
+                if !runtime_protocol_member {
+                    if let Some(result) =
+                        self.published_dependency_member_call(dispatch::PublishedDependencyCall {
+                            site,
+                            target: *target,
+                            key: PlanKey::DependencyCallable(*target),
+                            slot_identity: *target,
+                            fact: realization.clone(),
+                            callee: Ok(callee.clone()),
+                            receiver: dispatch_receiver,
+                            args,
+                        })
+                    {
+                        return result;
+                    }
+                }
                 let symbols = self.file.dependency_symbols;
                 // A bodyless member, an abstract interface function, has no export; a call
                 // leaving its arguments out goes through the default entry its module published.
@@ -643,7 +657,7 @@ impl BodyLowering<'_, '_, '_> {
                         frame.applied_result,
                     );
                 }
-                let export = if virtual_interface_member {
+                let export = if virtual_interface_member || runtime_protocol_member {
                     None
                 } else {
                     export_of(realization)
@@ -804,6 +818,9 @@ impl BodyLowering<'_, '_, '_> {
                                         .owner_is_interface
                                         .then(|| realization.member_slot_identity())
                                         .flatten()
+                                        .or_else(|| {
+                                            realization.overridden_interface_slots.first().cloned()
+                                        })
                                         .map(|identity| (identity, params.as_slice())),
                                 ) {
                                     return realized;
@@ -1122,6 +1139,47 @@ impl BodyLowering<'_, '_, '_> {
                                         *ret,
                                     );
                                 }
+                            }
+                            // Any one of the interface members it overrides names an equivalent stub:
+                            // an object of the class implements every one of those interfaces, and
+                            // each stub reaches the same final member through that object's table.
+                            // A final class member that implements an interface member answers for
+                            // every receiver of the class through that interface member's stub: an
+                            // object a class of this file, of another unit or of another module
+                            // made reaches it through its table, and one the runtime made through
+                            // the runtime arm.
+                            if let Some(identity) = realization.overridden_interface_slots.first() {
+                                let stub = Some((identity.clone(), params.as_slice()));
+                                let runtime_typed = self
+                                    .checked_type(receiver)
+                                    .map(Ty::non_null)
+                                    .and_then(|ty| ty.obj_internal());
+                                if let Some(realized) = runtime_typed.and_then(|internal| {
+                                    self.dependency_interface_member(
+                                        internal,
+                                        *target,
+                                        signature,
+                                        super::implementor_dispatch::InterfaceMemberCall {
+                                            receiver,
+                                            args,
+                                            ret: *ret,
+                                            physical: &realization.physical_params,
+                                        },
+                                        stub,
+                                    )
+                                }) {
+                                    return realized;
+                                }
+                                return self.dependency_interface_stub(
+                                    identity.clone(),
+                                    super::implementor_dispatch::DependencyInterfaceMember::Function(
+                                        signature,
+                                    ),
+                                    receiver,
+                                    args,
+                                    params,
+                                    *ret,
+                                );
                             }
                             return Err(declined!(
                                 "the member `{}.{name}`",

@@ -42,6 +42,24 @@ fn nearer_receiver_with_the_same_marker_hides_the_outer_one() {
 }
 
 #[test]
+fn a_hidden_receiver_binding_is_reported_as_dsl_scope_violation() {
+    // The call, read and callable-reference forms each carry kotlinc's factory name and position.
+    let source = format!(
+        "{SCOPES}fun takes(block: () -> Unit) = block()\n\
+        fun test() {{\n\
+        \x20   outer {{\n\
+        \x20       inner {{\n\
+        \x20           outerMember()\n\
+        \x20           val v = value\n\
+        \x20           takes(::outerMember)\n\
+        \x20       }}\n\
+        \x20   }}\n\
+        }}\n"
+    );
+    common::assert_error_names_match_kotlinc(&source);
+}
+
+#[test]
 fn a_callable_reference_binding_a_hidden_receiver_is_rejected_at_its_name() {
     assert_matches_kotlinc(
         "fun takes(block: () -> Unit) = block()\n\

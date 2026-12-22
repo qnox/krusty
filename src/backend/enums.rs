@@ -134,6 +134,7 @@ pub fn publish_constants(ir: &mut IrFile, exports: &mut super::DependencyExportS
             let value = ir.add_expr(crate::ir::IrExpr::EnumEntry {
                 classifier,
                 name: name.clone(),
+                self_receiver: None,
             });
             ir.set_logical_type(value, result);
             let entry = ir.add_generated_entry(

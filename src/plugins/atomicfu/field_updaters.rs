@@ -502,6 +502,7 @@ fn publish_with(
 
 fn external(function: &BoundRuntimeFunction) -> Callee {
     Callee::External {
+        delegated_forwarder: None,
         target: function.target,
         default_provider: None,
         params: function.params.clone(),

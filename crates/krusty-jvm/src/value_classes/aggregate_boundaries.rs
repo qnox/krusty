@@ -63,7 +63,7 @@ pub(super) fn record(
                 // the nested class as its logical type so concat selects kotlinc's Object boundary,
                 // but this exact provenance says the physical String must not be rendered again.
                 let op = match repr_ctx.box_op(element, value_class) {
-                    BoxOp::Box(value_class) if template => BoxOp::StringOf(value_class),
+                    BoxOp::Box(value_class) if template => BoxOp::StringOf(value_class, id),
                     BoxOp::BoxNull(value_class)
                         if template && !super::nullable_is_boxed(value_class, under) =>
                     {
@@ -76,7 +76,7 @@ pub(super) fn record(
                                 .physical(element)
                                 .is_some_and(krusty::types::Ty::is_nullable) =>
                     {
-                        BoxOp::StringOf(value_class)
+                        BoxOp::StringOf(value_class, id)
                     }
                     op => op,
                 };
@@ -85,7 +85,7 @@ pub(super) fn record(
             Repr::Boxed(value_class) if template => {
                 if repr_ctx.operand_nonnull(element) {
                     ops.push((element, BoxOp::Unbox(value_class)));
-                    ops.push((element, BoxOp::StringOf(value_class)));
+                    ops.push((element, BoxOp::StringOf(value_class, id)));
                 } else if !super::nullable_is_boxed(value_class, under) {
                     ops.push((element, BoxOp::UnboxNull(value_class)));
                     ops.push((element, BoxOp::StringOfNull(value_class)));

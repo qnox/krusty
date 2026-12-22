@@ -43,7 +43,7 @@ impl BodyLowering<'_> {
             else {
                 continue;
             };
-            let (function, owner) = self.predeclare_local_function(body, *callable)?;
+            let (function, owner) = self.predeclare_local_function(body, *callable, false)?;
             if *suspend && !self.ir.suspend_funs.contains(&function) {
                 self.ir.suspend_funs.push(function);
             }
@@ -132,6 +132,7 @@ impl BodyLowering<'_> {
                 unit_as_value: false,
                 retain_inline_template: false,
                 tailrec,
+                direct_inlined: false,
             };
             let lowered = self.lower_nested_function(body, function, enclosure, enclosure, form)?;
             self.ir.functions[function as usize].body = Some(lowered.callable);
@@ -166,6 +167,10 @@ impl BodyLowering<'_> {
                 self.ir
                     .binding_read_stability
                     .insert(holder, crate::ir::IrBindingStability::Stable);
+            } else if capture.direct_mutable {
+                self.ir
+                    .binding_read_stability
+                    .insert(holder, crate::ir::IrBindingStability::Mutable);
             }
             Ok(holder)
         }
@@ -202,6 +207,37 @@ impl BodyLowering<'_> {
             });
         }
         Ok(self.ir.add_expr(IrExpr::GetValue(capture.slot)))
+    }
+
+    pub(super) fn captured_value_write(
+        &mut self,
+        enclosing_depth: u32,
+        source: crate::fir::LocalValueId,
+        value: ExprId,
+        origin: crate::fir::OriginId,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let capture = self
+            .capture_slots
+            .get(&(enclosing_depth, crate::fir::FirCaptureSource::Value(source)))
+            .cloned()
+            .ok_or(FirLoweringFailure::MissingCapture {
+                enclosing_depth,
+                source: crate::fir::FirCaptureSource::Value(source),
+            })?;
+        if capture.shared_cell {
+            Ok(self.shared_cell_write(capture.slot, capture.ty, value))
+        } else if capture.direct_mutable {
+            Ok(self.ir.add_expr(IrExpr::SetValue {
+                var: capture.slot,
+                value,
+            }))
+        } else {
+            Err(FirLoweringFailure::UnsharedCaptureWrite {
+                origin,
+                enclosing_depth,
+                source,
+            })
+        }
     }
 
     pub(super) fn checked_local_call(
@@ -456,8 +492,9 @@ impl BodyLowering<'_> {
         suspend: bool,
         // Whether the lambda implements a functional interface method that returns `Unit`.
         unit_method: bool,
+        direct_inlined: bool,
     ) -> Result<ExprId, FirLoweringFailure> {
-        let (function, owner) = self.predeclare_local_function(body, callable)?;
+        let (function, owner) = self.predeclare_local_function(body, callable, direct_inlined)?;
         if let Some(inferred) = body.inferred_result_type() {
             self.ir
                 .lambda_inferred_results
@@ -515,6 +552,7 @@ impl BodyLowering<'_> {
             unit_as_value,
             retain_inline_template: true,
             tailrec: false,
+            direct_inlined,
         };
         let lowered = self.lower_nested_function(
             body,
@@ -1097,10 +1135,32 @@ impl BodyLowering<'_> {
             .is_some_and(|function| self.ir.foreign_inline_templates.contains(&function))
     }
 
+    fn capture_uses_shared_cell(&self, capture: &FirCapture, direct_inlined: bool) -> bool {
+        if !capture.shared_cell {
+            return false;
+        }
+        if !direct_inlined {
+            return true;
+        }
+        if capture.enclosing_depth == 0 {
+            match capture.source {
+                crate::fir::FirCaptureSource::Value(source) => {
+                    self.shared_local_type(source).is_some()
+                }
+                _ => true,
+            }
+        } else {
+            self.capture_slots
+                .get(&(capture.enclosing_depth - 1, capture.source))
+                .is_some_and(|enclosing| enclosing.shared_cell)
+        }
+    }
+
     fn predeclare_local_function(
         &mut self,
         body: &FirBody,
         callable: LocalCallableId,
+        direct_inlined: bool,
     ) -> Result<(crate::ir::FunId, Option<crate::types::TypeName>), FirLoweringFailure> {
         let result = body
             .result_type()
@@ -1185,7 +1245,7 @@ impl BodyLowering<'_> {
             None
         };
         for (ordinal, capture) in body.captures().iter().enumerate() {
-            if capture.shared_cell {
+            if self.capture_uses_shared_cell(capture, direct_inlined) {
                 self.ir.shared_capture_parameters.insert(
                     (function, body.value_capture_position(ordinal)),
                     capture.ty.get(),
@@ -1372,6 +1432,7 @@ impl BodyLowering<'_> {
             unit_as_value,
             retain_inline_template,
             tailrec,
+            direct_inlined,
         } = form;
         #[cfg(feature = "trace")]
         super::body_trace::trace_checked_body(body, self.index);
@@ -1401,12 +1462,14 @@ impl BodyLowering<'_> {
                         "a lifted callable publishes one captured-value identity per capture"
                     ),
                 };
+                let shared_cell = self.capture_uses_shared_cell(capture, direct_inlined);
                 Ok((
                     (capture.enclosing_depth, capture.source),
                     CaptureSlot {
                         slot: body.value_capture_position(slot),
                         ty: capture.ty,
-                        shared_cell: capture.shared_cell,
+                        shared_cell,
+                        direct_mutable: direct_inlined && capture.shared_cell && !shared_cell,
                         stable: self.capture_source_is_stable(capture),
                         crossinline_parameter: self.captured_crossinline_parameter(capture)?,
                         declared,
@@ -1453,6 +1516,9 @@ impl BodyLowering<'_> {
         nested.realize_local_functions()?;
         let mut defaults = vec![None; local_function_parameters(body).len()];
         nested.in_default_argument = true;
+        if !body.default_values().is_empty() {
+            nested.enclosure = super::default_enclosure(declaration_enclosure);
+        }
         for default in body.default_values() {
             let mut logical = default.parameter as usize;
             if body.receiver_type().is_some()
@@ -1473,6 +1539,7 @@ impl BodyLowering<'_> {
             };
             *slot = Some(nested.expression(default.value)?);
         }
+        nested.enclosure = declaration_enclosure;
         nested.in_default_argument = false;
         if defaults.iter().any(Option::is_some) {
             let parameters = nested
@@ -1558,6 +1625,9 @@ struct NestedCallableForm {
     /// The body is also kept as the template its inline call sites splice (a lambda's).
     retain_inline_template: bool,
     tailrec: bool,
+    /// Whether this lambda is spliced directly at its sole invocation/array-init site without
+    /// introducing a surviving closure or frame.
+    direct_inlined: bool,
 }
 
 #[derive(Clone, Copy)]

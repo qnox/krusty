@@ -201,6 +201,7 @@ impl Folder<'_> {
         else {
             return None;
         };
+        let constructor = self.index.callable(*declaration)?.declaration;
         if plan.members.len() != plan.defaults.len() {
             return None;
         }
@@ -211,6 +212,7 @@ impl Folder<'_> {
         if seeded.len() != plan.members.len() {
             return None;
         }
+        let defaults = seeded.clone();
         let mut values = seeded;
         for argument in call.arguments.iter() {
             match argument {
@@ -258,9 +260,11 @@ impl Folder<'_> {
             .map(|(name, ty)| (name.to_string(), ty.get()))
             .collect();
         Some(DefaultValue::Annotation {
+            constructor: Some(constructor),
             classifier,
             members,
             values,
+            defaults,
             arguments: plan.arguments.clone(),
         })
     }
@@ -295,5 +299,70 @@ fn keeps_closed_value(conversion: Option<FirConversion>) -> bool {
         None => true,
         Some(FirConversionKind::NullabilityWidening { .. }) => true,
         Some(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_annotation_call_preserves_declaration_defaults_for_default_stubs() {
+        let source = r#"
+            annotation class Leaf(val tag: String = "leaf")
+            annotation class Branch(val leaf: Leaf = Leaf(), val count: Int = 7)
+            annotation class Root(val branch: Branch = Branch(count = 9))
+        "#;
+        let inputs = [crate::source::SourceInput::kotlin(source).with_file_stem("NestedDefaults")];
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let analysis = crate::frontend::analyze_source_set_in(
+            &inputs,
+            crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
+            &crate::features::Session::default(),
+            &mut diagnostics,
+        );
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+        let module = analysis.streamed.expect("streamed module").module;
+        let index = module.index();
+        let root_defaults = index
+            .annotation_constructor_callables()
+            .into_iter()
+            .find(|&callable| {
+                index.callable(callable).and_then(|header| {
+                    index
+                        .declaration_anchor(header.declaration)
+                        .and_then(|anchor| anchor.owner)
+                        .and_then(|owner| index.declaration_name(owner))
+                }) == Some("Root")
+            })
+            .and_then(|callable| index.annotation_constructor_defaults(callable))
+            .expect("Root defaults");
+        let [Some(DefaultValue::Annotation {
+            constructor: outer_ctor,
+            values,
+            defaults,
+            ..
+        })] = root_defaults
+        else {
+            panic!("expected Root default to fold to DefaultValue::Annotation: {root_defaults:?}");
+        };
+        assert!(outer_ctor.is_some());
+        assert_eq!(values.len(), 2);
+        assert!(matches!(
+            values[0],
+            DefaultValue::Annotation {
+                constructor: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(values[1], DefaultValue::Int(9));
+        assert!(matches!(
+            defaults[0],
+            Some(DefaultValue::Annotation {
+                constructor: Some(_),
+                ..
+            })
+        ));
+        assert_eq!(defaults[1], Some(DefaultValue::Int(7)));
     }
 }

@@ -173,12 +173,24 @@ impl Checker<'_> {
             return;
         }
         let floating = matches!(comparison, Ty::Float | Ty::Double);
+        let nullable_floating_subject =
+            floating && narrowed == Some(comparison) && declared_subject.is_nullable();
         let compares_subject_as_read = narrowed.is_none_or(|narrowed| {
             candidate == narrowed
                 && comparison == narrowed
                 && (!floating || declared_subject == Ty::nullable(narrowed))
         });
-        if let Some(subject_unbox) = narrowed.filter(|_| !compares_subject_as_read) {
+        if nullable_floating_subject && declared_subject != Ty::nullable(comparison) {
+            self.when_subject_plans.numeric_equalities.insert(
+                condition_expression,
+                WhenSubjectNumericEquality {
+                    subject_unbox: Ty::nullable(comparison),
+                    subject_widening: None,
+                    candidate_widening: (nullable_candidate.is_none() && comparison != candidate)
+                        .then_some(comparison),
+                },
+            );
+        } else if let Some(subject_unbox) = narrowed.filter(|_| !compares_subject_as_read) {
             self.when_subject_plans.numeric_equalities.insert(
                 condition_expression,
                 WhenSubjectNumericEquality {
@@ -189,8 +201,9 @@ impl Checker<'_> {
                 },
             );
         }
-        let boxed_subject =
-            compares_subject_as_read && declared_subject.nullable_primitive().is_some();
+        let boxed_subject = (compares_subject_as_read
+            && declared_subject.nullable_primitive().is_some())
+            || nullable_floating_subject;
         if floating && (boxed_subject || nullable_candidate.is_some()) {
             self.when_subject_plans
                 .nullable_ieee754_equalities
