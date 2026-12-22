@@ -1,0 +1,302 @@
+//! Lowers concrete interface-delegation forwarder calls and property accesses once, directly
+//! against the selected forwarder's own signature.
+
+use crate::fir::{
+    FirCall, FirCallTarget, FirConversion, FirExprId, ResolvedDelegatedMemberId, ResolvedTy,
+};
+use crate::fx_hash::HashMap;
+use crate::ir::{Callee, ClassId, ExprId, IrCheckedArgument, IrExpr, IrFile, IrVirtualTarget};
+use crate::types::Ty;
+
+use super::checked::CheckedPropertyReceivers;
+use super::source_calls::{
+    SelectedDefaultMode, SelectedOperandMode, SelectedOperandRequest, SelectedSemanticOperands,
+};
+use super::{BodyLowering, FirLoweringFailure};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(super) enum DelegatedCallKind {
+    Function,
+    PropertyGetter,
+    PropertySetter,
+}
+
+pub(super) type ForwarderMethodMap =
+    HashMap<(ResolvedDelegatedMemberId, DelegatedCallKind), (ClassId, u32)>;
+
+impl BodyLowering<'_> {
+    pub(super) fn checked_delegated_function_call(
+        &mut self,
+        forwarder_id: ResolvedDelegatedMemberId,
+        call: &FirCall,
+        dispatch_receiver: Option<ExprId>,
+        dispatch_class: Option<crate::types::TypeName>,
+        extension_receiver: Option<ExprId>,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let missing = || FirLoweringFailure::MissingDelegatedForwarder(forwarder_id);
+        let forwarder = self
+            .index
+            .delegated_function(forwarder_id)
+            .ok_or_else(missing)?;
+        let owner_fq = self
+            .index
+            .classifier_header(forwarder_id.classifier)
+            .ok_or_else(missing)?
+            .classifier;
+        let forwarder_params: Vec<Ty> = forwarder
+            .call
+            .parameters
+            .iter()
+            .map(|parameter| parameter.get())
+            .collect();
+        let forwarder_ret = forwarder.call.result.get();
+        let extension_pos = forwarder.call.extension_receiver_parameter;
+        let checked_args = match &call.target {
+            FirCallTarget::Module(target) => {
+                let target = super::expect_realization::realized_callable(self.index, *target);
+                self.index
+                    .callable(target)
+                    .ok_or(FirLoweringFailure::MissingCallable(target))?;
+                let parameter_types = call
+                    .parameter_types
+                    .iter()
+                    .map(|parameter| parameter.get())
+                    .collect::<Vec<_>>();
+                let mut args = self.arguments(target, &call.arguments, &parameter_types)?;
+                if let Some(extension_pos) = extension_pos {
+                    for argument in &mut args {
+                        let parameter = match argument {
+                            IrCheckedArgument::Expression { parameter, .. }
+                            | IrCheckedArgument::Default { parameter }
+                            | IrCheckedArgument::Vararg { parameter, .. } => parameter,
+                        };
+                        if *parameter >= extension_pos {
+                            *parameter = parameter.checked_add(1).ok_or_else(missing)?;
+                        }
+                    }
+                }
+                args
+            }
+            FirCallTarget::External { parameters, .. } => {
+                self.external_arguments(&call.arguments, parameters)?
+            }
+            _ => return Err(missing()),
+        };
+        if extension_receiver.is_some() != extension_pos.is_some() {
+            return Err(missing());
+        }
+        let receiver_ty = ResolvedTy::new(Ty::obj_name(owner_fq)).map_err(|_| missing())?;
+        let SelectedSemanticOperands {
+            statements,
+            receiver: Some(dispatch_receiver),
+            args,
+            defaults,
+        } = self
+            .selected_semantic_operands(SelectedOperandRequest {
+                receiver_ty: Some(receiver_ty),
+                parameter_types: &forwarder_params,
+                dispatch_receiver,
+                extension_receiver,
+                arguments: &checked_args,
+                defaults: SelectedDefaultMode::Reject,
+                preserve_inline_lambdas: false,
+                extension_receiver_parameter: extension_pos,
+                mode: SelectedOperandMode::DirectWhenOrdered,
+            })
+            .ok_or_else(missing)?
+        else {
+            return Err(missing());
+        };
+        debug_assert!(defaults.is_empty());
+        let overridden = forwarder
+            .overridden
+            .first()
+            .map(|edge| edge.target)
+            .ok_or_else(missing)?;
+        let call_expr = self.ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Virtual {
+                owner: owner_fq,
+                name: forwarder.name.to_string(),
+                descriptor: String::new(),
+                params: Some((forwarder_params.clone(), forwarder_ret)),
+                interface: false,
+                module_target: None,
+                target: Some(IrVirtualTarget::DelegatedFunction {
+                    member: forwarder_id,
+                    overridden,
+                }),
+            }),
+            dispatch_receiver: Some(dispatch_receiver),
+            args,
+        });
+        super::source_calls::argument_boundaries::record(
+            self.ir,
+            call_expr,
+            &forwarder_params,
+            &[],
+        );
+        self.record_dispatch_class(call_expr, dispatch_class);
+        self.ir
+            .call_declared_params
+            .insert(call_expr, forwarder_params.into_boxed_slice());
+        self.ir.call_declared_ret.insert(call_expr, forwarder_ret);
+        if forwarder.call.suspend {
+            self.ir.suspend_calls.insert(call_expr, forwarder_ret);
+        }
+        Ok(self.wrap_call_statements(statements, call_expr))
+    }
+
+    pub(super) fn checked_delegated_property_access(
+        &mut self,
+        forwarder_id: ResolvedDelegatedMemberId,
+        receivers: CheckedPropertyReceivers<'_>,
+        write_value: Option<(FirExprId, Option<FirConversion>)>,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let missing = || FirLoweringFailure::MissingDelegatedForwarder(forwarder_id);
+        let property = self
+            .index
+            .delegated_property(forwarder_id)
+            .ok_or_else(missing)?;
+        let owner_fq = self
+            .index
+            .classifier_header(forwarder_id.classifier)
+            .ok_or_else(missing)?
+            .classifier;
+        let mut accessor_params: Vec<Ty> = property
+            .context_parameters
+            .iter()
+            .map(|parameter| parameter.ty.get())
+            .collect();
+        if let Some(pos) = property.getter.extension_receiver_parameter {
+            let extension_ty = property
+                .getter
+                .parameters
+                .get(pos as usize)
+                .ok_or_else(missing)?
+                .get();
+            accessor_params.push(extension_ty);
+        }
+        let write = write_value.is_some();
+        if write {
+            if property.setter.is_none() {
+                return Err(missing());
+            }
+            accessor_params.push(property.ty.get());
+        }
+        let overridden = property
+            .overridden
+            .first()
+            .map(|edge| edge.target)
+            .ok_or_else(missing)?;
+        let (accessor_ret, accessor_name, target) = if write {
+            (
+                Ty::Unit,
+                crate::names::property_setter_name(&property.name),
+                Some(IrVirtualTarget::DelegatedPropertySetter {
+                    member: forwarder_id,
+                    overridden,
+                }),
+            )
+        } else {
+            (
+                property.ty.get(),
+                crate::names::property_getter_name(&property.name),
+                Some(IrVirtualTarget::DelegatedPropertyGetter {
+                    member: forwarder_id,
+                    overridden,
+                }),
+            )
+        };
+        let dispatch_class = self.dispatch_class(receivers.dispatch_receiver);
+        let dispatch_receiver = self
+            .receiver(receivers.dispatch_receiver)?
+            .ok_or_else(missing)?;
+        let extension_receiver = self.receiver(receivers.extension_receiver)?;
+        let mut args = receivers
+            .context_arguments
+            .iter()
+            .copied()
+            .map(|receiver| self.expression_with_conversion(receiver.value, receiver.conversion))
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(extension_receiver) = extension_receiver {
+            args.push(extension_receiver);
+        }
+        if let Some((value, conversion)) = write_value {
+            args.push(self.expression_with_conversion(value, conversion)?);
+        }
+        if args.len() != accessor_params.len() {
+            return Err(missing());
+        }
+        let call_expr = self.ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Virtual {
+                owner: owner_fq,
+                name: accessor_name,
+                descriptor: String::new(),
+                params: Some((accessor_params.clone(), accessor_ret)),
+                interface: false,
+                module_target: None,
+                target,
+            }),
+            dispatch_receiver: Some(dispatch_receiver),
+            args,
+        });
+        super::source_calls::argument_boundaries::record(self.ir, call_expr, &accessor_params, &[]);
+        self.record_dispatch_class(call_expr, dispatch_class);
+        self.ir
+            .call_declared_params
+            .insert(call_expr, accessor_params.into_boxed_slice());
+        self.ir.call_declared_ret.insert(call_expr, accessor_ret);
+        Ok(call_expr)
+    }
+}
+
+pub(super) fn rewrite_same_file_delegated_calls(
+    ir: &mut IrFile,
+    forwarder_methods: &ForwarderMethodMap,
+) {
+    if forwarder_methods.is_empty() {
+        return;
+    }
+    for expr in &mut ir.exprs {
+        let IrExpr::Call {
+            callee,
+            dispatch_receiver: Some(receiver),
+            args,
+        } = expr
+        else {
+            continue;
+        };
+        let Callee::Virtual {
+            target: Some(target),
+            ..
+        } = &**callee
+        else {
+            continue;
+        };
+        let key = match *target {
+            IrVirtualTarget::DelegatedFunction { member, .. } => {
+                (member, DelegatedCallKind::Function)
+            }
+            IrVirtualTarget::DelegatedPropertyGetter { member, .. } => {
+                (member, DelegatedCallKind::PropertyGetter)
+            }
+            IrVirtualTarget::DelegatedPropertySetter { member, .. } => {
+                (member, DelegatedCallKind::PropertySetter)
+            }
+            IrVirtualTarget::Function(_)
+            | IrVirtualTarget::PropertyGetter(_)
+            | IrVirtualTarget::PropertySetter(_) => continue,
+        };
+        let Some(&(class, index)) = forwarder_methods.get(&key) else {
+            continue;
+        };
+        let receiver = *receiver;
+        let args = std::mem::take(args).into_iter().map(Some).collect();
+        *expr = IrExpr::MethodCall {
+            class,
+            index,
+            receiver,
+            args,
+        };
+    }
+}

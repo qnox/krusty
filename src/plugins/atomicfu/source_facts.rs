@@ -1144,6 +1144,7 @@ refusal: false,
         let owner = match function.declaration {
             RuntimeDeclaration::Package(owner)
             | RuntimeDeclaration::PackageExtension(owner)
+            | RuntimeDeclaration::PackageExtensionGetter(owner)
             | RuntimeDeclaration::Member(owner)
             | RuntimeDeclaration::MemberGetter(owner)
             | RuntimeDeclaration::Static(owner)

@@ -1061,6 +1061,11 @@ fn compose_remember_calls_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_state_concatenation_is_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("stateConcatenation");
+}
+
+#[test]
 fn compose_class_stability_is_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("classStability");
 }

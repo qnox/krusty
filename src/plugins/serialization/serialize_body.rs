@@ -4,7 +4,6 @@ use super::constructed_standard_serializers::constructed_standard_serializer;
 use super::{
     build_field_serializer_instance, class_ty, contextual_serializer_for, declare_runtime_call,
     declared_serializer_of, encode_element_method, is_nullable, property_is_contextual,
-    virtual_iface,
 };
 use crate::ir::{Callee, ClassId, ExprId, IrConst, IrExpr, IrFile};
 use crate::libraries::InlineKind;
@@ -69,25 +68,13 @@ fn encode_serializable_element(
     output: ExprId,
     args: [ExprId; 4],
 ) -> ExprId {
-    let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(virtual_iface(
-            "kotlinx/serialization/encoding/CompositeEncoder",
-            method,
-            "(Lkotlinx/serialization/descriptors/SerialDescriptor;ILkotlinx/serialization/SerializationStrategy;Ljava/lang/Object;)V",
-        )),
-        dispatch_receiver: Some(output),
-        args: args.to_vec(),
-    });
-    ir.call_declared_params.insert(
-        call,
-        Box::new([
-            class_ty("kotlinx/serialization/descriptors/SerialDescriptor"),
-            Ty::Int,
-            class_ty("kotlinx/serialization/SerializationStrategy"),
-            Ty::nullable(class_ty("kotlin/Any")),
-        ]),
-    );
-    call
+    super::runtime_bindings::SerializationRuntime::of(ir).codec_call(
+        ir,
+        super::runtime_bindings::COMPOSITE_ENCODER,
+        method,
+        output,
+        args.to_vec(),
+    )
 }
 
 /// The elements a class inherits from its serializable superclass, which the superclass's own
@@ -251,11 +238,10 @@ impl SerializeBody<'_> {
                     index: field,
                 }),
             };
-            // An unsigned value is held as its signed carrier; the read is boxed as the
-            // unsigned type it is.
-            if ty.is_unsigned() {
-                ir.set_logical_type(read, *ty);
-            }
+            // The read has the property's declared type. An unsigned value is held as its signed
+            // carrier and is boxed as the unsigned type it is; a comparison of the read names its
+            // scalar type from this.
+            ir.set_logical_type(read, *ty);
             read
         };
         // The superclass's `write$Self` writes the inherited elements first, from the same object

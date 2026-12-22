@@ -120,6 +120,7 @@ impl BodyFirChecker<'_> {
             let call = self.local_operator_call_on_value(
                 span,
                 origin,
+                crate::resolve::capture_field_order::CaptureReadSite::Stmt(statement),
                 selected,
                 receiver,
                 std::slice::from_ref(&argument_source),
@@ -206,6 +207,7 @@ impl BodyFirChecker<'_> {
             parameter_types,
             arguments: arguments.into_boxed_slice(),
             substitutions,
+            delegated_forwarder: None,
         };
         self.guard_operator_extension_receiver(receiver_source, &mut call)?;
         Ok(self.body.add_expr(FirExpr {
