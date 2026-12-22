@@ -95,6 +95,14 @@ pub(crate) enum InapplicableJvmField {
     MultifileTopLevelProperty,
 }
 
+/// `NO_CONTEXT_ARGUMENT` for the context parameter written `parameter`.
+pub(crate) fn no_context_argument(parameter: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::NO_CONTEXT_ARGUMENT,
+        message: format!("no context argument for '{parameter}' found."),
+    }
+}
+
 /// `INAPPLICABLE_JVM_FIELD`. Kotlin 2.5 quotes annotation names and rewords some reasons.
 pub(crate) fn inapplicable_jvm_field(
     reference: ReferenceProfile,

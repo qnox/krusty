@@ -19,9 +19,9 @@ pub(super) fn is_context_parameter_receiver(
 
 impl Checker<'_> {
     /// Report a missing context argument under kotlinc's `NO_CONTEXT_ARGUMENT`.
-    pub(super) fn no_context_argument(&mut self, span: Span, message: impl Into<String>) {
-        self.diags
-            .error_named(span, crate::diag::names::NO_CONTEXT_ARGUMENT, message);
+    pub(super) fn no_context_argument(&mut self, span: Span, parameter: impl std::fmt::Display) {
+        let report = crate::diagnostic_wording::no_context_argument(&parameter.to_string());
+        self.diags.report_error(span, report);
     }
 
     /// Probe one already-ordered implicit receiver for a bare property name. Scope-tower ordering
@@ -70,10 +70,7 @@ impl Checker<'_> {
                         ));
                     }
                     Err(PropertyReadAmbiguity::MissingContext) => {
-                        self.no_context_argument(
-                            self.span(expression),
-                            format!("No context argument for '{name}' found."),
-                        );
+                        self.no_context_argument(self.span(expression), name);
                         return Some(Ty::Error);
                     }
                     Err(PropertyReadAmbiguity::UnpublishedLocalProperty) => {
@@ -160,7 +157,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(
                 Some(crate::diag::names::NO_CONTEXT_ARGUMENT),
-                "No context argument for 'value: Int' found."
+                "no context argument for 'value: Int' found."
             )]
         );
     }

@@ -5258,10 +5258,7 @@ impl<'a> Checker<'a> {
             TopLevelPropertySelection::MissingContext(missing, names) => {
                 self.no_context_argument(
                     self.member_name_span(expression, name),
-                    format!(
-                        "no context argument for '{}' found.",
-                        missing.display(&names)
-                    ),
+                    missing.display(&names),
                 );
                 return Some(Ty::Error);
             }
@@ -13453,13 +13450,9 @@ impl<'a> Checker<'a> {
                     target_span,
                     format!("overload resolution ambiguity for property '{name}'"),
                 ),
-                PropertyWriteSelection::MissingContext(missing, names) => self.no_context_argument(
-                    target_span,
-                    format!(
-                        "No context argument for '{}' found.",
-                        missing.display(&names)
-                    ),
-                ),
+                PropertyWriteSelection::MissingContext(missing, names) => {
+                    self.no_context_argument(target_span, missing.display(&names))
+                }
                 PropertyWriteSelection::AccessorAmbiguous(candidates) => {
                     self.report_accessor_ambiguity(target_span, candidates)
                 }
@@ -13774,10 +13767,9 @@ impl<'a> Checker<'a> {
                             target_span,
                             format!("overload resolution ambiguity for property '{name}'"),
                         ),
-                        PropertyWriteSelection::MissingContext(..) => self.no_context_argument(
-                            target_span,
-                            format!("No context argument for '{name}' found."),
-                        ),
+                        PropertyWriteSelection::MissingContext(..) => {
+                            self.no_context_argument(target_span, name)
+                        }
                         PropertyWriteSelection::AccessorAmbiguous(candidates) => {
                             self.report_accessor_ambiguity(target_span, candidates)
                         }
@@ -33856,10 +33848,7 @@ impl<'a> Checker<'a> {
     }
 
     fn report_missing_context(&mut self, call: ExprId, callable: String) -> Ty {
-        self.no_context_argument(
-            self.call_callee_name_span(call),
-            format!("No context argument for '{callable}' found."),
-        );
+        self.no_context_argument(self.call_callee_name_span(call), callable);
         Ty::Error
     }
 
@@ -33869,13 +33858,7 @@ impl<'a> Checker<'a> {
         missing: MissingContextParameter,
         names: &[String],
     ) -> Ty {
-        self.no_context_argument(
-            self.call_callee_name_span(call),
-            format!(
-                "no context argument for '{}' found.",
-                missing.display(names)
-            ),
-        );
+        self.no_context_argument(self.call_callee_name_span(call), missing.display(names));
         Ty::Error
     }
 
@@ -38170,10 +38153,9 @@ impl<'a> Checker<'a> {
                                 self.span(target),
                                 format!("overload resolution ambiguity for property '{name}'"),
                             ),
-                            PropertyWriteSelection::MissingContext(..) => self.no_context_argument(
-                                self.span(target),
-                                format!("No context argument for '{name}' found."),
-                            ),
+                            PropertyWriteSelection::MissingContext(..) => {
+                                self.no_context_argument(self.span(target), name)
+                            }
                             PropertyWriteSelection::AccessorAmbiguous(candidates) => {
                                 self.report_accessor_ambiguity(self.span(target), candidates)
                             }
@@ -39374,13 +39356,7 @@ impl<'a> Checker<'a> {
                             Ty::Error
                         }
                         TopLevelPropertySelection::MissingContext(missing, names) => {
-                            self.no_context_argument(
-                                self.span(e),
-                                format!(
-                                    "no context argument for '{}' found.",
-                                    missing.display(&names)
-                                ),
-                            );
+                            self.no_context_argument(self.span(e), missing.display(&names));
                             Ty::Error
                         }
                         TopLevelPropertySelection::None => {

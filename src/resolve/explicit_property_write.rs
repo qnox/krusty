@@ -334,10 +334,7 @@ impl Checker<'_> {
                     return;
                 }
                 Some(Err(_)) => {
-                    self.no_context_argument(
-                        target_span,
-                        format!("No context argument for '{}' found.", site.name),
-                    );
+                    self.no_context_argument(target_span, site.name);
                     return;
                 }
             };
@@ -458,10 +455,7 @@ impl Checker<'_> {
                 .get(..property.context_count)
                 .and_then(|context_types| self.select_context_arguments(scope, context_types))
             else {
-                self.no_context_argument(
-                    target_span,
-                    format!("No context argument for '{}' found.", site.name),
-                );
+                self.no_context_argument(target_span, site.name);
                 return;
             };
             context_args
@@ -511,17 +505,11 @@ impl Checker<'_> {
                 .as_ref()
                 .expect("a non-deferred writable property has a setter");
             let Some(context_types) = setter.params.get(..property.context_count) else {
-                self.no_context_argument(
-                    target_span,
-                    format!("No context argument for '{name}' found."),
-                );
+                self.no_context_argument(target_span, name);
                 return;
             };
             let Some(context_args) = self.select_context_arguments(scope, context_types) else {
-                self.no_context_argument(
-                    target_span,
-                    format!("No context argument for '{name}' found."),
-                );
+                self.no_context_argument(target_span, name);
                 return;
             };
             context_args

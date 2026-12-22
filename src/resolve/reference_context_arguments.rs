@@ -307,10 +307,7 @@ impl Checker<'_> {
                 ty
             }
             Err(missing) => {
-                self.no_context_argument(
-                    self.reference_context_span(e),
-                    format!("no context argument for '{}' found.", missing.display(&[])),
-                );
+                self.no_context_argument(self.reference_context_span(e), missing.display(&[]));
                 self.set(e, Ty::Error);
                 Ty::Error
             }
