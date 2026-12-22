@@ -529,10 +529,10 @@ pub(super) fn classifier_name(module: &str, signature: &KlibIrSignature) -> Opti
     )
 }
 
-/// The classes and interfaces the non-public class `name` of some library in `bodies` lists as its
-/// supertypes, when a library declares one by that name and its hierarchy is one the lowering
-/// admits. A class that only a type names is never installed, so this is where its hierarchy is
-/// read from its declaration.
+/// The direct supertypes a library declares for its non-public class `name`, read from the class
+/// the library serializes at the file-local signature `name` identifies. `None` when no library
+/// serializes such a class; an error when one does and its hierarchy is not one the lowering
+/// admits, so a class that fails authentication is never read as an unrelated one.
 pub(crate) fn declared_supertypes(
     bodies: &KlibDeclarationBodies,
     name: TypeName,
