@@ -1204,3 +1204,27 @@ fn wasm_legacy_dependency_safe_call_reads_smart_cast_snapshots() {
     assert_eq!(outcome, Outcome::Pass);
     std::fs::remove_dir_all(work).expect("remove the safe snapshot fixture directory");
 }
+
+/// A library body hands an inline lambda to another inline function's retained crossinline
+/// parameter.
+#[test]
+fn wasm_library_hands_an_inline_lambda_to_a_crossinline_parameter() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyHandsAnInlineLambdaToACrossinlineParameter.kt"
+    );
+    let stem = "DependencyBodyHandsAnInlineLambdaToACrossinlineParameter";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library body handing an inline lambda to a crossinline parameter on {}",
+            target.name()
+        );
+    }
+}
