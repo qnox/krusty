@@ -566,6 +566,7 @@ impl Record {
             crate::libraries::KlibBodyCallableShape {
                 class_contract: None,
                 accessor: None,
+                contract: None,
                 name: self.name,
                 kind: ExternalCallableKind::TopLevel,
                 visibility: crate::types::Visibility::Public,

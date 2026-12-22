@@ -95,17 +95,66 @@ pub(super) struct SelectedParameters<'p> {
     /// `applied` over the call's own variables, when selection solved the call over them: a
     /// variable it left unsolved is still the call's, distinct from any declared formal in scope.
     pub(super) call_site: Option<&'p [Ty]>,
+    /// The declaration the call was selected against, which a mapping error quotes.
+    pub(super) callee: CalleeDeclaration<'p>,
+}
+
+/// The declaration a selected call's argument mapping failed against, rendered only when a
+/// mapping error needs to quote it.
+#[derive(Clone, Copy)]
+pub(super) enum CalleeDeclaration<'p> {
+    Function(&'p crate::libraries::FunctionInfo),
+    Member {
+        name: &'p str,
+        member: &'p crate::libraries::LibraryMember,
+    },
+    /// A constructor, whose display names its class through the generic signature's result.
+    Constructor(&'p crate::libraries::LibraryMember),
+    /// A callee known only by the signature its call was checked against.
+    Signature(CalleeSignature<'p>),
+}
+
+impl<'p> CalleeDeclaration<'p> {
+    pub(super) fn member(name: &'p str, member: &'p crate::libraries::LibraryMember) -> Self {
+        Self::Member { name, member }
+    }
+}
+
+/// The signature facts a [`CalleeDeclaration::Signature`] renders as `fun name(a: T): R`.
+#[derive(Clone, Copy)]
+pub(super) struct CalleeSignature<'p> {
+    pub(super) name: &'p str,
+    pub(super) params: &'p [Ty],
+    pub(super) call_sig: &'p CallSig,
+    pub(super) context_count: usize,
+    pub(super) ret: Ty,
 }
 
 impl<'p> SelectedParameters<'p> {
     /// Parameters of a call whose callbacks are declared where the selection published them.
-    pub(super) fn new(applied: &'p [Ty], declared: &'p [Ty], call_site: Option<&'p [Ty]>) -> Self {
+    pub(super) fn new(
+        callee: CalleeDeclaration<'p>,
+        applied: &'p [Ty],
+        declared: &'p [Ty],
+        call_site: Option<&'p [Ty]>,
+    ) -> Self {
         Self {
             applied,
             declared,
             callback_declarations: None,
             call_site,
+            callee,
         }
+    }
+
+    /// A library member's own parameters, with no call-site instantiation.
+    pub(super) fn of_member(name: &'p str, member: &'p crate::libraries::LibraryMember) -> Self {
+        Self::new(
+            CalleeDeclaration::member(name, member),
+            &member.params,
+            &member.params,
+            None,
+        )
     }
 
     pub(super) fn with_callback_declarations(
@@ -126,6 +175,37 @@ struct SelectedArgumentSource {
 }
 
 impl Checker<'_> {
+    /// The declaration a mapping error quotes for `callee`.
+    pub(super) fn callee_declaration_display(
+        &self,
+        callee: CalleeDeclaration<'_>,
+    ) -> Option<String> {
+        match callee {
+            CalleeDeclaration::Function(function) => {
+                Some(self.mapping_candidate_display(&function.callable.name, function))
+            }
+            CalleeDeclaration::Member { name, member } => {
+                Some(Self::library_member_candidate_display(name, member))
+            }
+            CalleeDeclaration::Constructor(member) => member
+                .generic_sig
+                .as_ref()
+                .map(|signature| Self::generic_constructor_display(signature, member)),
+            CalleeDeclaration::Signature(signature) => DiagnosticFunction {
+                name: signature.name,
+                params: signature.params,
+                param_names: &signature.call_sig.param_names,
+                param_defaults: &signature.call_sig.param_defaults,
+                required: signature.call_sig.required,
+                vararg_index: signature.call_sig.vararg_index,
+                context_count: signature.context_count,
+                ret: signature.ret,
+                source_display: None,
+            }
+            .declaration(),
+        }
+    }
+
     /// Freeze one selected argument only after its contextual check has committed the nested
     /// winner. A pre-check snapshot can retain a discarded probe or miss an intersection that the
     /// selected expectation finalizes.
@@ -300,6 +380,7 @@ impl Checker<'_> {
             declared: declared_params,
             callback_declarations,
             call_site: call_site_params,
+            callee,
         } = parameters;
         let arg_names = self.file.call_arg_names.get(&call.0).map(Vec::as_slice);
         let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
@@ -315,7 +396,8 @@ impl Checker<'_> {
         ) {
             Ok(slots) => slots,
             Err(error) => {
-                self.report_call_arg_mapping_error(call, args, error);
+                let declaration = self.callee_declaration_display(callee);
+                self.report_call_arg_mapping_error(call, args, error, declaration.as_deref());
                 return false;
             }
         };
