@@ -108,6 +108,7 @@ pub(super) struct DependencyUse<'s, 'a> {
 /// the last use's module, the one every earlier module of the program precedes.
 pub(super) fn emit_dependencies<B: Backend>(
     uses: &[DependencyUse<'_, '_>],
+    runtime: &[&crate::libraries::ExternalCallableRealization],
     symbols: &PassTwoSymbols,
     backend: &B,
     state: &mut B::State,
@@ -133,7 +134,7 @@ pub(super) fn emit_dependencies<B: Backend>(
                 origins: source.origins,
                 facts: module_facts,
             },
-            runtime: &[],
+            runtime,
         },
         symbols,
         backend,
@@ -1192,6 +1193,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 facts: module_facts,
                 is_source: false,
             }],
+            &[],
             symbols,
             backend,
             state,
