@@ -245,6 +245,7 @@ mod tests {
                 &class_formals,
                 Ty::String,
                 Ty::String,
+                false,
                 exact_type
             ),
             Ok(Ty::String),
