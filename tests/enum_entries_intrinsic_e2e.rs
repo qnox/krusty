@@ -3,20 +3,7 @@
 //! A same-named local declaration, including a one-argument overload, stays an ordinary call.
 use super::common::{self, compare_with_kotlinc_plugin, method_instructions};
 
-const LISTED: &str = "\
-import kotlin.enums.enumEntries\n\
-\n\
-enum class Color { RED, GREEN }\n\
-\n\
-@OptIn(ExperimentalStdlibApi::class)\n\
-fun listed(): String = enumEntries<Color>().toString()\n\
-\n\
-fun box(): String = if (listed() == \"[RED, GREEN]\") \"OK\" else listed()\n";
-
-#[test]
-fn enum_entries_matches_kotlinc() {
-    common::expect_box_same_as_kotlinc(LISTED, "EnumEntriesIntrinsic");
-}
+const LISTED: &str = include_str!("box_regressions/enumEntriesMatchesKotlinc.kt");
 
 #[test]
 fn enum_entries_emits_get_entries() {
@@ -39,20 +26,6 @@ fn enum_entries_emits_get_entries() {
         "listed() did not call Color.getEntries: {krusty:?}"
     );
     assert_eq!(krusty, reference);
-}
-
-#[test]
-fn enum_entries_forwarded_through_reified_inline() {
-    let src = "\
-import kotlin.enums.enumEntries\n\
-\n\
-enum class Color { RED, GREEN }\n\
-\n\
-@OptIn(ExperimentalStdlibApi::class)\n\
-inline fun <reified T : Enum<T>> listed(): String = enumEntries<T>().toString()\n\
-\n\
-fun box(): String = if (listed<Color>() == \"[RED, GREEN]\") \"OK\" else listed<Color>()\n";
-    common::expect_box_same_as_kotlinc(src, "EnumEntriesReified");
 }
 
 #[test]

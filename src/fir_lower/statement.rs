@@ -87,29 +87,46 @@ impl BodyLowering<'_> {
                 // binding again instead (kotlinc drops the `<destruct>` temporary initialized from
                 // one in `JvmOptimizationLowering`). Any other container is evaluated once here.
                 let mut statements = Vec::new();
-                if self.stable_value_read(initializer_value).is_none() {
-                    let temporary = self.allocate_temporary();
-                    let initializer_ty = self
-                        .body
-                        .expr(*initializer)
-                        .ok_or(FirLoweringFailure::MissingExpression(*initializer))?
-                        .ty
-                        .get();
-                    let container = self.ir.add_expr(IrExpr::Variable {
-                        index: temporary,
-                        ty: initializer_ty,
-                        init: Some(initializer_value),
-                        named: false,
-                    });
-                    self.ir.destructuring_containers.insert(container);
-                    statements.push(container);
-                    let initializer_read = self.ir.add_expr(IrExpr::GetValue(temporary));
-                    self.set_expression_state(
-                        *initializer,
-                        LoweringState::Lowered(initializer_read),
-                    );
-                }
-                for entry in entries {
+                let (container_slot, container_stable) =
+                    if let Some(slot) = self.stable_value_read(initializer_value) {
+                        (slot, true)
+                    } else {
+                        let temporary = self.allocate_temporary();
+                        let initializer_ty = self
+                            .body
+                            .expr(*initializer)
+                            .ok_or(FirLoweringFailure::MissingExpression(*initializer))?
+                            .ty
+                            .get();
+                        let container = self.ir.add_expr(IrExpr::Variable {
+                            index: temporary,
+                            ty: initializer_ty,
+                            init: Some(initializer_value),
+                            named: false,
+                        });
+                        self.ir.destructuring_containers.insert(container);
+                        statements.push(container);
+                        (temporary, false)
+                    };
+                for (entry_index, entry) in entries.iter().enumerate() {
+                    if matches!(
+                        *entry,
+                        crate::fir::FirDestructureEntry::Ignored {
+                            component: None,
+                            ..
+                        }
+                    ) {
+                        continue;
+                    }
+                    let entry_line = self.body.destructure_entry_line(statement_id, entry_index);
+                    let entry_first = self.ir.exprs.len();
+                    let entry_read = self.ir.add_expr(IrExpr::GetValue(container_slot));
+                    if container_stable {
+                        self.ir
+                            .binding_read_stability
+                            .insert(entry_read, crate::ir::IrBindingStability::Stable);
+                    }
+                    self.set_expression_state(*initializer, LoweringState::Lowered(entry_read));
                     match *entry {
                         crate::fir::FirDestructureEntry::Binding {
                             target,
@@ -149,6 +166,22 @@ impl BodyLowering<'_> {
                                 statements.push(self.expression(component)?);
                             }
                         }
+                    }
+                    if entry_line != 0 {
+                        self.ir.settle_positions(
+                            entry_first..self.ir.exprs.len(),
+                            crate::ir::IrNodePosition {
+                                start_line: Some(entry_line),
+                                source_line: Some(entry_line),
+                                end_line: Some(entry_line),
+                                ..crate::ir::IrNodePosition::default()
+                            },
+                        );
+                    } else if parameter_destructuring {
+                        self.ir.settle_positions(
+                            entry_first..self.ir.exprs.len(),
+                            crate::ir::IrNodePosition::default(),
+                        );
                     }
                 }
                 self.ir.add_expr(IrExpr::Block {
@@ -223,6 +256,7 @@ impl BodyLowering<'_> {
         {
             return Err(FirLoweringFailure::MissingLocalClass(declaration));
         }
+        let delegate_line = resolved.delegate_line;
         let class = self
             .ir
             .checked_classifier_classes
@@ -241,7 +275,10 @@ impl BodyLowering<'_> {
             .ok_or(FirLoweringFailure::MissingExpression(value))?
             .ty
             .get();
-        let value = self.expression(value)?;
+        let previous = std::mem::replace(&mut self.in_interface_delegation_initializer, true);
+        let lowered = self.expression(value);
+        self.in_interface_delegation_initializer = previous;
+        let value = lowered?;
         self.ir.classes[class as usize].fields[field as usize].ty = value_ty;
         if !self
             .ir
@@ -251,12 +288,16 @@ impl BodyLowering<'_> {
             return Err(FirLoweringFailure::MissingLocalClass(declaration));
         }
         let receiver = self.ir.add_expr(IrExpr::GetValue(0));
-        Ok(self.ir.add_expr(IrExpr::SetField {
+        let store = self.ir.add_expr(IrExpr::SetField {
             receiver,
             class,
             index: field,
             value,
-        }))
+        });
+        if let Some(line) = delegate_line {
+            self.ir.set_source_line(store, line);
+        }
+        Ok(store)
     }
 
     fn local_class_declaration(

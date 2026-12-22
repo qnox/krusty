@@ -76,6 +76,7 @@ impl BodyFirChecker<'_> {
             body.set_lifting_site(crate::fir::FirLiftingSite::from_source(site, true));
         }
         body.set_declaration_span(function.span);
+        body.set_local_annotations(local_function_annotations(self.info, function));
         let context_count = info.sig.context_count.min(info.sig.params.len());
         if let Some(vararg) = info.sig.vararg_index {
             body.set_vararg_parameter(crate::fir::FirVarargParameter {
@@ -168,6 +169,7 @@ impl BodyFirChecker<'_> {
                 .chain(self.outer_receiver_frames.iter().cloned())
                 .collect(),
             constructor_prefix_capture_access: false,
+            property_reference_delegate: false,
             hoist_anonymous_super_argument: false,
             construction_site_receiver_frames: self.construction_site_receiver_frames.clone(),
             operator_selection: None,
@@ -338,7 +340,11 @@ impl BodyFirChecker<'_> {
         }
         let cause = self.expression_origin(expression)?;
         let target = self
-            .local_callable_ref(selected.stmt_id, cause)?
+            .local_callable_ref(
+                selected.stmt_id,
+                cause,
+                crate::resolve::capture_field_order::CaptureReadSite::Expr(expression),
+            )?
             .ok_or_else(|| {
                 self.failure(
                     self.file.expr_span(expression),
@@ -402,6 +408,7 @@ impl BodyFirChecker<'_> {
         &mut self,
         span: Option<Span>,
         cause: OriginId,
+        site: crate::resolve::capture_field_order::CaptureReadSite,
         selected: &ResolvedLocalFunctionCall,
         receiver: FirExprId,
         operands: &[ExprId],
@@ -413,7 +420,7 @@ impl BodyFirChecker<'_> {
             return Err(self.failure(span, BodyCheckFailureKind::UnsupportedCallShape));
         }
         let target = self
-            .local_callable_ref(selected.stmt_id, cause)?
+            .local_callable_ref(selected.stmt_id, cause, site)?
             .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
         let context_count = selected.sig.context_count.min(selected.sig.params.len());
         if selected.context_args.len() != context_count
@@ -496,6 +503,7 @@ impl BodyFirChecker<'_> {
         &mut self,
         statement: StmtId,
         origin: OriginId,
+        site: crate::resolve::capture_field_order::CaptureReadSite,
     ) -> Result<Option<FirLocalCallableRef>, BodyCheckFailure> {
         let Some(declaration) =
             body_local_callable_declaration(self.file, self.index, self.body.owner(), statement)
@@ -554,13 +562,32 @@ impl BodyFirChecker<'_> {
                 // A shared capture parameter carries the cell holder, not its Kotlin element. The
                 // enclosing class field already is that holder, so suppress the ordinary semantic
                 // dereference while publishing this physical closure operand.
-                let kind = self.class_storage_read_kind(
-                    ClassCaptureBinding {
-                        shared_cell: false,
-                        ..binding
-                    },
-                    origin,
-                )?;
+                let kind = if binding.shared_cell {
+                    self.class_storage_read_kind(
+                        ClassCaptureBinding {
+                            shared_cell: false,
+                            ..binding
+                        },
+                        origin,
+                    )?
+                } else {
+                    use crate::resolve::capture_field_order::{CaptureReadSite, ConstructionRead};
+                    let span = match site {
+                        CaptureReadSite::Expr(expression) => self.file.expr_span(expression),
+                        CaptureReadSite::Stmt(statement) => {
+                            self.file.stmt_spans.get(statement.0 as usize).copied()
+                        }
+                    };
+                    self.capture_read_kind_at(
+                        ConstructionRead::LocalCallable {
+                            site,
+                            callable: statement,
+                        },
+                        origin,
+                        span,
+                        binding,
+                    )?
+                };
                 arguments.push(self.body.add_expr(FirExpr {
                     origin,
                     ty: required.ty,
@@ -625,5 +652,39 @@ impl BodyFirChecker<'_> {
                 })
             }))
             .collect()
+    }
+}
+
+fn checked_declaration_annotations(
+    info: &crate::resolve::TypeInfo,
+    annotations: &[crate::ast::AnnotationRef],
+) -> crate::ir::DeclarationAnnotations {
+    crate::ir::DeclarationAnnotations::from_checked_applications(
+        annotations
+            .iter()
+            .filter_map(|annotation| info.applied_annotation(annotation)),
+    )
+}
+
+fn local_function_annotations(
+    info: &crate::resolve::TypeInfo,
+    function: &FunDecl,
+) -> crate::fir::FirLocalFunctionAnnotations {
+    let parameters = function
+        .params
+        .iter()
+        .map(|parameter| checked_declaration_annotations(info, &parameter.annotations))
+        .collect::<Vec<_>>();
+    let parameters = if parameters
+        .iter()
+        .any(crate::ir::DeclarationAnnotations::declares_annotations)
+    {
+        parameters.into_boxed_slice()
+    } else {
+        Box::default()
+    };
+    crate::fir::FirLocalFunctionAnnotations {
+        function: checked_declaration_annotations(info, &function.annotations),
+        parameters,
     }
 }

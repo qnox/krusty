@@ -19,41 +19,12 @@
 //! time.
 use super::common;
 
-const SRC: &str = "package t\n\
-    \n\
-    fun f(u: UInt, s: String) = \"a${u}b$s\"\n\
-    data class D(val u: UInt, val n: UInt?)\n\
-    @JvmInline value class V(val u: UInt)\n\
-    @JvmInline value class Raw(val i: Int)\n\
-    @JvmInline value class Tag(val raw: Raw)\n\
-    @JvmInline value class W(val u: ULong?)\n\
-    @JvmInline value class Text(val s: String?)\n\
-    class P(val u: UInt)\n\
-    class Q(val u: UInt?)\n\
-    class S(val s: String) {\n\
-    \x20   constructor(u: UInt) : this(u.toString())\n\
-    }\n\
-    \n\
-    fun box(): String {\n\
-    \x20   if (V(UInt.MAX_VALUE).toString() != \"V(u=4294967295)\") return \"V.toString\"\n\
-    \x20   if (V(1u) != V(1u) || V(1u) == V(2u)) return \"V.equals\"\n\
-    \x20   if (V(5u).hashCode() != 5) return \"V.hashCode\"\n\
-    \x20   if (W(ULong.MAX_VALUE).toString() != \"W(u=18446744073709551615)\") return \"W.toString\"\n\
-    \x20   if (W(null).hashCode() != 0 || W(3uL) != W(3uL) || W(3uL).u != 3uL) return \"W\"\n\
-    \x20   if (Text(null).s != null || Text(\"a\") != Text(\"a\")) return \"Text\"\n\
-    \x20   if (Tag(Raw(1)) != Tag(Raw(1)) || Tag(Raw(1)) == Tag(Raw(2))) return \"Tag.equals\"\n\
-    \x20   if (D(UInt.MAX_VALUE, 3u).toString() != \"D(u=4294967295, n=3)\") return \"D.toString\"\n\
-    \x20   if (D(1u, 2u).hashCode() != 33) return \"D.hashCode\"\n\
-    \x20   if (D(1u, null).hashCode() != 31) return \"D.hashCode null\"\n\
-    \x20   if (f(UInt.MAX_VALUE, \"x\") != \"a4294967295bx\") return \"template\"\n\
-    \x20   if (P(3u).u != 3u || Q(null).u != null || S(4u).s != \"4\") return \"constructors\"\n\
-    \x20   return \"OK\"\n\
-    }\n";
+const SRC: &str = include_str!("box_regressions/unsignedGeneratedMembersRun.kt");
 
 fn assert_byte_identical(class: &str) {
     match common::byte_diff_against_kotlinc_cp(
         "UnsignedMembers",
-        SRC,
+        &common::portable_sources::for_jvm(SRC),
         class,
         &[common::stdlib_jar()],
     ) {
@@ -61,13 +32,6 @@ fn assert_byte_identical(class: &str) {
         Some(Ok(())) => {}
         Some(Err(e)) => panic!("{e}"),
     }
-}
-
-/// The native backend renders a packaged value class under its simple name (`V(u=…)`), as the
-/// JVM does, so both backends pass every check.
-#[test]
-fn unsigned_generated_members_run() {
-    common::expect_box_ok_with_stdlib(SRC, "UnsignedMembers");
 }
 
 #[test]

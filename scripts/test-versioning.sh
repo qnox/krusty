@@ -14,7 +14,7 @@ fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
 mkdir -p "$fixture/scripts"
 cp "$repo/justfile" "$repo/push.just" "$fixture/"
-cp "$repo/scripts/sort-kotlin-versions.sh" "$fixture/scripts/"
+cp "$repo/scripts/sort-kotlin-versions.sh" "$repo/scripts/max-kotlin-version.sh" "$fixture/scripts/"
 
 export GIT_AUTHOR_NAME='Version Fixture'
 export GIT_AUTHOR_EMAIL='version@example.invalid'

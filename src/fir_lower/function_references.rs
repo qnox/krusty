@@ -3,9 +3,10 @@
 //! These adapters bind a receiver or forward `Function.invoke` using decisions already recorded in
 //! FIR. Callable-reference identity and target-specific carrier realization stay separate.
 
-use crate::ir::{IrCallableReference, IrCallableReferenceTarget, IrExpr, IrFunction};
+use crate::ir::{IrCallableReference, IrCallableReferenceTarget, IrExpr};
 use crate::types::Ty;
 
+use super::callable_reference_adapters::CallableReferenceAdapterSpec;
 use super::{BodyLowering, FirLoweringFailure};
 
 pub(super) struct CheckedFunctionInvokeReference<'a> {
@@ -74,6 +75,7 @@ impl BodyLowering<'_> {
                 .map(|parameter| parameter.get())
                 .collect(),
             ret: target_result.get(),
+            owner: None,
         });
         if suspend {
             self.ir.suspend_calls.insert(invoke, target_result.get());
@@ -88,34 +90,19 @@ impl BodyLowering<'_> {
             .enumerate()
             .filter_map(|(parameter, ty)| (parameter != receiver_parameter).then_some(ty.get()))
             .collect::<Vec<_>>();
-        let mut parameters = Vec::with_capacity(bound_parameters.len() + 2);
-        parameters.push(callable_type);
-        parameters.push(receiver_type.get());
-        parameters.extend(bound_parameters.iter().copied());
-        let wrapper = self.ir.add_fun(IrFunction {
-            name: format!(
-                "$fir_extension_bind_{}_{}",
-                self.body.owner().raw(),
-                self.ir.functions.len()
-            ),
-            params: parameters,
-            ret: crate::types::stored_value_ty(target_result.get()),
-            body: Some(body),
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
+        let adapter = self.add_callable_reference_adapter(CallableReferenceAdapterSpec {
+            prefix: "$fir_extension_bind",
+            captures: vec![callable_type, receiver_type.get()],
+            params: &bound_parameters,
+            ret: target_result.get(),
+            suspend,
+            body,
         });
-        self.ir
-            .set_method_visibility(wrapper, crate::types::Visibility::Private);
+        let wrapper = adapter.function;
         self.ir.lambda_own_params_from.insert(wrapper, 2);
-        if suspend {
-            self.ir.suspend_funs.push(wrapper);
-        }
         self.attach_generated_static_to_lexical_class(wrapper);
-        let arity = bound_parameters
-            .len()
-            .checked_add(usize::from(suspend))
-            .and_then(|arity| u8::try_from(arity).ok())
+        let arity = adapter
+            .lambda_arity
             .ok_or(FirLoweringFailure::MissingExpression(fir_callable))?;
         let lambda = self.ir.add_expr(IrExpr::Lambda {
             impl_fn: wrapper,
@@ -170,6 +157,7 @@ impl BodyLowering<'_> {
                 .map(|parameter| parameter.get())
                 .collect(),
             ret: target_result.get(),
+            owner: None,
         });
         if target_suspend {
             self.ir.suspend_calls.insert(invoke, target_result.get());
@@ -179,33 +167,23 @@ impl BodyLowering<'_> {
             target_result.get(),
             reference_result.get(),
         );
-        let mut parameters = Vec::with_capacity(reference_parameters.len() + 1);
-        parameters.push(callee_type);
-        parameters.extend(reference_parameters.iter().map(|parameter| parameter.get()));
-        let wrapper = self.ir.add_fun(IrFunction {
-            name: format!(
-                "$fir_invoke_ref_{}_{}",
-                self.body.owner().raw(),
-                self.ir.functions.len()
-            ),
-            params: parameters,
-            ret: crate::types::stored_value_ty(reference_result.get()),
-            body: Some(body),
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
+        let own_parameters = reference_parameters
+            .iter()
+            .map(|parameter| parameter.get())
+            .collect::<Vec<_>>();
+        let adapter = self.add_callable_reference_adapter(CallableReferenceAdapterSpec {
+            prefix: "$fir_invoke_ref",
+            captures: vec![callee_type],
+            params: &own_parameters,
+            ret: reference_result.get(),
+            suspend,
+            body,
         });
-        self.ir
-            .set_method_visibility(wrapper, crate::types::Visibility::Private);
+        let wrapper = adapter.function;
         self.ir.lambda_own_params_from.insert(wrapper, 1);
-        if suspend {
-            self.ir.suspend_funs.push(wrapper);
-        }
         self.attach_generated_static_to_lexical_class(wrapper);
-        let arity = reference_parameters
-            .len()
-            .checked_add(usize::from(suspend))
-            .and_then(|arity| u8::try_from(arity).ok())
+        let arity = adapter
+            .lambda_arity
             .ok_or(FirLoweringFailure::MissingExpression(callee))?;
         if reflective {
             let adapter_input_types = reference_parameters

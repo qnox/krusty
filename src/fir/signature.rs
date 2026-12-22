@@ -26,6 +26,7 @@ mod cycle_decision;
 mod declaration_type_sites;
 mod demand_resolution;
 mod expressions;
+mod forward_references;
 mod local_type_aliases;
 mod postponed_argument_transaction;
 mod resolved_types;
@@ -40,6 +41,7 @@ pub(crate) use classifier_headers::{written_classifier_parents, DeclaredSupercla
 use declaration_type_sites::DeclarationTypeSites;
 pub use declaration_type_sites::{ExplicitClassifierParents, ExplicitSignatureTypes};
 pub use expressions::*;
+pub use forward_references::{is_eager_top_level_forward_read, DeferredBodyDepth};
 pub(crate) use local_type_aliases::{
     LocalTypeAliasTemplateId, LocalTypeTemplateFlags, LocalTypeTemplateNode,
     LocalTypeTemplateNodeId, LocalTypeTemplateTarget, WrittenTypeApplication,
@@ -585,6 +587,10 @@ pub trait SignatureConstraintEvaluator {
 pub trait SignatureSemantics:
     PostponedArgumentTransaction + SelectedResultPublicationSemantics
 {
+    fn enter_deferred_body(&self, _declaration: DeclarationId) {}
+
+    fn exit_deferred_body(&self, _declaration: DeclarationId) {}
+
     /// Enter/leave an implicit receiver while a scoped compact expression is evaluated. This
     /// covers both receiver-function lambdas and branch-local smart casts of `this`.
     /// Implementations may keep this as a short-lived stack; it is signature-solving state and is
@@ -725,7 +731,7 @@ pub trait SignatureSemantics:
         refresh_typed_postponed: bool,
         expected: Option<ResolvedTy>,
         demand: &mut SignatureDemand<'_>,
-    ) -> Result<Box<[Option<ResolvedTy>]>, DiagnosticId>;
+    ) -> Result<Box<[SigCallArgumentExpectation]>, DiagnosticId>;
 
     fn select_callable_reference(
         &self,
@@ -842,7 +848,7 @@ pub trait SignatureSemantics:
         refresh_typed_postponed: bool,
         result_constraint: Option<SignatureCallResultConstraint>,
         demand: &mut SignatureDemand<'_>,
-    ) -> Result<Box<[Option<ResolvedTy>]>, DiagnosticId>;
+    ) -> Result<Box<[SigCallArgumentExpectation]>, DiagnosticId>;
 
     fn select_binary(
         &self,
@@ -913,7 +919,7 @@ pub trait SignatureSemantics:
         scope: SignatureScope,
         callee: ResolvedTy,
         arguments: &[SigCallArgumentProbe<'_>],
-    ) -> Result<Box<[Option<ResolvedTy>]>, DiagnosticId>;
+    ) -> Result<Box<[SigCallArgumentExpectation]>, DiagnosticId>;
 
     fn make_function_type(
         &self,
@@ -995,6 +1001,12 @@ pub trait SignatureSemantics:
         _argument: u32,
         _condition: bool,
     ) -> bool {
+        false
+    }
+
+    /// Whether the value read selected at `origin` is a stable member property, so a condition on
+    /// it narrows later reads. A semantics that keeps no selection state proves nothing.
+    fn value_read_is_stable(&self, _origin: OriginId) -> bool {
         false
     }
 
@@ -1809,6 +1821,21 @@ impl ResolvedModuleIndex {
             !constant.ty.mentions_pending() && !constant.ty.mentions_error(),
             "a compile-time constant must carry a finalized semantic type"
         );
+        // A folded constant is never `null`, so a property whose type was inferred as a platform
+        // type from a Java field that only now has a value (`const val X = JavaClass.CONST`) is
+        // non-null, as kotlinc types it.
+        if let Some(signature) = self.signatures.get_mut(&declaration) {
+            let result = signature.result.get();
+            if result.is_platform_nullable() {
+                if let Ok(non_null) = ResolvedTy::new(result.non_null()) {
+                    signature.result = non_null;
+                }
+            }
+        }
+        let constant = crate::libraries::LibraryConst {
+            ty: constant.ty.non_null(),
+            ..constant
+        };
         assert!(
             self.compile_time_constants
                 .insert(declaration, constant)

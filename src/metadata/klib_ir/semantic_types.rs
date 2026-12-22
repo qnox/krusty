@@ -398,9 +398,13 @@ pub(crate) fn suspend_function_invocation_arity(member: &KlibPublicIdSignature) 
 }
 
 /// A reflective function's inherited invocation, authenticated against the same builtins
-/// declaration as its ordinary function supertype. This grants no reflection-operation support.
-pub(crate) fn reference_invocation_arity(member: &KlibPublicIdSignature) -> Option<usize> {
-    invocation_arity(member, true, false)
+/// declaration as its ordinary function supertype, `suspend` for a `KSuspendFunctionN`. This
+/// grants no reflection-operation support.
+pub(crate) fn reference_invocation_arity(
+    member: &KlibPublicIdSignature,
+    suspend: bool,
+) -> Option<usize> {
+    invocation_arity(member, true, suspend)
 }
 
 /// Whether `member` is declared by a builtin function classifier (`FunctionN`, `KFunctionN`,

@@ -20,15 +20,18 @@ use crate::fir::{
     ResolvedDelegatedProperty, ResolvedFunctionOverrideTarget, ResolvedInterfaceDelegation,
     ResolvedModuleIndex,
 };
-use crate::libraries::{FnKind, FunctionInfo, ResultEnhancement};
+use crate::libraries::{FunctionInfo, PropKind, PropertyInfo, ResultEnhancement};
 use crate::resolve::override_plans;
 use crate::resolve::platform_value_narrowing::expected_type_rejects_null;
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
 
 use super::{
-    applied_owner_type, applied_property_signature, effective_function, effective_property,
-    function_call, property_call, PropertyCallShape,
+    applied_owner_type, applied_property_receiver, applied_property_signature, effective_function,
+    effective_property, function_call, property_call, PropertyCallShape,
+};
+use crate::resolve::override_plans::realizers::{
+    can_realize_interface_member, can_realize_interface_property,
 };
 
 /// Select, for every forwarder of `delegation`, the call it makes on a delegate of type
@@ -69,7 +72,7 @@ pub(in crate::resolve) fn delegate_member_calls(
                         .map(ResolvedDelegateMemberCalls::Function)
                 }
                 ResolvedDelegatedMember::Property(property) => {
-                    delegate_property_calls(source, index, delegate, property)
+                    delegate_property_calls(source, index, interface, delegate, property)
                 }
             };
             crate::trace_compiler!(
@@ -147,6 +150,29 @@ fn forwarded_declaration(
     (formals == forwarded.type_parameters.len()).then(|| function.clone())
 }
 
+fn forwarded_property_declaration(
+    source: &dyn SymbolSource,
+    index: &ResolvedModuleIndex,
+    interface: Ty,
+    delegate: Ty,
+    forwarded: &ResolvedDelegatedProperty,
+) -> Option<PropertyInfo> {
+    let declaration = forwarded.overridden.first()?;
+    let applied_interface =
+        applied_owner_type(source, delegate, interface.kotlin_class_internal()?)?;
+    // A HIDDEN-deprecated declaration is still a member the delegate forwards.
+    let declared = crate::symbol_resolver::member_declarations_in_hierarchy(
+        source,
+        applied_interface,
+        &forwarded.name,
+    );
+    let property = declared.properties().iter().find(|property| {
+        override_plans::property_declaration(index, property)
+            .is_some_and(|declared| declared.target == declaration.target)
+    })?;
+    (property.formals.len() == forwarded.type_parameters.len()).then(|| property.clone())
+}
+
 fn delegate_function_call(
     source: &dyn SymbolSource,
     index: &ResolvedModuleIndex,
@@ -154,15 +180,12 @@ fn delegate_function_call(
     delegate: Ty,
     forwarded: &ResolvedDelegatedFunction,
 ) -> Option<ResolvedDelegateCall> {
-    // A member extension forwards the interface's own declaration.
-    if forwarded.call.extension_receiver_parameter.is_some() {
-        return Some(unchanged(&forwarded.call));
-    }
     let declaration = forwarded_declaration(source, index, interface, delegate, forwarded)?;
     let available =
         crate::symbol_resolver::member_declarations_in_hierarchy(source, delegate, &forwarded.name);
     let candidates = available.functions().iter().filter(|function| {
-        function.kind == FnKind::Member
+        function.kind == declaration.kind
+            && can_realize_interface_member(function.visibility)
             && crate::symbol_resolver::function_override_input_slots_match(
                 source,
                 &declaration,
@@ -184,30 +207,39 @@ fn delegate_function_call(
 fn delegate_property_calls(
     source: &dyn SymbolSource,
     index: &ResolvedModuleIndex,
+    interface: Ty,
     delegate: Ty,
     forwarded: &ResolvedDelegatedProperty,
 ) -> Option<ResolvedDelegateMemberCalls> {
-    // A member-extension property forwards the interface's own accessors.
-    if forwarded.getter.extension_receiver_parameter.is_some() {
-        return Some(unchanged_property(forwarded));
-    }
+    let declaration =
+        forwarded_property_declaration(source, index, interface, delegate, forwarded)?;
     let available =
         crate::symbol_resolver::member_declarations_in_hierarchy(source, delegate, &forwarded.name);
-    let candidates = available
-        .properties()
-        .iter()
-        .filter(|property| property.kind == crate::libraries::PropKind::Member);
+    let candidates = available.properties().iter().filter(|property| {
+        can_realize_interface_property(property)
+            && crate::symbol_resolver::property_override_input_slots_match(
+                source,
+                &declaration,
+                property,
+            )
+    });
     let (getter, setter) = effective_property(source, index, delegate, candidates)?;
-    let (_, property_type) = applied_property_signature(source, index, delegate, getter)?;
-    let context_parameters = forwarded
-        .context_parameters
-        .iter()
-        .map(|parameter| parameter.ty.get())
-        .collect::<Vec<_>>();
+    let (context_parameters, property_type) =
+        applied_property_signature(source, index, delegate, getter)?;
+    if context_parameters.len() != forwarded.context_parameters.len() {
+        return None;
+    }
+    let extension_receiver = match getter.kind {
+        PropKind::Member => None,
+        PropKind::MemberExtension => {
+            Some(applied_property_receiver(source, index, delegate, getter)?)
+        }
+        PropKind::Extension | PropKind::TopLevel => return None,
+    };
     let shape = |setter| PropertyCallShape {
         setter,
         context_parameters: &context_parameters,
-        extension_receiver: None,
+        extension_receiver,
         property_type,
     };
     // A Java read is flexible, or enhanced from the builtin property it realizes.
@@ -236,4 +268,111 @@ fn delegate_property_calls(
         getter: getter_call,
         setter: setter_call,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diag::DiagSink;
+    use crate::features::Session;
+    use crate::fir::ResolvedTy;
+    use crate::libraries::EmptySymbolSource;
+    use crate::source::SourceInput;
+
+    #[test]
+    fn delegate_calls_select_concrete_member_extensions() {
+        let source = r#"
+class Key
+class Tag
+class Value
+interface Base {
+    fun Key.extFun(): Value
+    fun Tag.extFun(): Value
+    val Key.extProp: Value
+    var Tag.extVar: Value
+}
+class Impl : Base {
+    override fun Key.extFun(): Value = Value()
+    override fun Tag.extFun(): Value = Value()
+    override val Key.extProp: Value get() = Value()
+    override var Tag.extVar: Value
+        get() = Value()
+        set(value) {}
+}
+class Derived(val d: Impl) : Base by d
+"#;
+        let inputs = [SourceInput::kotlin(source).with_file_stem("DelegateExt")];
+        let mut diagnostics = DiagSink::new();
+        let analysis = crate::frontend::analyze_source_set_in(
+            &inputs,
+            crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+            &Session::default(),
+            &mut diagnostics,
+        );
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+        let index = analysis
+            .streamed
+            .as_ref()
+            .expect("streamed module")
+            .module
+            .index();
+        let derived = (0..index.declaration_count())
+            .map(|raw| crate::fir::DeclarationId::from_raw(raw as u32))
+            .filter_map(|declaration| index.classifier_header(declaration))
+            .find(|classifier| classifier.classifier.matches("Derived"))
+            .expect("Derived classifier header");
+        let delegation = derived
+            .interface_delegations
+            .first()
+            .expect("Derived interface delegation");
+        let module_source = crate::fir::StreamedModuleSymbols::for_file(index, 0);
+        let calls = delegate_member_calls(&module_source, index, delegation, Ty::obj("Impl"))
+            .expect("delegate member calls");
+        assert_eq!(delegation.members.len(), 4);
+        assert_eq!(calls.len(), 4);
+
+        let impl_owner = crate::types::type_name("Impl");
+        let assert_impl_module = |call: &ResolvedDelegateCall, expected_receiver: Ty| {
+            assert_eq!(call.call.extension_receiver_parameter, Some(0));
+            assert_eq!(
+                call.call.parameters.first().copied().map(ResolvedTy::get),
+                Some(expected_receiver)
+            );
+            match &call.call.target {
+                ResolvedDelegatedCallTarget::Module {
+                    owner, interface, ..
+                } => {
+                    assert_eq!(*owner, impl_owner);
+                    assert!(!*interface);
+                }
+                other => panic!("expected concrete module target, got {other:?}"),
+            }
+        };
+
+        for (member, call) in delegation.members.iter().zip(calls.iter()) {
+            match (member, call) {
+                (
+                    ResolvedDelegatedMember::Function(function),
+                    ResolvedDelegateMemberCalls::Function(selected),
+                ) => {
+                    let expected_receiver = function.call.parameters[0].get();
+                    assert_impl_module(selected, expected_receiver);
+                }
+                (
+                    ResolvedDelegatedMember::Property(property),
+                    ResolvedDelegateMemberCalls::Property { getter, setter },
+                ) => {
+                    let expected_receiver = property.getter.parameters[0].get();
+                    assert_impl_module(getter, expected_receiver);
+                    if property.name.as_ref() == "extVar" {
+                        let setter = setter.as_ref().expect("setter delegate call");
+                        assert_impl_module(setter, expected_receiver);
+                    } else {
+                        assert!(setter.is_none());
+                    }
+                }
+                other => panic!("unexpected member/call pair: {other:?}"),
+            }
+        }
+    }
 }

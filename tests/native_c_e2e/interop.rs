@@ -46,7 +46,7 @@ pub(super) const SUM_IMPLEMENTATION: &str =
 
 /// The C implementation of `krusty_fixture_pointer`: a null argument answers address 4096 and any
 /// other pointer the address one past it, so the result shows which address crossed.
-const POINTER_IMPLEMENTATION: &str = "\
+pub(super) const POINTER_IMPLEMENTATION: &str = "\
 void *krusty_fixture_pointer(void *value) {
     return value == 0 ? (void *)4096 : (void *)((char *)value + 1);
 }
@@ -377,8 +377,12 @@ const SHARED_SOURCE: &str = "\
 import fixture.sharedc.krusty_shared_scale
 import fixture.sharedc.krusty_shared_sum
 import fixture.sharedc.krusty_shared_total
+import fixture.sharedc.krusty_shared_mean
 
 fun box(): String {
+    if (krusty_shared_mean(3, 1.5, 2.5f, 3.5) != 2.5) return \"wrong mean\"
+    if (krusty_shared_mean(10, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0) != 5.5) return \"wrong stack mean\"
+    if (krusty_shared_mean(0) != 0.0) return \"wrong empty mean\"
     if (krusty_shared_sum(19, 23) != 42) return \"wrong sum\"
     if (krusty_shared_total(0) != 0) return \"wrong empty total\"
     if (krusty_shared_total(3, 20, 12.toByte(), 10.toShort()) != 42) return \"wrong total\"
@@ -392,6 +396,22 @@ const SHARED_IMPLEMENTATION: &str = "\
 #include <stdarg.h>
 #include \"shared_call.h\"
 
+double krusty_shared_scaled(double factor, int count, ...) {
+    va_list values;
+    va_start(values, count);
+    int total = 0;
+    for (int index = 0; index < count; index++) total += va_arg(values, int);
+    va_end(values);
+    return factor * total;
+}
+double krusty_shared_mean(int count, ...) {
+    va_list values;
+    va_start(values, count);
+    double total = 0;
+    for (int index = 0; index < count; index++) total += va_arg(values, double);
+    va_end(values);
+    return count == 0 ? 0 : total / count;
+}
 int krusty_shared_total(int count, ...) {
     va_list values;
     va_start(values, count);
@@ -414,14 +434,20 @@ fn shared_fixtures() -> PathBuf {
 /// Build the C implementation of `shared_call.h` as the shared library [`SHARED_LIBRARY`] in
 /// `directory`, named by that soname.
 fn shared_library(compiler: &str, directory: &Path) {
-    let source = directory.join("shared_call.c");
-    std::fs::write(&source, SHARED_IMPLEMENTATION).expect("write the C implementation");
+    build_shared_library(compiler, directory, SHARED_LIBRARY, SHARED_IMPLEMENTATION);
+}
+
+/// Build the C `implementation` of a fixture header as the shared library named `soname` in
+/// `directory`.
+fn build_shared_library(compiler: &str, directory: &Path, soname: &str, implementation: &str) {
+    let source = directory.join(format!("{soname}.c"));
+    std::fs::write(&source, implementation).expect("write the C implementation");
     let output = Command::new(compiler)
         .args(["-std=c11", "-O0", "-shared", "-fPIC", "-I"])
         .arg(shared_fixtures())
-        .arg(format!("-Wl,-soname,{SHARED_LIBRARY}"))
+        .arg(format!("-Wl,-soname,{soname}"))
         .arg("-o")
-        .arg(directory.join(SHARED_LIBRARY))
+        .arg(directory.join(soname))
         .arg(&source)
         .output()
         .expect("run the C compiler");
@@ -575,7 +601,9 @@ fn a_program_against_a_krusty_built_interop_klib_links_and_calls_its_shared_libr
         vec![(
             SHARED_LIBRARY,
             vec![
+                "krusty_shared_mean",
                 "krusty_shared_scale",
+                "krusty_shared_scaled",
                 "krusty_shared_sum",
                 "krusty_shared_total"
             ]
@@ -612,15 +640,168 @@ fn a_program_against_a_krusty_built_interop_klib_links_and_calls_its_shared_libr
     );
 }
 
+const FIXED_DOUBLE_SOURCE: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import fixture.fixeddouble.krusty_fixed_double_sum
+
+fun box(): String {
+    if (krusty_fixed_double_sum(0.5, 0) != 0.5) return \"wrong empty sum\"
+    if (krusty_fixed_double_sum(0.5, 3, 1.0, 2.5f, 3.0) != 7.0) return \"wrong sum\"
+    if (krusty_fixed_double_sum(1.0, 9, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0) != 46.0) return \"wrong stack sum\"
+    return \"OK\"
+}
+";
+
+const FIXED_DOUBLE_IMPLEMENTATION: &str = "\
+#include <stdarg.h>
+#include \"variadic_fixed_double.h\"
+
+double krusty_fixed_double_sum(double base, int count, ...) {
+    va_list values;
+    va_start(values, count);
+    double total = base;
+    for (int index = 0; index < count; index++) total += va_arg(values, double);
+    va_end(values);
+    return total;
+}
+";
+
+/// A variadic C function whose fixed part holds a floating-point parameter: the vector registers it
+/// uses count toward the number the call announces in `%al`, so the callee's `va_arg` reads every
+/// variable `double` from the registers the call filled.
+#[test]
+fn a_fixed_double_before_floating_variable_arguments_is_counted_in_the_vector_registers() {
+    let Some(target) = NativeTarget::host()
+        .filter(|target| target.arch == Arch::X86_64 && krusty_native::can_link(*target))
+    else {
+        return;
+    };
+    let Some(stdlib) = krusty::toolchain::kotlin_stdlib_klib(
+        krusty::compilation_target::CompilationTarget::Native,
+    ) else {
+        assert!(
+            std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
+            "required Native stdlib KLIB is unavailable"
+        );
+        return;
+    };
+    if !native_sysroot_installed(target) {
+        return;
+    }
+    let scratch = Scratch::new();
+    let soname = "libkrusty_fixed_double.so";
+    build_shared_library(
+        &c_compiler().expect("a host C compiler"),
+        &scratch.0,
+        soname,
+        FIXED_DOUBLE_IMPLEMENTATION,
+    );
+    let klib = scratch.0.join("variadic_fixed_double.klib");
+    let built = Command::new(common::krusty_binary())
+        .arg("cinterop")
+        .arg("-def")
+        .arg(shared_fixtures().join("variadic_fixed_double.def"))
+        .arg("-compiler-option")
+        .arg(format!("-I{}", shared_fixtures().display()))
+        .arg("-linker-option")
+        .arg(format!("-L{}", scratch.0.display()))
+        .arg("-o")
+        .arg(&klib)
+        .output()
+        .expect("run krusty cinterop");
+    assert_eq!(
+        (
+            built.status.code(),
+            String::from_utf8_lossy(&built.stdout).into_owned(),
+            String::from_utf8_lossy(&built.stderr).into_owned()
+        ),
+        (Some(0), String::new(), String::new()),
+        "krusty cinterop builds the interop KLIB silently"
+    );
+    let loaded = scratch.0.join("loaded");
+    std::fs::create_dir_all(&loaded).expect("create the loader's library directory");
+    std::fs::rename(scratch.0.join(soname), loaded.join(soname))
+        .expect("move the shared library out of the link's reach");
+    let (libraries, imports) = krusty_native::NativeKlibInputs::open(
+        &[
+            krusty::klib_libraries::KlibLibraryInput::dependency(klib),
+            krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
+                stdlib,
+                krusty::klib_libraries::KlibStdlibSemantics::Native,
+            ),
+        ],
+        target,
+        krusty::klib_libraries::KlibSignatureLink::default(),
+    )
+    .expect("assemble the interop KLIB and Native stdlib KLIB")
+    .into_parts();
+    let inputs = [SourceInput::kotlin(FIXED_DOUBLE_SOURCE).with_file_stem("fixedDouble")];
+    let stems = ["fixedDouble".to_owned()];
+    let mut diags = DiagSink::new();
+    let backend = CraneliftBackend::new(target)
+        .with_entry(Entry::Box)
+        .verified();
+    let analysis = krusty::frontend::analyze_source_set_streaming(
+        &inputs,
+        krusty::frontend::PlatformProvider::new(backend.compilation_target(), Box::new(libraries)),
+        &Session::new(
+            krusty::features::LangFeatures::from_environment(),
+            "fixed-double",
+        ),
+        &mut diags,
+    );
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+    assert_eq!(
+        diags.render_all(
+            &[("fixedDouble.kt", FIXED_DOUBLE_SOURCE)],
+            krusty::diag::DiagnosticNames::Hidden
+        ),
+        ""
+    );
+    let objects = artifacts
+        .iter()
+        .filter(|(name, _)| name.ends_with(".o"))
+        .map(|(_, bytes)| bytes.as_slice())
+        .collect::<Vec<_>>();
+    let image = krusty_native::link_program_with_libraries(&objects, &imports, target)
+        .expect("link the Native program with its imported library");
+    let executable = scratch.0.join("program");
+    std::fs::write(&executable, image).expect("write the Native program");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))
+            .expect("make the Native program executable");
+    }
+    let output = common::run_freshly_written(
+        Command::new(&executable)
+            .env_clear()
+            .env("LD_LIBRARY_PATH", &loaded),
+    )
+    .expect("run the Native program");
+    assert_eq!(
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned()
+        ),
+        (
+            Some(0),
+            format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+            String::new()
+        )
+    );
+}
+
 const VARIADIC_SOURCE: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 import fixture.sharedc.krusty_shared_total
 
-fun box(): String = if (krusty_shared_total(1, 1.5) == 1) \"OK\" else \"wrong\"
+fun box(): String = if (krusty_shared_total(1, *arrayOf<Any?>(1)) == 1) \"OK\" else \"wrong\"
 ";
 
 #[test]
-fn a_call_of_a_variadic_c_function_with_a_floating_point_argument_declines_exactly() {
+fn a_spread_into_the_variable_arguments_of_a_c_function_declines_exactly() {
     let Some(target) = NativeTarget::host()
         .filter(|target| target.arch == Arch::X86_64 && krusty_native::can_link(*target))
     else {
@@ -697,7 +878,7 @@ fn a_call_of_a_variadic_c_function_with_a_floating_point_argument_declines_exact
             &[("variadicCall.kt", VARIADIC_SOURCE)],
             krusty::diag::DiagnosticNames::Hidden
         ),
-        "variadicCall.kt:4:25: error: krusty: the native backend does not support a floating-point variable argument of the C function `krusty_shared_total` yet\nfun box(): String = if (krusty_shared_total(1, 1.5) == 1) \"OK\" else \"wrong\"\n                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
+        "variadicCall.kt:4:25: error: krusty: the native backend does not support a spread into the variable arguments of the C function `krusty_shared_total` yet\nfun box(): String = if (krusty_shared_total(1, *arrayOf<Any?>(1)) == 1) \"OK\" else \"wrong\"\n                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
     );
 }
 
@@ -783,7 +964,6 @@ fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
             .find_map(|line| line.strip_prefix("includedHeaders="))
             .expect("the manifest lists its headers")
             .split(' ')
-            .filter(|id| id.starts_with("usr/"))
             .map(str::to_owned)
             .collect()
     };
@@ -792,13 +972,9 @@ fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
         "klib/platform/linux_x64/org.jetbrains.kotlin.native.platform.posix/default/manifest",
     ));
     assert!(!ours.is_empty(), "posix reads headers from the sysroot");
-    let foreign: Vec<_> = ours.iter().filter(|id| !stock.contains(id)).collect();
-    assert_eq!(
-        foreign,
-        Vec::<&String>::new(),
-        "every sysroot header krusty records is one the stock library records"
-    );
-    // The builtin-valued macros bind as the stock library binds them.
+    // The sysroot headers by path, the clang resource headers by content hash: the same list, in
+    // the same order, as the stock library records.
+    assert_eq!(ours, stock, "includedHeaders");
     // 2.5 renamed the tool's signature dump. Its output is a `// Declared signatures` section and
     // then a `// Imported signatures` one; the imports follow the call mode the library was built
     // in (the stock 2.5 library annotates with `CCall`, krusty's direct one with `CCall.Direct`),
@@ -808,7 +984,7 @@ fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
     } else {
         "dump-metadata-signatures"
     };
-    let signatures = |library: &Path| -> Vec<String> {
+    let signatures = |library: &Path| -> std::collections::BTreeSet<String> {
         common::klib_tool_output(dump, library)
             .lines()
             .take_while(|line| !line.starts_with("// Imported signatures"))
@@ -819,38 +995,110 @@ fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
     };
     let stock_library =
         distribution.join("klib/platform/linux_x64/org.jetbrains.kotlin.native.platform.posix");
-    let our_signatures = signatures(&library);
-    let missing: Vec<String> = signatures(&stock_library)
-        .into_iter()
-        .filter(|signature| {
-            let name = signature
-                .strip_prefix("platform.posix/")
-                .unwrap_or(signature);
-            name.starts_with("ATOMIC_")
-                || ["HUGE_VAL", "HUGE_VALF", "INFINITY", "NAN"]
-                    .iter()
-                    .any(|macro_name| {
-                        name.starts_with(&format!("{macro_name}."))
-                            || name.starts_with(&format!("{macro_name}|"))
-                    })
-        })
-        .filter(|signature| !our_signatures.contains(signature))
-        .collect();
+    let ours = signatures(&library);
+    let stock = signatures(&stock_library);
     assert_eq!(
-        missing,
-        Vec::<String>::new(),
-        "the stock builtin macros are all bound"
+        (
+            stock.difference(&ours).cloned().collect::<Vec<_>>(),
+            ours.difference(&stock).cloned().collect::<Vec<_>>()
+        ),
+        (Vec::<String>::new(), Vec::<String>::new()),
+        "the posix library declares exactly the stock library's signatures"
     );
+}
+
+const FIXED_FLOAT_SOURCE: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import fixture.sharedc.krusty_shared_scaled
+
+fun box(): String = if (krusty_shared_scaled(1.5, 2, 20, 22) == 63.0) \"OK\" else \"wrong\"
+";
+
+/// The `%al` stub is x86-64 System V machine code. A target whose convention passes no vector
+/// register count must keep an ordinary indirect call, even when a fixed parameter is a `Double`.
+#[test]
+fn a_fixed_floating_point_parameter_does_not_route_other_targets_through_the_x86_stub() {
+    let target = NativeTarget::new(Arch::Aarch64, krusty_native::Os::Linux);
+    let Some(stdlib) = krusty::toolchain::kotlin_stdlib_klib(
+        krusty::compilation_target::CompilationTarget::Native,
+    ) else {
+        assert!(
+            std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
+            "required Native stdlib KLIB is unavailable"
+        );
+        return;
+    };
+    if !native_sysroot_installed(target) {
+        return;
+    }
+    let scratch = Scratch::new();
+    let klib = scratch.0.join("shared_call.klib");
+    let built = Command::new(common::krusty_binary())
+        .arg("cinterop")
+        .arg("-target")
+        .arg(target.konan_name().expect("a Kotlin/Native target name"))
+        .arg("-def")
+        .arg(shared_fixtures().join("shared_call_header_only.def"))
+        .arg("-compiler-option")
+        .arg(format!("-I{}", shared_fixtures().display()))
+        .arg("-o")
+        .arg(&klib)
+        .output()
+        .expect("run krusty cinterop");
     assert_eq!(
-        ours[..7],
-        [
-            "usr/include/alloca.h",
-            "usr/include/features.h",
-            "usr/include/stdc-predef.h",
-            "usr/include/sys/cdefs.h",
-            "usr/include/bits/wordsize.h",
-            "usr/include/gnu/stubs.h",
-            "usr/include/gnu/stubs-64.h",
-        ]
+        (
+            built.status.code(),
+            String::from_utf8_lossy(&built.stderr).into_owned()
+        ),
+        (Some(0), String::new())
     );
+    let (libraries, _imports) = krusty_native::NativeKlibInputs::open(
+        &[
+            krusty::klib_libraries::KlibLibraryInput::dependency(klib),
+            krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
+                stdlib,
+                krusty::klib_libraries::KlibStdlibSemantics::Native,
+            ),
+        ],
+        target,
+        krusty::klib_libraries::KlibSignatureLink::default(),
+    )
+    .expect("an aarch64 interop library opens")
+    .into_parts();
+
+    let inputs = [SourceInput::kotlin(FIXED_FLOAT_SOURCE).with_file_stem("fixedFloat")];
+    let stems = ["fixedFloat".to_owned()];
+    let mut diags = DiagSink::new();
+    let backend = CraneliftBackend::new(target)
+        .with_entry(Entry::Box)
+        .verified();
+    let analysis = krusty::frontend::analyze_source_set_streaming(
+        &inputs,
+        krusty::frontend::PlatformProvider::new(backend.compilation_target(), Box::new(libraries)),
+        &Session::new(
+            krusty::features::LangFeatures::from_environment(),
+            "fixedfloat",
+        ),
+        &mut diags,
+    );
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+    assert_eq!(
+        diags.render_all(
+            &[("fixedFloat.kt", FIXED_FLOAT_SOURCE)],
+            krusty::diag::DiagnosticNames::Hidden
+        ),
+        ""
+    );
+    let objects = artifacts
+        .iter()
+        .filter(|(name, _)| name.ends_with(".o"))
+        .collect::<Vec<_>>();
+    assert!(!objects.is_empty(), "the call lowers to an object");
+    let needle = b"$vector_count_";
+    for (name, bytes) in objects {
+        assert!(
+            !bytes.windows(needle.len()).any(|window| window == needle),
+            "`{name}` routes the call through the x86-64 vector-count stub"
+        );
+    }
 }

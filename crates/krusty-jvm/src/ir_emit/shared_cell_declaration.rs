@@ -20,8 +20,7 @@ fn nothing_declaration_debug_type(ir: &IrFile, declaration: ExprId) -> Option<Ty
     let IrExpr::Variable { ty, .. } = *ir.expr(declaration) else {
         return None;
     };
-    let declared = super::declaration_types::jvm_value_ty(&ty);
-    (declared.obj_internal() == Some(krusty::types::wk::java_void())).then_some(declared)
+    super::declaration_types::void_declaration_ty(&ty)
 }
 
 /// A holder's element type and the initial value its declaration sets, if any.
@@ -266,14 +265,13 @@ impl Emitter<'_> {
         // The LocalVariableTable retains an inline parameter declaration's erased type. Keep that
         // debug representation independent of whether the verifier slot uses the erased bound, a
         // call-site primitive, or a call-site reference for an erased-top parameter.
-        let debug_ty = self
-            .ir
-            .inline_declared_type(declaration)
-            .map(|declared| ir_ty_to_jvm(&stored_value_ty(declared)))
-            .unwrap_or(ty);
-        // A value position erases `Nothing?` to `Any`. The local-variable table names the
-        // declaration: kotlinc records an explicit `Nothing?` local as `java.lang.Void`.
-        let debug_ty = nothing_declaration_debug_type(self.ir, declaration).unwrap_or(debug_ty);
+        // A value position erases `Nothing?` to `Any`; the local-variable table names the
+        // declaration, recording an explicit or inferred `Nothing?` local as `java.lang.Void`.
+        let debug_ty = match self.ir.inline_declared_type(declaration) {
+            Some(declared) => super::declaration_types::void_declaration_ty(&declared)
+                .unwrap_or_else(|| ir_ty_to_jvm(&stored_value_ty(declared))),
+            None => nothing_declaration_debug_type(self.ir, declaration).unwrap_or(ty),
+        };
         let descriptor = local_variable_desc(debug_ty);
         self.cw.declare_local_type(&descriptor);
         let local = super::block_scope::OpenLocal {
@@ -303,6 +301,8 @@ impl Emitter<'_> {
                 _ => false,
             },
             explicit_end: None,
+            lambda_outermost: false,
+            finally: super::try_emission::FinallyLocalState::new(&self.return_finalizers),
         };
         // kotlinc lists an inline frame's marker ahead of the locals binding that frame's operands,
         // which are declared before it in the same block: the inlined body's own table puts its
