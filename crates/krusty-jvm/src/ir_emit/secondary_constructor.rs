@@ -444,8 +444,17 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
                 .len()
                 .checked_sub(target_prefix_count)
                 .unwrap_or(target_jvm_tys.len());
-            let mask_shift =
-                super::constructor_defaults::constructor_default_mask_shift(ir, target_owner);
+            let mask_shift = if sc.default_parameters.is_empty() {
+                0
+            } else if delegates_to_this {
+                super::constructor_defaults::class_constructor_default_mask_shift(c)
+            } else {
+                super::constructor_defaults::superclass_default_mask_shift(
+                    ir,
+                    c.fq_name_id(),
+                    target_owner,
+                )
+            };
             let semantic_default_masks =
                 constructor_default_masks(&sc.default_parameters, target_source_count, mask_shift);
             let emitted_default_masks = if semantic_default_masks.is_empty() {

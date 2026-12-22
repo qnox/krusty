@@ -66,8 +66,11 @@ impl Emitter<'_> {
                 .len()
                 .checked_sub(super_prefix_count)
                 .unwrap_or(super_ctor_params.len());
-            let mask_shift =
-                super::constructor_defaults::constructor_default_mask_shift(self.ir, c.superclass);
+            let mask_shift = super::constructor_defaults::superclass_default_mask_shift(
+                self.ir,
+                c.fq_name_id(),
+                c.superclass,
+            );
             for mask in constructor_default_masks(super_defaults, super_source_count, mask_shift) {
                 ctor.push_int(mask, self.cw);
                 super_param_tys.push(Ty::Int);
