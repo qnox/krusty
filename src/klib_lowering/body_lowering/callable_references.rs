@@ -26,16 +26,24 @@ impl BodyLowering<'_> {
     ) -> Lowered<ExprId> {
         // A reference of a reflective function type is nominal; one the producer typed as the plain
         // function type is that function type already.
+        let function = self.arena.function(reference.invoke);
+        let suspend = function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0;
         let (arguments, function_type) = match nominal.kind() {
-            TyKind::Obj(_, arguments) if arguments.len() == reference.arity + 1 => (
-                arguments.to_vec(),
-                Ty::fun(
+            TyKind::Obj(_, arguments) if arguments.len() == reference.arity + 1 => {
+                let (parameters, result) = (
                     arguments[..reference.arity].to_vec(),
                     arguments[reference.arity],
-                ),
-            ),
+                );
+                let function_type = if suspend {
+                    Ty::fun_suspend(parameters, result)
+                } else {
+                    Ty::fun(parameters, result)
+                };
+                (arguments.to_vec(), function_type)
+            }
             TyKind::Fun(signature)
-                if !signature.suspend
+                if !suspend
+                    && !signature.suspend
                     && !signature.has_receiver
                     && signature.context_count == 0
                     && signature.params.len() == reference.arity =>
@@ -50,7 +58,6 @@ impl BodyLowering<'_> {
                 ))
             }
         };
-        let function = self.arena.function(reference.invoke);
         let bound_count = usize::from(reference.receiver.is_some());
         let header =
             super::super::function_lowering::reference_header(self.arena, &reference, self.header)?;
@@ -148,7 +155,7 @@ impl BodyLowering<'_> {
                 function_type,
                 declaration_parameters,
                 declaration_result,
-                declaration_suspend: false,
+                declaration_suspend: suspend,
                 adaptation: None,
                 adapter_input_types: Box::default(),
                 reflection_owner: None,

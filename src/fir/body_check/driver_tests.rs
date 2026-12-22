@@ -681,7 +681,7 @@ fn local_class_init_reads_a_property_parameter_through_the_captured_outer_instan
                 if *target != value_property {
                     return None;
                 }
-                let Some(FirExprKind::ClassStorageRead { owner, field }) =
+                let Some(FirExprKind::ConstructorCaptureRead { owner, field, .. }) =
                     body.expr(receiver.value).map(|expression| &expression.kind)
                 else {
                     panic!("outer property read must use the captured dispatch receiver")
@@ -1683,6 +1683,7 @@ fn enum_entry_property_initializers_stream_with_the_entry_receiver() {
                     extension_receiver,
                     context_arguments,
                     substitutions,
+                    ..
                 } => Some((
                     target,
                     dispatch_receiver,
@@ -1844,7 +1845,7 @@ fn enum_entry_inner_class_reads_entry_property_through_outer_enum_receiver() {
             })
         })
         .collect::<Vec<_>>();
-    assert_eq!(receiver_paths, [(Ty::obj("A"), 3)]);
+    assert_eq!(receiver_paths, [(Ty::obj("A$X"), 3)]);
     assert!(sink.0.iter().any(|(_, body)| {
         (0..body.expression_count()).any(|raw| {
             let Some(FirExprKind::ConstructorCall(call)) = body

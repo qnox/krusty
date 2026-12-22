@@ -233,7 +233,6 @@ mod tests {
             class_id,
             adapter,
             signature,
-            None,
             parameters,
         );
 

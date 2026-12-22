@@ -116,9 +116,11 @@ impl Checker<'_> {
             .collect::<Vec<_>>()
             .join(", ");
         let span = self.arity_error_span(site, args, names.len());
-        self.diags.error(
+        self.diags.report_error(
             span,
-            format!("too many arguments for 'constructor({rendered}): {class_name}'."),
+            crate::diagnostic_wording::too_many_arguments(&format!(
+                "constructor({rendered}): {class_name}"
+            )),
         );
         true
     }

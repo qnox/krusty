@@ -80,7 +80,8 @@ pub(super) fn declaration_reference<'a>(
     }
     let classifier_name = super::klib_types::classifier_name(classifier_signature).ok()?;
     let family = function_classifiers::classifier(classifier_name)?;
-    if family.is_suspend() || arguments.len() != family.arity() + 1 {
+    // A plain function family is a function type already; only its suspend form is not upgraded.
+    if (family.is_suspend() && !family.is_reflective()) || arguments.len() != family.arity() + 1 {
         return None;
     }
     let KlibIrSignature::Public(invocation) = &overridden.signature else {
@@ -89,7 +90,7 @@ pub(super) fn declaration_reference<'a>(
     if overridden.kind != KlibIrSymbolKind::Function
         || super::klib_types::member_owner(invocation).ok()? != classifier_name
         || (if family.is_reflective() {
-            super::klib_types::reference_invocation_arity(invocation)
+            super::klib_types::reference_invocation_arity(invocation, family.is_suspend())
         } else {
             super::klib_types::function_invocation_arity(invocation)
         }) != Some(family.arity())
@@ -98,8 +99,10 @@ pub(super) fn declaration_reference<'a>(
     }
     let function = arena.function(*invoke);
     let bound_count = bound_values.len();
+    // A reference to a suspend declaration is a `KSuspendFunctionN`, whose wrapper is suspend.
     if function.constructor
-        || function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0
+        || (function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0)
+            != family.is_suspend()
         || !function.type_parameters.is_empty()
         || function.dispatch_receiver.is_some()
         || !function.context_parameters.is_empty()
@@ -141,11 +144,13 @@ pub(super) fn declaration_reference<'a>(
         }
         _ => return None,
     };
-    // A public generic declaration binds provider formals this admission does not yet reflect;
-    // only a function private to its file, whose formals the unit itself declares, is generic.
+    // A public generic function binds provider formals this admission does not yet reflect; only
+    // a function private to its file, whose formals the unit itself declares, is generic. A
+    // constructor's type arguments are its class's application, which its call lowering binds.
     if &access.symbol != target
         || (!access.type_arguments.is_empty()
-            && (constructor || matches!(target.signature, KlibIrSignature::Public(_))))
+            && !constructor
+            && matches!(target.signature, KlibIrSignature::Public(_)))
     {
         return None;
     }

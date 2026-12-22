@@ -265,18 +265,10 @@ fn apply_alias_expansion(
     if alias.target != resolved {
         return base;
     }
-    if alias.formals.len() != args.len() {
-        // A wrong argument count has no expansion. The signature pass reports the application at
-        // its written argument list (`type_argument_arity`), which this name-keyed table lacks.
+    let Some(expansion) = alias.apply(args) else {
+        // The signature pass reports the bad argument count at its written argument list.
         return Ty::Error;
-    }
-    let bindings = alias
-        .formals
-        .iter()
-        .map(crate::types::TyParamName::from)
-        .zip(args.iter().copied())
-        .collect::<crate::symbol_resolver::GSigBinds>();
-    let expansion = crate::types::ty_subst_alias_expansion(alias.expansion, &bindings);
+    };
     crate::trace_compiler!(
         "signature",
         "apply typealias spelling={} identity={:?} target={:?} formals={:?} arguments={args:?} template={:?} expansion={expansion:?}",

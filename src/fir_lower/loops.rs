@@ -350,7 +350,7 @@ impl BodyLowering<'_> {
 
     /// A read of a selected member property on the receiver expression `receiver_value`, which it
     /// takes as its operand.
-    fn member_property_read_on(
+    pub(super) fn member_property_read_on(
         &mut self,
         target: &crate::fir::FirPropertyTarget,
         receiver_value: ExprId,
@@ -474,18 +474,7 @@ impl BodyLowering<'_> {
                     dispatch_receiver: Some(receiver),
                     args: Vec::new(),
                 });
-                let size_slot = self.allocate_temporary();
-                let size_declaration = self.ir.add_expr(IrExpr::Variable {
-                    index: size_slot,
-                    ty: Ty::Int,
-                    init: Some(size),
-                    named: false,
-                });
-                let index_read = self.ir.add_expr(IrExpr::GetValue(index_slot));
-                let size_read = self.ir.add_expr(IrExpr::GetValue(size_slot));
-                let condition =
-                    self.ir
-                        .add_expr(IrExpr::primitive_bin_op(IrBinOp::Lt, index_read, size_read));
+                let (size_declaration, condition) = self.cached_size_condition(size, index_slot);
                 let receiver = self.ir.add_expr(self.ir.expr(receiver_leaf).clone());
                 let index_read = self.ir.add_expr(IrExpr::GetValue(index_slot));
                 let element = self.ir.add_expr(IrExpr::Call {
@@ -503,6 +492,16 @@ impl BodyLowering<'_> {
                 let (condition, element) =
                     self.char_sequence_indexing(indexing, receiver_leaf, iterable_ty, index_slot)?;
                 (None, condition, element)
+            }
+            FirBuiltinIterableKind::UnsignedArray(indexing) => {
+                let size_receiver =
+                    self.indexed_member_receiver(&indexing.size, receiver_leaf, iterable_ty)?;
+                let size = self.member_property_read_on(&indexing.size, size_receiver)?;
+                let (size_declaration, condition) = self.cached_size_condition(size, index_slot);
+                let get_receiver =
+                    self.indexed_member_receiver(&indexing.size, receiver_leaf, iterable_ty)?;
+                let element = self.indexed_member_get(&indexing.get, get_receiver, index_slot)?;
+                (Some(size_declaration), condition, element)
             }
         };
         let mut iteration = self.iteration(binding, variable_ty, element, false)?;
@@ -537,6 +536,23 @@ impl BodyLowering<'_> {
             stmts: statements,
             value: None,
         }))
+    }
+
+    /// Cache an indexed loop's bound `size` in a temporary slot and build `index < size`.
+    fn cached_size_condition(&mut self, size: ExprId, index_slot: u32) -> (ExprId, ExprId) {
+        let size_slot = self.allocate_temporary();
+        let size_declaration = self.ir.add_expr(IrExpr::Variable {
+            index: size_slot,
+            ty: Ty::Int,
+            init: Some(size),
+            named: false,
+        });
+        let index_read = self.ir.add_expr(IrExpr::GetValue(index_slot));
+        let size_read = self.ir.add_expr(IrExpr::GetValue(size_slot));
+        let condition =
+            self.ir
+                .add_expr(IrExpr::primitive_bin_op(IrBinOp::Lt, index_read, size_read));
+        (size_declaration, condition)
     }
 
     pub(super) fn iterator_loop(
@@ -706,9 +722,23 @@ impl BodyLowering<'_> {
                 Some(receiver),
             ),
         };
+        // A member the loop selects on its iterator is called through the class the iterator
+        // statically has, whichever class declares the member. A type parameter has none: its
+        // member is called through the declaring class, not through its bound.
+        let dispatch_class = match receiver_ty.non_null().kind() {
+            crate::types::TyKind::Obj(class, _)
+                if matches!(call.receiver, FirIteratorReceiver::Dispatch) =>
+            {
+                Some(class)
+            }
+            _ => None,
+        };
         let result = self.loop_call(
             &call.target,
-            dispatch_receiver,
+            super::source_calls::DispatchOperand {
+                receiver: dispatch_receiver,
+                class: dispatch_class,
+            },
             extension_receiver,
             &arguments,
             &context_parameter_types,
@@ -733,7 +763,7 @@ impl BodyLowering<'_> {
     pub(super) fn loop_call(
         &mut self,
         target: &crate::fir::FirCallTarget,
-        dispatch_receiver: Option<ExprId>,
+        dispatch: super::source_calls::DispatchOperand,
         extension_receiver: Option<ExprId>,
         arguments: &[crate::ir::IrCheckedArgument],
         context_parameter_types: &[Ty],
@@ -750,7 +780,7 @@ impl BodyLowering<'_> {
             crate::fir::FirCallTarget::Module(target) => self
                 .same_file_call(super::source_calls::SameFileCall {
                     target: super::expect_realization::realized_callable(self.index, *target),
-                    dispatch: super::source_calls::DispatchOperand::plain(dispatch_receiver),
+                    dispatch,
                     extension_receiver,
                     arguments,
                     specialized_parameters: context_parameter_types,
@@ -766,6 +796,8 @@ impl BodyLowering<'_> {
                 declared_receiver,
                 declaring_receiver,
                 parameters,
+                declared_parameters,
+                inline_modifiers,
                 result,
                 declared_result,
                 overridden_results,
@@ -786,6 +818,8 @@ impl BodyLowering<'_> {
                     declared_receiver: *declared_receiver,
                     declaring_receiver: *declaring_receiver,
                     parameters,
+                    declared_parameters: declared_parameters.as_deref(),
+                    inline_modifiers,
                     result: *result,
                     declared_result: *declared_result,
                     overridden_results,
@@ -796,7 +830,7 @@ impl BodyLowering<'_> {
                     inline_plan: inline_plan.as_deref(),
                     substitutions,
                     extension_receiver_parameter: *extension_receiver_parameter,
-                    dispatch_receiver,
+                    dispatch_receiver: dispatch.receiver,
                     dispatch_class: Self::static_class(*receiver),
                     extension_receiver,
                     arguments,
@@ -814,7 +848,7 @@ impl BodyLowering<'_> {
                     receiver_ty: *receiver,
                     parameters,
                     result: *result,
-                    dispatch_receiver,
+                    dispatch_receiver: dispatch.receiver,
                     extension_receiver,
                     arguments,
                 })
