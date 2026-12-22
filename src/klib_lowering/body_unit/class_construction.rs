@@ -55,6 +55,9 @@ impl<'u, 's> Linker<'u, 's> {
         if self.classes.contains_key(identity) {
             return Ok(());
         }
+        if let Some(struct_type) = &class.struct_type {
+            return self.materialize_struct_companion(ir, identity, class, struct_type);
+        }
         let Some(plan) = super::super::class_initialization::declared_instances_plan(
             class,
             self.sources.bodies,
@@ -64,6 +67,54 @@ impl<'u, 's> Linker<'u, 's> {
             return Ok(());
         };
         self.materialize_plan(ir, identity, plan)
+    }
+
+    /// The generated companion of a Native interop struct, which its library declares without a
+    /// body: Kotlin/Native builds it at link time as `object Companion : CStructVar.Type(size,
+    /// align)`, one instance for the whole program. The unit that materializes it owns that
+    /// instance; every other unit reads it through the unit's export.
+    fn materialize_struct_companion(
+        &mut self,
+        ir: &mut IrFile,
+        identity: &KlibDependencyCallable,
+        class: &'s crate::libraries::KlibBodyClassContract,
+        struct_type: &crate::libraries::CStructVarType,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        let selected = match self.sources.callees.get(&struct_type.super_constructor) {
+            Some(KlibCalleeFact::Selected(callables)) => callables[0],
+            _ => {
+                return Err(KlibBodyDeclineReason::SignatureMismatch(
+                    "an interop struct's type has no unique `CStructVar.Type` constructor"
+                        .to_owned(),
+                ))
+            }
+        };
+        self.materialize_class(ir, &struct_type.super_constructor, selected)?;
+        let constructor = self
+            .constructors
+            .get(&struct_type.super_constructor)
+            .ok_or(KlibBodyDeclineReason::UnsupportedDeclaration(
+                "a `CStructVar.Type` without ordinary initialization",
+            ))?;
+        let supertype = crate::types::type_name(crate::libraries::STRUCT_TYPE);
+        let mut declared = IrClass::synthetic(class.classifier);
+        declared.is_source_declared = true;
+        declared.is_object = true;
+        declared.superclass = supertype;
+        declared.supertypes = vec![Ty::obj_name(supertype)];
+        declared.super_ctor_params = vec![Ty::Long, Ty::Int];
+        declared.super_ctor.ordinal = recorded_constructor_ordinal(constructor);
+        let size = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Long(struct_type.size)));
+        ir.set_logical_type(size, Ty::Long);
+        let align = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Int(struct_type.align)));
+        ir.set_logical_type(align, Ty::Int);
+        declared.super_args = vec![size, align];
+        declared.has_primary_ctor = true;
+        set_materialized_modality(&mut declared, class.modality);
+        let declared = ir.add_class(declared);
+        ir.record_declared_class_self_type(class.classifier, Ty::obj_name(class.classifier));
+        self.classes.insert(identity.clone(), declared);
+        Ok(())
     }
 
     fn materialize_plan(
