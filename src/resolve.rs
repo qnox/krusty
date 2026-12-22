@@ -10205,6 +10205,7 @@ impl<'a> Checker<'a> {
                     .map(|partial| {
                         self.receiverless_lambda_shape(
                             scope,
+                            call,
                             lambda_shape_family,
                             &fname,
                             untyped_lambda_call(partial),

@@ -1672,6 +1672,7 @@ impl Checker<'_> {
     pub(super) fn receiverless_lambda_shape(
         &mut self,
         lexical_scope: &CheckerScope<'_>,
+        call_expr: ExprId,
         overloads: &[crate::libraries::FunctionInfo],
         name: &str,
         call: UntypedLambdaCall<'_>,
@@ -1724,64 +1725,65 @@ impl Checker<'_> {
                 .map(|(overload, _)| overload.clone())
                 .collect());
         }
-        // A tie the lambda's result refines (`@OverloadResolutionByLambdaReturnType`, one lambda,
-        // equal inputs) is decided by what the lambda produces: the lambda is checked once as a
-        // probe and the first tied candidate whose result accepts it shapes the call.
-        let lambdas = call
-            .args
-            .iter()
-            .enumerate()
-            .filter(|(_, &argument)| matches!(self.file.expr(argument), Expr::Lambda { .. }))
-            .map(|(position, _)| position)
-            .collect::<Vec<_>>();
-        let refinable = shaped.len() > 1
-            && shaped
+        // A tie the lambda's result refines (`@OverloadResolutionByLambdaReturnType`) is decided as
+        // an extension call's is: the call's own selection leaves the tied candidates, and the
+        // shared tie choice refines them by what the lambda produces.
+        if shaped.len() > 1
+            && shaped.iter().any(|(overload, _)| {
+                crate::symbol_resolver::postponed_lambda_selection::refines_by_lambda_result(
+                    overload,
+                )
+            })
+        {
+            let arg_tys = call
+                .partial
                 .iter()
-                .any(|(overload, _)| crate::symbol_resolver::refines_by_lambda_result(overload));
-        // Only candidates taking the lambda with identical inputs are a tie its result can refine
-        // (the shared `@OverloadResolutionByLambdaReturnType` condition).
-        let tie = |position: usize| {
-            let inputs = shaped
-                .iter()
-                .map(|(_, shape)| {
-                    crate::symbol_resolver::lambda_inputs(
-                        shape.expected_types.as_ref()?.get(position).copied()??,
-                    )
+                .zip(call.args)
+                .map(|(ty, &argument)| match (ty, self.file.expr(argument)) {
+                    (Some(ty), _) => *ty,
+                    (None, Expr::Lambda { .. }) => Ty::Error,
+                    (None, _) => Ty::Pending,
                 })
                 .collect::<Vec<_>>();
-            crate::symbol_resolver::same_lambda_inputs(&inputs)
-        };
-        if let (true, &[position]) = (refinable, lambdas.as_slice()) {
-            if !tie(position) {
-                return Ok(shaped.into_iter().next().map(|(_, shape)| shape));
-            }
-            let expectations = shaped
+            let selection = self.select_callable_candidate(
+                lexical_scope,
+                CallArgs {
+                    call: call_expr,
+                    args: call.args,
+                    arg_tys: &arg_tys,
+                },
+                call.type_args,
+                None,
+                CallResultConstraint::direct(call.expected),
+                shaped
+                    .iter()
+                    .map(|(overload, _)| (*overload).clone())
+                    .collect(),
+            );
+            let positions = match selection {
+                Some(
+                    CallableCandidateSelection::Selected(selected)
+                    | CallableCandidateSelection::MissingContext(selected),
+                ) => selected.candidate_index.into_iter().collect::<Vec<_>>(),
+                Some(CallableCandidateSelection::Ambiguous(_, positions)) => positions,
+                None => Vec::new(),
+            };
+            let tied = positions
                 .iter()
-                .map(|(_, shape)| {
-                    let expected = shape.expected_types.as_ref()?.get(position).copied()??;
-                    match expected.non_null().kind() {
-                        TyKind::Fun(signature) => Some(signature),
-                        _ => None,
-                    }
-                })
-                .collect::<Option<Vec<_>>>();
-            let inputs = shaped[0]
-                .1
-                .param_types
-                .as_ref()
-                .and_then(|inputs| inputs.get(position))
-                .cloned()
-                .unwrap_or_default();
-            let chosen = expectations.and_then(|expectations| {
-                self.refine_tie_by_lambda_results(
-                    lexical_scope,
-                    (call.args[position], &inputs),
-                    &expectations,
-                    Some(name),
-                )
-            });
-            if let Some(chosen) = chosen {
-                return Ok(Some(shaped.swap_remove(chosen).1));
+                .filter_map(|&position| shaped.get(position))
+                .map(|(overload, shape)| (shape.clone(), *overload))
+                .collect::<Vec<_>>();
+            if let LambdaTieChoice::Refine { lambda, tied } =
+                self.lambda_tie_choice(call.args, tied)
+            {
+                return Ok(self
+                    .refined_lambda_tie_shape(
+                        lexical_scope,
+                        name,
+                        (lambda, call.args[lambda]),
+                        tied,
+                    )
+                    .selected());
             }
         }
         Ok(shaped.into_iter().next().map(|(_, shape)| shape))
@@ -2046,14 +2048,11 @@ impl Checker<'_> {
             .iter()
             .map(|&position| (shaped[position].1.clone(), &shaped[position].0))
             .collect::<Vec<_>>();
-        match self.extension_tie_choice(untyped.args, tied) {
-            ExtensionShapeChoice::Decided(shape) => shape,
-            ExtensionShapeChoice::Refine { lambda, tied } => self.refined_extension_lambda_shape(
-                scope,
-                name,
-                (lambda, untyped.args[lambda]),
-                tied,
-            ),
+        match self.lambda_tie_choice(untyped.args, tied) {
+            LambdaTieChoice::Decided(shape) => shape,
+            LambdaTieChoice::Refine { lambda, tied } => {
+                self.refined_lambda_tie_shape(scope, name, (lambda, untyped.args[lambda]), tied)
+            }
         }
     }
 
@@ -2154,11 +2153,10 @@ impl Checker<'_> {
     }
 
     /// The shape of a tie that the lambda's result refines. The lambda is probed against the first
-    /// tied candidate's fixed expectation, and the first candidate whose result accepts the
-    /// probed results shapes the lambda with its own fixed expectation. Without fixed
-    /// expectations, or when none accepts the results, the lambda is checked with an open result
-    /// and call resolution refines the tie.
-    fn refined_extension_lambda_shape(
+    /// tied candidate's expectation, and the first candidate whose result accepts the probed
+    /// results shapes the lambda. Without expectations, or when none accepts the results, the
+    /// lambda is checked with an open result and call resolution refines the tie.
+    fn refined_lambda_tie_shape(
         &mut self,
         scope: &CheckerScope<'_>,
         name: &str,
@@ -2168,12 +2166,8 @@ impl Checker<'_> {
         let expectations = tied
             .iter()
             .map(|shape| {
-                let fixed = shape
-                    .fixed_expected_types
-                    .as_ref()?
-                    .get(position)
-                    .copied()??;
-                match fixed.non_null().kind() {
+                let expected = shape.expected_types.as_ref()?.get(position).copied()??;
+                match expected.non_null().kind() {
                     TyKind::Fun(signature) => Some(signature),
                     _ => None,
                 }
@@ -2209,29 +2203,24 @@ impl Checker<'_> {
     /// (`@OverloadResolutionByLambdaReturnType` on a tied candidate, exactly one lambda argument,
     /// and tied function types with the same inputs). Any other tie is an ambiguity that claims
     /// the call without shaping its lambdas.
-    fn extension_tie_choice(
+    fn lambda_tie_choice(
         &self,
         args: &[ExprId],
         tied: Vec<(
             crate::symbol_resolver::LambdaCallShape,
             &crate::libraries::FunctionInfo,
         )>,
-    ) -> ExtensionShapeChoice {
+    ) -> LambdaTieChoice {
         let Some(((first, _), others)) = tied.split_first() else {
-            return ExtensionShapeChoice::Decided(MemberExtensionLambdaShape::Absent);
+            return LambdaTieChoice::Decided(MemberExtensionLambdaShape::Absent);
         };
         if others.iter().all(|(shape, _)| shape == first) {
-            return ExtensionShapeChoice::Decided(MemberExtensionLambdaShape::Selected(Box::new(
+            return LambdaTieChoice::Decided(MemberExtensionLambdaShape::Selected(Box::new(
                 first.clone(),
             )));
         }
         let refinable = tied.iter().any(|(_, overload)| {
-            overload
-                .callable
-                .annotations
-                .contains(&crate::types::type_name(
-                    "kotlin/OverloadResolutionByLambdaReturnType",
-                ))
+            crate::symbol_resolver::postponed_lambda_selection::refines_by_lambda_result(overload)
         });
         let mut lambdas = args
             .iter()
@@ -2239,38 +2228,26 @@ impl Checker<'_> {
             .filter(|(_, &argument)| matches!(self.file.expr(argument), Expr::Lambda { .. }))
             .map(|(position, _)| position);
         let (Some(lambda), None) = (lambdas.next(), lambdas.next()) else {
-            return ExtensionShapeChoice::Decided(MemberExtensionLambdaShape::Ambiguous);
+            return LambdaTieChoice::Decided(MemberExtensionLambdaShape::Ambiguous);
         };
-        let inputs = |shape: &crate::symbol_resolver::LambdaCallShape| {
-            let parameter = shape
-                .expected_types
-                .as_ref()?
-                .get(lambda)
-                .copied()
-                .flatten()?;
-            match parameter.non_null().kind() {
-                TyKind::Fun(signature) => Some((
-                    signature.params.clone(),
-                    signature.context_count,
-                    signature.has_receiver,
-                    signature.suspend,
-                )),
-                _ => None,
-            }
-        };
-        let same_inputs = inputs(first).is_some_and(|first_inputs| {
-            others
-                .iter()
-                .all(|(shape, _)| inputs(shape).as_ref() == Some(&first_inputs))
-        });
+        let inputs = tied
+            .iter()
+            .map(|(shape, _)| {
+                crate::symbol_resolver::postponed_lambda_selection::lambda_inputs(
+                    shape.expected_types.as_ref()?.get(lambda).copied()??,
+                )
+            })
+            .collect::<Vec<_>>();
+        let same_inputs =
+            crate::symbol_resolver::postponed_lambda_selection::same_lambda_inputs(&inputs);
         crate::trace_compiler!(
             "lambda_shape",
             "extension tie refinable={refinable} same_inputs={same_inputs}"
         );
         if !refinable || !same_inputs {
-            return ExtensionShapeChoice::Decided(MemberExtensionLambdaShape::Ambiguous);
+            return LambdaTieChoice::Decided(MemberExtensionLambdaShape::Ambiguous);
         }
-        ExtensionShapeChoice::Refine {
+        LambdaTieChoice::Refine {
             lambda,
             tied: tied.into_iter().map(|(shape, _)| shape).collect(),
         }
@@ -2278,7 +2255,7 @@ impl Checker<'_> {
 }
 
 /// What an extension call's pre-lambda selection decides for its lambdas.
-enum ExtensionShapeChoice {
+enum LambdaTieChoice {
     Decided(MemberExtensionLambdaShape),
     /// A tie that the result of the lambda argument at `lambda` refines.
     Refine {
