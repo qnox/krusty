@@ -230,6 +230,9 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         IrExpr::KClassLiteral { value, .. } => {
             value.is_none_or(|value| evaluates_without_local_writes(ir, value, shape))
         }
+        // `reifiedOperationMarker(4, "T")`, erased class literal, and `Reflection.getOrCreateKotlinClass`
+        // leave everything on the stack and declare no locals.
+        IrExpr::ReifiedClassMarker { .. } => true,
         IrExpr::PrimitiveNeg { operand, .. } => evaluates_without_local_writes(ir, *operand, shape),
         IrExpr::When { branches, .. } => branches.iter().all(|&(condition, result)| {
             condition.is_none_or(|condition| evaluates_without_local_writes(ir, condition, shape))
@@ -254,6 +257,9 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         IrExpr::TypeOp { arg, .. } if shape.plain_type_operation(expression) => {
             evaluates_without_local_writes(ir, *arg, shape)
         }
+        // `reifiedOperationMarker` + `instanceof`/`checkcast` (and optional in-place negation) store
+        // no locals either; only the operand's own emission decides movability.
+        IrExpr::ReifiedTypeOp { arg, .. } => evaluates_without_local_writes(ir, *arg, shape),
         // An empty vararg is `iconst_0; anewarray` (or `newarray`). Nothing is stored, so an
         // `@InlineOnly` body that loads the parameter twice can duplicate the array on the stack.
         // An element makes the builder store the array, and that call keeps its parameter slots.
@@ -265,7 +271,8 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
 #[cfg(test)]
 mod tests {
     use super::{arguments_movable, EmittedShape};
-    use krusty::ir::{IrBinOp, IrExpr, IrFile};
+    use krusty::ir::{IrBinOp, IrExpr, IrFile, IrTypeOp};
+    use krusty::types::type_name;
 
     /// Every construction, invoke and equality is plain: only the operator's own emission is in
     /// question.
@@ -304,5 +311,34 @@ mod tests {
         }
         let (ir, expression) = operator(IrBinOp::BitAnd);
         assert!(arguments_movable(&ir, &[expression], &Plain));
+    }
+
+    /// Reified type operations and class markers only store locals if their own operand does,
+    /// so `@InlineOnly` arguments like `x is T` stay in place for constant-condition folding.
+    #[test]
+    fn reified_type_operations_and_class_markers_keep_operand_movability() {
+        let mut ir = IrFile::default();
+        let param = ir.add_expr(IrExpr::GetValue(0));
+        let is_t = ir.add_expr(IrExpr::ReifiedTypeOp {
+            op: IrTypeOp::InstanceOf,
+            arg: param,
+            name: "T".to_string(),
+            erased: type_name("kotlin/Any"),
+        });
+        let class_marker = ir.add_expr(IrExpr::ReifiedClassMarker {
+            name: "T".to_string(),
+            erased: type_name("kotlin/Any"),
+            kclass: true,
+        });
+        assert!(arguments_movable(&ir, &[is_t, class_marker], &Plain));
+
+        let (mut unmovable, and_expr) = operator(IrBinOp::And);
+        let is_t_over_and = unmovable.add_expr(IrExpr::ReifiedTypeOp {
+            op: IrTypeOp::InstanceOf,
+            arg: and_expr,
+            name: "T".to_string(),
+            erased: type_name("kotlin/Any"),
+        });
+        assert!(!arguments_movable(&unmovable, &[is_t_over_and], &Plain));
     }
 }

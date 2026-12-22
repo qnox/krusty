@@ -87,20 +87,35 @@ impl Checker<'_> {
             .enumerate()
             .filter(|(_, property)| property.span.lo < class.span.lo)
         {
-            let ty = property
-                .ty
-                .as_ref()
-                .map(|reference| self.type_ref_ty(property_scope, reference))
-                .or_else(|| {
+            let Some((entry_decl, prop_decl)) = self.enum_entry_property_declaration(
+                outer_declaration,
+                entry_index as u32,
+                field as u32,
+            ) else {
+                self.diags.internal_error(
+                    property.span,
+                    "enum-entry property has no active declaration",
+                );
+                continue;
+            };
+            let selected = EnumEntryProperty {
+                owner: entry_decl,
+                sibling: field as u32,
+            };
+            let Some(ty) =
+                (if let (Some(declaration), Some(index)) = (prop_decl, self.resolved_index) {
+                    index
+                        .signature(declaration)
+                        .map(|signature| signature.result.get())
+                } else if let Some(reference) = property.ty.as_ref() {
+                    Some(self.type_ref_ty(property_scope, reference))
+                } else {
                     property
                         .init
                         .map(|initializer| self.expr(property_scope, initializer))
                 })
-                .unwrap_or(Ty::Error);
-            let Some(selected) =
-                self.enum_entry_property_for(outer_declaration, entry_index as u32, field as u32)
             else {
-                self.diags.error(
+                self.diags.internal_error(
                     property.span,
                     "enum-entry property has no active declaration",
                 );
@@ -121,7 +136,7 @@ impl Checker<'_> {
                 )
                 .is_err()
             {
-                self.diags.error(
+                self.diags.internal_error(
                     property.span,
                     "selected enum-entry property has no declaring receiver",
                 );
@@ -144,6 +159,24 @@ impl Checker<'_> {
         properties
     }
 
+    /// Resolve the stable `(enum_entry, property)` declaration pair from the active parser unit.
+    pub(super) fn enum_entry_property_declaration(
+        &self,
+        class: DeclId,
+        entry: u32,
+        sibling: u32,
+    ) -> Option<(
+        Option<crate::fir::DeclarationId>,
+        Option<crate::fir::DeclarationId>,
+    )> {
+        let Some(active) = self.active_declarations else {
+            return Some((None, None));
+        };
+        let owner = active.enum_entry_declaration(class, entry)?;
+        let property = active.enum_entry_property_declaration(class, entry, sibling)?;
+        Some((Some(owner), Some(property)))
+    }
+
     /// Bind the structurally selected entry and property before a checked body is published.
     pub(super) fn enum_entry_property_for(
         &self,
@@ -151,13 +184,7 @@ impl Checker<'_> {
         entry: u32,
         sibling: u32,
     ) -> Option<EnumEntryProperty> {
-        let owner = match self.active_declarations {
-            None => None,
-            Some(active) => {
-                active.enum_entry_property_declaration(class, entry, sibling)?;
-                Some(active.enum_entry_declaration(class, entry)?)
-            }
-        };
+        let (owner, _) = self.enum_entry_property_declaration(class, entry, sibling)?;
         Some(EnumEntryProperty { owner, sibling })
     }
 

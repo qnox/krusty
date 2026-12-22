@@ -31,62 +31,23 @@ impl ProductionSignatureSemantics<'_> {
         spelling: &str,
     ) -> Result<Vec<ValueReferenceCandidates>, crate::fir::DiagnosticId> {
         self.with_resolver(scope, |resolver| {
-            use crate::libraries::FnKind;
-            use crate::symbol_resolver::{
-                ClassifierReferenceStep, SymRecv, Symbol, SymbolResolver,
-            };
-            let level = |receiver,
-                         unbound,
-                         facets: &crate::symbol_resolver::MemberFacets,
-                         m: bool,
-                         e: bool| {
-                let prop = (m && facets.property_ref.is_some())
-                    .then(|| facets.property_ref.clone())
-                    .flatten()
-                    .or_else(|| e.then(|| facets.extension_property_ref()).flatten());
-                let overloads = facets
-                    .overloads
-                    .iter()
-                    .filter(|c| {
-                        (m && c.kind == FnKind::Member) || (e && c.kind == FnKind::Extension)
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>();
-                let inacc = if e {
-                    facets.inaccessible_extensions.clone()
-                } else {
-                    Vec::new()
-                };
-                (prop.is_some() || !overloads.is_empty() || !inacc.is_empty())
-                    .then_some((receiver, unbound, prop, overloads, inacc))
-            };
-            let outer = || match resolver.resolve_symbol(
-                SymRecv::Value(receiver.get()),
-                spelling,
-                &[],
-                &[],
-            ) {
-                Some(Symbol::Member(facets)) => level(receiver, unbound, &facets, true, true),
-                _ => None,
-            };
-            let Some(classifier) = unbound
-                .then(|| receiver.get().non_null().obj_internal())
-                .flatten()
-            else {
-                return outer().map(|step| vec![step]);
-            };
-            let companion = resolver.classifier_companion_reference_level(classifier, spelling);
-            let steps: Vec<_> = SymbolResolver::classifier_reference_steps(expects_function)
+            let steps: Vec<_> = resolver
+                .value_reference_candidate_steps(
+                    receiver.get(),
+                    unbound,
+                    expects_function,
+                    spelling,
+                )?
                 .into_iter()
-                .filter_map(|step| match step {
-                    ClassifierReferenceStep::Outer => outer(),
-                    ClassifierReferenceStep::CompanionMembers
-                    | ClassifierReferenceStep::CompanionExtensions => {
-                        let companion = companion.as_ref()?;
-                        let singleton = crate::fir::ResolvedTy::new(companion.receiver).ok()?;
-                        let m = step == ClassifierReferenceStep::CompanionMembers;
-                        level(singleton, false, companion.facets.as_ref()?, m, !m)
-                    }
+                .filter_map(|step| {
+                    let step_receiver = crate::fir::ResolvedTy::new(step.receiver).ok()?;
+                    Some((
+                        step_receiver,
+                        step.unbound,
+                        step.property,
+                        step.overloads,
+                        step.inaccessible_extensions,
+                    ))
                 })
                 .collect();
             (!steps.is_empty()).then_some(steps)
@@ -139,7 +100,7 @@ impl ProductionSignatureSemantics<'_> {
         candidates.retain(|candidate| candidate.kind == crate::libraries::FnKind::Extension);
         for candidate in &mut candidates {
             if let Some(signature) =
-                self.demanded_source_signature(None, candidate.stable_declaration, demand)?
+                self.demanded_source_signature(candidate.stable_declaration, demand)?
             {
                 let result = signature.result.get();
                 match candidate.generic_sig.as_mut() {
@@ -210,14 +171,11 @@ impl ProductionSignatureSemantics<'_> {
     ) -> Result<Vec<Ty>, crate::fir::DiagnosticId> {
         let mut candidates_with_finalized_signatures = Vec::with_capacity(candidates.len());
         for mut candidate in candidates {
-            let signature = match self.demanded_source_signature(
-                Some(scope),
-                candidate.stable_declaration,
-                demand,
-            )? {
-                Some(signature) => Some(signature),
-                None => self.demanded_member_signature(candidate.stable_declaration, demand)?,
-            };
+            let signature =
+                match self.demanded_source_signature(candidate.stable_declaration, demand)? {
+                    Some(signature) => Some(signature),
+                    None => self.demanded_member_signature(candidate.stable_declaration, demand)?,
+                };
             if let Some(signature) = signature {
                 let parameters = signature
                     .parameters

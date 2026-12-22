@@ -37,16 +37,18 @@ pub(super) fn sleb(out: &mut Vec<u8>, mut value: i64) {
 }
 
 /// `value` as an unsigned LEB128 of exactly [`FUNCTION_INDEX_WIDTH`] bytes.
-fn padded_uleb(out: &mut Vec<u8>, mut value: u32) {
-    for position in 0..FUNCTION_INDEX_WIDTH {
+fn padded_uleb(mut value: u32) -> [u8; FUNCTION_INDEX_WIDTH] {
+    let mut bytes = [0; FUNCTION_INDEX_WIDTH];
+    for (position, slot) in bytes.iter_mut().enumerate() {
         let byte = (value & 0x7f) as u8;
         value >>= 7;
-        out.push(if position + 1 < FUNCTION_INDEX_WIDTH {
+        *slot = if position + 1 < FUNCTION_INDEX_WIDTH {
             byte | 0x80
         } else {
             byte
-        });
+        };
     }
+    bytes
 }
 
 fn name(out: &mut Vec<u8>, text: &str) {
@@ -65,6 +67,8 @@ pub(super) enum HeapType {
     Eq,
     /// `func`: every function reference.
     Func,
+    /// `extern`: an opaque host value.
+    Extern,
 }
 
 impl HeapType {
@@ -74,6 +78,7 @@ impl HeapType {
             Self::None => out.push(0x71),
             Self::Eq => out.push(0x6d),
             Self::Func => out.push(0x70),
+            Self::Extern => out.push(0x6f),
         }
     }
 }
@@ -492,7 +497,7 @@ impl Module {
                     global.ty.encode(body);
                     body.push(u8::from(global.mutable));
                     match &global.init {
-                        Some(init) => body.extend_from_slice(&init.numbered(&numbering)),
+                        Some(init) => init.append_numbered(body, &numbering),
                         None => {
                             let mut init = Code::default();
                             match global.ty {
@@ -541,24 +546,27 @@ impl Module {
         section(&mut out, 12, |body| uleb(body, 1));
         section(&mut out, 10, |body| {
             uleb(body, defined.len() as u64);
+            let mut locals = Vec::new();
+            let mut runs: Vec<(u32, ValType)> = Vec::new();
             for function in &defined {
-                let mut entry = Vec::new();
-                let mut runs: Vec<(u32, ValType)> = Vec::new();
+                locals.clear();
+                runs.clear();
                 for local in &function.locals {
                     match runs.last_mut() {
                         Some((count, ty)) if ty == local => *count += 1,
                         _ => runs.push((1, *local)),
                     }
                 }
-                uleb(&mut entry, runs.len() as u64);
-                for (count, ty) in runs {
-                    uleb(&mut entry, u64::from(count));
-                    ty.encode(&mut entry);
+                uleb(&mut locals, runs.len() as u64);
+                for &(count, ty) in &runs {
+                    uleb(&mut locals, u64::from(count));
+                    ty.encode(&mut locals);
                 }
-                entry.extend_from_slice(&function.code.numbered(&numbering));
-                entry.push(0x0b);
-                uleb(body, entry.len() as u64);
-                body.extend_from_slice(&entry);
+                let size = locals.len() + function.code.bytes.len() + 1;
+                uleb(body, size as u64);
+                body.extend_from_slice(&locals);
+                function.code.append_numbered(body, &numbering);
+                body.push(0x0b);
             }
         });
         section(&mut out, 11, |body| {
@@ -603,13 +611,15 @@ const FUNCTION_INDEX_WIDTH: usize = 5;
 impl Code {
     fn function_index(&mut self, function: u32) -> &mut Self {
         self.functions.push(self.bytes.len());
-        padded_uleb(&mut self.bytes, function);
+        self.bytes.extend_from_slice(&padded_uleb(function));
         self
     }
 
-    /// The instruction bytes with every function index in the format's numbering.
-    fn numbered(&self, numbering: &[u32]) -> Vec<u8> {
-        let mut bytes = self.bytes.clone();
+    /// Append the instruction bytes and relocate the appended function indices.
+    fn append_numbered(&self, out: &mut Vec<u8>, numbering: &[u32]) {
+        let start = out.len();
+        out.extend_from_slice(&self.bytes);
+        let bytes = &mut out[start..];
         for &offset in &self.functions {
             let slot = &mut bytes[offset..offset + FUNCTION_INDEX_WIDTH];
             let reserved = slot
@@ -618,11 +628,8 @@ impl Code {
                 .fold(0u32, |value, (position, byte)| {
                     value | (u32::from(byte & 0x7f) << (7 * position))
                 });
-            let mut renumbered = Vec::with_capacity(FUNCTION_INDEX_WIDTH);
-            padded_uleb(&mut renumbered, numbering[reserved as usize]);
-            slot.copy_from_slice(&renumbered);
+            slot.copy_from_slice(&padded_uleb(numbering[reserved as usize]));
         }
-        bytes
     }
 
     pub(super) fn op(&mut self, opcode: u8) -> &mut Self {
@@ -992,5 +999,74 @@ mod tests {
             bytes.windows(code.len()).any(|window| window == code),
             "{bytes:02x?}"
         );
+    }
+
+    #[test]
+    fn code_entries_keep_distinct_local_declarations() {
+        let mut module = Module::default();
+        let ty = module.func_type(Vec::new(), Vec::new());
+        for locals in [vec![ValType::I32, ValType::I32, ValType::I64], Vec::new()] {
+            let index = module.declare();
+            module.define(
+                index,
+                Function {
+                    ty,
+                    locals,
+                    code: Code::default(),
+                },
+            );
+        }
+        let bytes = module.encode();
+        let code = [
+            0x0a, 0x0b, 0x02, 0x06, 0x02, 0x02, 0x7f, 0x01, 0x7e, 0x0b, 0x02, 0x00, 0x0b,
+        ];
+        assert!(
+            bytes.windows(code.len()).any(|window| window == code),
+            "{bytes:02x?}"
+        );
+    }
+
+    #[test]
+    fn late_imports_relocate_function_calls_and_global_references() {
+        let mut module = Module::default();
+        let ty = module.func_type(Vec::new(), Vec::new());
+        let local = module.declare();
+        let host = module.declare();
+        let mut code = Code::default();
+        code.call(local).call(host);
+        module.define(
+            local,
+            Function {
+                ty,
+                locals: vec![ValType::I32],
+                code,
+            },
+        );
+        module.define_import(
+            host,
+            FunctionImport {
+                module: "h".to_owned(),
+                name: "f".to_owned(),
+                ty,
+            },
+        );
+        let mut init = Code::default();
+        init.ref_func(local);
+        module.reference_function(local);
+        module.constant_global(ValType::reference(ty), init);
+        let expected = [
+            0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, // header
+            1, 8, 1, 0x4e, 1, 0x4f, 0, 0x60, 0, 0, // type
+            2, 7, 1, 1, b'h', 1, b'f', 0, 0, // imports
+            3, 2, 1, 0, // functions
+            6, 11, 1, 0x64, 0, 0, 0xd2, 0x81, 0x80, 0x80, 0x80, 0, 0x0b, // global
+            7, 1, 0, 9, 5, 1, 3, 0, 1, 1, 12, 1, 1, // exports, elements and data count
+            10, 18, 1, 16, 1, 1, 0x7f, // code and locals
+            0x10, 0x81, 0x80, 0x80, 0x80, 0, // local function moved to index one
+            0x10, 0x80, 0x80, 0x80, 0x80, 0, 0x0b, // import moved to index zero
+            11, 3, 1, 1, 0,
+        ];
+        assert_eq!(module.encode(), expected);
+        assert_eq!(module.encode(), expected);
     }
 }

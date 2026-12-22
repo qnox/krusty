@@ -116,7 +116,32 @@ impl BodyFirChecker<'_> {
                     .iter()
                     .map(|condition| {
                         let checked = if has_subject && !condition.is_predicate() {
-                            self.expression(condition.expression())?
+                            let checked = self.expression(condition.expression())?;
+                            if let Some(entry) =
+                                self.info.resolved_enum_entry(condition.expression())
+                            {
+                                if let Some(checked_expr) = self.body.expr(checked) {
+                                    if !matches!(checked_expr.kind, FirExprKind::EnumEntry { .. }) {
+                                        let wrapped = FirExpr {
+                                            origin: checked_expr.origin,
+                                            ty: checked_expr.ty,
+                                            kind: FirExprKind::EnumEntry {
+                                                classifier: entry.classifier,
+                                                ordinal: entry.ordinal,
+                                                name: entry.name.clone().into_boxed_str(),
+                                                self_receiver: Some(checked),
+                                            },
+                                        };
+                                        self.body.add_expr(wrapped)
+                                    } else {
+                                        checked
+                                    }
+                                } else {
+                                    checked
+                                }
+                            } else {
+                                checked
+                            }
                         } else if let (Some(syntax), Some(subject)) = (substituted, subject) {
                             self.subject_predicate(condition.expression(), syntax, subject)?
                         } else {

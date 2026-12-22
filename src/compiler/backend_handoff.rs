@@ -53,7 +53,16 @@ pub(super) fn checked_ir_file<'a>(
 ) -> Option<CheckedIrFile<'a>> {
     let mut ir = completed.ir;
     if let Some(defaults) = module.source_annotation_defaults {
-        defaults.place_copied_defaults(&mut ir, source, module.text);
+        if let Err(interface) = defaults.place_copied_defaults(&mut ir, source, module.text) {
+            diags.error(
+                Span::new(0, 0),
+                format!(
+                    "internal error: annotation construction of '{}' is missing its selected module constructor",
+                    interface.render()
+                ),
+            );
+            return None;
+        }
     }
     let classifiers = CheckedBackendClassifiers::new(module_facts, symbols.semantic_platform());
     // Plugin-generated declarations are part of the file every target receives.
@@ -79,7 +88,7 @@ pub(super) fn checked_ir_file<'a>(
     ) {
         Ok(callables) => callables,
         Err(error) => {
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 format!("internal error: cannot freeze dependency declaration facts: {error:?}"),
             );
@@ -91,7 +100,7 @@ pub(super) fn checked_ir_file<'a>(
             if let Err(error) =
                 callables.freeze_char_sequence_protocol(protocol, symbols.semantic_platform())
             {
-                diags.error(
+                diags.internal_error(
                     Span::new(0, 0),
                     format!("internal error: cannot freeze the CharSequence members: {error:?}"),
                 );
@@ -105,7 +114,7 @@ pub(super) fn checked_ir_file<'a>(
         module.dispatched_classes,
         &source_read_objects(&ir),
     ) {
-        diags.error(Span::new(0, 0), format!("internal error: {error}"));
+        diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
         return None;
     }
     if let Err(identity) = super::builtin_implementations::record_checked(
@@ -116,7 +125,7 @@ pub(super) fn checked_ir_file<'a>(
             module.dispatched_classes,
         ),
     ) {
-        diags.error(
+        diags.internal_error(
             Span::new(0, 0),
             format!(
                 "internal error: checked IR has no builtin implementation facts for external member {identity:?}"
@@ -168,7 +177,7 @@ pub(super) fn checked_ir_file<'a>(
             provider.external_callable(identity)
         })
     {
-        diags.error(
+        diags.internal_error(
             Span::new(0, 0),
             format!("internal error: cannot freeze plugin runtime declaration facts: {error:?}"),
         );
@@ -283,6 +292,15 @@ pub(super) fn prepare_common_ir(
     if !file.ir.suspend_funs.is_empty() && file.ir.coroutine_runtime.is_none() {
         file.ir.coroutine_runtime = coroutine_runtime;
     }
+    // The plugins realize what they declared at the handoff before any other preparation reads
+    // it. A KLIB target names no JVM type descriptor for them.
+    crate::plugins::complete_enabled(
+        &mut file.ir,
+        file.native_plugins,
+        file.module_name,
+        |_| None,
+        &file.classifiers,
+    );
     crate::backend::source_atomic_fields::realize_source_atomic_fields(&mut file.ir, provider)
         .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     if preparation.property_reference_values {

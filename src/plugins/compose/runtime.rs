@@ -189,14 +189,14 @@ impl ComposeRuntime {
                 declaration: package,
                 name: "remember",
                 params: vec![Ty::fun(Vec::new(), type_variable())],
-                ret: Ty::obj("kotlin/Any"),
+                ret: type_variable(),
                 appended: vec![Ty::nullable(composer), Ty::Int],
             })?,
             cache: runtime.function(&RuntimeFunction {
                 declaration: RuntimeDeclaration::PackageExtension(type_name(RUNTIME)),
                 name: "cache",
                 params: vec![composer, Ty::Boolean, Ty::fun(Vec::new(), type_variable())],
-                ret: Ty::obj("kotlin/Any"),
+                ret: type_variable(),
                 appended: Vec::new(),
             })?,
         })
@@ -249,6 +249,7 @@ pub(super) fn call(
 ) -> ExprId {
     ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
+            delegated_forwarder: None,
             target: function.target,
             default_provider: None,
             params: function.params.clone(),

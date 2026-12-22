@@ -177,21 +177,19 @@ pub(super) fn publish_checked_local_declaration_spellings(
                 .flags
                 .has(crate::fir::DeclarationFlags::COMPILER_GENERATED)
         }) {
-            // Generated data/value methods and capture-storage properties have no parser
-            // declaration and therefore no written type occurrences to transfer. Their Pass-1
-            // semantic publication is complete; publish the explicit empty spelling record that
-            // downstream source-rendering consumers expect. Capture storage deliberately has no
-            // source property identity.
+            // Generated data/value/plugin declarations and capture-storage properties have no
+            // parser declaration and therefore no written type occurrences to transfer.
             let complete = match anchor.kind {
-                DeclarationKind::Function => {
+                DeclarationKind::Classifier => {
+                    index.declaration_semantic_header_complete(declaration)
+                }
+                DeclarationKind::Function | DeclarationKind::Constructor => {
                     index.signature(declaration).is_some()
                         && index.callable_for_declaration(declaration).is_some()
                 }
                 DeclarationKind::Property => index.signature(declaration).is_some(),
-                DeclarationKind::Classifier
-                | DeclarationKind::EnumEntry
+                DeclarationKind::EnumEntry
                 | DeclarationKind::TypeAlias
-                | DeclarationKind::Constructor
                 | DeclarationKind::Accessor
                 | DeclarationKind::Initializer => false,
             };

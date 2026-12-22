@@ -71,6 +71,8 @@ pub(crate) fn publish_checked_declaration_annotations(
             active_declarations: None,
             selected_stable_roots: None,
             selected_stable_bodies: None,
+            selected_stable_default_containers: None,
+            metadata_classifiers: &[],
             fragment: SourceFragmentMode::DeclarationAnnotations,
             streamed_cache: None,
         });
@@ -116,7 +118,7 @@ pub(crate) fn publish_checked_declaration_annotations(
             if fully_checked {
                 checked.push((internal, stable, applications));
             } else if !diags.has_errors() {
-                diags.error(
+                diags.internal_error(
                     class.span,
                     "internal error: checked classifier annotations were not fully published",
                 );

@@ -4,7 +4,7 @@ use crate::ir::{
     IrLocalClassOwner, IrModuleSource,
 };
 use crate::metadata::type_encoder::StringTable;
-use crate::types::{type_name, ClassifierDeclarationName, TypeName};
+use crate::types::{type_name, ClassifierDeclarationName, Ty, TypeName};
 
 fn member(ir: &mut IrFile, owner: TypeName, name: &str) -> TypeName {
     let classifier = owner.nested_child(name);
@@ -90,14 +90,25 @@ fn initializer_objects_keep_the_entry_namespace_across_generated_segments() {
 }
 
 #[test]
-fn a_literal_dollar_stays_part_of_its_declared_segment() {
+fn local_nested_dollar_encodes_as_dot_while_non_local_owner_keeps_dollar() {
     let mut ir = IrFile::default();
     let entry = entry(&mut ir, "ENTRY$part");
     let object = initializer_object(&mut ir, entry, "storage$value");
     let inner = member(&mut ir, object, "Inner$part");
     assert_eq!(
         encoded_id(&ir, inner),
-        "sample/Choice.ENTRY$part.storage$value.1.Inner$part"
+        "sample/Choice.ENTRY.part.storage.value.1.Inner.part"
+    );
+
+    let top = crate::types::type_name_child(type_name("sample"), "Host$Top");
+    ir.add_class(IrClass::synthetic(top));
+    let top_entry = member(&mut ir, top, "ENTRY$part");
+    let top_entry_id = ir.class_id_by_name(top_entry).expect("entry class");
+    ir.classes[top_entry_id as usize].is_enum_entry = true;
+    let top_inner = member(&mut ir, top_entry, "Inner$part");
+    assert_eq!(
+        encoded_id(&ir, top_inner),
+        "sample/Host$Top.ENTRY.part.Inner.part"
     );
 }
 
@@ -194,4 +205,74 @@ fn anonymous_provenance_does_not_classify_named_or_enum_entry_declarations() {
         "sample/Choice.ENTRY.storage.1"
     );
     assert_eq!(encoded_id(&ir, object), "sample/Choice$ENTRY$other$1");
+}
+
+#[test]
+fn nested_serializer_of_local_class_encodes_dollar_as_dot() {
+    let mut ir = IrFile::default();
+    let local = type_name("sample/MainKt$foo$Local");
+    let mut class = IrClass::synthetic(local);
+    class.is_local_class = true;
+    ir.add_class(class);
+    let serializer = member(&mut ir, local, "$serializer");
+    assert_eq!(
+        encoded_id(&ir, serializer),
+        "sample/MainKt$foo$Local..serializer"
+    );
+}
+
+#[test]
+fn continuation_under_callable_reference_or_lambda_inherits_local_status() {
+    let mut ir = IrFile::default();
+    let facade = type_name("sample/MainKt");
+    ir.add_class(IrClass::synthetic(facade));
+
+    let ref_name = type_name("sample/MainKt$box$1$1");
+    let mut ref_class = IrClass::synthetic(ref_name);
+    ref_class.func_ref = Some(crate::ir::FuncRef {
+        adapted: false,
+        fun_interface_constructor: false,
+        bound: false,
+        bound_contexts: 0,
+        field_capture_count: 0,
+        capture_fields: Vec::new(),
+        arity: 1,
+        is_suspend: true,
+        declaration_suspend: true,
+        module_target: None,
+        local_target: None,
+        owner_class: None,
+        fn_name: "ok".into(),
+        flags: 0,
+        dispatch: crate::ir::FrDispatch::Static,
+        call_owner: None,
+        call_name: "ok".into(),
+        reflection_name: None,
+        reflection_receiver_parameter: false,
+        reflection_target_ret_ty: None,
+        reflection_target_param_tys: None,
+        call_interface: false,
+        param_tys: vec![Ty::Unit],
+        ret_ty: Ty::String,
+        target_param_tys: Vec::new(),
+        target_ret_ty: Ty::String,
+        unbox_params: Vec::new(),
+        unbox_param_nullable: Vec::new(),
+        box_ret: None,
+        staticbound_recv_unbox: None,
+        bound_context_unbox: Vec::new(),
+        invoke: None,
+        function_type: Ty::String,
+        reflection_signature: None,
+        reflected: crate::ir::ReflectedCallable::Source,
+        reflected_function: None,
+        invoke_renamed: false,
+    });
+    ir.add_class(ref_class);
+
+    let cont = IrClass::synthetic(type_name("sample/MainKt$box$1$1$invoke$1"));
+    let cont_id = ir.add_class(cont);
+
+    assert!(super::is_local(&ir, &ir.classes[cont_id as usize]));
+    assert!(names(&ir).contains(&type_name("sample/MainKt$box$1$1$invoke$1")));
 }

@@ -83,40 +83,11 @@ impl BodyLowering<'_> {
         }
     }
 
-    /// The static class of an unconverted receiver. An enum entry's body is a subclass of its
-    /// enum, and the checker types an instance of it as the enum itself. kotlinc names the entry
-    /// class for a member reached through that instance (`Both$ONE.getN`), as it does for any
-    /// subclass's `this`.
+    /// The static class of an unconverted receiver.
     fn unconverted_dispatch_class(&self, receiver: crate::fir::FirExprId) -> Option<TypeName> {
         let expression = self.body.expr(receiver)?;
-        if let Some(&class) = self
-            .receiver_classifier_declaration(&expression.kind)
-            .and_then(|declaration| self.ir.checked_enum_entry_classes.get(&declaration))
-        {
-            return Some(self.ir.classes[class as usize].fq_name_id());
-        }
         match expression.ty.get().non_null().kind() {
             TyKind::Obj(class, _) => Some(class),
-            _ => None,
-        }
-    }
-
-    /// The classifier declaration whose instance the body's own dispatch receiver is.
-    fn receiver_classifier_declaration(
-        &self,
-        receiver: &crate::fir::FirExprKind,
-    ) -> Option<crate::fir::DeclarationId> {
-        match receiver {
-            crate::fir::FirExprKind::ImplicitReceiver { current, depth }
-                if self.dispatch_receiver_slot().is_some_and(|dispatch| {
-                    self.implicit_receiver_slot(*current, *depth) == Some(dispatch)
-                }) =>
-            {
-                self.body.lexical_class_owner()
-            }
-            crate::fir::FirExprKind::EnclosingReceiver { path } if path.is_empty() => {
-                self.body.lexical_class_owner()
-            }
             _ => None,
         }
     }
@@ -130,5 +101,49 @@ impl BodyLowering<'_> {
         if let Some(class) = class {
             self.ir.dispatch_classes.insert(call, class);
         }
+    }
+
+    /// The forwarder of `class` the member call of the selected dependency declaration `target` is
+    /// bound to, when the class delegates the interface that declares it: kotlinc calls the
+    /// class's own forwarder. A collection member with a special bridge keeps its interface
+    /// signature, as in the forwarder. Two forwarders overriding one target cannot both be
+    /// written: kotlinc requires the class to override it explicitly then, and that override is
+    /// no forwarder, so the call keeps the interface member.
+    pub(super) fn delegated_forwarder(
+        &self,
+        class: Option<TypeName>,
+        target: crate::fir::ExternalCallableId,
+    ) -> Option<Box<crate::ir::IrDelegatedForwarder>> {
+        let declaration = self.index.classifier_declaration(class?)?;
+        let header = self.index.classifier_header(declaration)?;
+        let mut bound = header
+            .interface_delegations
+            .iter()
+            .flat_map(|delegation| delegation.members.iter())
+            .filter_map(|member| match member {
+                crate::fir::ResolvedDelegatedMember::Function(function) => Some(function),
+                crate::fir::ResolvedDelegatedMember::Property(_) => None,
+            })
+            .filter(|function| {
+                function.overridden.iter().any(|overridden| {
+                    overridden.target
+                        == crate::fir::ResolvedFunctionOverrideTarget::External(target)
+                        && overridden.collection_barrier.is_none()
+                })
+            });
+        // Two forwarders override the same target only when the class writes an explicit override
+        // (which kotlinc requires if omitted), so a unique match means the call goes through it.
+        let (Some(function), None) = (bound.next(), bound.next()) else {
+            return None;
+        };
+        Some(Box::new(crate::ir::IrDelegatedForwarder {
+            parameters: function
+                .call
+                .parameters
+                .iter()
+                .map(|parameter| parameter.get())
+                .collect(),
+            result: function.call.result.get(),
+        }))
     }
 }

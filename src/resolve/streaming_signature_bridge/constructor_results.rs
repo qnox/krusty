@@ -14,10 +14,7 @@ pub(super) fn selected_sam_constructor_result(
 ) -> Option<Ty> {
     let module =
         crate::module_symbols::ModuleSymbols::for_file(semantics.table, scope.source.raw());
-    let source = crate::symbol_source::CompositeSource::new(vec![
-        &module as &dyn crate::symbol_source::SymbolSource,
-        &*semantics.table.libraries as &dyn crate::symbol_source::SymbolSource,
-    ]);
+    let source = semantics.source_over(&module);
     let classifier = crate::symbol_source::SymbolSource::classifier(&source, internal)?;
     if !type_arguments.is_empty() && type_arguments.len() != classifier.type_params.len() {
         return None;
@@ -47,6 +44,12 @@ impl ProductionSignatureSemantics<'_> {
                 unlisted_constructor_type(selected, owner, explicit_type_arguments, expected);
             return crate::fir::ResolvedTy::new(result).map_err(|_| Self::failure());
         };
+        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+        let source = self.source_over(&module);
+        // A projected argument (a lambda returning `Box<*>`) relates through its capture.
+        let captures =
+            crate::resolve::receiver_capture::projection_capture::CallCaptures::new(&source);
+        let arguments = &captures.operands(arguments);
         // Constructor selection has already applied explicit arguments, literal adaptation,
         // generic bounds, and overload mapping to `member.ret`. Seed those selected classifier
         // arguments before filling any still-unbound variable from the raw expression types; doing
@@ -83,6 +86,9 @@ impl ProductionSignatureSemantics<'_> {
             });
         let mut inferred = crate::symbol_resolver::GSigBinds::default();
         for (parameter, argument) in declared_parameters.iter().zip(arguments) {
+            if super::call_argument_kinds::nested_result_template(*argument).is_some() {
+                continue;
+            }
             crate::symbol_resolver::unify_inferred_ty(*parameter, *argument, &mut inferred);
         }
         let mut completed_bindings = bindings.clone();
@@ -103,9 +109,6 @@ impl ProductionSignatureSemantics<'_> {
         // otherwise the selected semantic result remains authoritative. This is generic
         // constructor inference—value classes use the same path as ordinary classes.
         let completed_is_valid = member.generic_sig.as_ref().is_none_or(|signature| {
-            let module =
-                crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-            let source = self.source_over(&module);
             let oracle = crate::symbol_resolver::SourceOracle(&source);
             crate::symbol_resolver::generic_bindings_satisfy_bounds(
                 signature,
@@ -133,8 +136,6 @@ impl ProductionSignatureSemantics<'_> {
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
-        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-        let source = self.source_over(&module);
         crate::symbol_resolver::seed_unbound_constructor_result_from_symbols(
             &source,
             owner,
@@ -194,6 +195,6 @@ impl ProductionSignatureSemantics<'_> {
             }
         }
         let result = Ty::obj_args_name(owner, &result_arguments);
-        crate::fir::ResolvedTy::new(result).map_err(|_| Self::failure())
+        crate::fir::ResolvedTy::new(captures.published_result(result)).map_err(|_| Self::failure())
     }
 }
