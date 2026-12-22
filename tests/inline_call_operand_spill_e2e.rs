@@ -193,3 +193,30 @@ fn a_catching_reified_inline_body_after_a_pushed_argument_runs() {
         Some("OK")
     );
 }
+
+/// A suspension inside an inline call's operand: the caller's stack is saved after the call's own
+/// operands are bound, so the captured `var` of the lambda argument is loaded and stored before the
+/// receiver of the assignment is saved.
+const CAPTURED_VAR_SUSPEND_ASSIGNMENT: &str = "import kotlin.coroutines.*\n\
+    \n\
+    class Runner {\n\
+    \x20   fun run(): Int {\n\
+    \x20       var waiting: Continuation<Int>? = null\n\
+    \x20       var result = 0\n\
+    \x20       val body: suspend () -> Unit = {\n\
+    \x20           result = suspendCoroutine<Int> { waiting = it } + 1\n\
+    \x20       }\n\
+    \x20       body.startCoroutine(Continuation(EmptyCoroutineContext) { })\n\
+    \x20       waiting!!.resume(41)\n\
+    \x20       return result\n\
+    \x20   }\n\
+    }\n";
+
+#[test]
+fn a_suspension_in_an_inline_call_saves_the_stack_after_the_calls_operands() {
+    common::assert_class_code_matches_kotlinc(
+        "InlineSuspensionOperandOrder",
+        CAPTURED_VAR_SUSPEND_ASSIGNMENT,
+        "Runner$run$body$1",
+    );
+}
