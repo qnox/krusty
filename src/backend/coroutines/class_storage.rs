@@ -76,8 +76,8 @@ pub(super) fn plan_frame_values(
         else {
             continue;
         };
-        if let Some(element) = ir.shared_cell_initializer_element(*initializer) {
-            shared_cell_elements.insert(*index, element);
+        if let IrExpr::RefNew { elem, .. } = ir.expr(*initializer) {
+            shared_cell_elements.insert(*index, *elem);
         }
     }
 
@@ -269,6 +269,7 @@ impl MachineStorage for ContinuationFields {
         let result = self.read(ir, self.result);
         let rethrown = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target: self.runtime.throw_on_failure,
                 default_provider: None,
                 params: vec![self.runtime.throw_on_failure_receiver],

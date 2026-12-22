@@ -71,6 +71,31 @@ impl Body<'_> {
         Ok(())
     }
 
+    /// Record the shared-capture cells carried in a class constructor's parameter prefix, matching
+    /// `constructor_argument_carrier`.
+    pub(super) fn shared_cell_constructor_parameters(
+        &mut self,
+        class: ClassId,
+        parameter_count: usize,
+    ) -> Result<(), Unsupported> {
+        let cells = self.ir.classes[class as usize]
+            .ctor_args
+            .iter()
+            .take(parameter_count)
+            .enumerate()
+            .filter_map(|(index, argument)| {
+                let field = argument.field_index?;
+                let elem = *self.ir.shared_class_capture_fields.get(&(class, field))?;
+                Some((index as u32, elem))
+            })
+            .collect::<Vec<_>>();
+        for (index, elem) in cells {
+            let cell = self.cell_type(elem)?;
+            self.cells.insert(1 + index, cell);
+        }
+        Ok(())
+    }
+
     /// Only an authenticated receiving parameter permits passing the holder itself.
     pub(super) fn function_argument(
         &mut self,
@@ -92,20 +117,19 @@ impl Body<'_> {
         }
     }
 
-    /// Declare value `index` as the cell `init` creates or reads from a capture field.
+    /// Declare value `index` as the cell `init` yields: one an [`IrExpr::RefNew`] creates, or the
+    /// one a shared class capture field stores.
     pub(super) fn shared_cell_variable(
         &mut self,
         index: u32,
         init: u32,
     ) -> Result<(), Unsupported> {
-        let elem = self
-            .ir
-            .shared_cell_initializer_element(init)
-            .ok_or("a shared cell declared without its cell")?;
-        let cell = if matches!(self.ir.expr(init), IrExpr::RefNew { .. }) {
-            self.new_cell(init)?
-        } else {
-            self.cell_holder(init, elem)?
+        let Some(elem) = self.ir.shared_cell_element(init) else {
+            return Err("a shared cell declared without its cell".to_string());
+        };
+        let cell = match self.ir.expr(init) {
+            IrExpr::RefNew { .. } => self.new_cell(init)?,
+            _ => self.cell_holder(init, elem)?,
         };
         let local = self.local(ValType::nullable(cell));
         self.code.local_set(local);

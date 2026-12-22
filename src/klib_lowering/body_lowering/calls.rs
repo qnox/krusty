@@ -1164,12 +1164,9 @@ impl BodyLowering<'_> {
                 .map(|slot| (slot, receiver)),
             // A member call leaving arguments to their defaults is a method call whatever the
             // member's modality, as a source call of one is: its entry decides how it dispatches.
-            // An inline-only member is expanded where it is called and has no dispatch to enter.
-            (Callee::LocalWithDefaults { function, .. }, Some(receiver)) => self
-                .ir
-                .method_slot(*function)
-                .filter(|_| !self.ir.inline_only_fns.contains(function))
-                .map(|slot| (slot, receiver)),
+            (Callee::LocalWithDefaults { function, .. }, Some(receiver)) => {
+                self.ir.method_slot(*function).map(|slot| (slot, receiver))
+            }
             _ => None,
         };
         let call = match overridable {
@@ -1529,6 +1526,9 @@ impl BodyLowering<'_> {
         let signature = crate::libraries::KlibDeclarationSignature::Accessor(accessor.clone());
         if let Some((classifier, member)) = self.linker.implicit_enum_member(self.ir, &signature)? {
             return self.implicit_enum_member(classifier, member, access, ty);
+        }
+        if self.linker.lateinit_initialization(&signature)? {
+            return self.lateinit_initialization(access, ty);
         }
         if access.type_arguments.is_empty() {
             if let Some(primitive) = self.linker.common_primitive(&signature)? {

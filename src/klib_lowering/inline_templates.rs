@@ -1188,6 +1188,7 @@ impl TemplateCalls<'_, '_> {
                     header.linked_signature();
                 LinkedCallee {
                     callee: Callee::External {
+                        delegated_forwarder: None,
                         target,
                         default_provider: None,
                         params: params.to_vec(),
@@ -1317,6 +1318,7 @@ fn generic_call(
     let ret = realization.callable.ret;
     Ok(LinkedCallee {
         callee: Callee::External {
+            delegated_forwarder: None,
             target,
             default_provider: None,
             params: params.clone(),
@@ -1413,6 +1415,7 @@ fn member_call(
     let ret = realization.callable.ret;
     Ok(LinkedCallee {
         callee: Callee::External {
+            delegated_forwarder: None,
             target,
             default_provider: None,
             params: params.clone(),

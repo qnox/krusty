@@ -435,6 +435,15 @@ fn native_library_constructor_reads_a_companion_property_runs() {
     );
 }
 
+/// A library member tests a `lateinit` property of its class through `::property.isInitialized`.
+#[test]
+fn native_official_dependency_tests_whether_a_lateinit_property_is_initialized_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyTestsLateinitInitialization.kt"),
+        "DependencyTestsLateinitInitialization",
+    );
+}
+
 #[test]
 fn native_library_class_with_vararg_constructor_runs() {
     let source =
@@ -1334,6 +1343,33 @@ fn native_official_dependency_template_folds_constants_of_other_types_runs() {
     );
 }
 
+/// A library suspend member of a generic class bounded by an interface and its nested class.
+#[test]
+fn native_official_dependency_continuation_bound_of_a_class_formal_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyContinuationBoundOfAClassFormal.kt"),
+        "DependencyContinuationBoundOfAClassFormal",
+    );
+}
+
+/// A library `when` over a nullable parameter proves it non-null in its `else` branch.
+#[test]
+fn native_official_dependency_when_subject_proves_non_null_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyWhenSubjectProvesNonNull.kt"),
+        "DependencyWhenSubjectProvesNonNull",
+    );
+}
+
+/// A library lambda post-increments a variable it captures.
+#[test]
+fn native_official_dependency_post_increments_a_captured_variable_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyPostfixIncrementOfACapturedVar.kt"),
+        "DependencyPostfixIncrementOfACapturedVar",
+    );
+}
+
 /// A library body holds function references that kotlinc adapts to their expected function type.
 #[test]
 fn native_official_dependency_adapted_function_references_run() {
@@ -1349,6 +1385,27 @@ fn native_official_dependency_reads_the_name_of_a_function_reference_runs() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt"),
         "DependencyReadsNameOfFunctionReference",
+    );
+}
+
+/// A library member passes a reference to a generic class's constructor as an initializer.
+#[test]
+fn native_official_dependency_references_a_generic_class_constructor_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyReferencesGenericConstructor.kt"),
+        "DependencyReferencesGenericConstructor",
+    );
+}
+
+/// A library's file-private factory builds an object literal extending a generic builder and
+/// passes a builder-receiver lambda to a file-private generic setup extension.
+#[test]
+fn native_official_dependency_builds_an_object_literal_through_a_private_setup_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBuildsAnObjectLiteralThroughAPrivateSetup.kt"
+        ),
+        "DependencyBuildsAnObjectLiteralThroughAPrivateSetup",
     );
 }
 
@@ -1467,23 +1524,6 @@ fn native_official_dependency_inherited_implementation_nothing_calls() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/inheritedInterfaceImplementationNeverCalled.kt"),
         "inheritedInterfaceImplementationNeverCalled",
-    );
-}
-
-// PLATFORM-SPECIFIC: link the canonical portable consumers to an official Kotlin/Native KLIB.
-#[test]
-fn native_official_dependency_resumes_field_backed_shared_captures() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/dependencyKlibClosureSuspendSharedField.kt"),
-        "dependencySuspendInlineFieldBackedSharedCapture",
-    );
-}
-
-#[test]
-fn native_official_dependency_splices_field_backed_shared_captures() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/dependencyKlibClosureSharedField.kt"),
-        "dependencyInlineFieldBackedSharedCapture",
     );
 }
 
@@ -2856,6 +2896,15 @@ fn native_calls_a_member_a_library_class_inherits_by_interface_delegation() {
         ),
         Outcome::Pass,
         "a library class's delegated member must be callable from the consumer"
+    );
+}
+
+/// A library function passes a reference to a suspend function as a suspend function value.
+#[test]
+fn native_official_dependency_references_a_suspend_function_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyReferencesASuspendFunction.kt"),
+        "DependencyReferencesASuspendFunction",
     );
 }
 

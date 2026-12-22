@@ -457,8 +457,6 @@ impl Expansion {
         let mut lambdas = Vec::new();
         let mut operands = Vec::new();
         let ordinal_base = usize::from(dispatch_receiver.is_some());
-        // Only closures left after preparing the callee are created at runtime.
-        self.prepare(ir, function)?;
         let body = Self::body(ir, function)?;
         let modifiers = ir
             .facts(function)
@@ -607,7 +605,7 @@ impl Expansion {
             IrExpr::GetValue(slot)
                 if self.lambdas.contains_key(&slot) || self.passed_on.contains(&slot) =>
             {
-                return Ok(Some(slot));
+                return Ok(Some(slot))
             }
             IrExpr::Lambda {
                 impl_fn,
@@ -617,11 +615,7 @@ impl Expansion {
             } => {
                 let types = ir.functions[impl_fn as usize].params.clone();
                 let mut slots = Vec::with_capacity(captures.len());
-                for (ordinal, (capture, ty)) in captures.into_iter().zip(types).enumerate() {
-                    if let Some(slot) = shared_capture_slot(ir, impl_fn, ordinal, capture)? {
-                        slots.push(slot);
-                        continue;
-                    }
+                for (capture, ty) in captures.into_iter().zip(types) {
                     // A captured parameter that stands in for a lambda keeps standing in for it,
                     // so that the lambda's invocations of it are expanded too.
                     if let IrExpr::GetValue(captured) = *ir.expr(capture) {
@@ -886,23 +880,27 @@ impl Expansion {
         site: ExprId,
         bindings: &TypeBindings,
     ) -> Result<(), KlibBodyDeclineReason> {
-        let Some((impl_fn, captures, args)) = suspension_lambda(ir, site) else {
+        // A prepared copy already holds the primitive expanded: its suspension point is the
+        // operand of `returnIfSuspended`, which has no block left to expand.
+        let IrExpr::InvokeFunction { func, args, .. } = ir.expr(site).clone() else {
             return Ok(());
         };
-        let mut operands = Vec::with_capacity(captures.len() + args.len());
-        for (ordinal, capture) in captures.iter().copied().enumerate() {
-            let operand = match shared_capture_slot(ir, impl_fn, ordinal, capture)? {
-                Some(slot) => InlineOperand::Slot(slot),
-                None => match ir.expr(capture) {
-                    IrExpr::GetValue(slot) if self.lambdas.contains_key(slot) => {
-                        InlineOperand::Slot(*slot)
-                    }
-                    _ => InlineOperand::Value(capture),
-                },
-            };
-            operands.push(operand);
-        }
-        operands.extend(args.iter().copied().map(InlineOperand::Value));
+        let IrExpr::Lambda {
+            impl_fn, captures, ..
+        } = ir.expr(func).clone()
+        else {
+            return Ok(());
+        };
+        let operands = captures
+            .into_iter()
+            .map(|capture| match ir.expr(capture) {
+                IrExpr::GetValue(slot) if self.lambdas.contains_key(slot) => {
+                    InlineOperand::Slot(*slot)
+                }
+                _ => InlineOperand::Value(capture),
+            })
+            .chain(args.into_iter().map(InlineOperand::Value))
+            .collect();
         self.splice_bound(ir, site, impl_fn, operands, Vec::new(), bindings)?;
         // The block runs only as its expansions, never created.
         ir.inline_only_fns.insert(impl_fn);
@@ -936,32 +934,6 @@ impl Expansion {
             )
         })?;
         Ok(slot)
-    }
-}
-
-/// Reuse the caller's slot for a shared capture. An authenticated field read
-/// needs its own holder local so it evaluates once in capture order.
-fn shared_capture_slot(
-    ir: &IrFile,
-    implementation: FunId,
-    ordinal: usize,
-    capture: ExprId,
-) -> Result<Option<u32>, KlibBodyDeclineReason> {
-    let parameter = u32::try_from(ordinal).expect("a lambda capture fits u32");
-    let Some(&element) = ir
-        .shared_capture_parameters
-        .get(&(implementation, parameter))
-    else {
-        return Ok(None);
-    };
-    match ir.expr(capture) {
-        IrExpr::GetValue(slot) => Ok(Some(*slot)),
-        IrExpr::GetField { .. } if ir.shared_cell_initializer_element(capture) == Some(element) => {
-            Ok(None)
-        }
-        _ => Err(KlibBodyDeclineReason::UnsupportedOperation(
-            "an inlined lambda's shared capture without a declared cell holder",
-        )),
     }
 }
 
@@ -1082,40 +1054,12 @@ fn used_as_value(ir: &IrFile, body: ExprId, slot: u32) -> bool {
     false
 }
 
-/// The precise continuation-block invocation that will splice its lambda rather than create it.
-fn suspension_lambda(ir: &IrFile, site: ExprId) -> Option<(FunId, &[ExprId], &[ExprId])> {
-    if !ir.is_unintercepted_suspension(site) {
-        return None;
-    }
-    let IrExpr::InvokeFunction { func, args, .. } = ir.expr(site) else {
-        return None;
-    };
-    let IrExpr::Lambda {
-        impl_fn, captures, ..
-    } = ir.expr(*func)
-    else {
-        return None;
-    };
-    Some((*impl_fn, captures, args))
-}
-
 /// Whether an evaluated lambda captures the frame's slot. A lambda body has its own slots.
 fn lambda_captures(ir: &IrFile, root: ExprId, slot: u32) -> bool {
     let mut pending = vec![(root, false)];
     let mut seen = HashSet::default();
     while let Some((expression, in_capture)) = pending.pop() {
         if !seen.insert((expression, in_capture)) {
-            continue;
-        }
-        if let Some((_, captures, args)) = suspension_lambda(ir, expression) {
-            // The block's direct inputs are forwarded into its splice. A closure created while
-            // evaluating one of those inputs can still capture this frame.
-            pending.extend(
-                captures
-                    .iter()
-                    .chain(args)
-                    .map(|&input| (input, in_capture)),
-            );
             continue;
         }
         match ir.expr(expression) {
@@ -1159,36 +1103,4 @@ pub(super) fn is_interface(
             "an object literal's supertype {name:?} is not a selected classifier"
         ))
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_retained_capture_needs_a_materialized_parameter() {
-        let mut ir = IrFile::default();
-        let slot = 4;
-        let capture = ir.add_expr(IrExpr::GetValue(slot));
-        let lambda = ir.add_expr(IrExpr::Lambda {
-            impl_fn: 0,
-            arity: 1,
-            captures: vec![capture],
-            sam: None,
-            inline_body: None,
-        });
-        let continuation = ir.add_expr(IrExpr::CurrentContinuation);
-        let suspension = ir.add_expr(IrExpr::InvokeFunction {
-            func: lambda,
-            args: vec![continuation],
-            params: vec![Ty::obj("kotlin/coroutines/Continuation")],
-            ret: Ty::Int,
-            owner: None,
-        });
-        ir.mark_unintercepted_suspension(suspension, Ty::Int, None);
-
-        assert!(!lambda_captures(&ir, suspension, slot));
-        assert!(lambda_captures(&ir, lambda, slot));
-        assert!(!lambda_captures(&ir, lambda, slot + 1));
-    }
 }

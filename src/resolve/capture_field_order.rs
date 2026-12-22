@@ -13,7 +13,8 @@ use super::scope::PathRoot;
 use super::CheckerScope;
 use super::{
     AnonymousObjectCapture, AnonymousObjectCaptureSource, ExprLowering, Local,
-    ReceiverFnValueOrigin, ResolvedCall, SelectedContextSources, StmtLowering, Ty,
+    ReceiverFnValueOrigin, ResolvedCall, ResolvedContextArgument, SelectedContextSources,
+    StmtLowering, Ty,
 };
 use crate::ast::{
     ClassDecl, ClassInit, CtorDelegation, Decl, DeclId, Expr, ExprId, FunBody, FunDecl, Stmt,
@@ -21,6 +22,23 @@ use crate::ast::{
 };
 use crate::diag::Span;
 use crate::fx_hash::{HashMap, HashSet};
+
+/// Whether `delegate` is a non-contextual callable reference (`by receiver::property`).
+///
+/// Such a delegate is copied into the generated member accessors, so the captures it names cannot
+/// stay constructor-parameter-only. A contextual reference instead keeps a `$delegate` field
+/// initialized in `<init>`. The resolver's capture layout and the body checker both ask this one
+/// question so that they agree on where a captured value is read.
+pub(crate) fn is_property_reference_delegate(
+    file: &crate::ast::File,
+    context_args: &HashMap<ExprId, Vec<ResolvedContextArgument>>,
+    delegate: ExprId,
+) -> bool {
+    matches!(file.expr(delegate), Expr::CallableRef { .. })
+        && !context_args
+            .get(&delegate)
+            .is_some_and(|args| !args.is_empty())
+}
 
 /// Reconcile `selected` with the fields a previous check `established`. Returns the capture list
 /// and, for each established field, its new ordinal (`None` when the capture was dropped).
@@ -65,7 +83,26 @@ pub(super) fn reconcile(
     (selected, field_remap)
 }
 
-fn same_capture(capture: &AnonymousObjectCapture, exact: &AnonymousObjectCapture) -> bool {
+/// Map each entry of `original` to its matching ordinal in `selected` (`None` if dropped).
+pub(super) fn field_remap(
+    original: &[AnonymousObjectCapture],
+    selected: &[AnonymousObjectCapture],
+) -> Vec<Option<u32>> {
+    original
+        .iter()
+        .map(|exact| {
+            selected
+                .iter()
+                .position(|capture| same_capture(capture, exact))
+                .and_then(|position| u32::try_from(position).ok())
+        })
+        .collect()
+}
+
+pub(super) fn same_capture(
+    capture: &AnonymousObjectCapture,
+    exact: &AnonymousObjectCapture,
+) -> bool {
     capture.enum_entry_storage == exact.enum_entry_storage
         && match (capture.source, exact.source) {
             (
@@ -174,69 +211,115 @@ pub(super) fn order_receivers_by_first_use(
 /// outer instance's storage). A data class's generated `copy` constructs the class again from its
 /// storage, so its captures all keep fields. A shared cell keeps its field as well; keeping one in
 /// its parameter alone is not modelled yet.
+pub(super) struct AnonymousCaptureFinalization<'a> {
+    pub(super) declaration: DeclId,
+    pub(super) construction: ExprId,
+    pub(super) candidates: &'a [super::AnonymousCaptureCandidate],
+    pub(super) established: Option<&'a [AnonymousObjectCapture]>,
+    pub(super) postponed: bool,
+    pub(super) forwarded: &'a super::receiver_uses::ReceiverUseSites,
+}
+
+fn has_undetermined_candidate(candidates: &[super::AnonymousCaptureCandidate]) -> bool {
+    let undetermined = |ty: Ty| ty.mentions_pending() || ty.mentions_type_variable();
+    candidates.iter().any(|candidate| {
+        undetermined(candidate.ty) || candidate.delegate_storage.is_some_and(undetermined)
+    })
+}
+
 impl super::Checker<'_> {
     pub(super) fn record_provisional_anonymous_captures(
         &mut self,
+        declaration: DeclId,
         construction: ExprId,
         candidates: &[super::AnonymousCaptureCandidate],
-    ) {
+    ) -> Option<Vec<AnonymousObjectCapture>> {
+        let established = self
+            .discovered_anonymous_captures
+            .get(&declaration)
+            .cloned();
         let local_operator_callables = SelectedLocalOperatorCallables::from_checker(self);
-        let _ = super::anonymous_object_capture::record_anonymous_construction_captures(
+        super::anonymous_object_capture::record_anonymous_construction_captures(
             self.file,
-            construction,
-            &self.anonymous_lexical_scope,
-            candidates,
-            true,
-            super::anonymous_object_capture::SelectedLocalCallableCaptures {
-                calls: &self.resolved_calls,
-                expressions: &self.expr_lowers,
-                statements: &self.stmt_lowers,
-                local_operator_callables: &local_operator_callables,
-                constructor_arguments: super::capture_storage::ConstructorArgumentUses::Candidates,
-                forwarded: None,
+            super::anonymous_object_capture::AnonymousCaptureRecording {
+                construction,
+                lexical_scope: &self.anonymous_lexical_scope,
+                candidates,
+                established: established.as_deref(),
+                preserve_missing: true,
+                selected_local_callables:
+                    super::anonymous_object_capture::SelectedLocalCallableCaptures {
+                        calls: &self.resolved_calls,
+                        expressions: &self.expr_lowers,
+                        statements: &self.stmt_lowers,
+                        local_operator_callables: &local_operator_callables,
+                        constructor_arguments:
+                            super::capture_storage::ConstructorArgumentUses::Candidates,
+                        forwarded: None,
+                    },
             },
             &mut self.discovered_anonymous_captures,
         );
+        established
     }
 
     /// Finalize the selected anonymous prefix before publishing its checked lifetime demands.
     pub(super) fn finish_anonymous_capture_layout(
         &mut self,
         scope: &CheckerScope<'_>,
-        declaration: DeclId,
-        construction: ExprId,
-        candidates: &[super::AnonymousCaptureCandidate],
-        provisional: bool,
-        forwarded: &super::receiver_uses::ReceiverUseSites,
+        finalization: AnonymousCaptureFinalization<'_>,
     ) -> bool {
+        let AnonymousCaptureFinalization {
+            declaration,
+            construction,
+            candidates,
+            established,
+            postponed,
+            forwarded,
+        } = finalization;
         let Some(owner) = self.body_class_storage_owner(declaration) else {
             return false;
         };
+        let provisional = postponed || has_undetermined_candidate(candidates);
+        if !provisional {
+            self.finalized_anonymous_captures.insert(declaration);
+        }
         let original = self
             .discovered_anonymous_captures
             .get(&declaration)
             .cloned()
             .unwrap_or_default();
         let local_operator_callables = SelectedLocalOperatorCallables::from_checker(self);
-        let fields = super::anonymous_object_capture::record_anonymous_construction_captures(
+        super::anonymous_object_capture::record_anonymous_construction_captures(
             self.file,
-            construction,
-            &self.anonymous_lexical_scope,
-            candidates,
-            provisional,
-            super::anonymous_object_capture::SelectedLocalCallableCaptures {
-                calls: &self.resolved_calls,
-                expressions: &self.expr_lowers,
-                statements: &self.stmt_lowers,
-                local_operator_callables: &local_operator_callables,
-                constructor_arguments: super::capture_storage::ConstructorArgumentUses::Checked {
-                    expressions: &self.expr_lowers,
-                    types: &self.expr_types,
-                    delegations: &self.resolved_primary_ctor_delegations,
-                },
-                forwarded: Some(forwarded),
+            super::anonymous_object_capture::AnonymousCaptureRecording {
+                construction,
+                lexical_scope: &self.anonymous_lexical_scope,
+                candidates,
+                established,
+                preserve_missing: provisional,
+                selected_local_callables:
+                    super::anonymous_object_capture::SelectedLocalCallableCaptures {
+                        calls: &self.resolved_calls,
+                        expressions: &self.expr_lowers,
+                        statements: &self.stmt_lowers,
+                        local_operator_callables: &local_operator_callables,
+                        constructor_arguments:
+                            super::capture_storage::ConstructorArgumentUses::Checked {
+                                expressions: &self.expr_lowers,
+                                types: &self.expr_types,
+                                delegations: &self.resolved_primary_ctor_delegations,
+                            },
+                        forwarded: Some(forwarded),
+                    },
             },
             &mut self.discovered_anonymous_captures,
+        );
+        let fields = field_remap(
+            &original,
+            self.discovered_anonymous_captures
+                .get(&declaration)
+                .map_or(&[], Vec::as_slice),
         );
         // Descendants were checked against provisional fields. Rewrite their selected sources
         // through the finalized permutation instead of replaying the nested class bodies.
@@ -287,7 +370,7 @@ impl super::Checker<'_> {
             .map_or(&[][..], Vec::as_slice);
         let Some(owner) = self.body_class_storage_owner(declaration) else {
             self.diags
-                .error(class.span, "class storage has no checked classifier owner");
+                .internal_error(class.span, "class storage has no checked classifier owner");
             return;
         };
         let mut uses = FirstUses::for_class(
@@ -336,13 +419,13 @@ impl super::Checker<'_> {
             .collect::<Vec<_>>();
         let Some(owner) = self.body_class_storage_owner(declaration) else {
             self.diags
-                .error(class.span, "class storage has no checked classifier owner");
+                .internal_error(class.span, "class storage has no checked classifier owner");
             return;
         };
         let mut uses = FirstUses::for_class(self, scope, None, (owner, class), captures, &bindings);
         uses.collect(Closure::Class(class, Some(declaration)));
         if let Some(unordered) = uses.unordered.take() {
-            self.diags.error(
+            self.diags.internal_error(
                 class.span,
                 format!("internal error: anonymous class: {unordered}"),
             );
@@ -873,6 +956,9 @@ enum Closure<'w> {
     ConstructorLambda(ExprId, CaptureReadNamespace),
     /// A local function or classifier, included where it is used.
     Included(Inclusion),
+    /// A local superclass whose constructor receives this class's constructor-prefix parameters
+    /// directly, without reading backing fields of this class.
+    Superclass(DeclId),
     /// A local function referenced or called in constructor code: its captures follow the
     /// enclosing closure's own reads, and unshared value captures come from the constructor
     /// parameters rather than storage fields.
@@ -1120,6 +1206,9 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             Closure::ConstructorLocalFunction(statement, site) => {
                 self.constructor_local_function(statement, site, &mut closure_uses);
             }
+            Closure::Superclass(superclass) => {
+                self.superclass_captures(superclass, &mut closure_uses);
+            }
             Closure::DelegateDispatch(field) => self.stored_use(field, &mut closure_uses),
         }
         closure_uses.nested.sort_by_key(|(position, _)| *position);
@@ -1238,8 +1327,25 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             match step {
                 ClassInit::PropInit(index) => {
                     let property = &class.body_props[*index];
-                    for expression in property.init.into_iter().chain(property.delegate) {
-                        self.expression(expression, uses);
+                    if let Some(init) = property.init {
+                        self.expression(init, uses);
+                    }
+                    if let Some(delegate) = property.delegate {
+                        // Non-contextual property-reference delegates (`by x::p`) are lowered into
+                        // member accessors, so captures they name must stay stored. Contextual
+                        // property-reference delegates keep a `$delegate` field initialized in
+                        // `<init>`, so their captures stay construction-only.
+                        let callable_ref_delegate = is_property_reference_delegate(
+                            self.checker.file,
+                            &self.checker.context_args,
+                            delegate,
+                        );
+                        let previous = self.use_site;
+                        if callable_ref_delegate {
+                            self.use_site = CaptureUseSite::Body;
+                        }
+                        self.expression(delegate, uses);
+                        self.use_site = previous;
                     }
                 }
                 ClassInit::Block(body) => self.expression(*body, uses),
@@ -1273,8 +1379,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             self.checker
                 .local_superclass_declaration(declaration, class)
         }) {
-            uses.nested
-                .push((0, Closure::Included(Inclusion::Classifier(superclass))));
+            uses.nested.push((0, Closure::Superclass(superclass)));
         }
         for method in &class.methods {
             let roots = callable_roots(&method.params, &method.body);
@@ -1417,6 +1522,15 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         }
     }
 
+    /// Captures forwarded to a local superclass constructor. Both primary and secondary `super(...)`
+    /// delegations forward this class's constructor-prefix parameters directly, without reading a
+    /// backing field on this class. Leave `self.included` untouched so a separate construction of
+    /// `superclass` inside a member body still marks its captures as stored.
+    fn superclass_captures(&mut self, declaration: DeclId, uses: &mut ClosureUses<'w>) {
+        let carried = self.carried_fields(declaration, uses);
+        uses.direct.extend(carried);
+    }
+
     /// An anonymous object constructed in this class's constructor code. Each value it carries
     /// from this class is passed from the constructor parameter at `construction`, so it is a
     /// construction read rather than a use of storage. A shared cell keeps its field, as a direct
@@ -1481,6 +1595,13 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                 let inner = self.inner_classes.contains(&declaration);
                 if inner {
                     self.class(class, None, uses);
+                    if let Some(superclass) = self
+                        .checker
+                        .local_superclass_declaration(declaration, class)
+                    {
+                        uses.nested
+                            .push((0, Closure::Included(Inclusion::Classifier(superclass))));
+                    }
                 }
                 return Vec::new();
             }

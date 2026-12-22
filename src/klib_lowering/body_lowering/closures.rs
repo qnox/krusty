@@ -13,7 +13,7 @@ use crate::ir::{
 use crate::metadata::klib_ir::tree::{
     KlibIrBody, KlibIrExprId, KlibIrFunction, KlibIrFunctionId, KlibIrStatement,
 };
-use crate::metadata::klib_ir::{KlibIrSymbol, KlibIrSymbolKind};
+use crate::metadata::klib_ir::KlibIrSymbol;
 use crate::types::TyKind;
 
 /// The enclosing values a lifted closure or local function captures, as its capture parameters
@@ -121,7 +121,19 @@ impl<'a> BodyLowering<'a> {
             types,
             &inputs.captures,
         )?;
-        if header.params()[inputs.captures.len()..] != *signature.params
+        // The closure is invoked with the function type's arguments, so each declared parameter
+        // takes a supertype of the type's: Compose declares `$composer` as `Composer?` for the
+        // function type's `Composer`.
+        let declared = &header.params()[inputs.captures.len()..];
+        if declared.len() != signature.params.len()
+            || !declared
+                .iter()
+                .zip(signature.params.iter())
+                .all(|(declared, invoked)| {
+                    declared == invoked
+                        || *declared == crate::types::Ty::nullable(*invoked)
+                        || self.is_supertype_of(*declared, *invoked)
+                })
             || header.result() != signature.ret
         {
             return Err(mismatch(
@@ -195,7 +207,11 @@ impl<'a> BodyLowering<'a> {
                 continue;
             }
             let ordinal = u32::try_from(inputs.captures.len()).expect("a capture list fits u32");
-            let cell = self.cell_element(&symbol);
+            let cell = match self.locals.get(&symbol) {
+                Some(local) if local.shared => Some(local.ty),
+                Some(_) => None,
+                None => self.captured_cell(&symbol).map(|(_, element)| element),
+            };
             let mut capture = if let Some(local) = self.locals.get(&symbol) {
                 if local.mutable && !local.shared {
                     return unsupported("a mutable closure capture");
@@ -238,37 +254,6 @@ impl<'a> BodyLowering<'a> {
                     ty,
                     identity: IrParameterIdentity::captured_receiver(0),
                     receiver: Some(receiver),
-                }
-            } else if let Some(field) = self.captures.get(&symbol).copied() {
-                let class = &self.ir.classes[field.class as usize];
-                let ty = class.fields[field.index as usize].ty;
-                // The object's capture fields and constructor capture prefix share an index.
-                let capture = class
-                    .ctor_args
-                    .get(field.index as usize)
-                    .filter(|argument| argument.field_index == Some(field.index))
-                    .and_then(|argument| argument.capture.as_ref())
-                    .ok_or_else(|| mismatch("an object's capture field has no declaration"))?;
-                let declaration = match symbol.kind {
-                    KlibIrSymbolKind::ValueParameter | KlibIrSymbolKind::ReceiverParameter => {
-                        IrCapturedDeclaration::Parameter
-                    }
-                    _ => IrCapturedDeclaration::Variable,
-                };
-                let identity = IrParameterIdentity::captured_value(
-                    Some(capture.source_name.to_string()),
-                    ordinal,
-                    IrValueCapture {
-                        declaration,
-                        capturer,
-                        crossinline_parameter: capture.crossinline_parameter,
-                    },
-                );
-                CaptureParameter {
-                    symbol: symbol.clone(),
-                    ty,
-                    identity,
-                    receiver: capture.receiver.clone(),
                 }
             } else if let Some((_, initializer)) = self.compiler_alias(&symbol) {
                 CaptureParameter {
@@ -380,6 +365,7 @@ impl<'a> BodyLowering<'a> {
         statements: &[KlibIrStatement],
         enclosing_returns: Vec<(KlibIrSymbol, Ty)>,
     ) -> Lowered<ExprId> {
+        let inherited = self.inherited_null_proofs();
         let mut lowering = BodyLowering::new(
             self.arena,
             function,
@@ -393,6 +379,7 @@ impl<'a> BodyLowering<'a> {
             .as_ref()
             .and_then(super::instance_storage::InstanceStorageFrame::nested);
         lowering.enclosing_returns = enclosing_returns;
+        lowering.null_proven = inherited;
         lowering.object_members = self.object_members.clone();
         lowering.local_classes = self.local_classes.clone();
         lowering.local_functions = self.local_functions.clone();
