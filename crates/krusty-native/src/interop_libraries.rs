@@ -8,7 +8,7 @@
 //! library links no C library.
 
 use super::cinterop::link_facts;
-use super::linker::{ImportLibrary, ProgramLinkError};
+use super::linker::{runtime_weak_symbols, ImportLibrary, ProgramLinkError};
 use super::platform_libraries::{self, PlatformLibraries, PlatformLibraryMismatch};
 use crate::NativeTarget;
 use krusty::klib_libraries::{
@@ -56,7 +56,7 @@ impl NativeKlibInputs {
         target: NativeTarget,
         link: KlibSignatureLink,
     ) -> Result<Self, NativeKlibInputsOpenError> {
-        Self::assemble(inputs, target, link, |_| Ok(()))
+        Self::assemble(inputs, target, link, None, |_| Ok(()))
     }
 
     /// Open `inputs`, let `verify` refuse the frozen archives, and only then publish them.
@@ -64,10 +64,35 @@ impl NativeKlibInputs {
         inputs: &[KlibLibraryInput],
         target: NativeTarget,
         link: KlibSignatureLink,
+        platform: Option<&PlatformLibraries>,
         verify: impl FnOnce(&OpenedKlibLibraries<'_>) -> Result<(), NativeKlibInputsOpenError>,
     ) -> Result<Self, NativeKlibInputsOpenError> {
-        let opened = OpenedKlibLibraries::open_native(inputs)
-            .map_err(|error| NativeKlibInputsOpenError::Klib(Box::new(error)))?;
+        // The platform libraries the inputs depend on are read from the same opened archives the
+        // published declarations come from: a library added is opened and its own `depends`
+        // read before the set is published, so the closure always matches what is assembled.
+        let mut selected = inputs.to_vec();
+        loop {
+            let opened = OpenedKlibLibraries::open_native(&selected)
+                .map_err(|error| NativeKlibInputsOpenError::Klib(Box::new(error)))?;
+            let missing = match platform {
+                Some(platform) => missing_distribution_libraries(&opened, platform)
+                    .map_err(|error| NativeKlibInputsOpenError::Klib(Box::new(error)))?,
+                None => Vec::new(),
+            };
+            if missing.is_empty() {
+                return Self::publish(opened, target, link, verify);
+            }
+            drop(opened);
+            selected.extend(missing);
+        }
+    }
+
+    fn publish(
+        opened: OpenedKlibLibraries<'_>,
+        target: NativeTarget,
+        link: KlibSignatureLink,
+        verify: impl FnOnce(&OpenedKlibLibraries<'_>) -> Result<(), NativeKlibInputsOpenError>,
+    ) -> Result<Self, NativeKlibInputsOpenError> {
         verify(&opened)?;
         let imports = interop_link_libraries(&opened, target)
             .map_err(|error| NativeKlibInputsOpenError::Link(Box::new(error)))?;
@@ -78,7 +103,11 @@ impl NativeKlibInputs {
         let libraries = opened
             .linking_signatures(link)
             .into_libraries()
-            .map_err(|error| NativeKlibInputsOpenError::Klib(Box::new(error)))?;
+            .map_err(|error| NativeKlibInputsOpenError::Klib(Box::new(error)))?
+            .with_runtime_exports(
+                runtime_weak_symbols(target)
+                    .map_err(|error| NativeKlibInputsOpenError::Link(Box::new(error)))?,
+            );
         Ok(Self {
             libraries,
             imports,
@@ -106,8 +135,8 @@ impl NativeKlibInputs {
         let substituted = inputs
             .iter()
             .map(|input| {
-                let manifest = krusty::klib::KlibArchive::open(input.path())
-                    .and_then(|archive| archive.manifest())
+                let manifest = input
+                    .manifest()
                     .map_err(|error| klib_error(KlibLibrariesOpenError::Archive(error)))?;
                 let replacement = manifest
                     .unique_name()
@@ -122,7 +151,7 @@ impl NativeKlibInputs {
                 })
             })
             .collect::<Result<Vec<_>, NativeKlibInputsOpenError>>()?;
-        let mut opened = Self::assemble(&substituted, target, link, |opened| {
+        let mut opened = Self::assemble(&substituted, target, link, Some(platform), |opened| {
             for (stock_path, stock_manifest) in &stock {
                 let module = stock_manifest.unique_name().unwrap_or_default();
                 let replacement = platform
@@ -179,6 +208,35 @@ impl NativeKlibInputs {
     pub fn imports(&self) -> &[ImportLibrary] {
         &self.imports
     }
+}
+
+/// The platform libraries the opened archives depend on without selecting them, as kotlinc-native
+/// resolves a manifest's `depends` against the distribution's platform libraries: krusty's build
+/// of each one, one dependency level at a time.
+fn missing_distribution_libraries(
+    opened: &OpenedKlibLibraries<'_>,
+    platform: &PlatformLibraries,
+) -> Result<Vec<KlibLibraryInput>, KlibLibrariesOpenError> {
+    let mut present = std::collections::HashSet::new();
+    let mut wanted = Vec::new();
+    for (_, archive) in opened.archives() {
+        let manifest = archive
+            .manifest()
+            .map_err(KlibLibrariesOpenError::Archive)?;
+        present.extend(manifest.unique_name().map(str::to_owned));
+        wanted.extend(manifest.depends().into_iter().map(str::to_owned));
+    }
+    let mut missing = Vec::new();
+    for module in wanted {
+        if present.contains(&module) {
+            continue;
+        }
+        if let Some(library) = platform.replacement(&module) {
+            present.insert(module);
+            missing.push(KlibLibraryInput::dependency(library.to_path_buf()));
+        }
+    }
+    Ok(missing)
 }
 
 /// Why a selected Native KLIB input set could not be assembled.
@@ -597,5 +655,67 @@ mod tests {
                 stock.display()
             )
         );
+    }
+
+    #[test]
+    fn a_platform_library_a_manifest_depends_on_is_read_from_krustys_build() {
+        let scratch = Scratch::new("platform-depends");
+        let consumer = scratch.klib(
+            "consumer",
+            &[
+                ("native_targets", "linux_x64"),
+                ("depends", "platform.example"),
+            ],
+            None,
+        );
+        let mut properties = interop("linux_x64").to_vec();
+        properties.push(("depends", "platform.inner"));
+        let outer = scratch.klib_file(
+            "outer",
+            "platform.example",
+            &properties,
+            Some(b"library libexample.so\nfunction example_call\n"),
+        );
+        let inner = scratch.klib_file(
+            "inner",
+            "platform.inner",
+            &interop("linux_x64"),
+            Some(b"library libinner.so\nfunction inner_call\n"),
+        );
+        let inputs = [KlibLibraryInput::dependency(consumer.clone())];
+        let platform = PlatformLibraries::from_paths([outer, inner]).expect("platform libraries");
+        let opened = NativeKlibInputs::open_with_platform(
+            &inputs,
+            LINUX_X64,
+            KlibSignatureLink::default(),
+            &platform,
+        )
+        .expect("the unselected platform libraries are resolved from the distribution");
+        let mut sonames = opened
+            .imports()
+            .iter()
+            .map(|library| library.soname().to_owned())
+            .collect::<Vec<_>>();
+        sonames.sort();
+        assert_eq!(sonames, ["libexample.so", "libinner.so"]);
+        assert_eq!(opened.module_name(&consumer), Some("consumer"));
+    }
+
+    #[test]
+    fn a_dependency_no_platform_library_stands_for_is_left_unresolved() {
+        let scratch = Scratch::new("platform-depends-absent");
+        let consumer = scratch.klib(
+            "consumer",
+            &[("native_targets", "linux_x64"), ("depends", "unrelated")],
+            None,
+        );
+        let replacement = scratch.klib_file(
+            "replacement",
+            "platform.example",
+            &interop("linux_x64"),
+            Some(b"library libexample.so\nfunction example_call\n"),
+        );
+        let inputs = open_with_platform(vec![consumer], replacement).expect("assembled");
+        assert_eq!(inputs.imports(), [].as_slice());
     }
 }

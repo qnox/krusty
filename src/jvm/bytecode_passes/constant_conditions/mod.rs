@@ -57,6 +57,9 @@ enum Rewrite {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Elimination {
     pub(crate) changed: bool,
+    /// The frame analysis ran, so it deleted every unreachable instruction: the dead `nop` kotlinc
+    /// writes after a return no longer stands between that return and the next label.
+    pub(crate) dead_code_removed: bool,
     pub(crate) preserved_unreachable_labels: BTreeSet<LabelId>,
 }
 
@@ -162,7 +165,28 @@ fn labels_sharing_a_reached_position(
                 method.nodes[start - 1],
                 Node::Insn(Insn::Jump { op: GOTO, .. })
             );
-        if after_goto && (start..end).any(&reached) {
+        // A return is followed by kotlinc's dead continuation only where code was emitted after
+        // it, or where an inlined body's scope ends; without either, the run is the position the
+        // jump target stands at.
+        let after_bare_return = start > 0
+            && matches!(&method.nodes[start - 1],
+                Node::Insn(Insn::Op(op)) if (IRETURN..=RETURN).contains(op))
+            && (start..end).all(|at| match &method.nodes[at] {
+                // The end of an inlined body's local scope is a label kotlinc retains there.
+                Node::Label(label) => {
+                    method.labels_without_dropped_dead_code.contains(label)
+                        && !method
+                            .local_variables
+                            .iter()
+                            .any(|local| local.end == *label)
+                        && !method
+                            .inline_local_ranges
+                            .iter()
+                            .any(|range| range.end == *label)
+                }
+                _ => false,
+            });
+        if (after_goto || after_bare_return) && (start..end).any(&reached) {
             shares[start..end].fill(true);
         }
         start = end;
@@ -265,6 +289,10 @@ fn round(
             }
         }
     }
+    if !method.dead_arrival_labels.is_empty() {
+        method.dead_arrival_labels.clear();
+        changed = true;
+    }
     method.nodes = nodes;
     Ok(changed)
 }
@@ -309,7 +337,10 @@ fn eliminate_as(
     if !has_optimizable_conditions(method) {
         return Ok(Elimination::default());
     }
-    let mut result = Elimination::default();
+    let mut result = Elimination {
+        dead_code_removed: true,
+        ..Elimination::default()
+    };
     while round(
         method,
         owner,

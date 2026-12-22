@@ -154,8 +154,16 @@ impl CodeBuilder {
         self.record_bind(index);
     }
 
+    /// Record a jump target from an unreachable `goto` omitted during dead emission.
+    pub fn record_dead_jump_target(&mut self, l: Label) {
+        self.dead_jump_targets.push(l);
+    }
+
     pub(super) fn branch(&mut self, opcode: u8, l: Label, delta: i32) {
         if self.dead {
+            if self.keeps_dead_lines() {
+                self.dead_jump_targets.push(l);
+            }
             self.adjust(delta);
             return;
         }
@@ -210,6 +218,10 @@ impl CodeBuilder {
             "a tableswitch needs one target per key in low..=high"
         );
         if self.dead {
+            if self.keeps_dead_lines() {
+                self.dead_jump_targets.push(default);
+                self.dead_jump_targets.extend(targets.iter().copied());
+            }
             self.adjust(-1);
             return;
         }
@@ -245,6 +257,11 @@ impl CodeBuilder {
             "a lookupswitch needs its keys in ascending order"
         );
         if self.dead {
+            if self.keeps_dead_lines() {
+                self.dead_jump_targets.push(default);
+                self.dead_jump_targets
+                    .extend(pairs.iter().map(|&(_, target)| target));
+            }
             self.adjust(-1);
             return;
         }

@@ -32,8 +32,11 @@ impl Backend for JsBackend {
             COUNTED_LOOPS,
         );
         super::provider_operations::realize(&mut file.ir, &file.callables);
-        if let Err(target) = crate::backend::local_properties::realize(&mut file.ir) {
-            diags.error(
+        if let Err(target) = crate::backend::local_properties::realize_with(
+            &mut file.ir,
+            crate::backend::local_properties::MemberAccess::ResolvedByAccessor,
+        ) {
+            diags.internal_error(
                 crate::diag::Span::new(0, 0),
                 format!("internal error: cannot realize checked JS property access for {target:?}"),
             );

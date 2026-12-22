@@ -11,7 +11,7 @@
 
 use super::*;
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::{ClassId, ExprId, IrCheckedOperation};
+use krusty::ir::{ClassId, ExprId};
 
 /// Where a construction puts its object.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -122,7 +122,7 @@ impl BodyLowering<'_, '_, '_> {
     }
 
     /// Whether `reader` reads one of `class`'s fields out of `read` and nothing else: a field
-    /// read, or a property read that the lowering realizes as one.
+    /// read.
     fn reads_a_field(&self, reader: ExprId, read: ExprId, class: ClassId) -> bool {
         match self.file.ir.expr(reader) {
             IrExpr::GetField {
@@ -130,47 +130,7 @@ impl BodyLowering<'_, '_, '_> {
                 class: owner,
                 ..
             } => *receiver == read && *owner == class,
-            IrExpr::Checked(checked_op)
-                if let IrCheckedOperation::PropertyRead {
-                    target,
-                    dispatch_receiver: Some(receiver),
-                    extension_receiver: None,
-                    context_arguments,
-                    ..
-                } = &**checked_op =>
-            {
-                *receiver == read
-                    && context_arguments.is_empty()
-                    && self
-                        .checked_property_at(reader, target)
-                        .is_ok_and(|property| {
-                            let super::objects::CheckedProperty::Member(owner, index) = property
-                            else {
-                                return false;
-                            };
-                            owner == class && self.property_field(owner, index).is_some()
-                        })
-            }
             _ => false,
-        }
-    }
-
-    /// The field a read of `class`'s property `index` loads directly, when it does: the property
-    /// is stored as its own type, reached through no dispatch slot, and has no getter.
-    pub(super) fn property_field(&self, class: ClassId, index: usize) -> Option<u32> {
-        let property = &self.file.ir.classes[class as usize].properties[index];
-        if property
-            .storage_ty
-            .is_some_and(|storage| self.carrier(storage) != self.carrier(property.ty))
-            || property.getter.is_some()
-        {
-            return None;
-        }
-        match self.member_access(class, index, model::AccessorRole::Getter)? {
-            model::MemberPropertyAccess::Field(field) => Some(field),
-            model::MemberPropertyAccess::Dispatch(_) | model::MemberPropertyAccess::Accessor(_) => {
-                None
-            }
         }
     }
 
@@ -239,7 +199,7 @@ impl BodyLowering<'_, '_, '_> {
         class: ClassId,
         index: u32,
         ty: Ty,
-    ) -> Result<Option<Value>, Unsupported> {
+    ) -> Result<Option<Option<Value>>, Unsupported> {
         let IrExpr::GetValue(local) = self.file.ir.expr(receiver) else {
             return Ok(None);
         };

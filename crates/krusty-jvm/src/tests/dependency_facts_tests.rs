@@ -719,6 +719,7 @@ fn an_identity_its_provider_cannot_answer_is_an_internal_error() {
     let target = ExternalCallableId::from_raw(3);
     ir.add_expr(krusty::ir::IrExpr::Call {
         callee: Box::new(krusty::ir::Callee::External {
+            delegated_forwarder: None,
             target,
             default_provider: None,
             params: Vec::new(),
@@ -751,6 +752,7 @@ fn selected_singletons_are_frozen_per_call_edge_not_on_the_provider_base_record(
     });
     let call = ir.add_expr(krusty::ir::IrExpr::Call {
         callee: Box::new(krusty::ir::Callee::External {
+            delegated_forwarder: None,
             target,
             default_provider: None,
             params: vec![Ty::Int],
@@ -769,6 +771,7 @@ fn selected_singletons_are_frozen_per_call_edge_not_on_the_provider_base_record(
     });
     let inherited_call = ir.add_expr(krusty::ir::IrExpr::Call {
         callee: Box::new(krusty::ir::Callee::External {
+            delegated_forwarder: None,
             target,
             default_provider: None,
             params: vec![Ty::Int],
@@ -899,6 +902,7 @@ fn a_klib_declaration_signature_is_frozen_with_its_callable() {
     let mut ir = krusty::ir::IrFile::default();
     ir.add_expr(krusty::ir::IrExpr::Call {
         callee: Box::new(krusty::ir::Callee::External {
+            delegated_forwarder: None,
             target,
             default_provider: None,
             params: vec![Ty::nullable(Ty::obj("kotlin/Any"))],

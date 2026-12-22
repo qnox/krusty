@@ -3,15 +3,21 @@
 
 use super::{mismatch, BodyLowering, Lowered};
 use crate::ir::{ExprId, IrBinOp, IrConst, IrExpr, IrTypeOp};
-use crate::metadata::klib_ir::tree::{KlibIrExprId, KlibIrExprKind, KlibIrStatement};
+use crate::metadata::klib_ir::tree::{KlibIrExpr, KlibIrExprId, KlibIrExprKind, KlibIrStatement};
 use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSymbolKind};
 use crate::types::Ty;
 
 /// A read whose non-null proof is in scope where it is lowered.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum NullProvenRead {
-    /// A safe-call temporary inside the selector its `null` test guards, or a stable value inside
-    /// the code a `null` test of it guards ([`BodyLowering::condition_proofs`]).
+    /// A safe-call temporary inside the selector its `null` test guards.
+    SafeCallTemporary(crate::metadata::klib_ir::KlibIrSymbol),
+    /// The stable value a safe call's temporary snapshots, inside the selector. The selector
+    /// reads the temporary, so the value itself is proven only for the closures nested in the
+    /// selector, which inherit it as [`Self::Value`].
+    SafeCallReceiver(crate::metadata::klib_ir::KlibIrSymbol),
+    /// A stable value inside the code a `null` test of it guards
+    /// ([`BodyLowering::condition_proofs`]).
     Value(crate::metadata::klib_ir::KlibIrSymbol),
     /// A field read on a value, in the `else` of a compiler-generated `when` testing the same read
     /// against `null`. A generated data or value class member reads the field it tested without
@@ -61,6 +67,24 @@ impl BodyLowering<'_> {
         statements: &[KlibIrStatement],
         ty: Ty,
     ) -> Lowered<ExprId> {
+        // A compiler plugin types a safe call whose result is discarded `Unit`, and answers `Unit`
+        // rather than `null` when its receiver is absent. The call is lowered at `Unit?`, whose
+        // absent `null` the discarded value never shows, and its value dropped.
+        if ty == Ty::Unit {
+            let call = self.safe_call_block_typed(statements, ty, Ty::nullable(ty))?;
+            return Ok(self.coercion(call, ty));
+        }
+        self.safe_call_block_typed(statements, ty, ty)
+    }
+
+    /// [`Self::safe_call_block`] for a safe call the KLIB types `declared` and this lowering
+    /// produces at `ty`, which is the nullable form of it for a discarded `Unit` call.
+    fn safe_call_block_typed(
+        &mut self,
+        statements: &[KlibIrStatement],
+        declared: Ty,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
         let &[KlibIrStatement::Variable(temporary), KlibIrStatement::Expression(conditional)] =
             statements
         else {
@@ -69,6 +93,7 @@ impl BodyLowering<'_> {
             ));
         };
         let variable = self.arena.variable(temporary);
+        let temporary_initializer = variable.initializer;
         if variable.base.origin != "IR_TEMPORARY_VARIABLE"
             || variable.base.symbol.kind != KlibIrSymbolKind::Variable
         {
@@ -78,8 +103,8 @@ impl BodyLowering<'_> {
         }
         let symbol = variable.base.symbol.clone();
         let input = self.semantic(variable.ty)?;
-        if !input.is_nullable() || !ty.is_nullable() {
-            return Err(mismatch("a safe call is not over and of nullable types"));
+        if !ty.is_nullable() {
+            return Err(mismatch("a safe call has a non-null result type"));
         }
         let expression = self.arena.expr(conditional);
         let KlibIrExprKind::When {
@@ -96,7 +121,7 @@ impl BodyLowering<'_> {
                 "a safe-call conditional does not have two branches",
             ));
         };
-        if self.ty(expression, "safe-call conditional")? != ty
+        if self.ty(expression, "safe-call conditional")? != declared
             || !matches!(
                 self.arena.expr(present.condition).kind,
                 KlibIrExprKind::Const(KlibIrConstant::Boolean(true))
@@ -113,11 +138,7 @@ impl BodyLowering<'_> {
         if !matches!(&read.kind, KlibIrExprKind::GetValue { symbol: read, .. } if *read == symbol)
             || self.ty(read, "safe-call temporary read")? != input
             || !matches!(null.kind, KlibIrExprKind::Const(KlibIrConstant::Null))
-            || !matches!(
-                absent_result.kind,
-                KlibIrExprKind::Const(KlibIrConstant::Null)
-            )
-            || self.ty(absent_result, "safe-call null result")? != Ty::nullable(Ty::Nothing)
+            || !self.is_absent_result(absent_result, declared)?
         {
             return Err(mismatch(
                 "a safe-call null proof does not name its exact temporary",
@@ -128,17 +149,38 @@ impl BodyLowering<'_> {
             .locals
             .get(&symbol)
             .expect("the safe-call temporary was declared");
+        let proof = NullProvenRead::SafeCallTemporary(symbol.clone());
+        // The temporary snapshots the receiver, so the selector also runs under the receiver's own
+        // proof when that is a stable value kotlinc smart casts (`f?.let { f(it) }`).
+        let receiver_proof = self
+            .temporary_snapshot_of_stable_value(temporary_initializer)
+            .filter(|proof| !self.null_proven.contains(proof));
+        self.null_proven.insert(proof.clone());
+        self.null_proven.extend(receiver_proof.clone());
+        let selector = self.expression(present.result);
+        self.null_proven.remove(&proof);
+        if let Some(receiver_proof) = &receiver_proof {
+            self.null_proven.remove(receiver_proof);
+        }
+        let selector = selector?;
+        // A producer can retain the safe-call wrapper after smart-casting its receiver. The
+        // authenticated absent branch is unreachable when even the snapshot's upper bound
+        // excludes null. Keep the snapshot and the nullable result without testing its carrier.
+        if !input.upper_bound_admits_null() {
+            let value = self.branch_value(selector, ty)?;
+            let block = self.ir.add_expr(IrExpr::Block {
+                stmts: vec![variable],
+                value: Some(value),
+            });
+            return Ok(self.typed(block, ty));
+        }
         let condition_read = self.ir.add_expr(IrExpr::GetValue(local.index));
         let null = self.ir.add_expr(IrExpr::Const(IrConst::Null));
         let condition =
             self.ir
                 .add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, condition_read, null));
         let null_result = self.ir.add_expr(IrExpr::Const(IrConst::Null));
-        let proof = NullProvenRead::Value(symbol.clone());
-        self.null_proven.insert(proof.clone());
-        let selector = self.expression(present.result);
-        self.null_proven.remove(&proof);
-        let selector = self.coercion(selector?, ty);
+        let selector = self.coercion(selector, ty);
         let guarded = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(condition), null_result), (None, selector)],
             origin: crate::ir::IrWhenOrigin::SafeCallGuard {
@@ -156,6 +198,33 @@ impl BodyLowering<'_> {
         Ok(self.typed(block, ty))
     }
 
+    /// The proof of the stable value a safe-call temporary snapshots, when its initializer is a
+    /// plain read of one.
+    fn temporary_snapshot_of_stable_value(
+        &self,
+        initializer: Option<KlibIrExprId>,
+    ) -> Option<NullProvenRead> {
+        let KlibIrExprKind::GetValue { symbol, .. } = &self.arena.expr(initializer?).kind else {
+            return None;
+        };
+        self.stable_value_proof(symbol, false)?;
+        Some(NullProvenRead::SafeCallReceiver(symbol.clone()))
+    }
+
+    /// Whether `absent` is what a safe call typed `declared` answers when its receiver is absent:
+    /// `null`, or the `Unit` object for a discarded `Unit` call.
+    fn is_absent_result(&self, absent: &KlibIrExpr, declared: Ty) -> Lowered<bool> {
+        Ok(match absent.kind {
+            KlibIrExprKind::Const(KlibIrConstant::Null) => {
+                self.ty(absent, "safe-call null result")? == Ty::nullable(Ty::Nothing)
+            }
+            KlibIrExprKind::GetObject(_) => {
+                declared == Ty::Unit && self.ty(absent, "safe-call Unit result")? == Ty::Unit
+            }
+            _ => false,
+        })
+    }
+
     /// The selector's read of its safe-call temporary, cast to the non-null type its null test
     /// proves: an anonymous snapshot read under the conversion checked FIR lowering places there.
     /// `None` for any other cast.
@@ -170,7 +239,7 @@ impl BodyLowering<'_> {
         };
         if !self
             .null_proven
-            .contains(&NullProvenRead::Value(symbol.clone()))
+            .contains(&NullProvenRead::SafeCallTemporary(symbol.clone()))
             || target.is_nullable()
         {
             return Ok(None);
@@ -224,17 +293,21 @@ impl BodyLowering<'_> {
         actual: Ty,
         expected: Ty,
     ) -> Lowered<Option<ExprId>> {
+        // A safe-call temporary is read afresh under the cast its null test proves.
+        if let Some(cast) = self.null_proven_receiver(read, expected)? {
+            return Ok(Some(cast));
+        }
         let Some(proof) = NullProvenRead::from_read(self.arena, read) else {
             return Ok(None);
         };
-        if !self.null_proven.contains(&proof) {
+        let proven = self.null_proven.contains(&proof)
+            || matches!(
+                &proof,
+                NullProvenRead::Value(symbol)
+                    if self.null_proven.contains(&NullProvenRead::SafeCallTemporary(symbol.clone()))
+            );
+        if !proven {
             return Ok(None);
-        }
-        // A safe-call temporary is read afresh under the cast its null test proves.
-        if matches!(proof, NullProvenRead::Value(_)) {
-            if let Some(cast) = self.null_proven_receiver(read, expected)? {
-                return Ok(Some(cast));
-            }
         }
         Ok(self.definitely_non_null_view(lowered, actual, expected))
     }
@@ -256,9 +329,12 @@ impl BodyLowering<'_> {
         if !(super::is_value_of(proven, expected) || self.is_supertype_of(expected, proven)) {
             return None;
         }
-        let cast = self
-            .ir
-            .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, lowered, proven));
+        let op = IrTypeOp::smart_cast(proven);
+        let cast = self.ir.add_expr(
+            IrExpr::type_op(op, lowered, proven).with_same_erased_upper_bound(
+                op == IrTypeOp::Cast && self.linker.same_erased_upper_bound(actual, proven),
+            ),
+        );
         let cast = self.typed(cast, proven);
         if super::is_value_of(proven, expected) {
             return Some(cast);

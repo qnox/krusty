@@ -23,13 +23,16 @@ pub(super) struct Body {
     arrivals: HashSet<LabelId>,
     /// Labels a line number starts at, or a local's range starts or ends at.
     marks: HashSet<LabelId>,
-    /// Labels a local's range starts or ends at. A local-variable boundary defeats kotlinc's
-    /// adjacent store/load fold even when no control-flow edge reaches it; a line label does not.
+    /// Labels a local's range starts or ends at, used by `line_only_labelled` so post-coroutine
+    /// safe-call receiver reloads do not cross a local-variable boundary.
     local_marks: HashSet<LabelId>,
     /// Where each protected range starts, and where each ends or is handled.
     protected_starts: HashSet<LabelId>,
     protected_ends: HashSet<LabelId>,
     handlers: HashSet<LabelId>,
+    /// Labels the code generator placed that nothing names: unused labels go before the rules
+    /// match, but the first sweep sees them.
+    unnamed_labels: HashSet<LabelId>,
 }
 
 impl Body {
@@ -62,6 +65,7 @@ impl Body {
             handlers.insert(block.handler);
             arrivals.extend([block.start, block.end, block.handler]);
         }
+        arrivals.extend(method.dead_arrival_labels.iter().copied());
         let mut local_marks = HashSet::default();
         for local in &method.local_variables {
             marks.extend([local.start, local.end]);
@@ -86,6 +90,7 @@ impl Body {
             protected_starts,
             protected_ends,
             handlers,
+            unnamed_labels: method.unnamed_labels.iter().copied().collect(),
         }
     }
 
@@ -197,6 +202,11 @@ impl Body {
             })
     }
 
+    /// Whether `label` is one the code generator placed that nothing names.
+    pub(super) fn is_unnamed_label(&self, label: LabelId) -> bool {
+        self.unnamed_labels.contains(&label)
+    }
+
     /// Whether kotlinc's `processLabels` keeps this label before temporary elimination. Labels
     /// used by control flow, debug tables or protected ranges remain in the raw instruction list;
     /// an unused label is removed and cannot interrupt an adjacency match.
@@ -220,13 +230,6 @@ impl Body {
         self.labels_before(id)
             .iter()
             .any(|label| self.marks.contains(label))
-    }
-
-    /// Whether a local-variable range begins or ends in front of `id`.
-    pub(super) fn local_marked(&self, id: NodeId) -> bool {
-        self.labels_before(id)
-            .iter()
-            .any(|label| self.local_marks.contains(label))
     }
 
     /// Whether a protected range starts in front of instruction `id`.

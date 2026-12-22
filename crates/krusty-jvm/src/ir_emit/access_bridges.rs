@@ -455,17 +455,20 @@ pub(super) fn enclosing_classes(
         return Vec::new();
     };
     match enclosure {
-        krusty::ir::IrEnclosure::Function(function) | krusty::ir::IrEnclosure::Lambda(function) => {
-            ir.class_method_owners
-                .get(&function)
-                .into_iter()
-                .flatten()
-                .copied()
-                .filter(|&owner| owner != class)
-                .collect()
-        }
+        krusty::ir::IrEnclosure::Function(function)
+        | krusty::ir::IrEnclosure::DefaultFunction(function)
+        | krusty::ir::IrEnclosure::VersionWrapper { function, .. }
+        | krusty::ir::IrEnclosure::Lambda(function) => ir
+            .class_method_owners
+            .get(&function)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&owner| owner != class)
+            .collect(),
         krusty::ir::IrEnclosure::ClassInitializer(owner)
         | krusty::ir::IrEnclosure::Constructor { class: owner, .. }
+        | krusty::ir::IrEnclosure::DefaultConstructor { class: owner, .. }
         | krusty::ir::IrEnclosure::Classifier(owner) => vec![owner],
         krusty::ir::IrEnclosure::PropertyAccessor { property, setter } => {
             let function = super::property_accessor_function(ir, property, setter);

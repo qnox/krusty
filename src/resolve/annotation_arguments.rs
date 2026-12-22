@@ -101,6 +101,7 @@ impl Checker<'_> {
         application_span: Span,
         arguments: &[ExprId],
         failure: CallArgMappingFailure,
+        declaration: Option<&str>,
     ) {
         for error in failure.errors {
             let argument = match &error {
@@ -129,7 +130,7 @@ impl Checker<'_> {
                         .filter(|_| label)
                         .map_or_else(|| self.span(argument), |(_, span)| *span)
                 });
-            self.diags.report_finding(span, error.finding());
+            self.diags.report_finding(span, error.finding(declaration));
         }
     }
 
@@ -199,7 +200,22 @@ impl Checker<'_> {
         ) {
             Ok(indices) => indices,
             Err(failure) => {
-                self.report_annotation_mapping_failure(application_span, arguments, failure);
+                let declaration =
+                    super::source_constructor_failure::constructor_declaration_display(
+                        &Ty::obj_name(owner).source_name(),
+                        &super::source_constructor_failure::ConstructorValueParameters {
+                            types: &parameters.types,
+                            names: &parameters.names,
+                            defaults: &parameters.defaults,
+                            vararg: parameters.vararg,
+                        },
+                    );
+                self.report_annotation_mapping_failure(
+                    application_span,
+                    arguments,
+                    failure,
+                    declaration.as_deref(),
+                );
                 return false;
             }
         };
@@ -243,7 +259,7 @@ impl Checker<'_> {
             arguments.iter().zip(parameter_indices).zip(&argument_names)
         {
             let Some((parameter, declared)) = elements.get(index) else {
-                self.diags.error(
+                self.diags.internal_error(
                     self.span(argument),
                     "annotation parameter metadata does not match its element declarations"
                         .to_string(),

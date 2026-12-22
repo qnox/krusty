@@ -40,6 +40,11 @@ pub(crate) struct OverrideResults {
     /// policy (`containsAll(Collection<?>)`).
     pub(super) collection_signatures:
         crate::collection_override_signatures::CollectionOverrideSignatures,
+    /// `MutableCollection.remove` overrides whose `int`-carried parameter is boxed on the JVM.
+    pub(super) collection_boxed_parameters:
+        crate::collection_boxed_parameters::CollectionBoxedParameters,
+    /// The interfaces whose `$default` stubs are statics of their `$DefaultImpls` holder.
+    pub(super) default_stub_holders: crate::default_stub_holders::DefaultStubHolders,
 }
 
 /// Whether a declaration result of `ty` maps to an unboxed JVM scalar of its own. An unsigned type
@@ -117,7 +122,9 @@ pub(crate) fn external_boxed_result(
     target: ExternalCallableId,
     declared: Ty,
 ) -> Result<Option<Ty>, SkipReason> {
-    let callable = callables.callable(target).ok_or(SkipReason::Bridges)?;
+    let callable = callables
+        .callable_declaration(target)
+        .ok_or(SkipReason::Bridges)?;
     if callable.kind != krusty::libraries::ExternalCallableKind::Member || !scalar_result(declared)
     {
         return Ok(None);
