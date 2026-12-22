@@ -399,7 +399,7 @@ impl Checker<'_> {
             Some(Ty::Error) => MemberSlotCall::Rejected,
             Some(ret) => MemberSlotCall::Resolved(ret),
             None => {
-                self.diags.error(
+                self.diags.internal_error(
                     self.call_callee_name_span(call),
                     format!(
                         "selected constructor of '{}' does not accept the call's arguments",

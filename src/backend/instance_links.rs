@@ -108,7 +108,11 @@ pub fn link_reads<V: Clone>(
         .flat_map(|root| crate::ir::value_namespace_expressions(ir, root))
     {
         let instance = match ir.expr(expression) {
-            IrExpr::EnumEntry { classifier, name } => InstanceEntry::EnumConstant(EnumConstant {
+            IrExpr::EnumEntry {
+                classifier,
+                name,
+                self_receiver: None,
+            } => InstanceEntry::EnumConstant(EnumConstant {
                 classifier: *classifier,
                 name: name.clone(),
             }),
