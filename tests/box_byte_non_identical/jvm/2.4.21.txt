@@ -258,7 +258,6 @@ coroutines/featureIntersection/inlineSuspendFinally.kt
 coroutines/featureIntersection/suspendDestructuringInLambdas.kt
 coroutines/featureIntersection/tailrec/controlFlowIf.kt
 coroutines/featureIntersection/tailrec/controlFlowWhen.kt
-coroutines/featureIntersection/tailrec/kt38920_localTailrec.kt
 coroutines/featureIntersection/tailrec/realStringEscape.kt
 coroutines/handleException.kt
 coroutines/indirectInlineUsedAsNonInline.kt
@@ -882,8 +881,6 @@ regressions/sourceKCallableNameAcrossFiles.kt
 regressions/sourceKPropertyName.kt
 regressions/suspendCoroutineResultInTypedLocal.kt
 regressions/suspendLambdaLabeledReturn.kt
-regressions/suspendReferenceResumesSharedLocals.kt
-regressions/suspendStateMachineResumesLocalsAndFailure.kt
 regressions/unitLambdaLabeledReturn.kt
 regressions/unitValueMembers.kt
 regressions/unitValuesAndToString.kt
