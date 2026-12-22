@@ -142,9 +142,9 @@ mod reproduced_plugin_defects;
 mod sam_function_value_adapter;
 mod sam_target;
 mod type_tests;
-pub(crate) use type_tests::admits_null_at_runtime;
 #[cfg(test)]
 pub(crate) use type_tests::settled_instance_answer;
+pub(crate) use type_tests::{admits_null_at_runtime, SafeCastShape};
 mod source_debug;
 pub(crate) use source_debug::SourceDebug;
 mod static_properties;

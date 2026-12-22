@@ -128,7 +128,6 @@ casts/kt48927_privateMethodOnDerivedCastToBase.kt
 casts/kt53677.kt
 casts/mutableCollections/reifiedAsWithMutable.kt
 casts/mutableCollections/weirdMutableCasts.kt
-casts/unitAsSafeAny.kt
 classLiteral/bound/sideEffect.kt
 classes/comanionObjectFieldVsClassField.kt
 classes/inheritSetAndHashSet.kt
@@ -378,7 +377,6 @@ delegatedProperty/beforeDeclarationContainerOptimization.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericSetValueViaSyntheticAccessor.kt
 delegatedProperty/kt35707.kt
-delegatedProperty/kt4138.kt
 delegatedProperty/local/kt16864.kt
 delegatedProperty/local/kt21085.kt
 delegatedProperty/local/kt23117.kt
@@ -560,9 +558,6 @@ inlineClasses/UIntSafeAsInt.kt
 inlineClasses/boundCallableReferencePassedToInlineFunction.kt
 inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric.kt
 inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric2.kt
-inlineClasses/boxNullableValueOfInlineClassWithNonNullUnderlyingType.kt
-inlineClasses/boxNullableValueOfInlineClassWithNonNullUnderlyingTypeGeneric.kt
-inlineClasses/boxNullableValueOfInlineClassWithNonNullUnderlyingTypeGeneric2.kt
 inlineClasses/boxResultInlineClassOfConstructorCallGeneric.kt
 inlineClasses/boxResultInlineClassOfConstructorCallGeneric2.kt
 inlineClasses/boxReturnValueInLambda/kt27586_1.kt
@@ -589,7 +584,6 @@ inlineClasses/checkBoxingOnLocalVariableAssignmentsGeneric.kt
 inlineClasses/checkCallingMembersInsideInlineClassGeneric.kt
 inlineClasses/checkCastToInlineClass.kt
 inlineClasses/checkCastToInlineClassGeneric.kt
-inlineClasses/constructorCallableReference.kt
 inlineClasses/constructorCallableReferenceGeneric.kt
 inlineClasses/correctBoxingForBranchExpressions.kt
 inlineClasses/correctBoxingForBranchExpressionsGeneric.kt
@@ -654,7 +648,6 @@ inlineClasses/toStringCallingPrivateFunGeneric.kt
 inlineClasses/toStringOfUnboxedNullable.kt
 inlineClasses/toStringOfUnboxedNullableGeneric.kt
 inlineClasses/unboxGenericParameter/funInterface/resultAnyGeneric.kt
-inlineClasses/unboxGenericParameter/genericArrayInlineClassCast.kt
 inlineClasses/unboxGenericParameter/lambda/resultAnyGeneric.kt
 inlineClasses/unboxParameterOfSuspendLambdaBeforeInvoke.kt
 inlineClasses/unboxParameterOfSuspendLambdaBeforeInvokeGeneric.kt
@@ -845,7 +838,6 @@ regressions/libraryClassInheritedDefaults.kt
 regressions/libraryInterfaceTypeTests.kt
 regressions/libraryObjectValues.kt
 regressions/librarySamLambdaComparator.kt
-regressions/lineBreakWhereKotlinIgnoresIt.kt
 regressions/localInnerSuperclassProjection.kt
 regressions/loneCarriageReturnLineBreaks.kt
 regressions/memberLocalFunctions.kt
@@ -864,7 +856,6 @@ regressions/multimodule/multimoduleReifiedCallableOrigins.kt
 regressions/multimodule/sourceLibraryClassIdentity.kt
 regressions/multimodule/sourceLibraryClassLayout.kt
 regressions/multimodule/valueClassBoxedInAnotherModule.kt
-regressions/namedInterfaceDelegateOrder.kt
 regressions/nestedGenericCallTakesOutermostParameter.kt
 regressions/nestedSpreadArrayFactories.kt
 regressions/nonNullIntersectionPublishesAny.kt

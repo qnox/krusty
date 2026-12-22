@@ -917,3 +917,25 @@ fn a_single_operand_template_marks_its_line_before_its_conversion() {
 
 const TEMPLATE_CONVERSION_LINE: &str =
     include_str!("box_regressions/templateConversionLineAfterInline.kt");
+
+/// The store of an interface delegate is positioned at the delegate expression after `by`, which
+/// kotlinc marks before the constructor's own line returns.
+// PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.
+#[test]
+fn an_interface_delegate_store_is_marked_at_its_delegate_expression() {
+    let source = INTERFACE_DELEGATE_STORE_LINE;
+    for class in ["Delegated", "Delegating"] {
+        common::byte_diff_against_kotlinc_cp(
+            "InterfaceDelegateStoreLine",
+            source,
+            class,
+            &[common::stdlib_jar()],
+        )
+        .expect("the reference kotlinc is provisioned")
+        .unwrap_or_else(|why| panic!("{why}"));
+    }
+    common::expect_box_same_as_kotlinc(source, "InterfaceDelegateStoreLineBox");
+}
+
+const INTERFACE_DELEGATE_STORE_LINE: &str =
+    include_str!("box_regressions/interfaceDelegateStoreLine.kt");

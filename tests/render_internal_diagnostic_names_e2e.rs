@@ -720,6 +720,23 @@ fun use() { two(1, 2, 3); P(1, 2); 5.ext(1, 2) }
                 "TooMany.kt:4:45: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'fun Int.ext(a: Int): Int'.",
             ],
         },
+        // Surplus arguments next to a mapping error of another kind, on one function and on a
+        // constructor: kotlinc reports both and quotes the declaration in the surplus one.
+        Case {
+            file: "TooManyAndNamed.kt",
+            source: "\
+fun one(a: Int) = a
+class Q(val x: Int)
+fun use() { one(1, 2, b = 3); Q(1, 2, y = 3) }
+",
+            arguments: &[],
+            diagnostics: &[
+                "TooManyAndNamed.kt:3:20: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'fun one(a: Int): Int'.",
+                "TooManyAndNamed.kt:3:23: error: [NAMED_PARAMETER_NOT_FOUND] No parameter with name 'b' found.",
+                "TooManyAndNamed.kt:3:36: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'constructor(x: Int): Q'.",
+                "TooManyAndNamed.kt:3:39: error: [NAMED_PARAMETER_NOT_FOUND] No parameter with name 'y' found.",
+            ],
+        },
         // A block body that can reach its end where a value is required: kotlinc reports it at the
         // body's closing brace, for functions, accessors and local functions alike.
         Case {
