@@ -1257,6 +1257,27 @@ fn wasm_library_when_subject_proves_non_null_runs() {
 }
 
 #[test]
+fn wasm_library_post_increments_a_captured_variable_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyPostfixIncrementOfACapturedVar.kt");
+    let stem = "DependencyPostfixIncrementOfACapturedVar";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library lambda post-incrementing a captured variable on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn wasm_library_references_a_generic_class_constructor_runs() {
     let source =
         include_str!("box_regressions/multimodule/DependencyReferencesGenericConstructor.kt");
@@ -1611,6 +1632,41 @@ fn wasm_library_not_null_assertion_into_a_nullable_property_runs() {
             target.name()
         );
     }
+}
+
+fn assert_wasm_multimodule_program_runs(source: &str, stem: &str, label: &str) {
+    super::box_reference_classes::checked_box(source, stem)
+        .unwrap_or_else(|error| panic!("pinned kotlinc must run {label}: {error}"));
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "{label} on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_library_body_constructs_and_compares_annotation_runs() {
+    assert_wasm_multimodule_program_runs(
+        include_str!("box_regressions/multimodule/DependencyBodyConstructsAnnotation.kt"),
+        "DependencyBodyConstructsAnnotation",
+        "a library annotation construction and comparison",
+    );
+}
+
+#[test]
+fn wasm_library_body_reads_annotation_property_runs() {
+    assert_wasm_multimodule_program_runs(
+        include_str!("box_regressions/multimodule/DependencyBodyReadsAnnotationProperty.kt"),
+        "DependencyBodyReadsAnnotationProperty",
+        "a library annotation property read",
+    );
 }
 
 // PLATFORM-SPECIFIC: Wasm's checked-access default and host trap are independent of the portable

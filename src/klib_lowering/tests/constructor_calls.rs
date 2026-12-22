@@ -555,6 +555,7 @@ fn klib_generic_constructor_ordinary_body_retains_class_formals() {
     let mut selections = IrFile::default();
     selections.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
+            delegated_forwarder: None,
             target: to_target,
             default_provider: None,
             params: to.callable.params.clone(),

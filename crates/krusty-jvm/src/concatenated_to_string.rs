@@ -274,6 +274,7 @@ mod tests {
         for &target in externals.0.keys() {
             stub.add_expr(IrExpr::Call {
                 callee: Box::new(Callee::External {
+                    delegated_forwarder: None,
                     target,
                     default_provider: None,
                     params: Vec::new(),
@@ -546,6 +547,7 @@ mod tests {
         });
         let ext_receiver_call = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target: ext_extension,
                 default_provider: None,
                 params: vec![Ty::obj_name(wk::any())],

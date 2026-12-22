@@ -31,6 +31,7 @@ mod declared_jvm_default;
 mod declared_type_nullability;
 mod default_call_operands;
 mod default_parameter_representation;
+mod default_stub_holders;
 mod default_wrappers;
 mod deferred_local_storage;
 mod enclosing_capture_storage;

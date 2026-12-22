@@ -6,6 +6,7 @@
 //! takes the supertype's declared parameters with each class type parameter replaced by the
 //! argument the inheriting class applies.
 
+use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::id_signature::{
     callable_signature, CallableShape, ClassScope, DeclarationContainer, Placement,
     TypeParameterShape,
@@ -16,6 +17,10 @@ use crate::metadata::klib_ir::tree::{
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::metadata::semantic::{KotlinType, KotlinTypeParameterId};
+
+/// The public identity a class private to its file has, which the mangler spells it by.
+pub(super) type PrivateClassIdentity<'a> =
+    &'a dyn Fn(&KlibIrSignature) -> Option<KlibPublicIdSignature>;
 
 /// What each type parameter of a class stands for where an inheriting class applies it, by the
 /// symbol of the parameter's declaration.
@@ -61,6 +66,7 @@ impl Application {
         arena: &KlibIrArena,
         supertype: KlibIrTypeId,
         parameters: &[KlibIrSymbol],
+        private_class: PrivateClassIdentity<'_>,
     ) -> Self {
         let KlibIrType::Simple { arguments, .. } = arena.ty(supertype) else {
             return Self::default();
@@ -70,7 +76,7 @@ impl Application {
             .zip(arguments)
             .filter_map(|(parameter, argument)| match argument {
                 KlibIrTypeArgument::Type { ty, .. } => self
-                    .written(arena, *ty)
+                    .written(arena, *ty, private_class)
                     .map(|written| (parameter.clone(), written)),
                 KlibIrTypeArgument::Star => None,
             })
@@ -85,7 +91,12 @@ impl Application {
     /// `ty` as the mangler reads it: a class type of plain class arguments, or a type parameter
     /// this application binds. Anything else (a parameter it does not bind, a flexible or
     /// definitely-non-null type) has no spelling here.
-    fn written(&self, arena: &KlibIrArena, ty: KlibIrTypeId) -> Option<KotlinType> {
+    fn written(
+        &self,
+        arena: &KlibIrArena,
+        ty: KlibIrTypeId,
+        private_class: PrivateClassIdentity<'_>,
+    ) -> Option<KotlinType> {
         let KlibIrType::Simple {
             classifier,
             nullability,
@@ -131,7 +142,16 @@ impl Application {
                     type_annotations: Box::default(),
                 })
             }
-            (KlibIrSymbolKind::Class, KlibIrSignature::Public(class)) => {
+            (
+                KlibIrSymbolKind::Class,
+                signature @ (KlibIrSignature::Public(_) | KlibIrSignature::FileLocal { .. }),
+            ) => {
+                // A class private to its file is spelled by the identity it would have in a
+                // public class.
+                let class = match signature {
+                    KlibIrSignature::Public(class) => class.clone(),
+                    private => private_class(private)?,
+                };
                 let internal = format!(
                     "{}/{}",
                     class.package().segments().join("/"),
@@ -140,7 +160,9 @@ impl Application {
                 let args = arguments
                     .iter()
                     .map(|argument| match argument {
-                        KlibIrTypeArgument::Type { ty, .. } => self.written(arena, *ty),
+                        KlibIrTypeArgument::Type { ty, .. } => {
+                            self.written(arena, *ty, private_class)
+                        }
                         KlibIrTypeArgument::Star => Some(KotlinType::Star),
                     })
                     .collect::<Option<Vec<_>>>()?;
@@ -158,7 +180,12 @@ impl Application {
     /// The member id `function`, a member of a supertype, has as a fake override of the inheriting
     /// class. Only a member function without a context parameter and without a vararg,
     /// whose extension receiver and every parameter this spells, has one.
-    pub(super) fn member_id(&self, arena: &KlibIrArena, function: &KlibIrFunction) -> Option<u64> {
+    pub(super) fn member_id(
+        &self,
+        arena: &KlibIrArena,
+        function: &KlibIrFunction,
+        private_class: PrivateClassIdentity<'_>,
+    ) -> Option<u64> {
         if function.constructor
             || function.dispatch_receiver.is_none()
             || !function.context_parameters.is_empty()
@@ -185,18 +212,18 @@ impl Application {
                 parameter
                     .supertypes
                     .iter()
-                    .map(|bound| scoped.written(arena, *bound))
+                    .map(|bound| scoped.written(arena, *bound, private_class))
                     .collect::<Option<Vec<_>>>()
             })
             .collect::<Option<Vec<_>>>()?;
         let receiver = match &function.extension_receiver {
-            Some(receiver) => Some(scoped.written(arena, receiver.ty)?),
+            Some(receiver) => Some(scoped.written(arena, receiver.ty, private_class)?),
             None => None,
         };
         let parameters = function
             .regular_parameters
             .iter()
-            .map(|parameter| scoped.written(arena, parameter.ty))
+            .map(|parameter| scoped.written(arena, parameter.ty, private_class))
             .collect::<Option<Vec<_>>>()?;
         let shape = CallableShape {
             name: &function.name,
