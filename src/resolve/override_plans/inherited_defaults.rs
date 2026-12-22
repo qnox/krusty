@@ -673,7 +673,7 @@ fn module_surface(
                     .into_iter()
                     .find(|function| function.stable_declaration == Some(child))
                     .expect("a module interface function is visible through its provider");
-                let type_parameters = type_parameters(source, &applied);
+                let type_parameters = type_parameters(source, applied.generic_sig.as_ref());
                 let mut parameters = signature
                     .parameters
                     .iter()
@@ -746,6 +746,10 @@ fn module_surface(
                 if property.extension_receiver.is_some() {
                     getter_identities.push(ResolvedParameterIdentity::ExtensionReceiver);
                 }
+                let getter_type_parameters = property_type_parameters(source, &applied, false);
+                let setter_type_parameters = property
+                    .mutable
+                    .then(|| property_type_parameters(source, &applied, true));
                 let mut accessors = vec![SurfaceAccessor {
                     name: InheritedMemberName::PropertyGetter(name.into()),
                     function: None,
@@ -755,7 +759,7 @@ fn module_surface(
                     parameters: parameters.clone().into_boxed_slice(),
                     parameter_identities: getter_identities.clone().into_boxed_slice(),
                     result: signature.result.get(),
-                    type_parameters: Box::default(),
+                    type_parameters: getter_type_parameters,
                     suspend: false,
                     vararg: false,
                     is_abstract,
@@ -784,7 +788,8 @@ fn module_surface(
                         parameters: parameters.into_boxed_slice(),
                         parameter_identities: setter_identities.into_boxed_slice(),
                         result: Ty::Unit,
-                        type_parameters: Box::default(),
+                        type_parameters: setter_type_parameters
+                            .expect("a mutable module property computes setter type parameters"),
                         suspend: false,
                         vararg: false,
                         is_abstract,
@@ -843,7 +848,7 @@ fn dependency_surface(
             .zip(applied_functions.overloads)
             .filter(|(function, _)| member_function(function))
         {
-            let type_parameters = type_parameters(source, &applied);
+            let type_parameters = type_parameters(source, applied.generic_sig.as_ref());
             surface.push(SurfaceMember {
                 slot: Slot::Function(Box::new(applied)),
                 accessors: vec![dependency_function(function, type_parameters)],
@@ -869,6 +874,7 @@ fn dependency_surface(
                 None,
                 property.receiver.is_some(),
                 InheritedMemberName::PropertyGetter(property.name.as_str().into()),
+                property_type_parameters(source, &applied, false),
             )];
             if let Some(setter) = &property.setter {
                 accessors.push(dependency_accessor(
@@ -878,6 +884,7 @@ fn dependency_surface(
                     property.setter_parameter_name.as_deref(),
                     property.receiver.is_some(),
                     InheritedMemberName::PropertySetter(property.name.as_str().into()),
+                    property_type_parameters(source, &applied, true),
                 ));
             }
             surface.push(SurfaceMember {
@@ -898,12 +905,30 @@ fn dependency_realization(callable: &LibraryCallable) -> DependencyRealization {
     }
 }
 
-/// The type parameters `function` declares, bounded as its applied view substitutes them.
+/// The type parameters a property accessor declares, bounded as its applied view substitutes them.
+fn property_type_parameters(
+    source: &dyn SymbolSource,
+    property: &PropertyInfo,
+    setter: bool,
+) -> Box<[crate::fir::InheritedTypeParameter]> {
+    let signature = setter
+        .then(|| {
+            property
+                .setter
+                .as_deref()
+                .and_then(|accessor| accessor.generic_sig.as_deref())
+        })
+        .flatten()
+        .or(property.getter.generic_sig.as_deref());
+    type_parameters(source, signature)
+}
+
+/// The type parameters a member declares, bounded as its applied view substitutes them.
 fn type_parameters(
     source: &dyn SymbolSource,
-    function: &FunctionInfo,
+    signature: Option<&crate::libraries::GenericSig>,
 ) -> Box<[crate::fir::InheritedTypeParameter]> {
-    let Some(signature) = &function.generic_sig else {
+    let Some(signature) = signature else {
         return Box::default();
     };
     signature
@@ -973,6 +998,7 @@ fn dependency_accessor(
     setter_parameter_name: Option<&str>,
     extension_receiver: bool,
     name: InheritedMemberName,
+    type_parameters: Box<[crate::fir::InheritedTypeParameter]>,
 ) -> SurfaceAccessor {
     let mut identities = context_parameter_identities.to_vec();
     if matches!(name, InheritedMemberName::PropertySetter(_)) {
@@ -1004,7 +1030,7 @@ fn dependency_accessor(
         parameters: callable.params.clone().into_boxed_slice(),
         parameter_identities: identities.into_boxed_slice(),
         result: callable.ret,
-        type_parameters: Box::default(),
+        type_parameters,
         suspend: callable.suspend,
         // A property accessor never declares a `vararg`.
         vararg: false,

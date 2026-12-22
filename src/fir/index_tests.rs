@@ -302,6 +302,61 @@ fn inherited_property_accessors_publish_their_exact_checked_targets() {
 }
 
 #[test]
+fn inherited_generic_extension_properties_publish_applied_type_parameters() {
+    let [defaults] = published_inherited_defaults(
+        "package sample\ninterface Marker\ninterface I<E> {\n    val <T : E> T.id: T get() = this\n    var <T : E> T.slot: T\n        get() = this\n        set(value) {}\n}\nclass C : I<Marker>\n",
+        "InheritedGenericPropertyTypeParameters",
+        &["C"],
+    )
+    .try_into()
+    .expect("one classifier");
+    let [id_getter, slot_getter, slot_setter] = defaults.as_slice() else {
+        panic!("expected getter/setter inherited defaults for generic properties: {defaults:?}");
+    };
+    assert_eq!(
+        defaults
+            .iter()
+            .map(|default| &default.name)
+            .collect::<Vec<_>>(),
+        [
+            &InheritedMemberName::PropertyGetter("id".into()),
+            &InheritedMemberName::PropertyGetter("slot".into()),
+            &InheritedMemberName::PropertySetter("slot".into()),
+        ]
+    );
+    let marker = crate::types::Ty::obj("sample/Marker");
+    for default in [id_getter, slot_getter, slot_setter] {
+        let [param] = default.type_parameters.as_ref() else {
+            panic!(
+                "expected 1 type parameter on {:?}: {:?}",
+                default.name, default.type_parameters
+            );
+        };
+        assert_eq!(
+            crate::types::type_parameter_source_name(&param.semantic_name),
+            "T"
+        );
+        let [bound] = param.bounds.as_ref() else {
+            panic!("expected 1 bound on {:?}: {:?}", default.name, param.bounds);
+        };
+        assert_eq!(bound.ty.get(), marker);
+        assert!(bound.is_interface);
+        assert_eq!(
+            default.applied_parameters[0].ty_param_bound(),
+            Some(marker),
+            "expected substituted bound on applied receiver of {:?}",
+            default.name
+        );
+    }
+    assert_eq!(id_getter.applied_result.ty_param_bound(), Some(marker));
+    assert_eq!(slot_getter.applied_result.ty_param_bound(), Some(marker));
+    assert_eq!(
+        slot_setter.applied_parameters[1].ty_param_bound(),
+        Some(marker)
+    );
+}
+
+#[test]
 fn inherited_default_body_and_annotations_keep_separate_exact_declarations() {
     let [base, nearer, derived, private_only] = published_inherited_defaults(
         r#"package sample
