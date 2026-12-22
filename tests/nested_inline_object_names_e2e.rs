@@ -113,3 +113,26 @@ fn a_lambda_in_a_crossinline_literal_regenerates_like_the_reference_compiler() {
 fn a_lambda_in_a_crossinline_literal_runs() {
     common::expect_box_ok_with_stdlib(LAMBDA_IN_LITERAL, "LambdaInLiteralKt");
 }
+
+/// A SAM lambda written in a `crossinline` literal outside any inline function is a class, as the
+/// reference compiler writes it: the regenerated object cannot reach an `invokedynamic`'s private
+/// implementation method in the caller.
+const SAM_IN_LITERAL: &str = include_str!("box_regressions/nestedInlineSamInCrossinlineLiteral.kt");
+
+#[test]
+fn a_sam_lambda_in_a_crossinline_literal_regenerates_like_the_reference_compiler() {
+    let classes = common::classes_against_kotlinc_module(&[("SamInLiteral.kt", SAM_IN_LITERAL)]);
+    let differences = classes.differences();
+    assert!(
+        differences.is_empty(),
+        "{:?}\n{:?}\n{}",
+        classes.reference.keys().collect::<Vec<_>>(),
+        classes.krusty.keys().collect::<Vec<_>>(),
+        differences.join("\n\n")
+    );
+}
+
+#[test]
+fn a_sam_lambda_in_a_crossinline_literal_runs() {
+    common::expect_box_ok_with_stdlib(SAM_IN_LITERAL, "SamInLiteralKt");
+}

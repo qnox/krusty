@@ -899,6 +899,10 @@ pub(super) fn realize(
                     || (!ir.lambda_origins.contains_key(&fid) && !sam_reference)
                     || (modes.sam_conversions == crate::ir_emit::LambdaMode::Indy
                         && !inline_scoped
+                        // kotlinc converts a SAM lambda written in a `crossinline` literal to a
+                        // class, since the object that captures the literal is regenerated at
+                        // each call site and an `invokedynamic` cannot reach the caller's method.
+                        && !in_crossinline_literals.contains(&fid)
                         && !target.suspend
                         && !fun_interface_delegates.contains_key(&fid)
                         && !factory_adaptation::sam_conflict(ir, classifiers, &target)))
