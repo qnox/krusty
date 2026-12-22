@@ -1748,6 +1748,7 @@ impl BodyLowering<'_> {
         let mut arguments = arguments.into_iter();
         let mut bindings = crate::fx_hash::HashMap::default();
         let mut erased_receiver = false;
+        let mut applied_owner = None;
         let (receiver, receiver_type) = match callee.receiver {
             None => (None, None),
             Some(declared) => {
@@ -1762,6 +1763,7 @@ impl BodyLowering<'_> {
                     let (lowered, erased) = self.generic_receiver(argument, declared)?;
                     erased_receiver = erased;
                     let applied = self.class_arguments(lowered, declared)?;
+                    applied_owner = applied.kotlin_class_internal();
                     let captured = self.star_captures(applied, callee.class_type_parameters);
                     bindings.extend(callee.class_type_parameters.iter().cloned().zip(captured));
                     (Some(lowered), Some(applied))
@@ -1785,24 +1787,42 @@ impl BodyLowering<'_> {
         } else {
             &[]
         };
-        // The formals a star receiver argument captured, which kotlinc approximates in a result.
-        let captured_formals = callee
-            .class_type_parameters
-            .iter()
-            .filter(|formal| {
-                bindings.get(*formal).is_some_and(|bound| {
-                    matches!(bound.kind(), crate::types::TyKind::StarProjection(_))
-                })
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        let approximated = (!captured_formals.is_empty())
+        // The formals a star receiver argument captured: kotlinc writes the call's result with each
+        // approximated, which a serialized call records.
+        let mut captures = bindings.clone();
+        let mut captured_any = false;
+        if let Some(owner) = applied_owner {
+            for (slot, formal) in callee.class_type_parameters.iter().enumerate() {
+                let Some(star) = bindings.get(formal).copied() else {
+                    continue;
+                };
+                let crate::types::TyKind::StarProjection(bound) = star.kind() else {
+                    continue;
+                };
+                let Ok(argument) = u32::try_from(slot) else {
+                    continue;
+                };
+                captures.insert(
+                    formal.clone(),
+                    Ty::captured_argument(
+                        crate::types::CaptureId(argument),
+                        star,
+                        bound,
+                        crate::types::CaptureOrigin {
+                            classifier: owner,
+                            argument,
+                        },
+                    ),
+                );
+                captured_any = true;
+            }
+        }
+        let approximated = captured_any
             .then(|| {
-                super::call_result_types::approximated_capture(
-                    callee.ret,
-                    &captured_formals,
-                    &|owner, index| self.linker.classifier_parameter_variance(owner, index),
-                )
+                crate::types::ty_subst_formals(callee.ret, callee.class_type_parameters, &captures)
+                    .approximate_serialized_call_captures(&|owner, index| {
+                        self.linker.classifier_parameter_variance(owner, index)
+                    })
             })
             .flatten();
         let ret = super::call_result_types::checked_call_result(
