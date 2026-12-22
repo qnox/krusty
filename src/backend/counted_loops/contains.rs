@@ -272,6 +272,7 @@ impl Realizer<'_> {
         let call = self.add_checked(
             IrExpr::Call {
                 callee: Box::new(Callee::External {
+                    delegated_forwarder: None,
                     target: compare_to.function,
                     default_provider: None,
                     params: compare_to.parameters.clone(),

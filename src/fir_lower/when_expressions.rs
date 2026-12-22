@@ -181,6 +181,7 @@ impl BodyLowering<'_> {
                 };
                 let call = self.ir.add_expr(IrExpr::Call {
                     callee: Box::new(Callee::External {
+                        delegated_forwarder: None,
                         target: function.function,
                         default_provider: None,
                         params: function.parameters.to_vec(),

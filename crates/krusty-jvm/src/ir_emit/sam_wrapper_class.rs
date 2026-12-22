@@ -33,7 +33,7 @@ pub(super) fn emit_sam_wrapper_class(
         .suspend_arity
         .map(|arity| suspend_function_signatures(&field_descriptor, arity))
         .unzip();
-    let mut cw = new_writer(&class, OBJECT, opts);
+    let mut cw = new_registered_writer(env, &class, OBJECT, opts);
     cw.set_access(0x1030 | u16::from(wrapper.public_inline)); // PUBLIC? | FINAL | SUPER | SYNTHETIC
     super::enclosure::enclose_class(ir, env, c, facade, &mut cw);
     cw.add_interface(&interface);
