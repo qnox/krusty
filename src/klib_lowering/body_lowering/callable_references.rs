@@ -61,6 +61,12 @@ impl BodyLowering<'_> {
         let bound_count = usize::from(reference.receiver.is_some());
         let header =
             super::super::function_lowering::reference_header(self.arena, &reference, self.header)?;
+        if reference.receiver.is_some()
+            && matches!(reference.target, KlibIrSignature::Public(target)
+                if self.linker.inherits_function_invocation(target, reference.arity))
+        {
+            return self.function_invocation_reference(&reference, &header, function_type);
+        }
         let function_invocation = if reference.access.symbol.kind == KlibIrSymbolKind::Constructor {
             None
         } else {
@@ -336,5 +342,92 @@ impl BodyLowering<'_> {
             extension_receiver_parameter: None,
             call,
         })
+    }
+
+    /// A reference to the invocation of a function value its bound receiver implements. The
+    /// receiver is invoked through the function type its class applies, and a `Unit` reference
+    /// discards the invocation's result.
+    fn function_invocation_reference(
+        &mut self,
+        reference: &super::super::callable_references::DeclarationReference<'_>,
+        header: &super::super::function_lowering::FunctionHeader,
+        function_type: Ty,
+    ) -> Lowered<ExprId> {
+        let Some(receiver) = &reference.receiver else {
+            return Err(mismatch(
+                "a function invocation reference without a receiver",
+            ));
+        };
+        let receiver_type = header.params()[0];
+        let Some(implemented) = self.implemented_function_type(receiver_type, reference.arity)
+        else {
+            return unsupported("an invocation reference of a receiver that is no function value");
+        };
+        let TyKind::Fun(target) = implemented.kind() else {
+            return Err(mismatch(
+                "a function invocation reference without its function type",
+            ));
+        };
+        if header.params()[1..] != target.params[..] {
+            return unsupported("an adapted function invocation reference");
+        }
+        let actual = self.ty(
+            self.arena.expr(receiver.operand),
+            "bound reference receiver",
+        )?;
+        let value = self.expression(receiver.operand)?;
+        let value = self
+            .upcast(value, actual, receiver_type)
+            .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
+        let bound_receiver = self.typed(value, receiver_type);
+        let adapter = super::super::function_lowering::declare_function(self.ir, header);
+        self.ir.lambda_own_params_from.insert(adapter, 1);
+        self.ir
+            .set_method_visibility(adapter, crate::types::Visibility::Private);
+        let function = self.arena.function(reference.invoke);
+        let KlibIrExprKind::Return { value, .. } = &self.arena.expr(reference.returned).kind else {
+            unreachable!("the shared reference admission proved a return")
+        };
+        let KlibIrExprKind::Call { access, .. } = &self.arena.expr(*value).kind else {
+            unreachable!("the shared reference admission proved a forwarding call")
+        };
+        let body = {
+            let mut lowering = BodyLowering::new(
+                self.arena,
+                LoweredFunction {
+                    symbol: &function.base.symbol,
+                    function: adapter,
+                },
+                header,
+                self.builtins,
+                self.ir,
+                self.linker,
+            )?;
+            let invocation =
+                lowering.function_invocation(access, reference.arity, target.ret, false)?;
+            lowering
+                .ir
+                .callable_reference_adapter_body(invocation, target.ret, header.result())
+        };
+        let body = self.typed(body, Ty::Nothing);
+        self.ir.callable_scopes.insert(body);
+        self.ir.functions[adapter as usize].body = Some(body);
+        Ok(self
+            .ir
+            .add_expr(IrExpr::CallableReference(Box::new(IrCallableReference {
+                target: IrCallableReferenceTarget::FunctionInvoke,
+                adapter,
+                captures: Vec::new(),
+                bound_receiver: Some(bound_receiver),
+                bound_contexts: 0,
+                function_type,
+                declaration_parameters: target.params.to_vec().into_boxed_slice(),
+                declaration_result: target.ret,
+                declaration_suspend: false,
+                adaptation: None,
+                adapter_input_types: Box::default(),
+                reflection_owner: None,
+                reflective_classifiers: None,
+            }))))
     }
 }
