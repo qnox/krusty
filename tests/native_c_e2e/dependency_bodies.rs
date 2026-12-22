@@ -866,6 +866,66 @@ fn an_official_library_body_passes_the_ptr_of_a_pointed_to_a_values_ref_paramete
 }
 
 // PLATFORM-SPECIFIC: `kotlinx.cinterop` exists only in the Kotlin/Native stdlib.
+const SIZE_OF_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import kotlinx.cinterop.LongVar
+import kotlinx.cinterop.alignOf
+import kotlinx.cinterop.sizeOf
+
+fun longSize(): Long = sizeOf<LongVar>()
+
+fun longAlign(): Int = alignOf<LongVar>()
+";
+
+const SIZE_OF_LIBRARY_CONSUMER: &str = "\
+import lib.longAlign
+import lib.longSize
+
+fun box(): String {
+    if (longSize() != 8L) return \"longSize is ${longSize()}\"
+    if (longAlign() != 8) return \"longAlign is ${longAlign()}\"
+    return \"OK\"
+}
+";
+
+#[test]
+fn an_official_library_body_reads_the_companion_of_its_c_variable_type_argument() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, SIZE_OF_PRODUCER, SIZE_OF_LIBRARY_CONSUMER),
+        "OK\n",
+        "kotlinc-native answers the sizes this regression expects"
+    );
+    let producer = scratch.0.join("producer");
+    std::fs::create_dir_all(&producer).expect("create the producer directory");
+    let library = official_library(&producer, SIZE_OF_PRODUCER, &[])
+        .expect("the Kotlin/Native distribution built the oracle");
+    let objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(library)],
+        SIZE_OF_LIBRARY_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "a library body's `typeOf<T>()` is the companion of `T`, laid out with its superclasses \
+         in the one unit that reads it"
+    );
+}
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop` exists only in the Kotlin/Native stdlib.
 const SIZE_OF_CONSUMER: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 import kotlinx.cinterop.IntVar

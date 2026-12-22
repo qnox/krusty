@@ -26,6 +26,14 @@ pub type TargetCallRealization = fn(&mut IrFile, &TargetCallFacts<'_>) -> Result
 /// cut.
 pub type TargetBoundObjects = fn(&IrFile, &TargetCallFacts<'_>) -> Vec<TypeName>;
 
+/// What a target does with the calls it realizes itself: the rewrite of an emitted file's IR, and
+/// the objects its rewritten calls read.
+#[derive(Clone, Copy)]
+pub struct TargetCalls {
+    pub realize: TargetCallRealization,
+    pub bound_objects: TargetBoundObjects,
+}
+
 /// The external callees `ir` calls that are exactly `kotlinx.cinterop.typeOf`.
 pub fn type_of_targets(ir: &IrFile, provider: &dyn SemanticPlatform) -> Vec<ExternalCallableId> {
     let mut seen = HashSet::default();

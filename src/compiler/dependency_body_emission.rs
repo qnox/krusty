@@ -134,6 +134,7 @@ pub(super) fn emit_dependencies<B: Backend>(
                 facts: module_facts,
             },
             runtime: &[],
+            bound_objects: &[],
         },
         symbols,
         backend,
@@ -157,6 +158,9 @@ pub(super) struct DependencyRoots<'a, 'ir> {
     pub(super) uses: &'a [DependencyUse<'a, 'ir>],
     pub(super) anchor: DependencyAnchor<'a>,
     pub(super) runtime: &'a [&'a crate::libraries::ExternalCallableRealization],
+    /// Objects a body of an earlier attempt at these roots reads once its type arguments are
+    /// bound, which no serialized body names: the companions `typeOf<T>()` reads.
+    pub(super) bound_objects: &'a [crate::types::TypeName],
 }
 
 /// Emit source-selected roots, or additional exact bodies requested by the target runtime.
@@ -175,6 +179,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         uses,
         anchor,
         runtime,
+        bound_objects,
     } = roots;
     let module_facts = anchor.facts;
     let platform = symbols.semantic_platform();
@@ -476,6 +481,19 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             }
         }
     }
+    for &classifier in bound_objects {
+        if let Some(class) = platform
+            .klib_body_class_contract(classifier)
+            .filter(|class| class.declares_instances() && class.emits_members())
+        {
+            if !root_objects
+                .iter()
+                .any(|known| known.classifier == class.classifier)
+            {
+                root_objects.push(class);
+            }
+        }
+    }
     let root_objects = root_objects
         .into_iter()
         .filter(|object| {
@@ -739,6 +757,64 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 format!("internal error: dependency bodies violate common IR contracts: {error:?}"),
             );
             return Vec::new();
+        }
+
+        // A call of `typeOf` names its companion only once inline specialization has bound the
+        // type argument, so no serialized body's inventory lists it. Cutting the unit without it
+        // would close the companion later, in a nested unit lowered before the unit that owns
+        // its superclasses. Close over it with the roots, in the unit that reads it.
+        if !requires_intrinsic_link {
+            let unread = backend
+                .common_ir_preparation()
+                .and_then(|preparation| preparation.target_calls)
+                .map(|calls| {
+                    let type_of_targets =
+                        crate::backend::target_calls::type_of_targets(unit.ir(), platform);
+                    (calls.bound_objects)(
+                        unit.ir(),
+                        &crate::backend::target_calls::TargetCallFacts {
+                            type_of_targets: &type_of_targets,
+                            classifiers: &getter_classifiers,
+                        },
+                    )
+                })
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|companion| {
+                    !bound_objects.contains(companion)
+                        && !root_objects
+                            .iter()
+                            .any(|object| object.classifier == *companion)
+                        && !support_state.materialized_classes.contains_key(companion)
+                        && !support_state.materializing_classes.contains_key(companion)
+                })
+                .collect::<Vec<_>>();
+            if !unread.is_empty() {
+                let mut bound = bound_objects.to_vec();
+                bound.extend(unread);
+                let mut rest = emit_dependency_roots(
+                    DependencyRoots {
+                        uses,
+                        anchor: DependencyAnchor {
+                            module_name: anchor.module_name,
+                            program_module_name: anchor.program_module_name,
+                            source: anchor.source,
+                            stems: anchor.stems,
+                            origins: anchor.origins,
+                            facts: anchor.facts,
+                        },
+                        runtime,
+                        bound_objects: &bound,
+                    },
+                    symbols,
+                    backend,
+                    state,
+                    support_state,
+                    diags,
+                );
+                artifacts.append(&mut rest);
+                return artifacts;
+            }
         }
 
         let materialized = unit
