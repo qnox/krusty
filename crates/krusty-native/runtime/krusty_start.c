@@ -169,11 +169,51 @@ KRef Kotlin_ByteArray_unsafeStringFromUtf8(KRef array, kt_int start, kt_int size
     return kt_string_decoded(elements + start, (size_t)size);
 }
 
+/* `String.encodeToByteArray` for the UTF-16 range `start until start + size`, which the standard
+   library has already checked against the string: the UTF-8 bytes of that slice. A string keeps a
+   lone surrogate as the three bytes `ED A0..BF xx`; text cannot hold one, so it becomes U+FFFD. */
+KRef Kotlin_String_unsafeStringToUtf8(KRef text, kt_int start, kt_int size) {
+    KRef slice = kt_string_substring(text, start, start + size);
+    kt_int byte_length = 0;
+    KRef storage = NULL;
+    const unsigned char *bytes = (const unsigned char *)kt_render(slice, &byte_length, &storage);
+    KRef array = kt_array_new(&kt_type_byte_array, byte_length);
+    unsigned char *out = (unsigned char *)(KArray *)array + sizeof(KArray);
+    for (kt_int at = 0; at < byte_length;) {
+        if (bytes[at] == 0xED && at + 2 < byte_length && bytes[at + 1] >= 0xA0) {
+            out[at] = 0xEF;
+            out[at + 1] = 0xBF;
+            out[at + 2] = 0xBD;
+            at += 3;
+        } else {
+            out[at] = bytes[at];
+            at++;
+        }
+    }
+    return array;
+}
+
 /* `ThrowCharacterCodingException`, which the standard library exports to the runtime
    (`@ExportForCppRuntime`) and which overrides this default; it throws the `CharacterCodingException`
    a strict decode raises. A program that never decodes strictly carries only this stand-in. */
 __attribute__((weak)) void ThrowCharacterCodingException(void) {
     KT_SYS_FAIL("krusty: CharacterCodingException is not linked\n");
+}
+
+/* `String.encodeToByteArray(throwOnInvalidSequence = true)` over the same range: the same encoding,
+   except that a lone surrogate raises instead of becoming U+FFFD. */
+KRef Kotlin_String_unsafeStringToUtf8OrThrow(KRef text, kt_int start, kt_int size) {
+    KRef slice = kt_string_substring(text, start, start + size);
+    kt_int byte_length = 0;
+    KRef storage = NULL;
+    const unsigned char *bytes = (const unsigned char *)kt_render(slice, &byte_length, &storage);
+    for (kt_int at = 0; at + 2 < byte_length; at++) {
+        if (bytes[at] == 0xED && bytes[at + 1] >= 0xA0 && (bytes[at + 2] & 0xC0) == 0x80) {
+            ThrowCharacterCodingException();
+            return NULL;
+        }
+    }
+    return Kotlin_String_unsafeStringToUtf8(text, start, size);
 }
 
 /* `ByteArray.decodeToString(throwOnInvalidSequence = true)` over `start until start + size`: the
