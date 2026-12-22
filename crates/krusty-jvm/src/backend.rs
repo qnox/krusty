@@ -360,6 +360,9 @@ fn run_backend_passes_after_plugins(
         callables,
         &facts.property_realizations,
     )?;
+    facts
+        .property_reference_realizations
+        .realize_boxed_override_getters(ir, &facts.override_results);
     facts.override_results.collection_signatures =
         crate::collection_override_signatures::select(ir, classpath);
     facts.override_results.collection_boxed_parameters =
@@ -558,7 +561,7 @@ fn run_backend_passes_after_plugins(
     // value-class and internal-member naming have fixed the accessor's final JVM ABI.
     facts
         .property_reference_realizations
-        .finalize_delegated_getter_signatures(ir);
+        .finalize_delegated_getter_signatures(ir, &facts.override_results);
     // A specialized suspend lambda is already a real class when suspend lowering completes, but
     // its JVM name depends on the caller's final placement and lifted spelling. Realize that name
     // only now and keep the coroutine-emission facts keyed by the same physical identity.

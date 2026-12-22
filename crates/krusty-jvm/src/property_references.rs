@@ -342,6 +342,18 @@ pub(super) fn realize(
                 .ok_or(failure)?;
             let getter = super::property_reference_delegates::declared_getter(ir, target);
             // Reflection names the declared getter, not the access bridge a carrier would call.
+            let reflected_getter_name = if realization.accessor_role
+                == PropertyAccessorRole::AccessBridge
+                || realization.bridged_getter.is_some()
+            {
+                realization.declared_getter_name.clone()
+            } else {
+                property.getter_name.clone()
+            };
+            let mut parameters = declaration.context_parameters.clone();
+            if !declaration.companion_associated {
+                parameters.extend(declaration.extension_receiver);
+            }
             let mut property = property;
             if realization.accessor_role == PropertyAccessorRole::AccessBridge
                 || realization.bridged_getter.is_some()
@@ -359,13 +371,20 @@ pub(super) fn realize(
                 DelegateSite::InPlace { bound: receiver },
             )?;
             // A getter this file declares publishes its final name once naming has run; another
-            // declaration's default getter is already named as the lowering selected it.
+            // declaration's default getter may still take override boxing or an internal suffix.
             match getter {
                 Some(getter) => realizations.record_delegated_getter_signature(signature, getter),
-                None if super::internal_names::module_getter_is_mangled(&declaration) => {
-                    realizations.record_module_suffixed_signature(signature);
+                None => {
+                    realizations.record_in_place_property_signature(
+                        signature,
+                        target,
+                        reflected_getter_name,
+                        parameters,
+                    );
+                    if super::internal_names::module_getter_is_mangled(&declaration) {
+                        realizations.record_module_suffixed_signature(signature);
+                    }
                 }
-                None => {}
             }
             ir.exprs[raw] = element;
             continue;
@@ -690,6 +709,7 @@ fn classifier_property(
             context_types: Vec::new(),
         },
         PropertyReferenceRealization {
+            target_property: None,
             declared_getter_name: getter.to_string(),
             declared_setter_name: None,
             declared_accessor_parameters: Vec::new(),
@@ -883,6 +903,7 @@ fn external_property(
             context_types: Vec::new(),
         },
         PropertyReferenceRealization {
+            target_property: None,
             declared_getter_name: getter_name,
             declared_setter_name: setter.as_ref().map(|(_, setter)| setter.name.clone()),
             declared_accessor_parameters: Vec::new(),
@@ -1256,6 +1277,7 @@ fn module_property(
             context_types: property.context_parameters.clone(),
         },
         PropertyReferenceRealization {
+            target_property: Some(target),
             declared_getter_name,
             declared_setter_name,
             declared_accessor_parameters: accessor_parameters(None),

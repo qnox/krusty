@@ -102,7 +102,10 @@ fn realize_value_class_contexts(
         .iter()
         .map(|parameter| erase(parameter, callable_under))
         .collect();
-    let physical_value = erase(&reference.prop_ty, callable_under);
+    let physical_value = erase(
+        &realization.physical_getter_ret.unwrap_or(reference.prop_ty),
+        callable_under,
+    );
     let getter_descriptor = krusty::jvm::names::method_descriptor(&frame, physical_value);
     if reference.getter_descriptor.is_some() {
         reference.getter_descriptor = Some(getter_descriptor.clone());
@@ -567,6 +570,7 @@ mod tests {
         realizations.record(
             reference,
             PropertyReferenceRealization {
+                target_property: None,
                 declared_getter_name: declared_getter.to_string(),
                 declared_setter_name: None,
                 declared_accessor_parameters: Vec::new(),
