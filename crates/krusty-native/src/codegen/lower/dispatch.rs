@@ -1019,6 +1019,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let selected_parameters = selected_parameters.ok_or_else(outside)?;
                 let selected_result = selected_result.ok_or_else(outside)?;
                 let checked = krusty::ir::Callee::External {
+                    delegated_forwarder: None,
                     target,
                     default_provider: None,
                     params: selected_parameters.to_vec(),

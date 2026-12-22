@@ -184,10 +184,17 @@ impl BodyLowering<'_> {
                 classifier,
                 ordinal: _,
                 name,
-            } => self.ir.add_expr(IrExpr::EnumEntry {
-                classifier: *classifier,
-                name: name.clone(),
-            }),
+                self_receiver,
+            } => {
+                let receiver = self_receiver
+                    .map(|receiver| self.expression(receiver))
+                    .transpose()?;
+                self.ir.add_expr(IrExpr::EnumEntry {
+                    classifier: *classifier,
+                    name: name.clone(),
+                    self_receiver: receiver,
+                })
+            }
             FirExprKind::ClassifierPropertyRead { owner, property } => match property {
                 crate::fir::FirClassifierProperty::EnumEntries => {
                     self.ir.add_expr(IrExpr::EnumEntries { classifier: *owner })
@@ -354,6 +361,11 @@ impl BodyLowering<'_> {
             FirExprKind::Call(call) => {
                 let source_line = self.body.expression_debug_lines(expression_id).source;
                 let lowered = self.checked_call(call, source_line)?;
+                // The checker's `EnhancedNullability` rides on the call's node, as kotlinc keeps it
+                // on the value's type.
+                if self.body.is_enhanced_result(expression_id) {
+                    self.ir.mark_enhanced_value(lowered);
+                }
                 let declared_result = if let Some(forwarder_id) = call.delegated_forwarder {
                     self.index
                         .delegated_function(forwarder_id)
@@ -593,12 +605,9 @@ impl BodyLowering<'_> {
                             asserted
                         }
                     }
-                    FirTypeOperation::SafeCast(plan) => self.safe_cast_expression(
-                        operand_id,
-                        target.get(),
-                        plan.erased,
-                        plan.trusts_smart_cast,
-                    )?,
+                    FirTypeOperation::SafeCast(plan) => {
+                        self.safe_cast_expression(operand_id, target.get(), plan)?
+                    }
                     FirTypeOperation::Is(plan) => self.type_test(
                         false,
                         operand,
@@ -992,7 +1001,14 @@ impl BodyLowering<'_> {
                 if *suspend {
                     self.ir.suspend_calls.insert(invoke, result.get());
                 }
-                immediate_splice = super::inlining::splice_immediate_lambda(self, invoke, origin)?;
+                let direct_lambda =
+                    super::shared_cells::direct_inlined_lambda_of(self.body, expression_id);
+                immediate_splice = super::inlining::splice_immediate_lambda(
+                    self,
+                    invoke,
+                    origin,
+                    direct_lambda.is_some(),
+                )?;
                 invoke
             }
             FirExprKind::ExtensionFunctionBinding {
@@ -1447,27 +1463,8 @@ impl BodyLowering<'_> {
                 value,
                 conversion,
             } => {
-                let capture = self
-                    .capture_slots
-                    .get(&(
-                        *enclosing_depth,
-                        crate::fir::FirCaptureSource::Value(*source),
-                    ))
-                    .cloned()
-                    .ok_or(FirLoweringFailure::MissingCapture {
-                        enclosing_depth: *enclosing_depth,
-                        source: crate::fir::FirCaptureSource::Value(*source),
-                    })?;
                 let value = self.expression_with_conversion(*value, *conversion)?;
-                if capture.shared_cell {
-                    self.shared_cell_write(capture.slot, capture.ty, value)
-                } else {
-                    return Err(FirLoweringFailure::UnsharedCaptureWrite {
-                        origin,
-                        enclosing_depth: *enclosing_depth,
-                        source: *source,
-                    });
-                }
+                self.captured_value_write(*enclosing_depth, *source, value, origin)?
             }
             FirExprKind::LocalCall {
                 target,
@@ -1494,13 +1491,15 @@ impl BodyLowering<'_> {
                     crate::types::TyKind::Fun(signature) if signature.suspend
                 );
                 let unit_method = self.unit_method_lambda.take() == Some(expression_id);
-                let lambda = self.checked_lambda(*callable, body, suspend, unit_method)?;
+                let direct_inlined = self.direct_inlined_lambdas.contains(&expression_id);
+                let lambda =
+                    self.checked_lambda(*callable, body, suspend, unit_method, direct_inlined)?;
                 self.record_generated_class_provenance(expression_id, lambda as usize);
                 // A lambda written in a parameter default is declared by the function that owns
                 // the default, though the default fragment itself has no enclosure for the
                 // classes it declares.
                 if self.enclosure.is_none() && self.in_default_argument {
-                    if let Some(owner) = self.expansion_enclosure {
+                    if let Some(owner) = super::default_enclosure(self.expansion_enclosure) {
                         self.ir.callable_reference_enclosures.insert(lambda, owner);
                     }
                 }

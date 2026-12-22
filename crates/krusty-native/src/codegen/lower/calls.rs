@@ -530,8 +530,11 @@ impl BodyLowering<'_, '_, '_> {
                 // from the spelling, and neither has to be: the contract carries the Kotlin name
                 // beside it. Where it does not, the member declines rather than being guessed at.
                 let name = realization
-                    .reflection_name
-                    .clone()
+                    .klib_body_accessor
+                    .as_ref()
+                    .filter(|accessor| !accessor.is_setter())
+                    .map(|accessor| accessor.property_name().to_string())
+                    .or_else(|| realization.reflection_name.clone())
                     .unwrap_or_else(|| realization.name.clone());
                 // Intrinsic identity is the declaration's signature, not the types produced by
                 // call-site substitution. `compareTo<String>(...)`, for example, still names the

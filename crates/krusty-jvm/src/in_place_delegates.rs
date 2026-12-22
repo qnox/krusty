@@ -64,7 +64,10 @@ fn in_place_delegate(
         }
         IrExpr::SingletonValue { .. }
         | IrExpr::UnitInstance
-        | IrExpr::EnumEntry { .. }
+        | IrExpr::EnumEntry {
+            self_receiver: None,
+            ..
+        }
         | IrExpr::StaticInstance { .. }
         | IrExpr::ExternalStaticInstance { .. } => Some(InPlaceDelegate::Singleton),
         // An unsigned literal is a value-class construction on the JVM, not a constant there.

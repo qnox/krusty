@@ -591,6 +591,7 @@ fn klib_member_primitives_survive_both_frozen_views() {
         let mut ir = IrFile::default();
         ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target,
                 default_provider: None,
                 params: provider.callable.params.clone(),

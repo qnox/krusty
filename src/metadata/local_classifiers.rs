@@ -11,7 +11,7 @@ use crate::types::TypeName;
 /// local class or an anonymous object) or nested, at any depth, in one. An enum entry's body is an
 /// anonymous object too, so what it nests is local, although the body itself keeps an ordinary
 /// member's nullability annotations. kotlinc's lambda and callable-reference classes are local
-/// too; their writers here annotate nothing to begin with.
+/// too, so generated classes nested in them (such as their continuations) inherit local status.
 pub fn is_local(ir: &IrFile, class: &IrClass) -> bool {
     is_local_in(ir, class, &|owner| ir.class_id_by_name(owner))
 }
@@ -25,6 +25,9 @@ pub(super) fn is_local_in(
 ) -> bool {
     class.is_local_class
         || class.is_anonymous_object
+        || class.func_ref.is_some()
+        || class.prop_ref.is_some()
+        || class.lambda.is_some()
         || class
             .fq_name_id()
             .existing_nested_owners()
@@ -70,11 +73,14 @@ pub fn names(ir: &IrFile) -> HashSet<TypeName> {
 
 /// The first class of each name, when the file contains any declaration that can make a child local.
 pub(super) fn potential_local_owners(ir: &IrFile) -> Option<HashMap<TypeName, crate::ir::ClassId>> {
-    if !ir
-        .classes
-        .iter()
-        .any(|class| class.is_local_class || class.is_anonymous_object || class.is_enum_entry)
-    {
+    if !ir.classes.iter().any(|class| {
+        class.is_local_class
+            || class.is_anonymous_object
+            || class.is_enum_entry
+            || class.func_ref.is_some()
+            || class.prop_ref.is_some()
+            || class.lambda.is_some()
+    }) {
         return None;
     }
     let mut class_ids = HashMap::with_capacity_and_hasher(ir.classes.len(), Default::default());

@@ -2155,9 +2155,15 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // an enum another file declares, whose constants live there. A constant, `values()`,
             // `valueOf` and `entries` are each reached through the entry the declaring file
             // exports.
-            IrExpr::EnumEntry { classifier, name } => {
-                self.dependency_enum_constant(classifier, &name)
-            }
+            IrExpr::EnumEntry {
+                self_receiver: Some(receiver),
+                ..
+            } => self.expression(receiver),
+            IrExpr::EnumEntry {
+                classifier,
+                name,
+                self_receiver: None,
+            } => self.dependency_enum_constant(classifier, &name),
             IrExpr::EnumValues { classifier } => self.dependency_enum_member(
                 classifier,
                 krusty::backend::enums::StaticMember::Values,
