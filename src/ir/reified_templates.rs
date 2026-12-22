@@ -37,6 +37,7 @@ impl IrFile {
         for _ in 0..=self.functions.len() + self.classes.len() {
             let next = match current {
                 IrEnclosure::Function(function)
+                | IrEnclosure::DefaultFunction(function)
                 | IrEnclosure::VersionWrapper { function, .. }
                 | IrEnclosure::Lambda(function) => {
                     // A specialized copy lives inside the caller that expanded it: walk up to its
@@ -75,6 +76,7 @@ impl IrFile {
                     }
                 }
                 IrEnclosure::Constructor { class, .. }
+                | IrEnclosure::DefaultConstructor { class, .. }
                 | IrEnclosure::ClassInitializer(class)
                 | IrEnclosure::Classifier(class) => {
                     if let Some(specialized) = self.specialized_anonymous_classes.get(&class) {

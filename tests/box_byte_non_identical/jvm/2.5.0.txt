@@ -257,7 +257,6 @@ coroutines/createCoroutinesOnManualInstances.kt
 coroutines/crossInlineWithCapturedOuterReceiver.kt
 coroutines/deepRecursiveFunction.kt
 coroutines/defaultParameterLambdaInSuspend.kt
-coroutines/defaultSuspendLambdaWithCallSiteInAnotherFile.kt
 coroutines/delegatedSuspendMember.kt
 coroutines/deserializedSuspendFunctionProperty.kt
 coroutines/dispatchResume.kt
@@ -317,7 +316,6 @@ coroutines/kt35967.kt
 coroutines/kt44781.kt
 coroutines/kt46813.kt
 coroutines/kt49168.kt
-coroutines/kt49317.kt
 coroutines/kt51530.kt
 coroutines/kt51718.kt
 coroutines/kt56407.kt
@@ -388,7 +386,6 @@ dataClasses/toString/unitComponent.kt
 dataClasses/unitComponent.kt
 deadCodeElimination/intersectingVariableRange.kt
 defaultArguments/captureInTailrec.kt
-defaultArguments/constructor/anonymousObjectAsDefaultParam.kt
 defaultArguments/kt36853.kt
 defaultArguments/kt36853_nestedObject.kt
 defaultArguments/kt36853a.kt
@@ -588,9 +585,6 @@ inlineClass/defaultEquals.kt
 inlineClasses/UIntArraySortExample.kt
 inlineClasses/UIntArraySortExampleGeneric.kt
 inlineClasses/UIntSafeAsInt.kt
-inlineClasses/anonymousObjectAsDefaultParam.kt
-inlineClasses/anonymousObjectAsDefaultParamFull.kt
-inlineClasses/anonymousObjectAsDefaultParamSingleFile.kt
 inlineClasses/boundCallableReferencePassedToInlineFunction.kt
 inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric.kt
 inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric2.kt
@@ -673,8 +667,6 @@ inlineClasses/kt47762Generic.kt
 inlineClasses/kt47823.kt
 inlineClasses/kt70461.kt
 inlineClasses/kt71649.kt
-inlineClasses/mangledDefaultParameterFunction.kt
-inlineClasses/mangledDefaultParameterFunctionGeneric.kt
 inlineClasses/nullableWrapperEquality.kt
 inlineClasses/nullableWrapperEqualityGeneric.kt
 inlineClasses/nullableWrapperEqualityGeneric2.kt
@@ -732,7 +724,6 @@ lateinit/isInitialized.kt
 lateinit/localNotInitialized.kt
 lazyCodegen/safeAssignComplex.kt
 localClass/localFunctionInLocalClass.kt
-localClasses/anonymousObjectInParameterInitializer.kt
 localClasses/capturingInDefaultConstructorParameter.kt
 localClasses/closureWithSelfInstantiation.kt
 localClasses/defaultParameterInConstructor.kt
@@ -745,7 +736,6 @@ localClasses/kt3584.kt
 localClasses/kt4174.kt
 localClasses/kt45383.kt
 localClasses/localClassCaptureExtensionReceiver.kt
-localClasses/localClassInParameterInitializer.kt
 localClasses/localDataClass.kt
 localClasses/nameWithWhitespace.kt
 lower/forLoopsLowering/progressions.kt
@@ -761,7 +751,6 @@ multiplatform/k2/hmpp/expectActualChainExtra3-3.kt
 multiplatform/k2/hmpp/expectRefinement.kt
 multiplatform/k2/kt66970.kt
 multiplatform/k2/migratedOldTests/mpp_optional_expectation.kt
-multiplatform/k2/migratedOldTests/remap_expect_property_ref.kt
 nonLocalReturns/returnInsideTwoLambdas.kt
 nonLocalReturns/suspendConversion.kt
 objects/compoundAssignmentToArrayAccessToExtensionPropertyImportedFromObject.kt
@@ -847,7 +836,6 @@ regressions/arrayListValueMembers.kt
 regressions/arrayLiteralSpread.kt
 regressions/atomicCompareExchange.kt
 regressions/callableReferenceNameReadsEvaluateTheirBoundValue.kt
-regressions/captureStorageDefaultMetadata.kt
 regressions/collectionLiteralForTypeVariableBuiltFromOtherBound.kt
 regressions/commonSupertypeContravariant.kt
 regressions/companionBlockFunctionValueClassResult.kt
