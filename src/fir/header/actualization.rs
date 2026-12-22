@@ -2461,6 +2461,20 @@ mod tests {
         actual_members: &str,
         inherited: impl Fn(crate::types::Ty, crate::types::Ty) -> Vec<InheritedDependencyMember>,
     ) -> usize {
+        mismatches_with_actual_members(expect_members, actual_members, inherited)
+            .unactualized_members
+            .iter()
+            .map(|owed| owed.expected.len())
+            .sum()
+    }
+
+    /// The matching result for an actual class that declares `actual_members` and inherits the
+    /// dependency members `inherited` builds.
+    fn mismatches_with_actual_members(
+        expect_members: &str,
+        actual_members: &str,
+        inherited: impl Fn(crate::types::Ty, crate::types::Ty) -> Vec<InheritedDependencyMember>,
+    ) -> ExpectActualMismatches {
         let headers = headers(&[
             (
                 "Common",
@@ -2507,12 +2521,7 @@ mod tests {
                 crate::types::Ty::obj_name(other),
             ),
         );
-        actualization(&headers, &bindings)
-            .mismatches
-            .unactualized_members
-            .iter()
-            .map(|owed| owed.expected.len())
-            .sum()
+        actualization(&headers, &bindings).mismatches
     }
 
     fn inherited_function(
@@ -2615,16 +2624,19 @@ mod tests {
         assert_eq!(owed, 1);
     }
 
-    /// Two inherited members the hierarchy kept apart are a conflict, not a choice.
+    /// Two inherited members the hierarchy kept apart are a conflict, not a choice: neither
+    /// implements the member, and it is reported as ambiguous rather than as missing.
     #[test]
-    fn two_inherited_members_that_both_qualify_implement_nothing() {
-        let owed = owed_with_inherited("fun pick(from: Token): Token", |token, _| {
-            vec![
-                inherited_function("pick", &[token], token),
-                inherited_function("pick", &[token], token),
-            ]
-        });
-        assert_eq!(owed, 1);
+    fn two_inherited_members_that_both_qualify_are_ambiguous() {
+        let mismatches =
+            mismatches_with_actual_members("fun pick(from: Token): Token", "", |token, _| {
+                vec![
+                    inherited_function("pick", &[token], token),
+                    inherited_function("pick", &[token], token),
+                ]
+            });
+        assert_eq!(mismatches.unactualized_members.len(), 0);
+        assert_eq!(mismatches.ambiguous_expects.len(), 1);
     }
 
     /// A source overload of the same name and arity that does not implement the `expect` member
