@@ -1285,7 +1285,9 @@ impl BodyLowering<'_> {
                 });
                 self.ir.mark_inline_result_boundary(frame);
                 // A result declared as an unreified type parameter leaves the copied body erased;
-                // the call site adapts it to the specialized type once that frame has ended.
+                // the call site adapts it to the specialized type once that frame has ended. A
+                // suspend function's body returns the erased `Object` a suspension leaves, whatever
+                // result it declares.
                 let declared_ret = self.ir.functions[function as usize].ret;
                 if declared_ret
                     .non_null()
@@ -1293,6 +1295,9 @@ impl BodyLowering<'_> {
                     .is_some_and(|name| !reified_bindings.contains_key(name))
                 {
                     self.ir.record_inline_declared_type(frame, declared_ret);
+                } else if self.ir.suspend_funs.contains(&function) {
+                    self.ir
+                        .record_inline_declared_type(frame, Ty::nullable(Ty::obj("kotlin/Any")));
                 }
                 return Some(frame);
             }

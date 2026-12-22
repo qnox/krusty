@@ -274,7 +274,7 @@ impl Emitter<'_> {
 
     /// The copied inline body `e` reads, under implicit coercions, when the body returns a
     /// suspension point's erased `Object` result as its declaration does.
-    fn erased_copied_body(&self, mut e: ExprId) -> Option<ExprId> {
+    pub(super) fn erased_copied_body(&self, mut e: ExprId) -> Option<ExprId> {
         while let IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
             arg,
@@ -291,7 +291,7 @@ impl Emitter<'_> {
         };
         (self.ir.is_inline_result_boundary(e)
             && self.erases_copied_frame_result(e)
-            && self.erased_suspension_point(*value).is_some())
+            && self.copied_frame_suspension_point(*value).is_some())
         .then_some(e)
     }
 
