@@ -204,6 +204,9 @@ pub struct CommonIrPreparation {
     /// ([`property_reference_values::realize`]) instead of leaving it to the target's own
     /// reference objects.
     pub property_reference_values: bool,
+    /// Replace each call of `kotlinx.cinterop.typeOf` by the companion of its type argument
+    /// ([`interop_type_of::realize`]).
+    pub interop_type_of: bool,
 }
 
 /// An unsupported checked shape or a failed invariant during common-IR preparation.

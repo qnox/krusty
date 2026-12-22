@@ -117,6 +117,7 @@ fn handoff(
                         self.target,
                         CompilationTarget::WasmJs | CompilationTarget::WasmWasi
                     ),
+                    interop_type_of: false,
                 })
         }
 

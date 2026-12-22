@@ -1180,21 +1180,6 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.sources.callees.continuation_intrinsic(&identity)
     }
 
-    fn cvariable_type_of(
-        &self,
-        signature: &KlibDeclarationSignature,
-    ) -> Result<bool, KlibBodyDeclineReason> {
-        let identity = match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => return Ok(false),
-        };
-        Ok(self.sources.callees.cvariable_type_of(&identity))
-    }
-
     fn unintercepted_suspension(
         &self,
         signature: &KlibDeclarationSignature,

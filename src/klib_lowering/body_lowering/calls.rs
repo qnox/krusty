@@ -124,9 +124,6 @@ impl BodyLowering<'_> {
                 if let Some(suspension) = self.linker.unintercepted_suspension(&signature)? {
                     return self.unintercepted_suspension_call(suspension, access, ty);
                 }
-                if self.linker.cvariable_type_of(&signature)? {
-                    return self.cvariable_type_of_call(access, ty);
-                }
                 if let Some(intrinsic) = self.linker.continuation_intrinsic(&signature)? {
                     return self.continuation_intrinsic_call(intrinsic, access, ty);
                 }
@@ -1293,27 +1290,6 @@ impl BodyLowering<'_> {
 }
 
 impl BodyLowering<'_> {
-    /// `kotlinx.cinterop.typeOf<T>()`: the interop intrinsic of `T`, which inline specialization
-    /// binds to the exact class and the common preparation answers with its companion object.
-    fn cvariable_type_of_call(&mut self, access: &KlibIrMemberAccess, ty: Ty) -> Lowered<ExprId> {
-        let [Some(type_argument)] = access.type_arguments.as_slice() else {
-            return Err(mismatch("a `typeOf` call has another type-argument shape"));
-        };
-        if !arguments(access).is_empty() {
-            return Err(mismatch("a `typeOf` call has arguments"));
-        }
-        let classifier = self.semantic(*type_argument)?;
-        let call = self.ir.add_expr(IrExpr::Call {
-            callee: Box::new(crate::ir::Callee::Intrinsic {
-                operation: crate::ir::IrIntrinsic::InteropTypeOf { classifier },
-                ret: ty,
-            }),
-            dispatch_receiver: None,
-            args: Vec::new(),
-        });
-        Ok(self.typed(call, ty))
-    }
-
     fn unintercepted_suspension_call(
         &mut self,
         selected: super::UninterceptedSuspensionCall,
