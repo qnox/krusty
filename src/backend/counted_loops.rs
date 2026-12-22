@@ -140,7 +140,12 @@ pub fn realize(
         let inlined_calls = std::mem::take(&mut realizer.inlined_calls);
         let derived_constants = std::mem::take(&mut realizer.derived_constants);
         record_generated_origins(ir, expression as ExprId, first_generated, &inlined_calls);
-        record_generated_lines(ir, expression as ExprId, first_generated);
+        // Give every node the loop generated the loop's statement line, as kotlinc's
+        // `ForLoopsLowering` builds them at the loop's offsets: codegen marks each of them like any
+        // other expression, showing after the body or after an inlined call has reset the line.
+        if let Some(line) = inlined_call_start_line {
+            record_generated_line(ir, line, first_generated);
+        }
         keep_written_offsets(ir, &derived_constants);
         ir.exprs[expression] = replacement;
     }
@@ -869,18 +874,6 @@ fn record_generated_origins(
             crate::ir::IrNodeOrigin::Synthetic { cause, kind },
         );
     }
-}
-
-/// Give every node the loop generated the loop's source line, as kotlinc's `ForLoopsLowering`
-/// builds them at the loop's offsets: codegen marks each of them like any other expression, which
-/// shows wherever the line in effect is not already the loop's — after the body, and after an
-/// inlined call has reset it. A `for` loop is always a statement, so its line is the one its
-/// statement records.
-fn record_generated_lines(ir: &mut IrFile, source: ExprId, first_generated: usize) {
-    let Some(line) = ir.statement_line(source) else {
-        return;
-    };
-    record_generated_line(ir, line, first_generated);
 }
 
 /// Give every node generated from `first_generated` on the source `line` it was built at.
