@@ -96,14 +96,7 @@ pub fn copy_sam_wrapper(
                 .map(|simple| remapper.map_inner_class_name(&inner.name, simple)),
             access: inner.access,
         };
-        cw.seed_class(&spec.inner);
-        if let Some(outer) = &spec.outer {
-            cw.seed_class(outer);
-        }
-        if let Some(name) = &spec.name {
-            cw.seed_utf8(name);
-        }
-        cw.add_inner_class(spec);
+        cw.add_visited_inner_class(spec);
     }
     for field in &original.fields {
         let mut field = field.clone();
@@ -132,10 +125,13 @@ pub fn copy_sam_wrapper(
             .map_err(RegenerationError::Copy)?;
     }
     cw.set_source_file(original.source_file.clone());
-    match enclosing {
-        Some((owner, Some((name, desc)))) => cw.set_enclosing_method(&owner, &name, &desc),
-        Some((owner, None)) => cw.set_enclosing_class(&owner),
-        None => {}
+    if let Some((owner, method)) = &enclosing {
+        cw.set_enclosure(
+            owner,
+            method
+                .as_ref()
+                .map(|(name, desc)| (name.as_str(), desc.as_str())),
+        );
     }
     Ok(cw.finish())
 }

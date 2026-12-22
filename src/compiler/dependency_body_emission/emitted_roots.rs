@@ -479,6 +479,12 @@ pub(super) fn declarations(
             state.declarations.push((declaration_target, realization));
             continue;
         }
+        // `isInitialized` of a `lateinit` property is lowered to a null check of its field, so
+        // its own body is never emitted or reached.
+        if crate::klib_lowering::is_lateinit_initialization(selected) {
+            state.declarations.push((declaration_target, realization));
+            continue;
+        }
         // A counted loop over a collection's or text's indices reads the receiver's size, which
         // the loop's lowering calls in its place.
         if let Some(member) = crate::klib_lowering::indices_bound_member(selected, bodies)
@@ -624,6 +630,8 @@ pub(super) fn declarations(
         // A default an object emits is also the declaration its callers dispatch through, so it
         // keeps the edge a call of it needs.
         let object_default = state.object_defaults.contains(&identity);
+        let dispatches_default_accessor =
+            dispatches_interface_accessor(&realization) && bodies.is_interface_default(&identity);
         let outside_edge = if member
             || ((!emitted_default || object_default)
                 && is_outside_units(platform, bodies, &facts, selected)?)
@@ -640,6 +648,9 @@ pub(super) fn declarations(
         if let Some(edge) = outside_edge.filter(|_| external_member) {
             authorized_member_edges.insert(identity.clone(), edge);
         }
+        if dispatches_default_accessor {
+            authorized_member_edges.entry(identity.clone()).or_default();
+        }
         // A final member of a class the target lays out is emitted from its body as a function of
         // its receiver; the target realizes only what has no body of its own to emit.
         let represented_final_member = member
@@ -649,6 +660,9 @@ pub(super) fn declarations(
         let emits_body = !externals.contains_key(&identity)
             && (!member || represented_final_member)
             && (!external_member || object_default || represented_final_member)
+            // A virtual accessor reaches the declaration, and class dispatch reaches any
+            // inherited default body. A root or a released default emits that body.
+            && (emitted_default || !dispatches_default_accessor)
             && !constructor
             && (dispatched_member || primitive.is_none())
             && target.is_none()
@@ -1661,6 +1675,18 @@ fn member_edge(
         })
 }
 
+/// Whether the provider's interface accessor is called through the receiver's dispatch slot.
+fn dispatches_interface_accessor(declaration: &ExternalCallableRealization) -> bool {
+    declaration.kind == ExternalCallableKind::Member
+        && declaration.callable.member_realization == crate::libraries::MemberRealization::Dispatch
+        && declaration.callable.compiler_intrinsic.is_none()
+        && declaration.klib_body_accessor.is_some()
+        && declaration
+            .klib_body_class_contract
+            .as_ref()
+            .is_some_and(crate::libraries::KlibBodyClassContract::emits_default_members)
+}
+
 /// Whether `identity` is a final member with a body of a class the target lays out, which a unit
 /// emits from that body as a function of its receiver instead of leaving it to the target.
 pub(super) fn is_emitted_represented_member(
@@ -1833,6 +1859,7 @@ mod tests {
         let call = |ir: &mut IrFile, target| {
             ir.add_expr(IrExpr::Call {
                 callee: Box::new(Callee::External {
+                    delegated_forwarder: None,
                     target,
                     default_provider: None,
                     params: Vec::new(),

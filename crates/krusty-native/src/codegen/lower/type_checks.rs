@@ -97,7 +97,8 @@ impl<'a> FileLowering<'a> {
             }
             krusty::backend::CheckedIrUnitKind::DependencySupport => {
                 self.exported.contains(&class)
-                    || self.dependency_signatures.classifier(class).is_some()
+                    || (self.dependency_signatures.classifier(class).is_some()
+                        && !self.runtime_owns_instances(class))
             }
         };
         if !named {
@@ -115,6 +116,13 @@ impl<'a> FileLowering<'a> {
         Ok((descriptor, Some(symbol)))
     }
 
+    /// Whether the runtime, not this file, makes the instances of `class`: an unsigned array's
+    /// instances are the runtime's views, which wear the runtime's descriptor even when this file
+    /// declares the class to lower the library's members of it.
+    fn runtime_owns_instances(&self, class: ClassId) -> bool {
+        Ty::obj_name(self.ir.classes[class as usize].fq_name).is_unsigned_array()
+    }
+
     /// The descriptor of the class of this file that `target` names. An unsigned array names none:
     /// its instances are the runtime's views, which wear the runtime's descriptor even when this
     /// file declares the class to lower the library's members of it.
@@ -126,6 +134,21 @@ impl<'a> FileLowering<'a> {
             .obj_internal()
             .and_then(|name| self.ir.class_id_by_name(name))?;
         Some(self.classes[class as usize].descriptor)
+    }
+
+    /// Whether `ty` is a library object that no unit of the program materialized, so that
+    /// [`Self::type_descriptor`] found no descriptor published for it. Its one instance is made
+    /// where its class is emitted, so with no class emitted there is no instance to test, and a
+    /// type test of it answers `false`.
+    pub(super) fn is_unmaterialized_library_object(&self, ty: Ty) -> bool {
+        ty.non_null()
+            .obj_internal()
+            .and_then(|name| self.classifiers.classifier(name))
+            .is_some_and(|fact| {
+                fact.kind == krusty::libraries::TypeKind::Object
+                    && !fact.source
+                    && fact.klib_identity.is_some()
+            })
     }
 
     /// The runtime descriptor for a represented type: a class of this file or of another file of
@@ -846,11 +869,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// example) `Integer` would reject the `Long` that Kotlin's following `Number.intValue`
     /// accepts.
     pub(super) fn asserted_declaration_number(&self, expression: u32) -> Option<(u32, Ty)> {
-        if !self
-            .file
-            .ir
-            .declaration_result_coercions
-            .contains(&expression)
+        if self.checks_exact_number_wrapper()
+            || !self
+                .file
+                .ir
+                .declaration_result_coercions
+                .contains(&expression)
         {
             return None;
         }
@@ -872,6 +896,16 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return None;
         }
         Some((*arg, primitive))
+    }
+
+    /// Whether this module reproduces kotlinc-native's exact-wrapper check of an erased generic
+    /// number result (`Quirk::GenericNumberAssertionChecksExactWrapper`), instead of the JVM's
+    /// read through `Number`.
+    fn checks_exact_number_wrapper(&self) -> bool {
+        self.file
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::GenericNumberAssertionChecksExactWrapper)
     }
 
     /// Read an erased reference as a non-null Kotlin number. The cast to `Number` is observable:

@@ -18,6 +18,16 @@ pub enum IrCallOperator {
     In,
 }
 
+/// The forwarder of a delegating class a member call is bound to, by its applied signature. The
+/// class delegates the interface that declares the member (`class Storage : MutableMap<..> by
+/// delegate`), so kotlinc calls the class's own forwarder, signed with the delegation's applied
+/// types, and not the interface's member.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IrDelegatedForwarder {
+    pub parameters: Box<[Ty]>,
+    pub result: Ty,
+}
+
 /// The target of an `IrExpr::Call`. `Local` references a function defined in this IR file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Callee {
@@ -129,6 +139,13 @@ pub enum Callee {
         params: Vec<Ty>,
         ret: Ty,
     },
+    /// A compiler-generated entry published by another dependency support unit, linked through
+    /// `crate::backend::instance_links::InstanceEntry::DependencySupport`.
+    DependencySupportEntry {
+        entry: DependencySupportEntry,
+        params: Vec<Ty>,
+        ret: Ty,
+    },
     /// A dependency callable selected by the frontend. The opaque declaration identity is realized
     /// by the target provider after common lowering; semantic parameters/results remain available to
     /// backend-neutral passes without exposing an owner or descriptor.
@@ -153,6 +170,9 @@ pub enum Callee {
         /// The source operator this convention call was written as, which kotlinc's IR gives the
         /// call as its statement origin; `None` for a call written as one.
         operator: Option<IrCallOperator>,
+        /// The delegating class's forwarder the checker bound this member call to, when the call
+        /// dispatches on a class that delegates the interface declaring the member.
+        delegated_forwarder: Option<Box<IrDelegatedForwarder>>,
     },
     /// A resolved classpath static method — `invokestatic owner.name:descriptor`. Used for stdlib
     /// extension/top-level functions resolved from the classpath (`StringsKt.repeat`, `RangesKt.until`),
@@ -265,6 +285,26 @@ pub enum ValueClassAdapter {
     Unbox,
 }
 
+/// A compiler-generated entry published by another dependency support unit (a file initializer
+/// or a read/write accessor for a dependency top-level property's backing field).
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum DependencySupportEntry {
+    FileInitializer {
+        module: Box<str>,
+        file: u32,
+    },
+    StaticRead {
+        module: Box<str>,
+        file: u32,
+        slot: u32,
+    },
+    StaticWrite {
+        module: Box<str>,
+        file: u32,
+        slot: u32,
+    },
+}
+
 /// Source-level member operation selected for a semantic `super` dispatch. This common-IR identity
 /// is target-neutral; backends realize the getter/setter spelling and physical invocation shape.
 /// An accessor names the current-module property it belongs to, so a backend reaches the
@@ -286,6 +326,21 @@ pub enum IrVirtualTarget {
     PropertyGetter(crate::fir::ResolvedPropertyOverrideTarget),
     /// The setter of a checker-selected current-module or dependency property.
     PropertySetter(crate::fir::ResolvedPropertyOverrideTarget),
+    /// An interface-delegation function forwarder selected directly for a concrete receiver.
+    DelegatedFunction {
+        member: crate::fir::ResolvedDelegatedMemberId,
+        overridden: crate::fir::ResolvedFunctionOverrideTarget,
+    },
+    /// The getter of an interface-delegation property forwarder selected for a concrete receiver.
+    DelegatedPropertyGetter {
+        member: crate::fir::ResolvedDelegatedMemberId,
+        overridden: crate::fir::ResolvedPropertyOverrideTarget,
+    },
+    /// The setter of an interface-delegation property forwarder selected for a concrete receiver.
+    DelegatedPropertySetter {
+        member: crate::fir::ResolvedDelegatedMemberId,
+        overridden: crate::fir::ResolvedPropertyOverrideTarget,
+    },
 }
 
 impl Callee {
@@ -361,6 +416,24 @@ impl super::IrFile {
             target: Some(IrVirtualTarget::PropertyGetter(
                 crate::fir::ResolvedPropertyOverrideTarget::Module(property),
             )),
+        }
+    }
+}
+
+impl IrCheckedSubstitution {
+    /// The plain (non-reified) type argument `value` a plugin passes for the type parameter at
+    /// `ordinal` of the dependency function `callable`.
+    pub fn dependency_argument(
+        callable: crate::fir::ExternalCallableId,
+        ordinal: u32,
+        value: Ty,
+    ) -> Self {
+        Self {
+            parameter: crate::fir::FirTypeParameterRef::External { callable, ordinal },
+            reified: false,
+            value,
+            reified_runtime: value,
+            additional_bounds: Vec::new(),
         }
     }
 }

@@ -215,6 +215,22 @@ impl<'a> BodyLowering<'a, '_, '_> {
             };
             return Some(self.c_integer_conversion(receiver, operand, ret));
         }
+        if let Some(access) = realization
+            .declared_signature()
+            .and_then(krusty::backend::DependencyCallableSignature::native_memory_access)
+        {
+            return Some(self.native_memory_access(access, args, ret));
+        }
+        if realization
+            .declared_signature()
+            .is_some_and(krusty::backend::DependencyCallableSignature::is_native_pointer_size)
+        {
+            if !args.is_empty() || ret != Ty::Int {
+                return Some(Err("a pointer size with malformed operands".into()));
+            }
+            // Every Native target addresses with one 64-bit word.
+            return Some(Ok(Some(self.builder.ins().iconst(types::I32, 8))));
+        }
         let intrinsic = realization
             .compiler_intrinsic
             .or(realization.member_realization.compiler_intrinsic())

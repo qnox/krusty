@@ -69,11 +69,21 @@ use krusty::ir::{
 };
 use krusty::types::{Ty, TyKind, TypeName};
 
+/// One realized lambda-literal value site (`ExternalStaticInstance` or `New`) that replaced an
+/// `IrExpr::Lambda { sam: None }` node, plus the `invoke` method of the class it instantiates
+/// when the lambda compiled to its own class.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RealizedLambdaLiteralSite {
+    pub(crate) node: ExprId,
+    pub(crate) class_invoke: Option<FunId>,
+}
+
 /// Exact implementation identities retained across closure-class realization. Reification may
 /// normalize these bodies, but not unrelated member methods capturing the same generic parameter.
 #[derive(Default)]
 pub(super) struct LambdaMethods {
     functions: krusty::fx_hash::HashSet<FunId>,
+    realized_literal_sites: Vec<RealizedLambdaLiteralSite>,
 }
 
 /// Compiler adapters omit their source method signature, except a realized SAM callable
@@ -361,7 +371,10 @@ impl LambdaMethods {
                         .then_some(function)
                 }),
         );
-        Self { functions }
+        Self {
+            functions,
+            realized_literal_sites: Vec::new(),
+        }
     }
 
     /// Helpers appended by the delegate realization belong to the exact owned closure class.
@@ -377,10 +390,25 @@ impl LambdaMethods {
         self.functions.iter().copied()
     }
 
+    pub(crate) fn realized_literal_sites(&self) -> &[RealizedLambdaLiteralSite] {
+        &self.realized_literal_sites
+    }
+
     #[cfg(test)]
     pub(super) fn for_test(functions: impl IntoIterator<Item = FunId>) -> Self {
         Self {
             functions: functions.into_iter().collect(),
+            realized_literal_sites: Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_literal_sites(
+        sites: impl IntoIterator<Item = RealizedLambdaLiteralSite>,
+    ) -> Self {
+        Self {
+            functions: krusty::fx_hash::HashSet::default(),
+            realized_literal_sites: sites.into_iter().collect(),
         }
     }
 }
@@ -642,23 +670,6 @@ pub(super) fn emitted_roots(ir: &IrFile, every_emitted_root: bool) -> Vec<ExprId
     roots
 }
 
-/// Whether the body declares a lambda whose independently emitted implementation cannot move with
-/// this class. Lifted local declarations are adopted by [`realize_class`] through their stable
-/// lifting identities.
-fn nests_unrealized_lambda(ir: &IrFile, body: ExprId, allow_nested_lambdas: bool) -> bool {
-    krusty::ir::value_namespace_expressions(ir, body)
-        .iter()
-        .any(|&expression| match &ir.exprs[expression as usize] {
-            // A specialized escaping implementation remains an independently emitted class whose
-            // JVM plan delegates to its already-owned implementation method. It does not have to
-            // move into the surrounding lambda class with ordinary lifted declarations.
-            IrExpr::Lambda { impl_fn, .. } => {
-                !allow_nested_lambdas && !ir.specialized_functions.contains_key(impl_fn)
-            }
-            _ => false,
-        })
-}
-
 /// The `inline` function whose default argument `fid` implements, when it is one.
 ///
 /// The `$default` stub is not an inline call, so it has to materialize the lambda. kotlinc writes
@@ -695,26 +706,17 @@ fn default_expression_lambda(ir: &IrFile, expression: ExprId) -> Option<FunId> {
 /// Whether `node` is an argument of a call to an inline declaration, whose splice consumes the
 /// lambda's body in place of its value.
 fn inline_call_argument(ir: &IrFile, node: ExprId) -> bool {
-    let parameter_is_inline =
-        |call, parameter| crate::inline_parameters::is_inline_parameter(ir, call, parameter);
     ir.compiled_inline_calls().any(|(call, _)| {
-        let takes_body = |parameter| parameter_is_inline(call, parameter) == Some(true);
-        match ir.exprs.get(call as usize) {
-            Some(IrExpr::Call { args, .. }) => args
-                .iter()
-                .enumerate()
-                .any(|(parameter, &argument)| argument == node && takes_body(parameter)),
-            Some(IrExpr::MethodCall { args, .. }) => {
-                let mut found = false;
-                for (parameter, &argument) in args.iter().enumerate() {
-                    let argument = argument
-                        .expect("a call inlined from a compiled body supplies every argument");
-                    found |= argument == node && takes_body(parameter);
-                }
-                found
-            }
-            _ => false,
-        }
+        let takes_body = |parameter| {
+            crate::inline_parameters::is_inline_parameter(ir, call, parameter) == Some(true)
+        };
+        ir.compiled_inline_operands(call).is_some_and(|operands| {
+            operands
+                .parameters
+                .into_iter()
+                .zip(operands.arguments)
+                .any(|(parameter, argument)| argument == node && takes_body(parameter))
+        })
     }) || ir
         .inline_call_sites
         .iter()
@@ -722,12 +724,20 @@ fn inline_call_argument(ir: &IrFile, node: ExprId) -> bool {
         .copied()
         .filter(|&call| ir.compiled_inline_call(call).is_none())
         .any(|call| {
-            let Some(IrExpr::Call { args, .. }) = ir.exprs.get(call as usize) else {
+            let Some(IrExpr::Call {
+                dispatch_receiver,
+                args,
+                ..
+            }) = ir.exprs.get(call as usize)
+            else {
                 return false;
             };
             args.iter().enumerate().any(|(parameter, &argument)| {
-                argument == node && parameter_is_inline(call, parameter) != Some(false)
-            })
+                argument == node
+                    && crate::inline_parameters::is_inline_parameter(ir, call, parameter)
+                        != Some(false)
+            }) || (*dispatch_receiver == Some(node)
+                && crate::inline_parameters::is_inline_extension_receiver(ir, call))
         })
 }
 
@@ -781,8 +791,8 @@ pub(super) fn realize(
     // `class` every Kotlin function lambda is one, extending `kotlin.jvm.internal.Lambda`.
     let class_lambdas = modes.lambdas == crate::ir_emit::LambdaMode::Class;
     let adapt_factory = !class_lambdas;
-    let methods = LambdaMethods::collect(ir);
-    let mut kotlin_lambda_sites = Vec::new();
+    let mut methods = LambdaMethods::collect(ir);
+    let mut realized_lambda_sites = Vec::new();
     let mut lambdas = ir
         .exprs
         .iter()
@@ -808,6 +818,7 @@ pub(super) fn realize(
     let mut reachable = ReachableLambdaIndex::default();
     let mut reified_bodies = None;
     for fid in lambdas {
+        let is_literal = ir.is_lambda_literal(fid);
         let runtime_reified = ir.runtime_reified_lambda_implementations.contains(&fid);
         let inline_anonymous = ir.inline_anonymous_lambdas.contains(&fid);
         let inline_default = inline_default_classes.get(&fid).copied();
@@ -908,26 +919,32 @@ pub(super) fn realize(
                 fid,
                 every_emitted_root,
                 inline_scope.map(|scope| scope.node),
-                true,
                 None,
             ) {
-                Ok((site, body, captures)) => realize_class(
-                    ir,
-                    fid,
-                    body,
-                    &site,
-                    &signature,
-                    &captures,
-                    ClassRole {
-                        // Explicit class mode carries source reflection metadata. An indy
-                        // factory-conflict class keeps kotlinc's metadata-free realization.
-                        lambda_origin,
-                        sam_reference,
-                        sam: Some(target),
-                        scope: inline_scope,
-                        ..ClassRole::default()
-                    },
-                ),
+                Ok((site, body, captures)) => {
+                    realized_lambda_sites.push((site.class, site.node));
+                    realize_class(
+                        ir,
+                        RealizedClassTarget {
+                            fid,
+                            body,
+                            site: &site,
+                            signature: &signature,
+                            captures: &captures,
+                        },
+                        ClassRole {
+                            // Explicit class mode carries source reflection metadata. An indy
+                            // factory-conflict class keeps kotlinc's metadata-free realization.
+                            lambda_origin,
+                            sam_reference,
+                            sam: Some(target),
+                            scope: inline_scope,
+                            ..ClassRole::default()
+                        },
+                        is_literal,
+                        &mut methods.realized_literal_sites,
+                    );
+                }
                 Err(shape) => {
                     krusty::trace_compiler!(
                         "value_classes",
@@ -988,7 +1005,14 @@ pub(super) fn realize(
             match site.zip(constructor) {
                 Some((site, captures)) => {
                     let parameters = captures.iter().map(|capture| capture.ty).collect();
-                    construct(ir, &site, Some(parameters), false);
+                    construct(
+                        ir,
+                        &site,
+                        Some(parameters),
+                        false,
+                        is_literal.then_some(None),
+                        &mut methods.realized_literal_sites,
+                    );
                     ir.inline_only_fns.insert(fid);
                     unlift(ir, fid);
                 }
@@ -1015,28 +1039,36 @@ pub(super) fn realize(
                 // that exact class, not another declaration of its body or private helpers. A
                 // callee inlined from its compiled body realizes it in full, as any of its lambdas.
                 for site in &sites {
-                    replace_value(ir, site, false);
+                    replace_value(
+                        ir,
+                        site,
+                        false,
+                        is_literal.then_some(None),
+                        &mut methods.realized_literal_sites,
+                    );
                 }
                 ir.inline_only_fns.insert(fid);
                 continue;
             }
             let body = ir.functions[fid as usize].body.ok_or(())?;
             let captures = captures(ir, fid, body, &sites[0]).ok_or(())?;
-            if nests_unrealized_lambda(ir, body, runtime_reified) {
-                return Err(());
-            }
+            realized_lambda_sites.push((sites[0].class, sites[0].node));
             realize_class(
                 ir,
-                fid,
-                body,
-                &sites[0],
-                signature,
-                &captures,
+                RealizedClassTarget {
+                    fid,
+                    body,
+                    site: &sites[0],
+                    signature,
+                    captures: &captures,
+                },
                 // The inline function a closure is written in owns it as it owns any lambda.
                 ClassRole {
                     scope: inline_scope,
                     ..ClassRole::default()
                 },
+                is_literal,
+                &mut methods.realized_literal_sites,
             );
             if let Some(result) = super::local_delegate_closures::invoke_result(ir, fid) {
                 let signed_result = ir.functions[fid as usize].ret;
@@ -1065,7 +1097,13 @@ pub(super) fn realize(
                 .get(&fid)
                 .is_some_and(|specialization| specialization.consumed_inline_capture);
             for site in sites.iter().skip(1) {
-                replace_value(ir, site, fresh_instance);
+                replace_value(
+                    ir,
+                    site,
+                    fresh_instance,
+                    is_literal.then_some(None),
+                    &mut methods.realized_literal_sites,
+                );
             }
             continue;
         }
@@ -1080,24 +1118,19 @@ pub(super) fn realize(
             fid,
             every_emitted_root,
             inline_scope.map(|scope| scope.node),
-            runtime_reified
-                || inline_default.is_some()
-                || inline_scoped
-                || source_class_lambda
-                || in_crossinline_literal,
             class_name,
         ) {
             Ok((site, body, captures)) => {
-                if source_class_lambda {
-                    kotlin_lambda_sites.push((site.class, site.node));
-                }
+                realized_lambda_sites.push((site.class, site.node));
                 realize_class(
                     ir,
-                    fid,
-                    body,
-                    &site,
-                    signature,
-                    &captures,
+                    RealizedClassTarget {
+                        fid,
+                        body,
+                        site: &site,
+                        signature,
+                        captures: &captures,
+                    },
                     ClassRole {
                         default: inline_default,
                         scope: inline_scope,
@@ -1106,6 +1139,8 @@ pub(super) fn realize(
                         sam_reference: false,
                         class_lambdas,
                     },
+                    is_literal,
+                    &mut methods.realized_literal_sites,
                 );
             }
             Err(shape) => {
@@ -1117,7 +1152,7 @@ pub(super) fn realize(
             }
         }
     }
-    enclose_in_lambda_classes(ir, &kotlin_lambda_sites);
+    enclose_in_lambda_classes(ir, &realized_lambda_sites);
     attach_function_delegates(ir, fun_interface_delegates);
     Ok(methods)
 }
@@ -1129,6 +1164,7 @@ pub(crate) fn realize_synthesized_lambdas(
     ir: &mut IrFile,
     from_expr: usize,
     modes: crate::ir_emit::LambdaModes,
+    methods: &mut LambdaMethods,
 ) {
     if modes.lambdas != crate::ir_emit::LambdaMode::Class {
         return;
@@ -1155,6 +1191,7 @@ pub(crate) fn realize_synthesized_lambdas(
     lambdas.dedup();
     let mut reachable = ReachableLambdaIndex::default();
     for fid in lambdas {
+        let is_literal = ir.is_lambda_literal(fid);
         let values = reachable.reachable(ir, fid, true);
         let Some(function_type) = values.first().and_then(|&node| ir.logical_type(node)) else {
             continue;
@@ -1163,18 +1200,22 @@ pub(crate) fn realize_synthesized_lambdas(
             continue;
         };
         reachable.invalidate();
-        match class_shape(ir, fid, true, None, false, None) {
+        match class_shape(ir, fid, true, None, None) {
             Ok((site, body, captures)) => realize_class(
                 ir,
-                fid,
-                body,
-                &site,
-                signature,
-                &captures,
+                RealizedClassTarget {
+                    fid,
+                    body,
+                    site: &site,
+                    signature,
+                    captures: &captures,
+                },
                 ClassRole {
                     class_lambdas: true,
                     ..ClassRole::default()
                 },
+                is_literal,
+                &mut methods.realized_literal_sites,
             ),
             Err(shape) => {
                 krusty::trace_compiler!(
@@ -1187,7 +1228,7 @@ pub(crate) fn realize_synthesized_lambdas(
     }
 }
 
-/// A `-Xlambdas=class` lambda is a declaration scope: a lambda class built in another lambda's body
+/// A realized lambda class is a declaration scope: a lambda class built in another lambda's body
 /// is enclosed by that lambda's class `invoke`, where an implementation method would leave it to
 /// the scope the outer lambda is written in.
 fn enclose_in_lambda_classes(ir: &mut IrFile, sites: &[(TypeName, ExprId)]) {
@@ -1251,15 +1292,11 @@ fn class_shape(
     fid: FunId,
     every_emitted_root: bool,
     inline_declaration: Option<ExprId>,
-    allow_nested_lambdas: bool,
     class_name: Option<TypeName>,
 ) -> Result<(Site, ExprId, Vec<Capture>), &'static str> {
     let site = site_in_roots(ir, fid, every_emitted_root, inline_declaration, class_name)
         .ok_or("no single named value outside an inline call")?;
     let body = ir.functions[fid as usize].body.ok_or("no body")?;
-    if nests_unrealized_lambda(ir, body, allow_nested_lambdas) {
-        return Err("its body declares an unrealized lambda");
-    }
     let captures = captures(ir, fid, body, &site).ok_or("a capture has no field identity")?;
     Ok((site, body, captures))
 }
@@ -1381,17 +1418,32 @@ fn captures(ir: &IrFile, fid: FunId, body: ExprId, site: &Site) -> Option<Vec<Ca
         .collect()
 }
 
+/// Checked inputs for realizing one lambda implementation as a dedicated closure class.
+#[derive(Clone, Copy)]
+struct RealizedClassTarget<'a> {
+    fid: FunId,
+    body: ExprId,
+    site: &'a Site,
+    signature: &'a krusty::types::FnSig,
+    captures: &'a [Capture],
+}
+
 /// Declare the lambda's class, move the lambda function into it as `invoke`, and build the lambda
 /// value as the class's instance.
 fn realize_class(
     ir: &mut IrFile,
-    fid: FunId,
-    body: ExprId,
-    site: &Site,
-    signature: &krusty::types::FnSig,
-    captures: &[Capture],
+    target: RealizedClassTarget<'_>,
     role: ClassRole,
+    is_literal: bool,
+    realized_literal_sites: &mut Vec<RealizedLambdaLiteralSite>,
 ) {
+    let RealizedClassTarget {
+        fid,
+        body,
+        site,
+        signature,
+        captures,
+    } = target;
     let fresh_instance = ir
         .specialized_functions
         .get(&fid)
@@ -1523,7 +1575,13 @@ fn realize_class(
         // The bridge maps its whole body to the lambda's line.
         ir.function_position_mut(fid).decl_line = Some(line);
     }
-    replace_value(ir, site, fresh_instance);
+    replace_value(
+        ir,
+        site,
+        fresh_instance,
+        is_literal.then_some(Some(fid)),
+        realized_literal_sites,
+    );
 }
 
 /// Move every lifted declaration whose nearest enclosing lambda is `fid` into `fid`'s class.
@@ -1557,13 +1615,33 @@ fn adopt_lifted_declarations(ir: &mut IrFile, fid: FunId, class: ClassId) {
     super::lifted_declaration_ownership::move_lifted_declarations_to_class(ir, class, &declared);
 }
 
-fn replace_value(ir: &mut IrFile, site: &Site, fresh_instance: bool) {
-    construct(ir, site, None, fresh_instance);
+fn replace_value(
+    ir: &mut IrFile,
+    site: &Site,
+    fresh_instance: bool,
+    literal_invoke: Option<Option<FunId>>,
+    realized_literal_sites: &mut Vec<RealizedLambdaLiteralSite>,
+) {
+    construct(
+        ir,
+        site,
+        None,
+        fresh_instance,
+        literal_invoke,
+        realized_literal_sites,
+    );
 }
 
 /// Build the class's instance at `site` and each of its copies. `constructor` gives the
 /// constructor's parameter types when the class is not declared in this file.
-fn construct(ir: &mut IrFile, site: &Site, constructor: Option<Vec<Ty>>, fresh_instance: bool) {
+fn construct(
+    ir: &mut IrFile,
+    site: &Site,
+    constructor: Option<Vec<Ty>>,
+    fresh_instance: bool,
+    literal_invoke: Option<Option<FunId>>,
+    realized_literal_sites: &mut Vec<RealizedLambdaLiteralSite>,
+) {
     let internal = site.class;
     for node in std::iter::once(site.node).chain(site.template_copies.iter().copied()) {
         let IrExpr::Lambda { captures, sam, .. } = &ir.exprs[node as usize] else {
@@ -1575,6 +1653,14 @@ fn construct(ir: &mut IrFile, site: &Site, constructor: Option<Vec<Ty>>, fresh_i
             .as_deref()
             .filter(|target| !target.nullable)
             .map(|target| Ty::obj_name(target.classifier));
+        if sam.is_none() {
+            if let Some(class_invoke) = literal_invoke {
+                realized_literal_sites.push(RealizedLambdaLiteralSite {
+                    node,
+                    class_invoke: (node == site.node).then_some(class_invoke).flatten(),
+                });
+            }
+        }
         let instance = if singleton {
             IrExpr::ExternalStaticInstance {
                 owner: internal,
@@ -1643,12 +1729,12 @@ fn declare_class(
             "java/lang/Object"
         },
     );
-    // The value is built by the inline function's `$default` stub, so that stub is the
-    // enclosing method. A lambda nested in another lambda of an inline function is enclosed by that
-    // lambda's `invoke`. A lambda the source names directly keeps its recorded scope; a copy an
-    // expansion wrote directly into an inline function is enclosed by that function.
+    // A lambda nested in another lambda of an inline function is enclosed by that lambda's
+    // `invoke`. Every other lambda keeps its recorded scope (including a default lambda's
+    // `DefaultFunction` / `DefaultConstructor` enclosure); a copy an expansion wrote directly into
+    // an inline function is enclosed by that function.
     class.enclosure = inline_default
-        .and_then(|context| context.direct_owner.or(context.parent_lambda))
+        .and_then(|context| context.parent_lambda)
         .or(inline_scope.and_then(|scope| scope.parent_lambda))
         .map(krusty::ir::IrEnclosure::Function)
         .or_else(|| ir.callable_reference_enclosures.get(&site.node).copied())
@@ -1699,16 +1785,6 @@ fn declare_class(
         });
     }
     let inline_default_owner = inline_default.and_then(|context| context.direct_owner);
-    // A non-inline function's `$default` stub builds its default lambda too; it is the class's
-    // enclosing method like an inline default's.
-    let default_stub_owner = inline_default_owner.or_else(|| {
-        (lambda_origin.is_some() && sam.is_none())
-            .then(|| default_argument_owner(ir, fid))
-            .flatten()
-    });
-    if class.enclosure.is_none() {
-        class.enclosure = default_stub_owner.map(krusty::ir::IrEnclosure::Function);
-    }
     // Whatever inline function the class is written in, a caller in another package may construct
     // it, so it is public on the JVM; only a non-private owner publishes it in the Kotlin ABI.
     let inline_owner = inline_default
@@ -1736,7 +1812,6 @@ fn declare_class(
             || inline_scope.is_some_and(|scope| scope.direct),
         requires_reification,
         extension_receiver_label,
-        default_stub_owner,
         invoke: fid,
         function_type: site.function_type,
         raw_supertype: raw_supertype(ir, fid, signature),
@@ -1844,10 +1919,7 @@ fn become_invoke(
     if let Some(parameters) = ir.facts_mut(fid).params.as_mut() {
         parameters.identities.drain(..captured);
     }
-    for owner in &mut ir.classes {
-        owner.methods.retain(|&method| method != fid);
-    }
-    ir.class_method_owners.remove(&fid);
+    ir.detach_class_method(fid);
     unlift(ir, fid);
     let function = &mut ir.functions[fid as usize];
     function.params.drain(..captured);
@@ -1942,7 +2014,6 @@ mod method_domain_tests {
             requires_reification: false,
             extension_receiver_label: None,
             inline_origin: false,
-            default_stub_owner: None,
             invoke: 3,
             function_type: Ty::fun(vec![], Ty::Unit),
             raw_supertype: false,
@@ -2035,5 +2106,95 @@ mod tests {
         assert_eq!(index.reachable(&ir, first, true).len(), 2);
         assert_eq!(index.reachable(&ir, second, true).len(), 2);
         assert!(index.reachable(&ir, unreached, true).is_empty());
+    }
+
+    #[test]
+    fn default_lambda_classes_keep_recorded_default_enclosure() {
+        let mut ir = IrFile::default();
+        let owner = function(&mut ir, None);
+        let non_inline_lambda = function(&mut ir, None);
+        let inline_lambda = function(&mut ir, None);
+        let nested_lambda = function(&mut ir, None);
+        for fid in [non_inline_lambda, inline_lambda, nested_lambda] {
+            ir.facts_mut(fid).params = Some(krusty::ir::FnParamInfo::source_names(Vec::new()));
+        }
+        let non_inline_node = lambda(&mut ir, non_inline_lambda);
+        let inline_node = lambda(&mut ir, inline_lambda);
+        let nested_node = lambda(&mut ir, nested_lambda);
+
+        let default_enclosure = krusty::ir::IrEnclosure::DefaultFunction(owner);
+        for node in [non_inline_node, inline_node, nested_node] {
+            ir.callable_reference_enclosures
+                .insert(node, default_enclosure);
+        }
+
+        let signature = krusty::types::FnSig {
+            params: Vec::new(),
+            ret: Ty::Unit,
+            context_count: 0,
+            has_receiver: false,
+            suspend: false,
+            annotations: Vec::new(),
+        };
+        let function_type = Ty::fun(Vec::new(), Ty::Unit);
+        let site = |node, name| Site {
+            node,
+            template_copies: Vec::new(),
+            class: krusty::types::type_name(name),
+            function_type,
+            captures: Vec::new(),
+        };
+
+        let non_inline_class = declare_class(
+            &mut ir,
+            non_inline_lambda,
+            &site(non_inline_node, "SampleKt$nonInline$1"),
+            &signature,
+            &[],
+            ClassRole::default(),
+        );
+        let inline_class = declare_class(
+            &mut ir,
+            inline_lambda,
+            &site(inline_node, "SampleKt$inline$1"),
+            &signature,
+            &[],
+            ClassRole {
+                default: Some(InlineDefaultClassContext {
+                    root_owner: owner,
+                    direct_owner: Some(owner),
+                    parent_lambda: None,
+                }),
+                ..ClassRole::default()
+            },
+        );
+        let nested_class = declare_class(
+            &mut ir,
+            nested_lambda,
+            &site(nested_node, "SampleKt$inline$1$1"),
+            &signature,
+            &[],
+            ClassRole {
+                default: Some(InlineDefaultClassContext {
+                    root_owner: owner,
+                    direct_owner: None,
+                    parent_lambda: Some(inline_lambda),
+                }),
+                ..ClassRole::default()
+            },
+        );
+
+        assert_eq!(
+            ir.classes[non_inline_class as usize].enclosure,
+            Some(default_enclosure)
+        );
+        assert_eq!(
+            ir.classes[inline_class as usize].enclosure,
+            Some(default_enclosure)
+        );
+        assert_eq!(
+            ir.classes[nested_class as usize].enclosure,
+            Some(krusty::ir::IrEnclosure::Function(inline_lambda))
+        );
     }
 }
