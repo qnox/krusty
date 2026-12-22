@@ -129,8 +129,9 @@ size_t kt_current_thread_name(char *name);
 /* The thread that holds the mutator lock, or NULL while every thread is in foreign code. */
 extern KThread *kt_running;
 
-/* The same for the calling thread, whose name is its own. Only the holder calls it. */
-void kt_end_on_uncaught_current(void);
+/* `kotlin.native.processUnhandledException`: run the program's hook on `thrown`, and end the process
+   on the exception the hook raises. */
+void Kotlin_processUnhandledException(KRef thrown);
 
 /* The thread ended: its workers (`krusty_workers.c`) end with it. */
 void kt_workers_thread_ended(KThread *thread);

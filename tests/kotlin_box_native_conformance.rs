@@ -1106,6 +1106,65 @@ fun box(): String {
     );
 }
 
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle; the expected answer is kotlinc-native's (2.4.21). An exception a started worker's job
+/// leaves uncaught goes through the program's unhandled exception hook, which runs on the worker
+/// and lets the program carry on.
+#[test]
+fn native_a_worker_job_that_throws_runs_the_installed_unhandled_exception_hook() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.Worker
+import kotlin.native.setUnhandledExceptionHook
+
+fun box(): String {
+    val seen = AtomicInt(0)
+    setUnhandledExceptionHook { seen.incrementAndGet() }
+    val worker = Worker.start()
+    worker.executeAfter(0L) { throw RuntimeException("boom") }
+    worker.requestTermination(true).result
+    return if (seen.value == 1) "OK" else "seen=" + seen.value
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeWorkerJobHook",
+        &[("nativeWorkerJobHook.kt".to_string(), SOURCE.to_string())],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeWorkerJobHook");
+}
+
+/// PLATFORM-SPECIFIC: as above. With no hook installed, an exception a started worker's job leaves
+/// uncaught is reported in full and ends the program with status 134, as kotlinc-native does.
+#[test]
+fn native_a_worker_job_that_throws_without_a_hook_is_reported_and_terminates() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+
+import kotlin.native.concurrent.Worker
+
+fun box(): String {
+    val worker = Worker.start()
+    worker.executeAfter(0L) { throw IllegalStateException("outer", RuntimeException("inner")) }
+    worker.requestTermination(true).result
+    return "returned"
+}
+"#;
+    expect_native_exit_report(
+        SOURCE,
+        "nativeWorkerJobWithoutHook",
+        134,
+        "Uncaught Kotlin exception: kotlin.IllegalStateException: outer\nCaused by: kotlin.RuntimeException: inner\n",
+    );
+}
+
 /// PLATFORM-SPECIFIC: `kotlin.native.runtime.GC` exists only on Native, so there is no JVM oracle.
 /// `GC.collect` is `external`, bound to the runtime by `@GCUnsafeCall`; every object reachable
 /// from the program must survive the collection it requests.

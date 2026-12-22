@@ -299,11 +299,12 @@ static bool kt_worker_process_one(KWorker *worker) {
     Kotlin_native_internal_ref_disposeExternalRCRef(operation);
     kt_itf__1_function_0(function);
     if (kt_pending != NULL) {
+        KRef thrown = kt_pending;
+        kt_clear_pending();
         if (worker->error_reporting) {
-            /* `Worker.start`'s default: an exception nothing caught ends the process. */
-            kt_end_on_uncaught_current();
-        } else {
-            kt_clear_pending();
+            /* `Worker.start`'s default: an exception nothing caught goes through the program's
+               unhandled exception hook, and ends the process when no hook handles it. */
+            Kotlin_processUnhandledException(thrown);
         }
     }
     return true;
