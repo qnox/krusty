@@ -38,17 +38,18 @@ impl BodyLowering<'_> {
                 return self.emitted_property_reference(&emitted, &bound, ty);
             }
         }
-        if let Some(property) = reflected_property(reference) {
-            if let Some(emitted) = self.linker.link_file_private_property(
+        if let (KlibIrSignature::FileLocal { .. }, Some(property)) =
+            (&accessors.getter.signature, reflected_property(reference))
+        {
+            let emitted = self.linker.link_file_private_property(
                 self.ir,
                 &accessors.getter.signature,
                 property,
-            )? {
-                if accessors.setter.is_some() {
-                    return unsupported("a reference to a mutable property private to its file");
-                }
-                return self.emitted_property_reference(&emitted, &bound, ty);
+            )?;
+            if accessors.setter.is_some() {
+                return unsupported("a reference to a mutable property private to its file");
             }
+            return self.emitted_property_reference(&emitted, &bound, ty);
         }
         if let Some(emitted) = self.object_property(&accessors.getter.signature) {
             if accessors.setter.is_some() {

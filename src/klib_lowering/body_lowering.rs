@@ -525,14 +525,15 @@ pub(super) trait CallLinker {
 
     /// The read-only property private to its file that a property reference names through its
     /// getter `getter` and its `property` symbol: the delegate handle of such a property's own
-    /// getter, which the unit emits as a function of its own. `None` for any other getter.
+    /// getter, which the unit emits as a function of its own. A getter that does not prove the
+    /// property declines with the reason it fails; a template linker emits no such function.
     fn link_file_private_property(
         &mut self,
         _ir: &mut IrFile,
         _getter: &crate::metadata::klib_ir::KlibIrSignature,
         _property: &KlibIrSymbol,
-    ) -> Lowered<Option<EmittedProperty>> {
-        Ok(None)
+    ) -> Lowered<EmittedProperty> {
+        unsupported("a reference to a property private to its file")
     }
 
     /// The static storage of the top-level property whose backing field is `field`, which a body

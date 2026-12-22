@@ -1767,34 +1767,52 @@ impl<'s> CallLinker for Linker<'_, 's> {
         ir: &mut IrFile,
         getter: &KlibIrSignature,
         property: &KlibIrSymbol,
-    ) -> Result<Option<EmittedProperty>, KlibBodyDeclineReason> {
+    ) -> Result<EmittedProperty, KlibBodyDeclineReason> {
         let &KlibIrSignature::FileLocal { file, slot } = getter else {
-            return Ok(None);
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property private to its file whose getter is not file-local",
+            ));
         };
-        let KlibCalleeOrigin::Exact(identity) = self.file_local_origin(file, slot) else {
-            return Ok(None);
+        let identity = match self.file_local_origin(file, slot) {
+            KlibCalleeOrigin::Exact(identity) => identity,
+            KlibCalleeOrigin::Missing => {
+                return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                    "a property private to its file whose getter no library declares",
+                ))
+            }
+            KlibCalleeOrigin::Ambiguous => {
+                return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                    "a property private to its file whose getter several libraries declare",
+                ))
+            }
         };
         let Some(name) =
             self.sources
                 .bodies
                 .top_level_property_name(&identity.module, property, getter)
         else {
-            return Ok(None);
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property private to its file that no single property declares with its getter",
+            ));
         };
         let name = Box::<str>::from(name);
         let linked = self.link_local_function(ir, getter)?;
         let Callee::Local(getter) = linked.callee else {
-            return Ok(None);
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property private to its file whose getter is not a function of this unit",
+            ));
         };
         if linked.receiver.is_some() || !linked.params.is_empty() {
-            return Ok(None);
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property private to its file whose getter takes a receiver or parameters",
+            ));
         }
-        Ok(Some(EmittedProperty {
+        Ok(EmittedProperty {
             name,
             getter,
             owner: None,
             ret: linked.ret,
-        }))
+        })
     }
 
     fn link_reflected_accessor(
