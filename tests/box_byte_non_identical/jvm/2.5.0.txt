@@ -142,7 +142,6 @@ classes/nestedInitBlocksWithLambda.kt
 classes/typedDelegation.kt
 closures/captureExtensionReceiver.kt
 closures/captureInSuperConstructorCall/constructorParameterAndLocalCapturedInLambdaInLocalClass.kt
-closures/captureInSuperConstructorCall/kt4174a.kt
 closures/captureInSuperConstructorCall/localCapturedInAnonymousObjectInLocalClass2.kt
 closures/captureInSuperConstructorCall/localCapturedInLambdaInInnerClassInLocalClass.kt
 closures/captureInSuperConstructorCall/localFunctionCapturedInLambda.kt
@@ -529,7 +528,6 @@ inference/lastExpressionOfLambdaWithNothingConstraint.kt
 inference/noCoercionToUniForNullableLambdaReturnType.kt
 inference/overrideGenericDefaultMethod.kt
 inference/pcla/callableReferenceAndCoercionToUnit.kt
-inference/pcla/callableReferencesProperCompletion.kt
 inference/pcla/issues/kt45083.kt
 inference/pcla/issues/kt48633.kt
 inference/pcla/issues/kt60291b.kt
@@ -541,7 +539,6 @@ inference/pcla/memberScope.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedContexts/InsideLocalClass.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/GenericLocalClassWithLeakingTypeParameter.kt
 inference/pcla/specialCallsWithLambdas.kt
-inference/pcla/substituteStubTypeIntoCR.kt
 inference/tryCatchAtAssignmentWithSmartCast.kt
 inference/varargInConstructor.kt
 inference/whenAtAssignmentWithSmartCast.kt
@@ -721,7 +718,6 @@ localClasses/kt10835.kt
 localClasses/kt10835a.kt
 localClasses/kt2700.kt
 localClasses/kt3584.kt
-localClasses/kt4174.kt
 localClasses/kt45383.kt
 localClasses/localClassCaptureExtensionReceiver.kt
 localClasses/localDataClass.kt
@@ -743,9 +739,6 @@ nonLocalReturns/returnInsideTwoLambdas.kt
 nonLocalReturns/suspendConversion.kt
 objects/compoundAssignmentToArrayAccessToExtensionPropertyImportedFromObject.kt
 objects/flist.kt
-objects/kt2663.kt
-objects/kt2663_3.kt
-objects/objectInLocalAnonymousObject.kt
 objects/objectLiteral.kt
 objects/objectVsClassInitialization_kt5291.kt
 objects/selfReferenceToCompanionObjectInInlineLambdaInSuperConstructorCall.kt
@@ -759,7 +752,6 @@ operatorConventions/kt14201_2.kt
 operatorConventions/overloadedSet.kt
 optimizations/kt20844.kt
 platformTypes/primitives/dec.kt
-platformTypes/primitives/hashCode.kt
 platformTypes/primitives/inc.kt
 primitiveTypes/equalityWithObject/intEqualsNullableIntWithSmartCasts.kt
 primitiveTypes/equalityWithObject/whenNullableBoxed.kt
@@ -790,8 +782,6 @@ reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithInline.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithoutInline.kt
 reflection/types/innerGenericArguments.kt
 reflection/types/useSiteVariance.kt
-regressions/ContinuationInterceptorLookupInSuspension.kt
-regressions/FunctionArgumentParameterVariance.kt
 regressions/FunctionValueWrongArityYieldsToReceiverMember.kt
 regressions/InlineObjectInSuspendLambda.kt
 regressions/LambdaResultIntersectionArgument.kt

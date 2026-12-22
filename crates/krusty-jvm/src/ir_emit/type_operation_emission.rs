@@ -1145,6 +1145,62 @@ mod tests {
     use krusty::jvm::classreader::read_method_code;
     use krusty::types::{type_name, Ty};
 
+    fn emit_coerced_cell_bytecode(target: Ty) -> Vec<u8> {
+        let mut ir = IrFile::default();
+        let holder = ir.add_expr(IrExpr::GetValue(0));
+        let cell_read = ir.add_expr(IrExpr::RefGet {
+            holder,
+            elem: Ty::nullable(Ty::String),
+        });
+        let coerced = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            cell_read,
+            target,
+        ));
+        let returned = ir.add_expr(IrExpr::Return(Some(coerced)));
+        ir.add_fun(IrFunction {
+            name: "read".into(),
+            params: vec![Ty::obj("kotlin/jvm/internal/Ref$ObjectRef")],
+            ret: target,
+            body: Some(returned),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![None],
+        });
+        let run = EmitRun::default();
+        let classes = emit_for_test(&ir, "TestKt", &run).expect("emitted class");
+        let (_, bytes) = classes
+            .iter()
+            .find(|(name, _)| name == "TestKt")
+            .expect("facade class");
+        let desc = format!(
+            "(Lkotlin/jvm/internal/Ref$ObjectRef;){}",
+            crate::ir_emit::declaration_types::ir_type_desc(&target)
+        );
+        krusty::jvm::classreader::read_method_code(bytes, "read", &desc)
+            .expect("read code")
+            .code
+    }
+
+    #[test]
+    fn shared_reference_cell_coerced_to_any_emits_no_checkcast() {
+        let code = emit_coerced_cell_bytecode(Ty::nullable(Ty::obj("kotlin/Any")));
+        assert!(
+            !code.contains(&0xc0),
+            "widening Ref$ObjectRef<String?> to Any? must not emit checkcast: {code:?}"
+        );
+    }
+
+    #[test]
+    fn shared_reference_cell_coerced_to_supertype_emits_only_one_checkcast() {
+        let code = emit_coerced_cell_bytecode(Ty::nullable(Ty::obj("java/lang/CharSequence")));
+        let casts = code.iter().filter(|&&op| op == 0xc0).count();
+        assert_eq!(
+            casts, 1,
+            "widening Ref$ObjectRef<String?> to CharSequence? should cast once: {code:?}"
+        );
+    }
+
     #[test]
     fn written_cast_emits_checkcast_and_lets_redundant_pass_keep_this_and_prune_param() {
         let mut ir = IrFile::default();

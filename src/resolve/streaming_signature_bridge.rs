@@ -765,7 +765,7 @@ impl ProductionSignatureSemantics<'_> {
         source: crate::fir::SourceFileId,
         span: Span,
         identity: crate::diag::DiagnosticIdentity,
-        message: String,
+        finding: impl Into<crate::diag::Finding>,
     ) -> crate::fir::DiagnosticId {
         let file = source.raw();
         let mut diagnostics = self.diagnostics.borrow_mut();
@@ -779,7 +779,7 @@ impl ProductionSignatureSemantics<'_> {
             declaration,
             file,
             span,
-            message,
+            finding.into(),
             identity,
         ));
         crate::fir::DiagnosticId::from_raw(diagnostics.len() as u32)
