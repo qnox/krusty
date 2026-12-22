@@ -60,6 +60,74 @@ impl<'u, 's> Linker<'u, 's> {
                 function
             }
         };
+        self.private_member_callee(ir, identity, function, declaration, class_formals)
+    }
+
+    /// A call of a private member of the interface whose default member is being lowered. No
+    /// provider records a private member, and only its interface calls it, so it is emitted as a
+    /// function of the implementing instance, typed as the interface, as the defaults that call it
+    /// are.
+    pub(super) fn private_interface_member(
+        &mut self,
+        ir: &mut IrFile,
+        identity: &KlibDependencyCallable,
+    ) -> Result<Option<LinkedCallee>, KlibBodyDeclineReason> {
+        if self.sources.callees.get(identity).is_some() {
+            return Ok(None);
+        }
+        let Some((_, declaration)) = self.sources.bodies.function(identity) else {
+            return Ok(None);
+        };
+        if declaration.dispatch_receiver.is_none()
+            || crate::metadata::semantic::declaration_visibility(declaration.base.flags)
+                != crate::types::Visibility::Private
+        {
+            return Ok(None);
+        }
+        let crate::klib_libraries::LocatedMember::One { class, .. } =
+            self.sources.bodies.member_owner(identity)
+        else {
+            return Ok(None);
+        };
+        let crate::metadata::klib_ir::KlibIrSignature::Public(signature) =
+            &class.base.symbol.signature
+        else {
+            return Ok(None);
+        };
+        let Some(contract) = super::super::object_classifier(signature)
+            .and_then(|classifier| self.sources.callees.private_member_class(classifier))
+            .filter(|contract| contract.emits_default_members())
+        else {
+            return Ok(None);
+        };
+        let (arena, declaration, header, class_formals) =
+            private_class_member_header(contract, identity, self.sources.bodies)?;
+        self.private_members.entry(identity.clone()).or_default();
+        let function = match self.functions.get(identity) {
+            Some(&function) => function,
+            None => self.queue(
+                ir,
+                identity,
+                None,
+                arena,
+                declaration,
+                BodyHeader {
+                    header,
+                    value_member: None,
+                },
+            )?,
+        };
+        self.private_member_callee(ir, identity, function, declaration, class_formals)
+    }
+
+    fn private_member_callee(
+        &self,
+        ir: &IrFile,
+        identity: &KlibDependencyCallable,
+        function: crate::ir::FunId,
+        declaration: &KlibIrFunction,
+        class_formals: Vec<String>,
+    ) -> Result<Option<LinkedCallee>, KlibBodyDeclineReason> {
         let declared = &ir.functions[function as usize];
         let formals = &self.private_members[identity];
         let (Some(receiver), params) = (
@@ -142,10 +210,11 @@ impl<'u, 's> Linker<'u, 's> {
             return Ok(None);
         };
         let callees: &'s super::super::KlibCalleeFacts<'s> = self.sources.callees;
-        let Some(object) = callees
-            .read_class(classifier)
-            .or_else(|| callees.private_member_class(classifier))
-        else {
+        let Some(object) = callees.read_class(classifier).or_else(|| {
+            callees
+                .private_member_class(classifier)
+                .filter(|class| !class.emits_default_members())
+        }) else {
             return Ok(None);
         };
         let header = super::super::class_headers::authenticate_private_member(

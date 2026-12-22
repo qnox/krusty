@@ -265,7 +265,7 @@ pub(super) fn declarations(
             })
             .and_then(|caller| {
                 let declaring = private_member_class(platform, bodies, &identity, caller.clone())?;
-                if declaring.classifier != caller.classifier
+                if (declaring.classifier != caller.classifier || !caller.emits_members())
                     && !state
                         .private_member_classes
                         .iter()
@@ -749,9 +749,11 @@ pub(super) fn declarations(
                 }
             }
             hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
+            // A default member of an interface calls the private members of its interface as a
+            // member of a materialized class calls those of its class.
             let member_class = selected
                 .class_contract()
-                .filter(|class| class.emits_members())
+                .filter(|class| class.emits_members() || class.emits_default_members())
                 .cloned();
             state.pending.extend(
                 emitted
