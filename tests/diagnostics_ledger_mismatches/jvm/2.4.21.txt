@@ -1940,7 +1940,6 @@ compiler/testData/diagnostics/tests/expresssions/genericDiagnostic.kt
 compiler/testData/diagnostics/tests/expresssions/importedReceiver.kt
 compiler/testData/diagnostics/tests/expresssions/innerQualifier.kt
 compiler/testData/diagnostics/tests/expresssions/invoke/explicitReceiver2.kt
-compiler/testData/diagnostics/tests/expresssions/invoke/farInvokeExtension.kt
 compiler/testData/diagnostics/tests/expresssions/invoke/implicitTypeOrder.kt
 compiler/testData/diagnostics/tests/expresssions/invoke/incorrectInvokeReceiver.kt
 compiler/testData/diagnostics/tests/expresssions/invoke/safeCallsWithImplicitInvoke.kt
@@ -2694,7 +2693,6 @@ compiler/testData/diagnostics/tests/inference/pcla/multiLambdaRestriction.kt
 compiler/testData/diagnostics/tests/inference/pcla/multiLambdaRestrictionDisabled.kt
 compiler/testData/diagnostics/tests/inference/pcla/noCompilerAssertionInAttemptToSemifixLowerVariablesOnlyConstraints.kt
 compiler/testData/diagnostics/tests/inference/pcla/noCompilerAssertionWithErrorTypes.kt
-compiler/testData/diagnostics/tests/inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/FunctionWithReceiverToUnitImplicitLiteralsCase.kt
 compiler/testData/diagnostics/tests/inference/pcla/overloadResolutionByLambdaReturnType.kt
 compiler/testData/diagnostics/tests/inference/pcla/overloadResolutionWithTypeVariables.kt
 compiler/testData/diagnostics/tests/inference/pcla/regresssions/exponentialErrorsInCS.kt
@@ -5382,9 +5380,7 @@ compiler/testData/diagnostics/testsWithStdLib/annotations/jvmRecordWithoutJdk15.
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/constOrJvmFieldProperty.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/constructorProperty.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/finalAndAbstract.kt
-compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/functions.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/interfaceCompanion.kt
-compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/localFun.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/property.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/kClass/kClassOutArrayInAnnotationsOutVariance.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/multipleAnnotationsWithAllUseSiteTarget.kt
