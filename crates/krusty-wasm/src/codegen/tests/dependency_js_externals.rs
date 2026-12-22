@@ -127,3 +127,25 @@ fn a_source_external_with_a_module_does_not_import_a_global_function() {
         ["krusty: the wasm backend does not support the bodiless function `hostAdd` yet"]
     );
 }
+
+#[test]
+fn a_source_external_with_jsfun_does_not_import_a_global_function() {
+    let target = WasmTarget::Js;
+    let source = r#"
+        import kotlin.js.JsFun
+        @JsFun("() => 13")
+        external fun hostAnswer(): Int
+        fun main() { println(hostAnswer()) }
+    "#;
+    let (outputs, diagnostics) = compile_program_with_provider(
+        target,
+        Entry::Main,
+        &[source],
+        super::reference_stdlib(target),
+    );
+    assert!(outputs.is_empty());
+    assert_eq!(
+        diagnostics,
+        ["krusty: the wasm backend does not support the bodiless function `hostAnswer` yet"]
+    );
+}
