@@ -441,6 +441,11 @@ impl<'a> Evaluator<'a> {
                 for part in parts {
                     match part {
                         TemplatePart::Str(value) => output.push_kt(value),
+                        TemplatePart::Expr(value)
+                            if matches!(self.context.file.expr(*value), Expr::NullLit) =>
+                        {
+                            output.push_str("null");
+                        }
                         TemplatePart::Expr(value) => {
                             let value = self.evaluate(*value, None)?;
                             push_constant_string(&value, &mut output)?;
@@ -546,23 +551,7 @@ impl<'a> Evaluator<'a> {
                             crate::fir::convert_intrinsic_numeric(&value, operand.ty, ty)
                         }
                     }?;
-                    let value = match value {
-                        crate::fir::FirConstant::Char(value) => LibConst::Int(i32::from(value)),
-                        crate::fir::FirConstant::Int(value)
-                        | crate::fir::FirConstant::UInt(value) => LibConst::Int(value as i32),
-                        crate::fir::FirConstant::Long(value)
-                        | crate::fir::FirConstant::ULong(value) => LibConst::Long(value),
-                        crate::fir::FirConstant::Float(value) => LibConst::Float(value),
-                        crate::fir::FirConstant::Double(value) => LibConst::Double(value),
-                        _ => return None,
-                    };
-                    return retype_constant(
-                        LibraryConst {
-                            ty: operand.ty,
-                            value,
-                        },
-                        ty,
-                    );
+                    return crate::fir::fir_constant_to_library_const(value, ty);
                 }
                 let Expr::Member { receiver, .. } = self.context.file.expr(*callee) else {
                     return None;
@@ -619,6 +608,23 @@ impl<'a> Evaluator<'a> {
                 let Expr::Member { receiver, .. } = self.context.file.expr(*callee) else {
                     return None;
                 };
+                if let ResolvedCall::Extension(call) = selected {
+                    if let Some(SemanticCallRole::IntrinsicConstNumeric(operation)) =
+                        call.callable.semantic_role
+                    {
+                        let receiver = self.evaluate(*receiver, None)?;
+                        let argument = self.evaluate(args[0], None)?;
+                        let lhs = crate::fir::library_constant_value(&receiver);
+                        let rhs = crate::fir::library_constant_value(&argument);
+                        let value = crate::fir::evaluate_const_numeric(
+                            operation,
+                            (&lhs, receiver.ty),
+                            (&rhs, argument.ty),
+                            ty.non_null(),
+                        )?;
+                        return crate::fir::fir_constant_to_library_const(value, ty);
+                    }
+                }
                 if ty.is_unsigned() {
                     let operation = selected_unsigned_bitwise_combination(selected)?;
                     let receiver = self.evaluate(*receiver, None)?;
@@ -1043,6 +1049,12 @@ fn evaluate_primitive_intrinsic(
         (Ty::Long, CompilerIntrinsic::PrimitiveShiftRight) => {
             LibConst::Long(constant_i64(&receiver)?.wrapping_shr(constant_i32(&argument)? as u32))
         }
+        (Ty::String, CompilerIntrinsic::StringPlus) => {
+            let mut output = KtStringBuf::new();
+            push_constant_string(&receiver, &mut output)?;
+            push_constant_string(&argument, &mut output)?;
+            LibConst::Str(output.finish())
+        }
         (Ty::Long, CompilerIntrinsic::PrimitiveUnsignedShiftRight) => LibConst::Long(
             (constant_i64(&receiver)? as u64).wrapping_shr(constant_i32(&argument)? as u32) as i64,
         ),
@@ -1253,13 +1265,9 @@ fn compare_numeric(
     left: LibraryConst,
     right: LibraryConst,
 ) -> Option<LibraryConst> {
-    let order = match (left.value, right.value) {
-        (LibConst::Int(left), LibConst::Int(right)) => left.partial_cmp(&right),
-        (LibConst::Long(left), LibConst::Long(right)) => left.partial_cmp(&right),
-        (LibConst::Float(left), LibConst::Float(right)) => left.partial_cmp(&right),
-        (LibConst::Double(left), LibConst::Double(right)) => left.partial_cmp(&right),
-        _ => None,
-    }?;
+    let left_val = crate::fir::library_constant_value(&left);
+    let right_val = crate::fir::library_constant_value(&right);
+    let order = crate::fir::scalar_compare_to(&left_val, left.ty, &right_val, right.ty)?;
     let value = match operation {
         BinOp::Lt => order.is_lt(),
         BinOp::Le => order.is_le(),

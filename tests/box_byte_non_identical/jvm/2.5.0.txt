@@ -443,8 +443,6 @@ enum/kt7257.kt
 enum/kt7257_anonObjectInit.kt
 enum/loop.kt
 enum/superCallInEnumLiteral.kt
-evaluate/doubleOperations.kt
-evaluate/floatOperations.kt
 evaluate/intrinsicConst/bitwiseOperations.kt
 evaluate/intrinsicConst/companions.kt
 evaluate/intrinsicConst/equals_after.kt
@@ -455,9 +453,6 @@ evaluate/serialization/annotationSerialization.kt
 evaluate/serialization/intrinsicConst.kt
 evaluate/serialization/nestedTypeAnnotation.kt
 evaluate/serialization/typeAnnotation.kt
-evaluate/stdlibConst.kt
-evaluate/stringConcatenation.kt
-evaluate/stringOperations.kt
 evaluate/ubyteOperations.kt
 evaluate/uintOperations.kt
 evaluate/ulongOperations.kt
