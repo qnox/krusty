@@ -566,6 +566,7 @@ impl Record {
             crate::libraries::KlibBodyCallableShape {
                 class_contract: None,
                 accessor: None,
+                contract: None,
                 name: self.name,
                 kind: ExternalCallableKind::TopLevel,
                 visibility: crate::types::Visibility::Public,
@@ -676,6 +677,27 @@ fn an_ordinary_generic_header_checks_every_declared_upper_bound() {
             "type parameter 0 has different serialized and selected upper bounds".to_owned(),
         ))
     );
+}
+
+#[test]
+fn a_type_use_annotation_on_a_function_type_is_no_part_of_the_type_a_header_checks() {
+    use crate::types::{FnAnnotation, FnAnnotationSite};
+    let plain = Ty::fun(vec![], Ty::Int);
+    let annotated = Ty::fun_annotated(
+        vec![],
+        Ty::Int,
+        0,
+        false,
+        false,
+        vec![FnAnnotation {
+            site: FnAnnotationSite::Type,
+            annotation: crate::types::type_name("androidx/compose/runtime/DisallowComposableCalls"),
+        }],
+    );
+    let same = super::super::function_lowering::same_type_ignoring_type_use_annotations;
+    assert!(same(plain, annotated) && same(annotated, plain));
+    assert!(!same(plain, Ty::fun(vec![], Ty::String)));
+    assert!(!same(annotated, Ty::fun(vec![Ty::Int], Ty::Int)));
 }
 
 #[test]
@@ -1554,6 +1576,7 @@ fn stdlib_records(
             let mut ir = crate::ir::IrFile::default();
             ir.add_expr(crate::ir::IrExpr::Call {
                 callee: Box::new(crate::ir::Callee::External {
+                    delegated_forwarder: None,
                     target,
                     default_provider: None,
                     params: function.callable.params.clone(),

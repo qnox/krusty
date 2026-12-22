@@ -88,7 +88,7 @@ pub(super) fn record(
             || selected.dependency_callable.as_ref() != Some(constructor)
             || selected.declaration_owner != Some(SemanticCallableOwner::Classifier(classifier))
             || !contract.matches_owner(&constructor.module, classifier)
-            || contract.kind != TypeKind::Class
+            || !matches!(contract.kind, TypeKind::Class | TypeKind::Annotation)
             || contract.is_value
             || contract.signature.member_id().is_some()
         {

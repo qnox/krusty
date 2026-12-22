@@ -70,6 +70,7 @@ impl BackendCallableFact {
             compiler_intrinsic: None,
             semantic_role: None,
             overridden_declarations: Box::new([]),
+            overridden_interface_slots: Box::new([]),
             builtin_implementations: Box::new([]),
             member_realization: MemberRealization::Dispatch,
             params: function.params.clone(),
@@ -110,6 +111,7 @@ impl BackendCallableFact {
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
+            contract: None,
         })
     }
 }
