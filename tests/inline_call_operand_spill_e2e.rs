@@ -106,6 +106,55 @@ fn an_operand_saved_under_a_new_object_matches_kotlinc() {
     );
 }
 
+/// A library inline call that takes a lambda and loops, as an argument after another operand. The
+/// caller's operand stays on the stack while the call's arguments are stored; FixStack then saves
+/// it above every local and restores it under the result.
+const LAMBDA_ARGUMENT_BYTES: &str = "fun plus2(a: Int, b: Int): Int = a + b\n\
+    \n\
+    fun summed(a: Int, l: List<Int>): Int = plus2(a, l.sumOf { it + 1 })\n\
+    \n\
+    fun folded(a: Int, l: List<Int>): Int = plus2(a, l.fold(0) { s, x -> s + x })\n\
+    \n\
+    fun counted(a: Int, l: List<Int>): Int = plus2(a, l.count { it > 1 })\n";
+
+/// The loop-bearing call is the receiver of another call, in an operand position after the
+/// receiver of an operator: the saved word is the operator's receiver.
+const LAMBDA_RECEIVER_BYTES: &str = "fun merged(m: Map<String, Any>, vararg pairs: Pair<String, Any?>): Map<String, Any> =\n\
+    \x20   m + pairs.mapNotNull { (k, v) -> v?.let { k to it } }.toMap()\n\
+    \n\
+    fun sizeAfter(a: Int, l: List<Int>): Int = a + l.map { it + 1 }.size\n";
+
+const LAMBDA_CONSTRUCTOR_BYTES: &str = "class W(val id: Int, val n: Int)\n\
+    \n\
+    fun build(id: Int, l: List<Int>): W = W(id, l.sumOf { it * 2 })\n";
+
+#[test]
+fn an_operand_saved_under_a_looping_library_lambda_call_matches_kotlinc() {
+    common::assert_class_code_matches_kotlinc(
+        "InlineSpillLambdaArgument",
+        LAMBDA_ARGUMENT_BYTES,
+        "InlineSpillLambdaArgumentKt",
+    );
+}
+
+#[test]
+fn an_operand_saved_under_a_looping_call_chain_matches_kotlinc() {
+    common::assert_class_code_matches_kotlinc(
+        "InlineSpillLambdaReceiver",
+        LAMBDA_RECEIVER_BYTES,
+        "InlineSpillLambdaReceiverKt",
+    );
+}
+
+#[test]
+fn an_operand_saved_under_a_new_object_and_a_looping_lambda_call_matches_kotlinc() {
+    common::assert_class_code_matches_kotlinc(
+        "InlineSpillLambdaConstructor",
+        LAMBDA_CONSTRUCTOR_BYTES,
+        "InlineSpillLambdaConstructorKt",
+    );
+}
+
 /// A reified inline body with a try/catch and no lambda, compiled by kotlinc as a dependency.
 const CATCHING_LIB: &str = "package lib\n\
     \n\
