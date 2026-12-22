@@ -1738,12 +1738,12 @@ fn declare_class(
             "java/lang/Object"
         },
     );
-    // The value is built by the inline function's `$default` stub, so that stub is the
-    // enclosing method. A lambda nested in another lambda of an inline function is enclosed by that
-    // lambda's `invoke`. A lambda the source names directly keeps its recorded scope; a copy an
-    // expansion wrote directly into an inline function is enclosed by that function.
+    // A lambda nested in another lambda of an inline function is enclosed by that lambda's
+    // `invoke`. Every other lambda keeps its recorded scope (including a default lambda's
+    // `DefaultFunction` / `DefaultConstructor` enclosure); a copy an expansion wrote directly into
+    // an inline function is enclosed by that function.
     class.enclosure = inline_default
-        .and_then(|context| context.direct_owner.or(context.parent_lambda))
+        .and_then(|context| context.parent_lambda)
         .or(inline_scope.and_then(|scope| scope.parent_lambda))
         .map(krusty::ir::IrEnclosure::Function)
         .or_else(|| ir.callable_reference_enclosures.get(&site.node).copied())
@@ -1794,16 +1794,6 @@ fn declare_class(
         });
     }
     let inline_default_owner = inline_default.and_then(|context| context.direct_owner);
-    // A non-inline function's `$default` stub builds its default lambda too; it is the class's
-    // enclosing method like an inline default's.
-    let default_stub_owner = inline_default_owner.or_else(|| {
-        (lambda_origin.is_some() && sam.is_none())
-            .then(|| default_argument_owner(ir, fid))
-            .flatten()
-    });
-    if class.enclosure.is_none() {
-        class.enclosure = default_stub_owner.map(krusty::ir::IrEnclosure::Function);
-    }
     // Whatever inline function the class is written in, a caller in another package may construct
     // it, so it is public on the JVM; only a non-private owner publishes it in the Kotlin ABI.
     let inline_owner = inline_default
@@ -1831,7 +1821,6 @@ fn declare_class(
             || inline_scope.is_some_and(|scope| scope.direct),
         requires_reification,
         extension_receiver_label,
-        default_stub_owner,
         invoke: fid,
         function_type: site.function_type,
         raw_supertype: raw_supertype(ir, fid, signature),
@@ -2034,7 +2023,6 @@ mod method_domain_tests {
             requires_reification: false,
             extension_receiver_label: None,
             inline_origin: false,
-            default_stub_owner: None,
             invoke: 3,
             function_type: Ty::fun(vec![], Ty::Unit),
             raw_supertype: false,
@@ -2127,5 +2115,95 @@ mod tests {
         assert_eq!(index.reachable(&ir, first, true).len(), 2);
         assert_eq!(index.reachable(&ir, second, true).len(), 2);
         assert!(index.reachable(&ir, unreached, true).is_empty());
+    }
+
+    #[test]
+    fn default_lambda_classes_keep_recorded_default_enclosure() {
+        let mut ir = IrFile::default();
+        let owner = function(&mut ir, None);
+        let non_inline_lambda = function(&mut ir, None);
+        let inline_lambda = function(&mut ir, None);
+        let nested_lambda = function(&mut ir, None);
+        for fid in [non_inline_lambda, inline_lambda, nested_lambda] {
+            ir.facts_mut(fid).params = Some(krusty::ir::FnParamInfo::source_names(Vec::new()));
+        }
+        let non_inline_node = lambda(&mut ir, non_inline_lambda);
+        let inline_node = lambda(&mut ir, inline_lambda);
+        let nested_node = lambda(&mut ir, nested_lambda);
+
+        let default_enclosure = krusty::ir::IrEnclosure::DefaultFunction(owner);
+        for node in [non_inline_node, inline_node, nested_node] {
+            ir.callable_reference_enclosures
+                .insert(node, default_enclosure);
+        }
+
+        let signature = krusty::types::FnSig {
+            params: Vec::new(),
+            ret: Ty::Unit,
+            context_count: 0,
+            has_receiver: false,
+            suspend: false,
+            annotations: Vec::new(),
+        };
+        let function_type = Ty::fun(Vec::new(), Ty::Unit);
+        let site = |node, name| Site {
+            node,
+            template_copies: Vec::new(),
+            class: krusty::types::type_name(name),
+            function_type,
+            captures: Vec::new(),
+        };
+
+        let non_inline_class = declare_class(
+            &mut ir,
+            non_inline_lambda,
+            &site(non_inline_node, "SampleKt$nonInline$1"),
+            &signature,
+            &[],
+            ClassRole::default(),
+        );
+        let inline_class = declare_class(
+            &mut ir,
+            inline_lambda,
+            &site(inline_node, "SampleKt$inline$1"),
+            &signature,
+            &[],
+            ClassRole {
+                default: Some(InlineDefaultClassContext {
+                    root_owner: owner,
+                    direct_owner: Some(owner),
+                    parent_lambda: None,
+                }),
+                ..ClassRole::default()
+            },
+        );
+        let nested_class = declare_class(
+            &mut ir,
+            nested_lambda,
+            &site(nested_node, "SampleKt$inline$1$1"),
+            &signature,
+            &[],
+            ClassRole {
+                default: Some(InlineDefaultClassContext {
+                    root_owner: owner,
+                    direct_owner: None,
+                    parent_lambda: Some(inline_lambda),
+                }),
+                ..ClassRole::default()
+            },
+        );
+
+        assert_eq!(
+            ir.classes[non_inline_class as usize].enclosure,
+            Some(default_enclosure)
+        );
+        assert_eq!(
+            ir.classes[inline_class as usize].enclosure,
+            Some(default_enclosure)
+        );
+        assert_eq!(
+            ir.classes[nested_class as usize].enclosure,
+            Some(krusty::ir::IrEnclosure::Function(inline_lambda))
+        );
     }
 }
