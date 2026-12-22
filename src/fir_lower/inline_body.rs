@@ -1446,6 +1446,7 @@ impl BodyLowering<'_> {
         }
         let expression = self.ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target: call.declaration,
                 default_provider: None,
                 params: call

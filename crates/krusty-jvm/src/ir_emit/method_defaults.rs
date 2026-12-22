@@ -392,22 +392,6 @@ fn emit_default_store_narrowing(
     code.checkcast(class);
 }
 
-/// Name and descriptor of `function`'s `$default` bridge, the method a default lambda's
-/// `EnclosingMethod` names. `owner` is that bridge's class.
-pub(super) fn default_stub_method(ir: &IrFile, function: u32, owner: &str) -> (String, String) {
-    let declaration = &ir.functions[function as usize];
-    let result = jvm_declared_ty(&declaration.ret);
-    let parameters = if declaration.is_static {
-        static_default_stub_params(ir, function)
-    } else {
-        default_stub_params(ir, function, Ty::obj(owner))
-    };
-    (
-        format!("{}$default", declaration.name),
-        method_descriptor(&parameters, result),
-    )
-}
-
 pub(super) fn emit_omitted_default_placeholder(
     ir: &IrFile,
     cw: &mut ClassWriter,
