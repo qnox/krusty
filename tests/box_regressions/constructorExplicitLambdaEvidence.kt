@@ -21,7 +21,7 @@ fun box(): String {
 
     // A producer and a lambda on one variable: the lambda's result is evidence the producer's
     // result must not pre-empt.
-    val mixed: Any = Two("s", 1, { x: String -> widen(x) }, identityFunction()).second()
+    val mixed: Any = Two("s", 1, { x: String -> x }, identityFunction()).second()
     if (mixed != 1) return "mixed"
     return "OK"
 }
