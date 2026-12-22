@@ -1269,6 +1269,52 @@ void Kotlin_interop_free(void *address) {
     kt_unmap(block->base, block->length);
 }
 
+/* `kotlinx.cinterop.pin()` and `usePinned`, which the standard library implements over the
+   `external` `@GCUnsafeCall("Kotlin_Interop_pinnable")` identity and the per-array
+   `Kotlin_Arrays_get<T>ArrayAddressOfElement` entries. The collector never moves an object, so a
+   pinned object is one whose `Pinned` holder keeps it reachable, and its element address stays
+   valid for that long. An index may equal the length, as `addressOf(size)` is the end address. */
+KRef Kotlin_Interop_pinnable(KRef object) {
+    return object;
+}
+
+static void *kt_array_address_of(KRef array, kt_int index, kt_int element_size) {
+    KArray *storage = (KArray *)kt_array_storage(array);
+    if (index < 0 || index > storage->length) {
+        kt_index_out_of_bounds(index, storage->length);
+        return NULL;
+    }
+    return (char *)(storage + 1) + (size_t)index * (size_t)element_size;
+}
+
+void *Kotlin_Arrays_getByteArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 1);
+}
+
+void *Kotlin_Arrays_getCharArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 2);
+}
+
+void *Kotlin_Arrays_getShortArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 2);
+}
+
+void *Kotlin_Arrays_getIntArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 4);
+}
+
+void *Kotlin_Arrays_getLongArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 8);
+}
+
+void *Kotlin_Arrays_getFloatArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 4);
+}
+
+void *Kotlin_Arrays_getDoubleArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 8);
+}
+
 /* `CPointer<ByteVar>.toKStringFromUtf8Impl()`, which the standard library declares `external` with
    `@GCUnsafeCall("Kotlin_CString_toKStringFromUtf8Impl")`: the zero-terminated UTF-8 text at an
    address, as a `String` of its own. The bytes are copied, because the C string is not the
