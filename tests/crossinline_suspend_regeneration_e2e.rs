@@ -103,3 +103,32 @@ fn a_lambda_both_invoked_and_retained_matches_kotlinc_in_every_class() {
         byte_identical_in("crossinline_suspend_both_placements", BOTH, class);
     }
 }
+
+/// A private suspend inline function that captures its suspend parameter in an anonymous object's
+/// method places the lambda in that object, as a lambda it hands to a suspend function.
+const OBJECT_CAPTURE: &str = r#"
+import kotlin.coroutines.*
+
+private suspend inline fun wrap(crossinline f: suspend () -> String): String =
+    object {
+        suspend fun run() = f()
+    }.run()
+
+fun box(): String {
+    var outcome: Result<String>? = null
+    val block: suspend () -> String = { wrap { "OK" } }
+    block.startCoroutine(Continuation(EmptyCoroutineContext) { outcome = it })
+    return outcome!!.getOrThrow()
+}
+"#;
+
+#[test]
+fn a_parameter_captured_by_an_anonymous_object_is_placed_in_the_object() {
+    let jdk = common::jdk_modules();
+    let cp = [common::stdlib_jar(), jdk.clone()];
+    assert_eq!(
+        common::compile_and_run_box(OBJECT_CAPTURE, "Main", &cp, Some(jdk.as_path()))
+            .expect("the program must compile and run"),
+        "OK"
+    );
+}
