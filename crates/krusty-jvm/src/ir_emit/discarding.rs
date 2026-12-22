@@ -63,10 +63,16 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         // A discarded `Unit` is no code at all, so it marks no line either.
-        if !matches!(node, IrExpr::UnitInstance)
-            && crate::line_numbers::marks_line_at_start(self.ir, expression)
-        {
-            self.mark_expression_start(expression, code);
+        if !matches!(node, IrExpr::UnitInstance) {
+            if crate::line_numbers::marks_line_at_start(self.ir, expression) {
+                self.mark_expression_start(expression, code);
+            } else if crate::line_numbers::marks_line_before_operands(
+                self.ir,
+                self.default_call_operands,
+                expression,
+            ) {
+                self.mark_line_before_operands(expression, code);
+            }
         }
         self.mark_suspend_call_line(expression, code);
         if self.emit_discarded_safe_call(expression, node, code) {
