@@ -1328,22 +1328,19 @@ fn convention_dispatch(
 }
 
 /// Static classifier of the dispatch receiver for a delegated convention call, matching
-/// `BodyLowering::dispatch_class`: only a direct classifier type (`TyKind::Obj`), never a type
+/// [`super::member_dispatch::static_class`]: only a direct classifier type, never a type
 /// parameter's upper bound.
 pub(super) fn delegate_dispatch_class(call: &FirDelegateCall) -> Option<TypeName> {
     let ty = if call.extension {
         match call.dispatch_receiver.as_ref()? {
             FirDelegateDispatchReceiver::Scoped { ty, .. }
-            | FirDelegateDispatchReceiver::ContextBinding { ty, .. } => ty.get(),
+            | FirDelegateDispatchReceiver::ContextBinding { ty, .. } => *ty,
             FirDelegateDispatchReceiver::Singleton { classifier, .. } => return Some(*classifier),
         }
     } else {
-        call.receiver.get()
+        call.receiver
     };
-    match ty.non_null().kind() {
-        crate::types::TyKind::Obj(class, _) => Some(class),
-        _ => None,
-    }
+    super::member_dispatch::static_class(Some(ty))
 }
 
 /// Publish a generated delegate convention through the same selected-member boundary as an
