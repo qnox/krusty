@@ -152,10 +152,10 @@ pub enum ExternalCallableKind {
 
 /// The semantic declaration facts needed to lower one selected KLIB body.
 ///
-/// This deliberately excludes every target-realization field carried by
-/// [`ExternalCallableRealization`] and the backend handoff: physical owners, descriptors, ABI
-/// parameter types and physical names do not participate in common-IR lowering. The exact KLIB
-/// module-qualified signature remains the only join key.
+/// The exact module-qualified signature joins the selected declaration to its KLIB body. The
+/// provider also records the serialized parameter contract of an entry transformed by a compiler
+/// plugin. Physical owners, machine parameter representations, and descriptors belong to the
+/// target realization carried by [`ExternalCallableRealization`].
 #[derive(Clone, Copy)]
 pub struct KlibBodyCallable<'a> {
     name: &'a str,
@@ -179,6 +179,7 @@ pub struct KlibBodyCallable<'a> {
     /// The range operator an exact builtin `rangeTo`/`rangeUntil` member constructs.
     range_construction: Option<crate::fir::FirRangeOperation>,
     declaration_modifiers: Option<super::KlibBodyDeclarationModifiers>,
+    compiled_parameters: Option<&'a super::KlibCompiledFunctionParameters>,
     class_contract: Option<&'a super::KlibBodyClassContract>,
     accessor: Option<&'a super::KlibBodyAccessor>,
     contract: Option<&'a crate::contracts::Contract>,
@@ -215,6 +216,7 @@ pub(crate) struct KlibBodyCallableShape<'a> {
     pub(crate) compiler_intrinsic: Option<CompilerIntrinsic>,
     pub(crate) range_construction: Option<crate::fir::FirRangeOperation>,
     pub(crate) declaration_modifiers: Option<super::KlibBodyDeclarationModifiers>,
+    pub(crate) compiled_parameters: Option<&'a super::KlibCompiledFunctionParameters>,
     pub(crate) class_contract: Option<&'a super::KlibBodyClassContract>,
     pub(crate) accessor: Option<&'a super::KlibBodyAccessor>,
     pub(crate) contract: Option<&'a crate::contracts::Contract>,
@@ -246,6 +248,7 @@ impl<'a> KlibBodyCallable<'a> {
             compiler_intrinsic,
             range_construction,
             declaration_modifiers,
+            compiled_parameters,
             class_contract,
             accessor,
             contract,
@@ -268,6 +271,7 @@ impl<'a> KlibBodyCallable<'a> {
             compiler_intrinsic,
             range_construction,
             declaration_modifiers,
+            compiled_parameters,
             class_contract,
             accessor,
             contract,
@@ -378,6 +382,10 @@ impl<'a> KlibBodyCallable<'a> {
 
     pub(crate) fn params(self) -> &'a [Ty] {
         self.params
+    }
+
+    pub(crate) fn compiled_parameters(self) -> Option<&'a super::KlibCompiledFunctionParameters> {
+        self.compiled_parameters
     }
 
     pub(crate) fn ret(self) -> Ty {
@@ -505,6 +513,7 @@ impl<'a> KlibBodyCallable<'a> {
             && self.compiler_intrinsic == other.compiler_intrinsic
             && self.range_construction == other.range_construction
             && self.declaration_modifiers == other.declaration_modifiers
+            && self.compiled_parameters == other.compiled_parameters
             && self.declaring_class_contracts_agree(other)
             && self.companion_receiver == other.companion_receiver
             && self.declaration_owner == other.declaration_owner
@@ -590,6 +599,9 @@ pub struct ExternalCallableRealization {
     /// the classfile entry, a KLIB provider from the serialized IR function. Empty when the entry
     /// takes none, so a consumer never reads them off a physical descriptor.
     pub synthetic_parameters: Box<[Ty]>,
+    /// Proof of the serialized parameter types from the provider's compiled KLIB entry.
+    pub klib_compiled_function_parameters:
+        Option<std::sync::Arc<super::KlibCompiledFunctionParameters>>,
     /// The applier scheme a Compose compiler recorded on the compiled declaration
     /// (`@ComposableInferredTarget`'s scheme, or `@ComposableTarget`'s applier as a one-applier
     /// scheme), which a caller's applier inference reads. `None` when it recorded none.
@@ -624,6 +636,7 @@ impl ExternalCallableRealization {
                     .or(self.callable.member_realization.compiler_intrinsic()),
                 range_construction: self.callable.member_realization.range_construction(),
                 declaration_modifiers: self.klib_body_declaration_modifiers,
+                compiled_parameters: self.klib_compiled_function_parameters.as_deref(),
                 class_contract: self.klib_body_class_contract.as_ref(),
                 accessor: self.klib_body_accessor.as_ref(),
                 contract: self.callable.contract.as_deref(),
