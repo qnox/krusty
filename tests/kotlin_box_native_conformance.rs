@@ -394,19 +394,33 @@ fn native_dependency_interface_aliases_join_by_identity() {
     );
 }
 
+fn assert_native_library_abi_case(source: &str, stem: &str, message: &str) {
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, stem),
+        Outcome::Pass,
+        "{message}"
+    );
+}
+
 #[test]
 fn native_library_class_calls_super_of_a_method_of_its_own_library() {
-    let source =
-        include_str!("box_regressions/multimodule/DependencyBodySuperCallsMethodOfLibraryClass.kt");
-    super::box_reference_classes::checked_box(
-        source,
+    assert_native_library_abi_case(
+        include_str!("box_regressions/multimodule/DependencyBodySuperCallsMethodOfLibraryClass.kt"),
         "DependencyBodySuperCallsMethodOfLibraryClass",
-    )
-    .expect("pinned kotlinc must run the exact KLIB module graph");
-    assert_eq!(
-        run_native_abi_case(source, "DependencyBodySuperCallsMethodOfLibraryClass"),
-        Outcome::Pass,
-        "a library class must call the base method of its own library through super"
+        "a library class must call the base method of its own library through super",
+    );
+}
+
+#[test]
+fn native_library_class_calls_super_of_open_and_final_members_of_its_own_library() {
+    assert_native_library_abi_case(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodySuperCallsOpenAndFinalMembersOfLibraryClass.kt"
+        ),
+        "DependencyBodySuperCallsOpenAndFinalMembersOfLibraryClass",
+        "a library class must call open and final base members of its own library through super",
     );
 }
 
