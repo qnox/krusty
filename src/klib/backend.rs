@@ -408,7 +408,13 @@ impl KlibBackend {
             .filter(|(_, function)| ir.plugin_extended_signatures.contains(function))
             .collect::<Vec<_>>();
         for (owner, function) in rewritten {
-            match super::physical_signatures::physical_signature(ir, &ir_package, owner, function) {
+            match super::physical_signatures::physical_signature(
+                ir,
+                &package_exports.declarations,
+                &ir_package,
+                owner,
+                function,
+            ) {
                 Ok(signature) => package_exports
                     .declarations
                     .realize_physical(function, signature),
@@ -1049,6 +1055,10 @@ fn record_class_function_exports(
                     *own,
                 ),
             },
+        );
+        declarations.record_class_scope(
+            source.fq_name_id(),
+            chain.iter().map(|class| class.name.to_owned()).collect(),
         );
         let container = MetadataContainer {
             package,

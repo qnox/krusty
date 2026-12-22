@@ -34,6 +34,8 @@ pub(super) struct DeclarationSignatures {
     /// The functions a compiler plugin rewrote, whose entry here is signed from the physical
     /// parameters the plugin left on them rather than from their metadata.
     physical: std::collections::HashSet<FunId>,
+    /// The metadata names of each class's enclosing classes, outermost first and itself last.
+    class_scopes: HashMap<crate::types::TypeName, Vec<String>>,
     /// The default accessors of the private member properties this file declares. No other
     /// module names them, so they are not exported, but the file's own IR declares and calls them.
     private_accessors: Vec<(
@@ -80,6 +82,15 @@ impl DeclarationSignatures {
             _ => CallTarget::Public(signature),
         };
         self.physical.insert(function);
+    }
+
+    pub(super) fn record_class_scope(&mut self, class: crate::types::TypeName, names: Vec<String>) {
+        self.class_scopes.insert(class, names);
+    }
+
+    /// The metadata names of `class`'s enclosing classes, outermost first and itself last.
+    pub(super) fn class_scope_names(&self, class: crate::types::TypeName) -> Option<&[String]> {
+        self.class_scopes.get(&class).map(Vec::as_slice)
     }
 
     /// Whether `function`'s entry is signed from its physical parameters.

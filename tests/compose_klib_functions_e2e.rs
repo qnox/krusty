@@ -224,6 +224,16 @@ class Box {
 }
 ";
 
+const LITERAL_DOLLAR_MEMBER: &str = "package lib
+
+import androidx.compose.runtime.Composable
+
+class `Owner$Literal` {
+    @Composable
+    fun Show(name: String) {}
+}
+";
+
 const DEFAULTS: &str = "package lib
 
 import androidx.compose.runtime.Composable
@@ -250,6 +260,40 @@ fn a_composable_class_member_is_declared_as_kotlinc_declares_it() {
 #[test]
 fn a_composable_member_with_defaults_is_declared_as_kotlinc_declares_it() {
     assert_kotlinc_declarations(MEMBER_DEFAULTS, "compose-klib-member-defaults");
+}
+
+/// kotlinc-native rejects a `$` in a class name, so no reference library exists to compare with:
+/// the member is signed under the complete name its class is declared under.
+#[test]
+fn a_composable_member_of_a_class_named_with_a_dollar_keeps_the_class_name() {
+    let work = common::scratch_dir()
+        .expect("allocate the dump directory")
+        .join("compose-klib-dollar-member");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).expect("create the dump directory");
+    let Some(krusty) = krusty_library(&work, LITERAL_DOLLAR_MEMBER) else {
+        return;
+    };
+    let headers = declaration_headers(&dump_ir(&krusty))
+        .into_iter()
+        .filter(|line| !line.trim_start().starts_with("VALUE_PARAMETER "))
+        .map(|line| {
+            line.trim_start()
+                .split(" visibility:")
+                .next()
+                .unwrap_or(line)
+        })
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        headers,
+        [
+            "CLASS CLASS name:Owner$Literal signature:lib/Owner$Literal|[0] modality:FINAL",
+            "CONSTRUCTOR signature:lib/Owner$Literal.<init>|[0]",
+            "FUN name:Show signature:lib/Owner$Literal.Show|[0]",
+        ]
+    );
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
 }
 
 #[test]

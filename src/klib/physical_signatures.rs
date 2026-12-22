@@ -6,6 +6,7 @@
 //! the plugin left on the checked declaration, through the same mangler that signs a metadata
 //! function.
 
+use super::inline_ir::DeclarationSignatures;
 use crate::ir::{FunId, IrFile};
 use crate::metadata::id_signature::{
     callable_signature, CallableShape, ClassScope, DeclarationContainer, KlibPublicIdSignature,
@@ -18,12 +19,12 @@ use crate::types::{Ty, TypeName};
 /// appended after them. A member is declared in `owner`, a package function in none.
 pub(super) fn physical_signature(
     ir: &IrFile,
+    declarations: &DeclarationSignatures,
     package: &[String],
     owner: Option<TypeName>,
     function: FunId,
 ) -> Result<KlibPublicIdSignature, ManglingError> {
     let declaration = &ir.functions[function as usize];
-    let mut scopes = Vec::new();
     let mut enclosing = owner;
     while let Some(class) = enclosing {
         let declared = ir
@@ -41,14 +42,27 @@ pub(super) fn physical_signature(
                 declaration.name
             )));
         }
-        scopes.push(ClassScope::<Ty> {
-            name: class.nested_segment_ref(),
-            type_parameters: Vec::new(),
-            expect: false,
-        });
         enclosing = class.exact_nested_owner();
     }
-    scopes.reverse();
+    // The class names are the ones the metadata declares them under, which keep a literal `$`.
+    let scopes = match owner {
+        Some(owner) => declarations
+            .class_scope_names(owner)
+            .ok_or_else(|| {
+                ManglingError::new(format!(
+                    "function {} is declared in a class with no metadata scope",
+                    declaration.name
+                ))
+            })?
+            .iter()
+            .map(|name| ClassScope::<Ty> {
+                name,
+                type_parameters: Vec::new(),
+                expect: false,
+            })
+            .collect::<Vec<_>>(),
+        None => Vec::new(),
+    };
     if ir
         .signatures
         .get(&function)
