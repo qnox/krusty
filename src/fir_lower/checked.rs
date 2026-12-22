@@ -784,6 +784,15 @@ impl BodyLowering<'_> {
         let dispatch_class = self.dispatch_class(call.dispatch_receiver);
         let dispatch_receiver = self.receiver(call.dispatch_receiver)?;
         let extension_receiver = self.receiver(call.extension_receiver)?;
+        if let Some(forwarder_id) = call.delegated_forwarder {
+            return self.checked_delegated_function_call(
+                forwarder_id,
+                call,
+                dispatch_receiver,
+                dispatch_class,
+                extension_receiver,
+            );
+        }
         match &call.target {
             FirCallTarget::Module(target) => {
                 let target = &super::expect_realization::realized_callable(self.index, *target);
@@ -1387,7 +1396,11 @@ impl BodyLowering<'_> {
         target: &FirPropertyTarget,
         receivers: CheckedPropertyReceivers<'_>,
         substitutions: &[FirTypeSubstitution],
+        delegated_forwarder: Option<crate::fir::ResolvedDelegatedMemberId>,
     ) -> Result<ExprId, FirLoweringFailure> {
+        if let Some(forwarder_id) = delegated_forwarder {
+            return self.checked_delegated_property_access(forwarder_id, receivers, None);
+        }
         let CheckedPropertyReceivers {
             dispatch_receiver,
             extension_receiver,
@@ -1472,7 +1485,15 @@ impl BodyLowering<'_> {
         value: crate::fir::FirExprId,
         conversion: Option<crate::fir::FirConversion>,
         substitutions: &[FirTypeSubstitution],
+        delegated_forwarder: Option<crate::fir::ResolvedDelegatedMemberId>,
     ) -> Result<ExprId, FirLoweringFailure> {
+        if let Some(forwarder_id) = delegated_forwarder {
+            return self.checked_delegated_property_access(
+                forwarder_id,
+                receivers,
+                Some((value, conversion)),
+            );
+        }
         let CheckedPropertyReceivers {
             dispatch_receiver,
             extension_receiver,
@@ -1574,7 +1595,7 @@ impl BodyLowering<'_> {
             .transpose()
     }
 
-    fn arguments(
+    pub(super) fn arguments(
         &mut self,
         target: CallableId,
         arguments: &[FirCallArgument],
@@ -1604,7 +1625,7 @@ impl BodyLowering<'_> {
             .collect()
     }
 
-    fn external_arguments(
+    pub(super) fn external_arguments(
         &mut self,
         arguments: &[FirCallArgument],
         parameters: &[crate::fir::ResolvedTy],

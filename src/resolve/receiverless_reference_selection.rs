@@ -227,8 +227,9 @@ impl<'a> Checker<'a> {
                 return Some(Ty::Error);
             }
             if inaccessible {
-                self.diags.error(
+                self.diags.error_named(
                     self.member_name_span(expression, name),
+                    crate::diag::names::INVISIBLE_REFERENCE,
                     format!("cannot access '{name}': it is private in its file"),
                 );
                 return Some(Ty::Error);

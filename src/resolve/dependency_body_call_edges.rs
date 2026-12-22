@@ -138,6 +138,18 @@ impl BodyGraph {
                 if !visited.insert(identity.clone()) {
                     continue;
                 }
+                // A `lateinit` property's `isInitialized` is lowered to a null check of its field:
+                // its own body is never called, so the walk reaches nothing through it.
+                if source
+                    .external_callable_by_dependency(&identity)
+                    .is_some_and(|(_, realization)| {
+                        realization
+                            .klib_body_callable()
+                            .is_some_and(crate::klib_lowering::is_lateinit_initialization)
+                    })
+                {
+                    continue;
+                }
                 // The references of the body's tree are bound now, so lowering only looks them up.
                 source.bind_klib_body_references(&identity);
                 let emitted = crate::klib_lowering::emitted_body(bodies, &identity);

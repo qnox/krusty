@@ -344,17 +344,12 @@ impl<E: BuildEnvironment> Driver<E> {
 /// artifact. The two forms are domain-separated.
 fn published_abi(artifacts: &[(String, Vec<u8>)], publication: &PublishedAbi) -> AbiFingerprint {
     if let PublishedAbi::WholeOutput { reason } = publication {
-        let mut hasher = Hasher::new();
-        hasher.text("abi-kind", "whole-output");
-        hasher.text("reason", reason);
-        let mut ordered: Vec<&(String, Vec<u8>)> = artifacts.iter().collect();
-        ordered.sort_by(|a, b| a.0.cmp(&b.0));
-        hasher.count("artifacts", ordered.len());
-        for (path, bytes) in ordered {
-            hasher.text("path", path);
-            hasher.nested("content", digest_bytes(bytes));
-        }
-        return AbiFingerprint::from_digest(hasher.finish());
+        return AbiFingerprint::from_digest(krusty_artifacts::manifest::whole_output_abi(
+            reason,
+            artifacts,
+            |(path, _)| path,
+            |(_, bytes)| digest_bytes(bytes),
+        ));
     }
     let PublishedAbi::Exact(abi) = publication else {
         unreachable!()

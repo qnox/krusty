@@ -74,6 +74,21 @@ fn only_the_jvm_policy_realizes_the_header_s_inlined_calls() {
     // those and the 3 unsigned `compareTo` calls as inlined.
     assert_eq!(counts(&pre_tested), (0, 0));
     assert_eq!(counts(&jvm), (7, 10));
+    for (&expression, origin) in &jvm.fir_origins {
+        if matches!(
+            origin,
+            IrNodeOrigin::Synthetic {
+                kind: SyntheticOriginKind::InlinedCall,
+                ..
+            }
+        ) {
+            assert!(
+                jvm.start_line(expression).is_some(),
+                "generated inlined call {expression} is missing its start_line"
+            );
+            assert_eq!(jvm.start_line(expression), jvm.source_line(expression));
+        }
+    }
 }
 
 /// How many progression values the realized function bodies store: a loop that builds its
