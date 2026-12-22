@@ -11,16 +11,12 @@
 //! on every platform, and a platform's checks run only when compiling for it. Adding a check is
 //! one module plus one entry in the set it belongs to.
 
+mod collection_literal;
 mod jvm_static;
 mod tailrec;
 
-use crate::ast::ModifierKeyword;
+pub(in crate::resolve) use crate::checker_registry::{Position, Reporter, SourceSpans};
 use crate::compilation_target::CompilationTarget;
-use crate::diag::names::DiagnosticSeverity;
-use crate::diag::{DiagSink, DiagnosticName, Span};
-use crate::kotlin_version::ReferenceProfile;
-use crate::lexical_policy::LexicalPolicy;
-use crate::types::TypeName;
 
 /// The declaration that holds a function, as far as the host-dependent checks are concerned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,40 +27,6 @@ pub(in crate::resolve) enum FunctionHost {
     },
     /// Top level, a local scope, an anonymous object, an enum entry, or an ordinary classifier.
     Elsewhere,
-}
-
-/// The source ranges of one declaration that a [`Position`] selects among.
-pub(in crate::resolve) struct SourceSpans {
-    /// The range kotlinc reports on when no more specific position applies.
-    pub(in crate::resolve) default: Span,
-    pub(in crate::resolve) modifiers: Vec<(ModifierKeyword, Span)>,
-    /// Each annotation application, by its resolved identity.
-    pub(in crate::resolve) annotations: Vec<(TypeName, Span)>,
-}
-
-/// kotlinc's general positioning strategies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::resolve) enum Position {
-    /// The written modifier keyword.
-    Modifier(ModifierKeyword),
-    /// The application of the annotation with this resolved identity.
-    Annotation(TypeName),
-}
-
-impl SourceSpans {
-    fn locate(&self, position: Position) -> Span {
-        let found = match position {
-            Position::Modifier(keyword) => self
-                .modifiers
-                .iter()
-                .find_map(|(written, span)| (*written == keyword).then_some(*span)),
-            Position::Annotation(identity) => self
-                .annotations
-                .iter()
-                .find_map(|(applied, span)| (*applied == identity).then_some(*span)),
-        };
-        found.unwrap_or(self.default)
-    }
 }
 
 /// A member of a class, as the class-level checks see it.
@@ -90,76 +52,43 @@ pub(in crate::resolve) struct FunctionSubject {
     pub(in crate::resolve) is_public: bool,
 }
 
-/// The only way a checker reports.
-pub(in crate::resolve) struct Reporter<'d> {
-    diags: &'d mut DiagSink,
-    reference: ReferenceProfile,
-    /// The lexical policies in force at the declaration.
-    policies: &'d [LexicalPolicy],
+/// What a typed expression is, as far as the expression checks go.
+pub(in crate::resolve) enum ExpressionKind {
+    /// A `[…]` written outside an annotation. `feature_unsupported` is the `UNSUPPORTED_FEATURE`
+    /// message of the `CollectionLiterals` feature when the file does not enable it.
+    CollectionLiteral { feature_unsupported: Option<String> },
 }
 
-impl<'d> Reporter<'d> {
-    pub(in crate::resolve) fn new(
-        diags: &'d mut DiagSink,
-        reference: ReferenceProfile,
-        policies: &'d [LexicalPolicy],
-    ) -> Self {
-        Self {
-            diags,
-            reference,
-            policies,
-        }
-    }
-
-    /// The release the diagnostics are reported for.
-    pub(in crate::resolve) fn reference(&self) -> ReferenceProfile {
-        self.reference
-    }
-
-    /// Report `name` at `at` within `spans`. `message` is kotlinc's `renderMessage()`. A warning
-    /// is dropped when an enclosing `@Suppress` names it; an error is not suppressible. A name the
-    /// reference release does not declare is reported as an error.
-    pub(in crate::resolve) fn report(
-        &mut self,
-        spans: &SourceSpans,
-        name: DiagnosticName,
-        at: Position,
-        message: impl Into<String>,
-    ) {
-        let span = spans.locate(at);
-        match name.severity(self.reference.release()) {
-            Some(DiagnosticSeverity::Warning | DiagnosticSeverity::StrongWarning) => {
-                let suppressed = self.policies.iter().rev().any(|policy| {
-                    matches!(policy, LexicalPolicy::Suppress(suppressed) if suppressed == name.as_str())
-                });
-                if !suppressed {
-                    self.diags.warning_named(span, name, message);
-                }
-            }
-            _ => self.diags.error_named(span, name, message),
-        }
-    }
+/// A typed expression. The `Checker` builds it once the expression is finalized, so a check reads
+/// resolved facts only.
+pub(in crate::resolve) struct ExpressionSubject {
+    pub(in crate::resolve) spans: SourceSpans,
+    pub(in crate::resolve) kind: ExpressionKind,
 }
 
 type ClassCheck = fn(&ClassSubject, &mut Reporter<'_>);
 type FunctionCheck = fn(&FunctionSubject, &mut Reporter<'_>);
+type ExpressionCheck = fn(&ExpressionSubject, &mut Reporter<'_>);
 
 /// The checks one platform runs, per subject kind.
 struct CheckSet {
     class: &'static [ClassCheck],
     function: &'static [FunctionCheck],
+    expression: &'static [ExpressionCheck],
 }
 
 /// Checks every platform runs.
 const COMMON_CHECKS: CheckSet = CheckSet {
     class: &[tailrec::check],
     function: &[],
+    expression: &[collection_literal::check],
 };
 
 /// Checks only a JVM compilation runs.
 const JVM_CHECKS: CheckSet = CheckSet {
     class: &[],
     function: &[jvm_static::check],
+    expression: &[],
 };
 
 /// The platform set for `target`, if it has one.
@@ -200,10 +129,27 @@ pub(in crate::resolve) fn check_function(
     }
 }
 
+/// Run every expression check that applies to `target`.
+pub(in crate::resolve) fn check_expression(
+    target: CompilationTarget,
+    subject: &ExpressionSubject,
+    reporter: &mut Reporter<'_>,
+) {
+    for check in COMMON_CHECKS.expression.iter().chain(
+        platform_checks(target)
+            .into_iter()
+            .flat_map(|set| set.expression),
+    ) {
+        check(subject, reporter);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kotlin_version::KotlinVersion;
+    use crate::ast::ModifierKeyword;
+    use crate::diag::{DiagSink, DiagnosticName, Span};
+    use crate::kotlin_version::{KotlinVersion, ReferenceProfile};
     use crate::types::type_name;
 
     fn reference() -> ReferenceProfile {
@@ -237,6 +183,54 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    fn collection_literal(feature_unsupported: Option<&str>) -> ExpressionSubject {
+        ExpressionSubject {
+            spans: SourceSpans {
+                default: Span::new(4, 9),
+                modifiers: Vec::new(),
+                annotations: Vec::new(),
+            },
+            kind: ExpressionKind::CollectionLiteral {
+                feature_unsupported: feature_unsupported.map(str::to_string),
+            },
+        }
+    }
+
+    fn run_expression(subject: &ExpressionSubject) -> Vec<String> {
+        let mut diags = DiagSink::new();
+        let mut reporter = Reporter::new(&mut diags, reference(), &[]);
+        check_expression(CompilationTarget::Jvm, subject, &mut reporter);
+        diags
+            .diags
+            .iter()
+            .map(|diagnostic| {
+                format!(
+                    "{}..{} {} {}",
+                    diagnostic.span.lo,
+                    diagnostic.span.hi,
+                    diagnostic.name.map_or("<unnamed>", DiagnosticName::as_str),
+                    diagnostic.msg
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_collection_literal_with_the_feature_off_reports_both_names_on_the_literal() {
+        assert_eq!(
+            run_expression(&collection_literal(Some("feature off"))),
+            [
+                "4..9 UNSUPPORTED_ARRAY_LITERAL_OUTSIDE_OF_ANNOTATION_ERROR Array literals outside of annotations are unsupported.",
+                "4..9 UNSUPPORTED_FEATURE feature off",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_collection_literal_with_the_feature_on_reports_nothing() {
+        assert!(run_expression(&collection_literal(None)).is_empty());
     }
 
     #[test]
