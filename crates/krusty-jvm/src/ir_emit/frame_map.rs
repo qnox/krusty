@@ -53,6 +53,10 @@ pub(super) enum TempRole {
     BooleanOperand,
     /// A vararg array under construction.
     VarargArray,
+    /// The temporary kotlinc declares for a platform value checked in place. Its store and loads
+    /// fold into a `dup` afterwards, so it holds no value; its slot is reserved while the checked
+    /// value is evaluated and the unused-slot pass closes the gap it leaves.
+    PlatformValueCheck,
     /// The packed argument array passed to high-arity `FunctionN.invoke`.
     FunctionArguments,
     /// A `try` expression's result, parked across the finalizer.

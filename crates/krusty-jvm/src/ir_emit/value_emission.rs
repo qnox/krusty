@@ -1,6 +1,6 @@
 //! Physical JVM emission of one common-IR value node.
 
-use krusty::ir::{Callee, IrExpr, IrTypeOp};
+use krusty::ir::{Callee, IrExpr, IrTypeOp, NullCheck};
 use krusty::jvm::classfile::CodeBuilder;
 use krusty::jvm::names::{method_descriptor, type_descriptor};
 use krusty::types::Ty;
@@ -14,7 +14,7 @@ use super::{
     method_defaults, native_unsigned_impl_target, parse_descriptor_params,
     physical_call_result_words, prim_newarray_atype, push_zero, singleton_instance_load,
     slot_words, try_emission, ty_from_descriptor_ret, vararg, JvmDefaultMode, LambdaClassPlan,
-    LambdaMode, PropertyOperation, LMF_METAFACTORY_DESC,
+    LambdaMode, PropertyOperation, TempRole, LMF_METAFACTORY_DESC,
 };
 
 mod virtual_call;
@@ -1765,7 +1765,16 @@ impl super::Emitter<'_> {
                         None
                     }
                     _ => {
+                        // kotlinc declares the checked value's temporary before evaluating it, so
+                        // the locals the operand allocates sit above that slot.
+                        let reserved = matches!(check, NullCheck::Named { .. }).then(|| {
+                            self.frame
+                                .enter_temp(TempRole::PlatformValueCheck, Ty::obj("A"))
+                        });
                         self.emit_value(*operand, code);
+                        if let Some(reserved) = reserved {
+                            self.frame.leave_temp(reserved);
+                        }
                         None
                     }
                 };
