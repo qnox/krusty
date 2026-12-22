@@ -14,13 +14,8 @@
 mod jvm_static;
 mod tailrec;
 
-use crate::ast::ModifierKeyword;
+pub(in crate::resolve) use crate::checker_registry::{Position, Reporter, SourceSpans};
 use crate::compilation_target::CompilationTarget;
-use crate::diag::names::DiagnosticSeverity;
-use crate::diag::{DiagSink, DiagnosticName, Span};
-use crate::kotlin_version::ReferenceProfile;
-use crate::lexical_policy::LexicalPolicy;
-use crate::types::TypeName;
 
 /// The declaration that holds a function, as far as the host-dependent checks are concerned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,40 +26,6 @@ pub(in crate::resolve) enum FunctionHost {
     },
     /// Top level, a local scope, an anonymous object, an enum entry, or an ordinary classifier.
     Elsewhere,
-}
-
-/// The source ranges of one declaration that a [`Position`] selects among.
-pub(in crate::resolve) struct SourceSpans {
-    /// The range kotlinc reports on when no more specific position applies.
-    pub(in crate::resolve) default: Span,
-    pub(in crate::resolve) modifiers: Vec<(ModifierKeyword, Span)>,
-    /// Each annotation application, by its resolved identity.
-    pub(in crate::resolve) annotations: Vec<(TypeName, Span)>,
-}
-
-/// kotlinc's general positioning strategies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::resolve) enum Position {
-    /// The written modifier keyword.
-    Modifier(ModifierKeyword),
-    /// The application of the annotation with this resolved identity.
-    Annotation(TypeName),
-}
-
-impl SourceSpans {
-    fn locate(&self, position: Position) -> Span {
-        let found = match position {
-            Position::Modifier(keyword) => self
-                .modifiers
-                .iter()
-                .find_map(|(written, span)| (*written == keyword).then_some(*span)),
-            Position::Annotation(identity) => self
-                .annotations
-                .iter()
-                .find_map(|(applied, span)| (*applied == identity).then_some(*span)),
-        };
-        found.unwrap_or(self.default)
-    }
 }
 
 /// A member of a class, as the class-level checks see it.
@@ -88,57 +49,6 @@ pub(in crate::resolve) struct FunctionSubject {
     pub(in crate::resolve) host: FunctionHost,
     pub(in crate::resolve) is_override: bool,
     pub(in crate::resolve) is_public: bool,
-}
-
-/// The only way a checker reports.
-pub(in crate::resolve) struct Reporter<'d> {
-    diags: &'d mut DiagSink,
-    reference: ReferenceProfile,
-    /// The lexical policies in force at the declaration.
-    policies: &'d [LexicalPolicy],
-}
-
-impl<'d> Reporter<'d> {
-    pub(in crate::resolve) fn new(
-        diags: &'d mut DiagSink,
-        reference: ReferenceProfile,
-        policies: &'d [LexicalPolicy],
-    ) -> Self {
-        Self {
-            diags,
-            reference,
-            policies,
-        }
-    }
-
-    /// The release the diagnostics are reported for.
-    pub(in crate::resolve) fn reference(&self) -> ReferenceProfile {
-        self.reference
-    }
-
-    /// Report `name` at `at` within `spans`. `message` is kotlinc's `renderMessage()`. A warning
-    /// is dropped when an enclosing `@Suppress` names it; an error is not suppressible. A name the
-    /// reference release does not declare is reported as an error.
-    pub(in crate::resolve) fn report(
-        &mut self,
-        spans: &SourceSpans,
-        name: DiagnosticName,
-        at: Position,
-        message: impl Into<String>,
-    ) {
-        let span = spans.locate(at);
-        match name.severity(self.reference.release()) {
-            Some(DiagnosticSeverity::Warning | DiagnosticSeverity::StrongWarning) => {
-                let suppressed = self.policies.iter().rev().any(|policy| {
-                    matches!(policy, LexicalPolicy::Suppress(suppressed) if suppressed == name.as_str())
-                });
-                if !suppressed {
-                    self.diags.warning_named(span, name, message);
-                }
-            }
-            _ => self.diags.error_named(span, name, message),
-        }
-    }
 }
 
 type ClassCheck = fn(&ClassSubject, &mut Reporter<'_>);
@@ -203,7 +113,9 @@ pub(in crate::resolve) fn check_function(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kotlin_version::KotlinVersion;
+    use crate::ast::ModifierKeyword;
+    use crate::diag::{DiagSink, Span};
+    use crate::kotlin_version::{KotlinVersion, ReferenceProfile};
     use crate::types::type_name;
 
     fn reference() -> ReferenceProfile {
