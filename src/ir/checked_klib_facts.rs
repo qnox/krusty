@@ -184,9 +184,13 @@ impl TypeOracle for CheckedKlibTypeFacts {
     }
 
     fn type_param_variance(&self, owner: TypeName, index: usize) -> TypeVariance {
+        self.declared_type_param_variance(owner, index)
+            .unwrap_or_default()
+    }
+
+    fn declared_type_param_variance(&self, owner: TypeName, index: usize) -> Option<TypeVariance> {
         self.classifier(owner)
             .and_then(|classifier| classifier.type_param_variances().get(index).copied())
-            .unwrap_or_default()
     }
 
     fn type_param_upper_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty> {

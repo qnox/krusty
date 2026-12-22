@@ -23,7 +23,7 @@ pub(super) fn checked_call_result(
     erased_receiver_formals: &[String],
     applied: Ty,
     serialized: Ty,
-    variance: &dyn Fn(crate::types::TypeName, usize) -> crate::types::TypeVariance,
+    variance: &dyn Fn(crate::types::TypeName, usize) -> Option<crate::types::TypeVariance>,
     same_type: impl Fn(Ty, Ty) -> bool,
 ) -> Lowered<Ty> {
     let erased_class_formal = match declared.kind() {
@@ -50,25 +50,30 @@ pub(super) fn checked_call_result(
 pub(super) fn out_projected_arguments(
     applied: Ty,
     serialized: Ty,
-    variance: &dyn Fn(crate::types::TypeName, usize) -> crate::types::TypeVariance,
+    variance: &dyn Fn(crate::types::TypeName, usize) -> Option<crate::types::TypeVariance>,
     same_type: &dyn Fn(Ty, Ty) -> bool,
 ) -> Option<Ty> {
     use crate::types::TypeVariance;
     match (applied.kind(), serialized.kind()) {
-        (TyKind::Nullable(applied), TyKind::Nullable(serialized)) => {
-            out_projected_arguments(applied, serialized, variance, same_type).map(Ty::nullable)
+        (TyKind::Nullable(applied), TyKind::Nullable(written)) => {
+            out_projected_arguments(applied, written, variance, same_type).map(|_| serialized)
         }
-        (TyKind::Obj(owner, applied), TyKind::Obj(serialized_owner, serialized))
-            if owner == serialized_owner && applied.len() == serialized.len() =>
+        (TyKind::Obj(owner, applied), TyKind::Obj(serialized_owner, written_arguments))
+            if owner == serialized_owner && applied.len() == written_arguments.len() =>
         {
             let mut projected = false;
-            for (index, (&exact, &written)) in applied.iter().zip(&serialized).enumerate() {
+            for (index, (&exact, &written)) in applied.iter().zip(&written_arguments).enumerate() {
                 if same_type(exact, written) {
                     continue;
                 }
                 match written.kind() {
                     TyKind::OutProjection(inner)
-                        if variance(owner, index) == TypeVariance::Invariant
+                        if !matches!(
+                            exact.kind(),
+                            TyKind::InProjection(_)
+                                | TyKind::OutProjection(_)
+                                | TyKind::StarProjection(_)
+                        ) && variance(owner, index) == Some(TypeVariance::Invariant)
                             && same_type(exact, inner) =>
                     {
                         projected = true;
@@ -76,7 +81,7 @@ pub(super) fn out_projected_arguments(
                     _ => return None,
                 }
             }
-            projected.then_some(Ty::obj_args_name(owner, &serialized))
+            projected.then_some(serialized)
         }
         _ => None,
     }

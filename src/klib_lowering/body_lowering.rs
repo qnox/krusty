@@ -583,13 +583,13 @@ pub(super) trait CallLinker {
     /// besides its own read type.
     fn classifier_parameter_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty>;
 
-    /// The declaration-site variance of the classifier `owner`'s type parameter at `index` in the
-    /// calling compilation's class model.
-    fn classifier_parameter_variance(
+    /// The exact declaration-site variance of the classifier `owner`'s type parameter at
+    /// `index`, if the calling compilation knows the declared formal.
+    fn declared_classifier_parameter_variance(
         &self,
         owner: TypeName,
         index: usize,
-    ) -> crate::types::TypeVariance;
+    ) -> Option<crate::types::TypeVariance>;
 
     /// Constructor generic bounds consume explicit hierarchy/full-formal evidence without
     /// changing the independent operand-coercion capability.

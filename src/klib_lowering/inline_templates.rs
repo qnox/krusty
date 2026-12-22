@@ -104,12 +104,12 @@ impl TemplateCallees<'_> {
         super::type_evidence::classifier_parameter_bounds(Some(self.hierarchy()), owner, index)
     }
 
-    fn classifier_parameter_variance(
+    fn declared_classifier_parameter_variance(
         &self,
         owner: crate::types::TypeName,
         index: usize,
-    ) -> crate::types::TypeVariance {
-        crate::assignable::TypeOracle::type_param_variance(self.hierarchy(), owner, index)
+    ) -> Option<crate::types::TypeVariance> {
+        crate::assignable::TypeOracle::declared_type_param_variance(self.hierarchy(), owner, index)
     }
 
     fn constructor_bound(
@@ -812,12 +812,13 @@ impl CallLinker for TemplateCalls<'_, '_> {
         self.callees.classifier_parameter_bounds(owner, index)
     }
 
-    fn classifier_parameter_variance(
+    fn declared_classifier_parameter_variance(
         &self,
         owner: crate::types::TypeName,
         index: usize,
-    ) -> crate::types::TypeVariance {
-        self.callees.classifier_parameter_variance(owner, index)
+    ) -> Option<crate::types::TypeVariance> {
+        self.callees
+            .declared_classifier_parameter_variance(owner, index)
     }
 
     fn link_constructor(

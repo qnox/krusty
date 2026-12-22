@@ -1568,16 +1568,13 @@ impl<'s> CallLinker for Linker<'_, 's> {
         )
     }
 
-    fn classifier_parameter_variance(
+    fn declared_classifier_parameter_variance(
         &self,
         owner: TypeName,
         index: usize,
-    ) -> crate::types::TypeVariance {
-        crate::assignable::TypeOracle::type_param_variance(
-            &super::same_library_class::MaterializedClassModel {
-                classes: self.local_classes,
-                public: self.sources.callees.class_type_oracle(),
-            },
+    ) -> Option<crate::types::TypeVariance> {
+        crate::assignable::TypeOracle::declared_type_param_variance(
+            &self.declared_classes(),
             owner,
             index,
         )

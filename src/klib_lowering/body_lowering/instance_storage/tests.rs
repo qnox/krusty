@@ -62,8 +62,12 @@ impl CallLinker for NoCalls {
     fn classifier_parameter_bounds(&self, _: TypeName, _: usize) -> Vec<Ty> {
         Vec::new()
     }
-    fn classifier_parameter_variance(&self, _: TypeName, _: usize) -> crate::types::TypeVariance {
-        crate::types::TypeVariance::Invariant
+    fn declared_classifier_parameter_variance(
+        &self,
+        _: TypeName,
+        _: usize,
+    ) -> Option<crate::types::TypeVariance> {
+        None
     }
     fn constructor_bound(&self, _: &KlibTypeParameters, argument: Ty, bound: Ty) -> bool {
         argument == bound
