@@ -825,18 +825,17 @@ mod tests {
     fn a_flexible_bound_makes_the_join_flexible_unless_another_is_nullable() {
         let left = Ty::platform_nullable(Ty::obj("demo/Left"));
         let any = Ty::obj("kotlin/Any");
-        assert_eq!(
-            common_super_types(&EmptySource, &[left, Ty::Unit]),
-            Ty::platform_nullable(any)
-        );
-        assert_eq!(
-            common_super_types(&EmptySource, &[Ty::Unit, left]),
-            Ty::platform_nullable(any)
-        );
-        assert_eq!(
-            common_super_types(&EmptySource, &[left, Ty::nullable(Ty::Unit)]),
-            Ty::nullable(any)
-        );
+        let joins = [
+            ([left, Ty::Unit], Ty::platform_nullable(any)),
+            ([Ty::Unit, left], Ty::platform_nullable(any)),
+            ([left, Ty::nullable(Ty::Unit)], Ty::nullable(any)),
+        ];
+        for (bounds, joined) in joins {
+            assert_eq!(
+                super::CommonSupertypeSolver::new(&EmptySource).common(&bounds),
+                joined
+            );
+        }
     }
 
     #[test]
