@@ -265,6 +265,15 @@ pub(crate) fn dsl_scope_violation(symbol: &str) -> NamedMessage {
     }
 }
 
+/// `INSTANCE_ACCESS_BEFORE_SUPER_CALL`: a read of `this`, or of a member through it, in a
+/// constructor header before the supertype constructor has run.
+pub(crate) fn instance_access_before_super_call() -> NamedMessage {
+    NamedMessage {
+        name: names::INSTANCE_ACCESS_BEFORE_SUPER_CALL,
+        message: "Cannot access '<this>' before the instance has been initialized.".to_string(),
+    }
+}
+
 /// `RETURN_NOT_ALLOWED`: a `return` that would leave a frame it may not, such as one from a lambda
 /// that is not inlined into the function around it.
 pub(crate) fn return_not_allowed() -> NamedMessage {

@@ -58,6 +58,9 @@ pub struct ResolvedSuperCall {
     /// callable identity remains available for ordinary accessor calls, but checked FIR uses this
     /// declaration identity to retain property semantics through target-independent lowering.
     pub external_property: Option<crate::fir::ExternalPropertyId>,
+    /// Semantic producer of a `super` property selection, used when checked FIR names the
+    /// platform null-check for a narrowed value.
+    pub property_producer: Option<crate::libraries::PropertyProducer>,
     /// The selected declaration is a `suspend` function, so the call is a suspension point.
     pub suspend: bool,
     /// Exact identities of the declarations the selected declaration overrides, as the member
@@ -123,6 +126,7 @@ impl ResolvedSuperCall {
             shadowing_kotlin_property: None,
             source_member,
             external_property,
+            property_producer: None,
             suspend,
             overridden_declarations,
         })
@@ -170,6 +174,7 @@ impl ResolvedSuperCall {
             shadowing_kotlin_property: None,
             source_member: selected.source_member,
             external_property: callable.external_property_identity,
+            property_producer: None,
             suspend: false,
             overridden_declarations: callable.overridden_declarations,
         })
@@ -364,6 +369,7 @@ impl Checker<'_> {
                 .property
                 .as_ref()
                 .and_then(|property| property.stable_declaration);
+            let property_producer = selected.property.as_ref().map(|property| property.producer);
             let shadowing_kotlin_property = selected.shadowing_kotlin_property;
             if setter {
                 let setter = selected.setter()?;
@@ -374,6 +380,7 @@ impl Checker<'_> {
                     setter,
                     property_declaration,
                 )?;
+                target.property_producer = property_producer;
                 target.shadowing_kotlin_property = shadowing_kotlin_property;
                 Some(target)
             } else {
@@ -384,6 +391,7 @@ impl Checker<'_> {
                 let mut target =
                     ResolvedSuperCall::selected(receiver.clone(), owner, interface, member.member)?;
                 target.property_declaration = property_declaration;
+                target.property_producer = property_producer;
                 target.shadowing_kotlin_property = shadowing_kotlin_property;
                 Some(target)
             }

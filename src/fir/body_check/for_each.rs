@@ -134,7 +134,7 @@ impl BodyFirChecker<'_> {
             }
         } else if indexes_char_sequence {
             let indexing = self
-                .char_sequence_indexing(span, Ty::obj_name(crate::types::wk::char_sequence()))?
+                .indexed_members(span, Ty::obj_name(crate::types::wk::char_sequence()))?
                 .ok_or_else(|| {
                     self.failure(
                         Some(span),

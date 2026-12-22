@@ -492,6 +492,7 @@ mod tests {
     ) -> ExprId {
         ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target,
                 default_provider: None,
                 params: vec![Ty::Unit; args.len()],

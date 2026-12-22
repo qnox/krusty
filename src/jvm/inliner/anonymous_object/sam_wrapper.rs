@@ -96,14 +96,7 @@ pub fn copy_sam_wrapper(
                 .map(|simple| remapper.map_inner_class_name(&inner.name, simple)),
             access: inner.access,
         };
-        cw.seed_class(&spec.inner);
-        if let Some(outer) = &spec.outer {
-            cw.seed_class(outer);
-        }
-        if let Some(name) = &spec.name {
-            cw.seed_utf8(name);
-        }
-        cw.add_inner_class(spec);
+        cw.add_visited_inner_class(spec);
     }
     for field in &original.fields {
         let mut field = field.clone();

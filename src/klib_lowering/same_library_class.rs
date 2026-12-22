@@ -560,6 +560,26 @@ pub(super) fn classifier(
     }
 }
 
+/// Whether the classifier `name` is an interface, or `None` when no declaration of it is known.
+/// A class `module` declares without publishing it is that library's own declaration of the name,
+/// so it is read from its bodies; every other classifier is the selected declarations'. This is the
+/// one lookup the linkers share.
+pub(super) fn classifier_is_interface(
+    declarations: &dyn crate::symbol_source::SymbolSource,
+    bodies: &KlibDeclarationBodies,
+    module: &str,
+    name: TypeName,
+) -> Option<bool> {
+    match bodies.module_local_class_where(module, |signature| {
+        classifier_name(module, signature) == Some(name)
+    }) {
+        Some((_, class)) => Some(class_kind(class.base.flags) == TypeKind::Interface),
+        None => declarations
+            .classifier(name)
+            .map(|record| record.is_interface()),
+    }
+}
+
 /// The calling compilation's class model `public`, extended with the same-library classes
 /// materialized in `classes`: the direct supertypes of a materialized class are the ones written on
 /// it, so every subtype rule, function-type variance included, reads it as any other class. A class
@@ -955,6 +975,9 @@ pub(super) struct PreparedLocalInterface<'a> {
     pub(super) self_type: Ty,
     pub(super) supertypes: Vec<Ty>,
     pub(super) interfaces: Vec<TypeName>,
+    /// The non-public interfaces of the same library among [`Self::interfaces`], by signature,
+    /// which the linker installs before this one.
+    pub(super) local_interfaces: Vec<KlibIrSignature>,
     pub(super) formals: Vec<Ty>,
     pub(super) types: KlibTypeParameters,
     pub(super) class_type_parameters: Vec<String>,
@@ -992,6 +1015,88 @@ pub(super) fn link_interface<'bodies>(
     )?)))
 }
 
+/// Whether the published interface `name` declares or inherits any callable member.
+///
+/// An interface not found in `declarations` is assumed to have members so a missing supertype
+/// never looks empty. `kotlin/Any` is ignored because every interface implicitly extends it.
+fn published_interface_has_members(
+    declarations: &dyn crate::symbol_source::SymbolSource,
+    name: TypeName,
+    visited: &mut Vec<TypeName>,
+) -> bool {
+    if name == crate::types::wk::any() || visited.contains(&name) {
+        return false;
+    }
+    visited.push(name);
+    let Some(record) = declarations.classifier(name) else {
+        return true;
+    };
+    !record.declared_callables.is_empty()
+        || record
+            .supertypes
+            .iter()
+            .any(|parent| published_interface_has_members(declarations, parent, visited))
+}
+
+/// Whether the interface `module` declares at `signature` has a member, its own or one it inherits
+/// from a supertype interface (local or published). A supertype whose declaration is unavailable is
+/// assumed to have members; `kotlin/Any` is ignored; an invalid public classifier identity declines
+/// instead of falling back.
+fn local_interface_has_members(
+    bodies: &KlibDeclarationBodies,
+    declarations: &dyn crate::symbol_source::SymbolSource,
+    module: &str,
+    signature: &KlibIrSignature,
+    visited: &mut Vec<KlibIrSignature>,
+    published_visited: &mut Vec<TypeName>,
+) -> Result<bool, KlibBodyDeclineReason> {
+    let public_name = match signature {
+        KlibIrSignature::Public(public) => {
+            let name = super::klib_types::classifier_name(public)?;
+            if name == crate::types::wk::any() {
+                return Ok(false);
+            }
+            Some(name)
+        }
+        _ => None,
+    };
+    let Some((arena, class)) = bodies.module_local_class(module, signature) else {
+        return Ok(match public_name {
+            Some(name) => published_interface_has_members(declarations, name, published_visited),
+            None => true,
+        });
+    };
+    if visited.contains(signature) {
+        return Ok(false);
+    }
+    visited.push(signature.clone());
+    if class.members.iter().any(|member| {
+        matches!(
+            member,
+            KlibIrMember::Function(_) | KlibIrMember::Property(_) | KlibIrMember::Field(_)
+        )
+    }) {
+        return Ok(true);
+    }
+    for &supertype in &class.supertypes {
+        let has_members = match arena.ty(supertype) {
+            KlibIrType::Simple { classifier, .. } => local_interface_has_members(
+                bodies,
+                declarations,
+                module,
+                &classifier.signature,
+                visited,
+                published_visited,
+            )?,
+            _ => true,
+        };
+        if has_members {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn prepare_interface<'a>(
     source: LocalClassSource<'a, '_>,
     arena: &'a KlibIrArena,
@@ -1022,11 +1127,25 @@ fn prepare_interface<'a>(
     }
     // An installed interface's members take numbers of their own, which one extending it would
     // have to share.
-    if !local_interfaces.is_empty() {
-        return Err(unsupported(
-            "a non-public interface extending a non-public interface",
-        ));
+    // An interface with no member of its own or inherited one takes no number, so extending it
+    // shares nothing.
+    for (parent, _) in &local_interfaces {
+        let declares_members = local_interface_has_members(
+            source.bodies,
+            source.declarations,
+            source.module,
+            parent,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        )?;
+        if declares_members {
+            return Err(unsupported(
+                "a non-public interface extending a non-public interface that declares members",
+            ));
+        }
     }
+    let (local_interfaces, local_interface_names): (Vec<_>, Vec<_>) =
+        local_interfaces.into_iter().unzip();
     let self_type = Ty::obj_args_name(classifier_name, &formals);
     let Some(receiver) = &class.this_receiver else {
         return Err(mismatch("an interface has no instance receiver"));
@@ -1065,7 +1184,12 @@ fn prepare_interface<'a>(
         classifier: classifier_name,
         self_type,
         supertypes,
-        interfaces: interfaces.iter().map(|interface| interface.name).collect(),
+        interfaces: interfaces
+            .iter()
+            .map(|interface| interface.name)
+            .chain(local_interface_names)
+            .collect(),
+        local_interfaces,
         formals,
         types,
         class_type_parameters,
@@ -1906,8 +2030,21 @@ fn member_overrides(
             ));
         }
         // A member of a non-public interface the class implements is no published declaration:
-        // it is the member the installed interface declares. A non-public interface extends no
-        // other, so nothing further is overridden through it.
+        // it is the member the installed interface declares, whether the interface is private to
+        // its file or to its enclosing class and so serializes its members under public
+        // signatures. A non-public interface extends no other that declares members, so nothing
+        // further is overridden through it.
+        let local_interface_member = scope
+            .bodies
+            .module_class_declaring(scope.module, &symbol.signature)
+            .map(|(_, class)| &class.base.symbol.signature)
+            .is_some_and(|class| scope.local_interfaces.contains(class));
+        if local_interface_member {
+            if !installed.contains(&symbol.signature) {
+                installed.push(symbol.signature.clone());
+            }
+            continue;
+        }
         if let KlibIrSignature::FileLocal { file, slot } = symbol.signature {
             let declaring = scope
                 .bodies
@@ -2582,6 +2719,190 @@ mod tests {
                 &lookup
             ),
             Err(mismatch("an object repeats one overridden supertype")),
+        );
+    }
+
+    #[test]
+    fn local_interface_has_members_checks_published_and_inherited_supertypes() {
+        use crate::klib_libraries::{KlibBodyLibrary, KlibDeclarationBodies};
+        use crate::libraries::{
+            Callables, FnKind, FunctionInfo, FunctionSet, LibraryCallable, LibraryType,
+        };
+        use crate::metadata::id_signature::{class_signature, ClassScope, DeclarationContainer};
+        use crate::metadata::klib_ir::tree::{
+            KlibIrDeclarationBase, KlibIrNullability, KlibIrTypeId,
+        };
+        use crate::metadata::klib_ir::{KlibIrDeclarationTree, KlibIrModuleTrees};
+        use crate::metadata::semantic::KotlinType;
+        use crate::symbol_source::SymbolSource;
+        use std::sync::Arc;
+
+        struct PublishedInterfacesSource {
+            public_with_members: TypeName,
+            public_empty: TypeName,
+            public_marker: TypeName,
+        }
+
+        impl SymbolSource for PublishedInterfacesSource {
+            fn declared_classifier(&self, internal: TypeName) -> Option<Arc<LibraryType>> {
+                let mut record = LibraryType::declaration_header();
+                record.kind = TypeKind::Interface;
+                if internal == self.public_with_members {
+                    record.insert_declared_callables(
+                        "accept".to_owned(),
+                        Callables::Functions(FunctionSet {
+                            overloads: vec![FunctionInfo::plain(
+                                FnKind::Member,
+                                None,
+                                LibraryCallable::library(
+                                    "fixture/PublicWithMembers",
+                                    "accept",
+                                    vec![],
+                                    Ty::Unit,
+                                    Ty::Unit,
+                                    "()V",
+                                ),
+                            )],
+                        }),
+                    );
+                    Some(Arc::new(record))
+                } else if internal == self.public_empty {
+                    record.supertypes =
+                        vec![crate::types::wk::any(), self.public_with_members].into();
+                    Some(Arc::new(record))
+                } else if internal == self.public_marker {
+                    record.supertypes = vec![crate::types::wk::any()].into();
+                    Some(Arc::new(record))
+                } else {
+                    None
+                }
+            }
+        }
+
+        let public_symbol = |package: &[&str], name: &str| {
+            let package: Vec<String> = package.iter().map(|part| (*part).to_owned()).collect();
+            let class = ClassScope {
+                name,
+                type_parameters: Vec::new(),
+                expect: false,
+            };
+            let signature = class_signature(
+                DeclarationContainer::<KotlinType> {
+                    package: &package,
+                    classes: &[],
+                    native_interop_library: false,
+                },
+                &class,
+            );
+            KlibIrSymbol {
+                kind: KlibIrSymbolKind::Class,
+                signature: KlibIrSignature::Public(signature),
+            }
+        };
+
+        let empty_local_interface = |slot: u32, name: &str, supertype_symbol: KlibIrSymbol| {
+            let mut arena = KlibIrArena::default();
+            let super_ty: KlibIrTypeId = arena.push_type(KlibIrType::Simple {
+                classifier: supertype_symbol,
+                nullability: KlibIrNullability::NotSpecified,
+                arguments: Vec::new(),
+                annotations: Vec::new(),
+                abbreviation: None,
+            });
+            let signature = KlibIrSignature::FileLocal { file: 0, slot };
+            let class = arena.push_class(KlibIrClass {
+                base: KlibIrDeclarationBase {
+                    symbol: KlibIrSymbol {
+                        kind: KlibIrSymbolKind::Class,
+                        signature: signature.clone(),
+                    },
+                    origin: "DEFINED".to_owned(),
+                    flags: 0,
+                    annotations: Vec::new(),
+                },
+                name: name.to_owned(),
+                this_receiver: None,
+                type_parameters: Vec::new(),
+                supertypes: vec![super_ty],
+                members: Vec::new(),
+                value_class_representation: None,
+                sealed_subclasses: Vec::new(),
+            });
+            (
+                signature,
+                KlibIrDeclarationTree {
+                    arena,
+                    declaration: KlibIrMember::Class(class),
+                },
+            )
+        };
+
+        let (sig_any, tree_any) =
+            empty_local_interface(1, "EmptyAny", public_symbol(&["kotlin"], "Any"));
+        let (sig_public_members, tree_public_members) = empty_local_interface(
+            2,
+            "EmptyPublicMembers",
+            public_symbol(&["fixture"], "PublicWithMembers"),
+        );
+        let (sig_public_transitive, tree_public_transitive) = empty_local_interface(
+            3,
+            "EmptyPublicTransitive",
+            public_symbol(&["fixture"], "PublicEmpty"),
+        );
+        let (sig_public_marker, tree_public_marker) = empty_local_interface(
+            4,
+            "EmptyMarker",
+            public_symbol(&["fixture"], "PublicMarker"),
+        );
+        let (sig_missing, tree_missing) = empty_local_interface(
+            5,
+            "EmptyMissing",
+            public_symbol(&["fixture"], "MissingPublic"),
+        );
+        let (sig_invalid, tree_invalid) =
+            empty_local_interface(6, "EmptyInvalid", public_symbol(&["fixture"], "Bad/Name"));
+
+        let trees = KlibIrModuleTrees::from_trees(vec![
+            tree_any,
+            tree_public_members,
+            tree_public_transitive,
+            tree_public_marker,
+            tree_missing,
+            tree_invalid,
+        ])
+        .expect("distinct local interface signatures");
+        let bodies = KlibDeclarationBodies::from_body_libraries(vec![KlibBodyLibrary::new(
+            "demo".to_owned(),
+            Vec::<String>::new(),
+            trees,
+        )])
+        .expect("single body library");
+        let source = PublishedInterfacesSource {
+            public_with_members: type_name("fixture/PublicWithMembers"),
+            public_empty: type_name("fixture/PublicEmpty"),
+            public_marker: type_name("fixture/PublicMarker"),
+        };
+
+        let has_members = |signature: &KlibIrSignature| {
+            local_interface_has_members(
+                &bodies,
+                &source,
+                "demo",
+                signature,
+                &mut Vec::new(),
+                &mut Vec::new(),
+            )
+        };
+        assert_eq!(has_members(&sig_any), Ok(false));
+        assert_eq!(has_members(&sig_public_members), Ok(true));
+        assert_eq!(has_members(&sig_public_transitive), Ok(true));
+        assert_eq!(has_members(&sig_public_marker), Ok(false));
+        assert_eq!(has_members(&sig_missing), Ok(true));
+        assert_eq!(
+            has_members(&sig_invalid),
+            Err(KlibBodyDeclineReason::UnsupportedType(
+                "a class with an invalid identity path",
+            )),
         );
     }
 }

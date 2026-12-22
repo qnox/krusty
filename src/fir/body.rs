@@ -45,9 +45,7 @@ pub use ranges::{
     FirRuntimeConstruction, FirRuntimeFunction,
 };
 mod indexed_iteration;
-pub use indexed_iteration::{
-    FirBuiltinIterableKind, FirCharSequenceIndexing, FirUnsignedArrayIndexing,
-};
+pub use indexed_iteration::{FirBuiltinIterableKind, FirIndexedMembers};
 mod conversions;
 mod source_forms;
 mod with_index;
@@ -1722,6 +1720,9 @@ pub struct FirBody {
     /// Checked execution-scope fact; nested callable bodies own their own value.
     pub(super) direct_suspension: bool,
     debug_value_names: HashMap<LocalValueId, Box<str>>,
+    /// Calls whose value carries kotlinc's `EnhancedNullability`: a Java result enhanced to not-null
+    /// by the declarations it overrides. The checker decides it for every consumer; targets realize it.
+    enhanced_results: HashSet<FirExprId>,
     /// Loop variables a destructuring `for ((a, b) in xs)` binds: compiler-generated containers
     /// that only the prepended destructuring reads, with no source identity.
     destructuring_loop_containers: HashSet<LocalValueId>,
@@ -1746,9 +1747,8 @@ pub struct FirBody {
     /// extension receiver, as they are written, although they are passed before it. kotlinc does so
     /// since 2.5; earlier releases evaluate a call's operands in the order they are passed.
     receiver_ordered_context_arguments: HashSet<FirExprId>,
-    /// Conversion origins that realize, in place, a call of an inline function kotlinc inlines
-    /// (`Char.code`'s getter): the conversion is the end of an inlined call.
-    inlined_call_conversions: HashSet<OriginId>,
+    /// Synthetic origin roles carried across lowering without consulting the module origin store.
+    synthetic_origins: origins::BodySyntheticOrigins,
     /// This callable's own lifting site, for a lambda or local function body.
     lifting_site: Option<FirLiftingSite>,
     /// A local function's declaration span, for a target diagnostic about its realization.
@@ -1826,6 +1826,7 @@ impl FirBody {
             source_lambda: None,
             direct_suspension: false,
             debug_value_names: HashMap::default(),
+            enhanced_results: HashSet::default(),
             destructuring_loop_containers: HashSet::default(),
             debug_lines: Default::default(),
             generated_class_provenance: HashMap::default(),
@@ -1834,7 +1835,7 @@ impl FirBody {
             postfix_updates: HashSet::default(),
             implicit_context_arguments: HashSet::default(),
             receiver_ordered_context_arguments: HashSet::default(),
-            inlined_call_conversions: HashSet::default(),
+            synthetic_origins: origins::BodySyntheticOrigins::default(),
             lifting_site: None,
             declaration_span: None,
             bodiless_lifting_sites: Vec::new(),
@@ -2044,6 +2045,14 @@ impl FirBody {
             previous.is_none(),
             "a FIR value may publish its debug name only once"
         );
+    }
+
+    pub fn mark_enhanced_result(&mut self, expression: FirExprId) {
+        self.enhanced_results.insert(expression);
+    }
+
+    pub fn is_enhanced_result(&self, expression: FirExprId) -> bool {
+        self.enhanced_results.contains(&expression)
     }
 
     pub fn debug_value_name(&self, value: LocalValueId) -> Option<&str> {
@@ -2576,14 +2585,6 @@ impl FirBody {
         self.receiver_ordered_context_arguments.contains(&value)
     }
 
-    pub(crate) fn record_inlined_call_conversion(&mut self, origin: OriginId) {
-        self.inlined_call_conversions.insert(origin);
-    }
-
-    pub(crate) fn is_inlined_call_conversion(&self, origin: OriginId) -> bool {
-        self.inlined_call_conversions.contains(&origin)
-    }
-
     pub(crate) fn set_generated_class_provenance(
         &mut self,
         expression: FirExprId,
@@ -2889,6 +2890,7 @@ impl FirBody {
                 .map(|name| std::mem::size_of::<LocalValueId>() + name.len())
                 .sum::<usize>()
             + self.destructuring_loop_containers.len() * std::mem::size_of::<LocalValueId>()
+            + self.enhanced_results.len() * std::mem::size_of::<FirExprId>()
             + self.debug_lines.payload_bytes()
             + self.default_values.len() * std::mem::size_of::<FirDefaultValue>()
             + self.context_receiver_types.len() * std::mem::size_of::<ResolvedTy>()
