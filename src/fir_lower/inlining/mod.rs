@@ -1220,10 +1220,14 @@ impl BodyLowering<'_> {
         // this expansion has succeeded; otherwise the original call still needs that body.
         // A default lambda's implementation stays a method of the declaration's default stub,
         // whichever way this expansion took its body.
+        // A lambda the expansion also keeps as a value (a suspend lambda captures it and invokes it
+        // when it runs) stays a method of its own: only the invocations were spliced.
+        let kept_as_value = implementations_kept_as_values(self.ir, cloned_root);
         for function in inlined_escaping_implementations
             .into_iter()
             .filter(|function| !default_lambda_implementation_set.contains(function))
             .chain(directly_spliced_implementations)
+            .filter(|function| !kept_as_value.contains(function))
         {
             self.ir.inline_only_fns.insert(function);
             self.ir.functions[function as usize].body = None;
@@ -2032,4 +2036,22 @@ mod expansion_mode_tests {
             Some(SuppliedOperandPlan::Copy)
         );
     }
+}
+
+/// The implementations of the lambdas `root` still builds as values: the splice replaced every
+/// invocation it could, so a lambda left in the expansion is called through its method.
+fn implementations_kept_as_values(ir: &crate::ir::IrFile, root: ExprId) -> HashSet<u32> {
+    let mut kept = HashSet::default();
+    let mut seen = HashSet::default();
+    let mut pending = vec![root];
+    while let Some(expression) = pending.pop() {
+        if !seen.insert(expression) {
+            continue;
+        }
+        if let IrExpr::Lambda { impl_fn, .. } = ir.expr(expression) {
+            kept.insert(*impl_fn);
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    kept
 }
