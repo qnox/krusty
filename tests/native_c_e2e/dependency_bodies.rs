@@ -100,6 +100,22 @@ fun box(): String {
 }
 ";
 
+const VARIADIC_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import platform.posix.F_GETFD
+import platform.posix.fcntl
+
+fun descriptorFlags(): Int = fcntl(1, F_GETFD)
+";
+
+const VARIADIC_CONSUMER: &str = "\
+import lib.descriptorFlags
+
+fun box(): String = if (descriptorFlags() >= 0) \"OK\" else \"fcntl failed\"
+";
+
 const PROCESS_CONSUMER: &str = "\
 import lib.process
 
@@ -926,8 +942,13 @@ fn an_official_library_body_passes_the_ptr_of_a_pointed_to_a_values_ref_paramete
     );
 }
 
-#[test]
-fn an_official_library_body_reads_errno_through_the_carried_posix_library() {
+/// Compile `consumer_source` against a library built from `producer_source` by the official
+/// compiler, with the posix library krusty carries; the official program must answer `OK` first.
+fn run_against_official_library_with_carried_posix(
+    producer_source: &str,
+    consumer_source: &str,
+    message: &str,
+) {
     let Some(target) = host() else { return };
     let Some(stdlib) = stdlib() else {
         return require("the Native stdlib KLIB");
@@ -939,12 +960,12 @@ fn an_official_library_body_reads_errno_through_the_carried_posix_library() {
     let oracle = scratch.0.join("oracle");
     std::fs::create_dir_all(&oracle).expect("create the oracle directory");
     assert_eq!(
-        official_program_output(&oracle, ERRNO_PRODUCER, ERRNO_CONSUMER),
+        official_program_output(&oracle, producer_source, consumer_source),
         "OK\n"
     );
     let producer = scratch.0.join("producer");
     std::fs::create_dir_all(&producer).expect("create the producer directory");
-    let library = official_library(&producer, ERRNO_PRODUCER, &[])
+    let library = official_library(&producer, producer_source, &[])
         .expect("the Kotlin/Native distribution built the oracle");
     let stock_posix = root
         .join("klib/platform")
@@ -962,14 +983,33 @@ fn an_official_library_body_reads_errno_through_the_carried_posix_library() {
             KlibLibraryInput::dependency(stock_posix),
             KlibLibraryInput::dependency(library),
         ],
-        ERRNO_CONSUMER,
+        consumer_source,
         &platform,
     )
     .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
     assert_eq!(
         run_static(target, &scratch.0, &objects),
         format!("{}OK", krusty_native::BOX_RESULT_FRAME),
-        "the library body reads errno through krusty's own posix library"
+        "{}",
+        message
+    );
+}
+
+#[test]
+fn an_official_library_body_reads_errno_through_the_carried_posix_library() {
+    run_against_official_library_with_carried_posix(
+        ERRNO_PRODUCER,
+        ERRNO_CONSUMER,
+        "the library body reads errno through krusty's own posix library",
+    );
+}
+
+#[test]
+fn an_official_library_body_calls_a_variadic_c_function_with_an_empty_pack() {
+    run_against_official_library_with_carried_posix(
+        VARIADIC_PRODUCER,
+        VARIADIC_CONSUMER,
+        "the library body passes an empty vararg pack to a variadic C function",
     );
 }
 
