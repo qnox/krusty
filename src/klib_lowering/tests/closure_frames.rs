@@ -19,8 +19,21 @@ fn closure(
     foreign: bool,
     form: Option<&str>,
 ) -> KlibIrExprId {
+    closure_declaring(body, rich, first_read, foreign, form, T::Int)
+}
+
+/// [`closure`] whose first parameter is declared `first`, where its function type says `Int`.
+fn closure_declaring(
+    body: &mut Body,
+    rich: Option<usize>,
+    first_read: Option<KlibIrExprId>,
+    foreign: bool,
+    form: Option<&str>,
+    first: T,
+) -> KlibIrExprId {
     let symbol = local_symbol(KlibIrSymbolKind::Function, 90000);
     let int = body.ty(T::Int);
+    let first = body.ty(first);
     let params = (0..2)
         .map(|ordinal| KlibIrParameter {
             base: base(local_symbol(
@@ -29,7 +42,7 @@ fn closure(
             )),
             // Deliberately shadows the enclosing parameter's spelling.
             name: "a".to_owned(),
-            ty: int,
+            ty: if ordinal == 0 { first } else { int },
             vararg_element_type: None,
             default_value: None,
         })
@@ -448,6 +461,36 @@ fn a_foreign_read_rolls_back_an_already_declared_serialized_closure() {
     assert!(unit.ir().method_visibilities.is_empty());
 }
 
+/// The closure is invoked with the function type's arguments, so a parameter declared with a
+/// supertype of the type's (Compose's `$composer: Composer?` for `Composer`) is accepted, and one
+/// declared with an unrelated type is not.
+#[test]
+fn a_closure_parameter_may_be_a_supertype_of_its_function_types() {
+    let fixture = |first| {
+        demo(&[("a", &[T::Int, T::String], T::Int)], move |_, body| {
+            let lambda = closure_declaring(body, Some(2), None, false, Some("LAMBDA"), first);
+            let answer = body.int(0);
+            Some(vec![KlibIrStatement::Expression(lambda), body.ret(answer)])
+        })
+    };
+    let mut unit = DependencyBodyUnit::default();
+    fixture(T::NullableInt)
+        .lower(&mut unit, "a", &[])
+        .expect("a nullable parameter accepts the type's Int");
+    validated(unit.ir());
+    let mut unit = DependencyBodyUnit::default();
+    let decline = fixture(T::String)
+        .lower(&mut unit, "a", &[])
+        .expect_err("a String parameter does not accept the type's Int");
+    assert_eq!(
+        decline.reason(),
+        &crate::klib_lowering::KlibBodyDeclineReason::SignatureMismatch(
+            "a closure's declaration disagrees with its function type".to_owned()
+        )
+    );
+    super::demo_package::assert_unit_is_empty(&unit);
+}
+
 #[test]
 fn a_rich_closure_authenticates_the_invocation_role_of_its_override() {
     let fixture = demo(&[("a", &[T::Int, T::String], T::Int)], |_, body| {
@@ -617,4 +660,87 @@ fn a_closure_invokes_no_nullable_function_without_a_null_proof() {
         closure_invoking_a_nullable_parameter(Guard::Unguarded).declined("f", &[]),
         "the KLIB body of `demo.f` (it uses an invocation of a nullable function value)"
     );
+}
+
+/// `f(x: Int)` returns a reference whose adapter is `fun Int.<adapter>(): Int` with `x` bound as
+/// its extension receiver, or `fun <adapter>(a: Int): Int` with `x` bound as its first parameter.
+fn bound_adapter_reference(receiver: bool) -> super::demo_package::Demo {
+    demo(&[("f", &[T::Int], T::Function0Int)], move |_, body| {
+        let symbol = local_symbol(KlibIrSymbolKind::Function, 90000);
+        let int = body.ty(T::Int);
+        let bound = |ordinal: u32| KlibIrParameter {
+            base: base(local_symbol(
+                KlibIrSymbolKind::ValueParameter,
+                90001 + ordinal,
+            )),
+            name: "a".to_owned(),
+            ty: int,
+            vararg_element_type: None,
+            default_value: None,
+        };
+        let parameter = bound(0);
+        let read = body.get(&parameter.base.symbol, T::Int);
+        let returned = body.expr(
+            T::Nothing,
+            KlibIrExprKind::Return {
+                target: symbol.clone(),
+                value: read,
+            },
+        );
+        let mut adapter = base(symbol);
+        adapter.origin = "ADAPTER_FOR_CALLABLE_REFERENCE".to_owned();
+        let (extension_receiver, regular_parameters) = if receiver {
+            (Some(parameter), Vec::new())
+        } else {
+            (None, vec![parameter])
+        };
+        let function = body.arena.push_function(KlibIrFunction {
+            base: adapter,
+            name: "adapter".to_owned(),
+            constructor: false,
+            type_parameters: Vec::new(),
+            dispatch_receiver: None,
+            context_parameters: Vec::new(),
+            extension_receiver,
+            regular_parameters,
+            return_type: int,
+            overridden: Vec::new(),
+            companion_extension_class: None,
+            prepared_inline_file: None,
+            body: Some(KlibIrBody::Block(vec![KlibIrStatement::Expression(
+                returned,
+            )])),
+        });
+        let value = body.param(0);
+        let reference = body.expr(
+            T::Function0Int,
+            KlibIrExprKind::RichFunctionReference {
+                bound_values: vec![value],
+                reflection_target: Some(public_symbol(
+                    KlibIrSymbolKind::Function,
+                    KlibPublicIdSignature::classifier(crate::types::type_name("demo/target")),
+                )),
+                overridden: public_symbol(
+                    KlibIrSymbolKind::Function,
+                    super::demo_package::operator(&["kotlin"], Some("Function0"), "invoke", &[]).0,
+                ),
+                invoke: function,
+                flags: 0,
+                origin: None,
+            },
+        );
+        Some(vec![body.ret(reference)])
+    })
+}
+
+#[test]
+fn a_bound_adapter_takes_its_bound_value_as_the_extension_receiver_it_declares() {
+    for receiver in [true, false] {
+        let fixture = bound_adapter_reference(receiver);
+        let mut unit = DependencyBodyUnit::default();
+        fixture
+            .lower(&mut unit, "f", &[])
+            .expect("the bound value fills the adapter's leading parameter");
+        validated(unit.ir());
+    }
 }

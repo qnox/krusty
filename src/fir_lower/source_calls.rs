@@ -590,9 +590,14 @@ impl BodyLowering<'_> {
                 }
             }
         }
+        let delegated_forwarder = dispatch_receiver
+            .is_some()
+            .then(|| self.delegated_forwarder(dispatch_class, target))
+            .flatten();
         let arg_count = args.len();
         let call = self.ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder,
                 target,
                 default_provider,
                 params: parameter_types,
@@ -863,6 +868,7 @@ impl BodyLowering<'_> {
                 let default = self.ir.add_expr(IrExpr::Const(IrConst::Int(*default)));
                 let capacity_call = self.ir.add_expr(IrExpr::Call {
                     callee: Box::new(Callee::External {
+                        delegated_forwarder: None,
                         target: call.declaration,
                         default_provider: None,
                         params: call.parameters.iter().map(|ty| ty.get()).collect(),
@@ -1024,6 +1030,7 @@ impl BodyLowering<'_> {
         };
         let append_call = self.ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target: append_target,
                 default_provider: None,
                 params: append_params,
@@ -1571,7 +1578,7 @@ impl BodyLowering<'_> {
             defaults: defaults.into_boxed_slice(),
             default_prefix_count,
         });
-        self.record_annotation_construction(construction, classifier, annotation)?;
+        self.record_annotation_construction(construction, classifier, annotation, true)?;
         Some(self.wrap_call_statements(statements, construction))
     }
 
@@ -1580,6 +1587,7 @@ impl BodyLowering<'_> {
         construction: ExprId,
         classifier: crate::types::TypeName,
         annotation: Option<&FirAnnotationConstruction>,
+        external: bool,
     ) -> Option<()> {
         let Some(annotation) = annotation else {
             return Some(());
@@ -1621,6 +1629,7 @@ impl BodyLowering<'_> {
                 arguments: annotation.arguments.clone(),
                 defaults,
                 scopes: vec![enclosing_class],
+                external,
             },
         );
         Some(())
@@ -1650,6 +1659,7 @@ impl BodyLowering<'_> {
                 Some(self.ir.add_expr(IrExpr::EnumEntry {
                     classifier: *classifier,
                     name: name.clone(),
+                    self_receiver: None,
                 }))
             }
             FirAnnotationDefaultValue::KClass(classifier) => {
@@ -1676,17 +1686,32 @@ impl BodyLowering<'_> {
                 }))
             }
             FirAnnotationDefaultValue::Annotation {
+                constructor,
                 classifier,
                 members,
                 values,
+                defaults,
                 arguments,
             } => {
-                if members.len() != values.len() {
+                if members.len() != values.len() || members.len() != defaults.len() {
                     return None;
                 }
-                let args = values
+                let mut args = Vec::new();
+                let mut omitted_defaults = Vec::new();
+                for (ordinal, value) in values.iter().enumerate() {
+                    let ordinal_u32 = u32::try_from(ordinal).ok()?;
+                    if arguments.omits(ordinal_u32) && defaults[ordinal].is_some() {
+                        omitted_defaults.push(ordinal_u32);
+                    } else {
+                        args.push(self.lower_annotation_default(value)?);
+                    }
+                }
+                let lowered_defaults = defaults
                     .iter()
-                    .map(|value| self.lower_annotation_default(value))
+                    .map(|default| match default {
+                        Some(default) => self.lower_annotation_default(default).map(Some),
+                        None => Some(None),
+                    })
                     .collect::<Option<Vec<_>>>()?;
                 let ctor_params = members.iter().map(|(_, ty)| *ty).collect();
                 let construction = self.ir.add_expr(IrExpr::New {
@@ -1696,18 +1721,25 @@ impl BodyLowering<'_> {
                     declared_params: None,
                     ctor_desc: None,
                     external_target: None,
-                    defaults: Box::new([]),
+                    defaults: omitted_defaults.into_boxed_slice(),
                     default_prefix_count: 0,
                 });
+                if let Some(constructor) = *constructor {
+                    self.ir
+                        .module_constructions
+                        .selected
+                        .insert(construction, constructor);
+                }
                 self.ir.annotation_constructions.insert(
                     construction,
                     crate::ir::IrAnnotationConstruction {
                         interface: *classifier,
                         members: members.clone(),
                         arguments: arguments.clone(),
-                        defaults: vec![None; members.len()],
+                        defaults: lowered_defaults,
                         // Evaluated where the constructions omitting this element are.
                         scopes: Vec::new(),
+                        external: constructor.is_none(),
                     },
                 );
                 Some(construction)
@@ -1798,7 +1830,7 @@ impl BodyLowering<'_> {
             .module_constructions
             .selected
             .insert(construction, constructor);
-        self.record_annotation_construction(construction, classifier, annotation)?;
+        self.record_annotation_construction(construction, classifier, annotation, false)?;
         Some(self.wrap_call_statements(statements, construction))
     }
 

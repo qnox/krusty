@@ -490,7 +490,7 @@ fn publish_default_source(
             .record(source, info.checked_parameter_types(file));
     }
     if let Err(identity) = store.record_builtin_implementations(&info.builtin_implementations) {
-        diags.error(
+        diags.internal_error(
             crate::diag::Span::new(0, 0),
             format!(
                 "internal error: inconsistent builtin implementation facts for external member {identity:?}"
@@ -879,7 +879,7 @@ pub(super) fn streaming(
             if let Err(identity) =
                 inline_bodies.record_builtin_implementations(&info.builtin_implementations)
             {
-                diags.error(
+                diags.internal_error(
                     crate::diag::Span::new(0, 0),
                     format!(
                         "internal error: inconsistent builtin implementation facts for external member {identity:?}"
@@ -911,7 +911,7 @@ pub(super) fn streaming(
             if let Err(identity) =
                 record_published_override_facts(&mut inline_bodies, &index, symbols, raw_source)
             {
-                diags.error(
+                diags.internal_error(
                     crate::diag::Span::new(0, 0),
                     format!(
                         "internal error: inconsistent builtin implementation facts for external member {identity:?}"
