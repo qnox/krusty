@@ -193,9 +193,11 @@ impl<'a> BodyLowering<'a> {
             class,
             secondary,
             member.outer.is_some(),
-            arguments,
-            temporaries,
-            None,
+            OwnDelegation {
+                arguments,
+                temporaries,
+                initialization: None,
+            },
             statements,
         )
     }
@@ -211,9 +213,11 @@ impl<'a> BodyLowering<'a> {
                 fields.class,
                 secondary.index,
                 fields.outer.is_some(),
-                &secondary.arguments,
-                &[],
-                None,
+                OwnDelegation {
+                    arguments: &secondary.arguments,
+                    temporaries: &[],
+                    initialization: None,
+                },
                 statements,
             );
         };
@@ -233,9 +237,11 @@ impl<'a> BodyLowering<'a> {
             fields.class,
             secondary.index,
             fields.outer.is_some(),
-            &secondary.arguments,
-            &[],
-            Some(initialization),
+            OwnDelegation {
+                arguments: &secondary.arguments,
+                temporaries: &[],
+                initialization: Some(initialization),
+            },
             statements,
         )
     }
@@ -245,11 +251,14 @@ impl<'a> BodyLowering<'a> {
         class: ClassId,
         secondary: usize,
         inner: bool,
-        arguments: &[Option<crate::metadata::klib_ir::tree::KlibIrExprId>],
-        temporaries: &'a [KlibIrStatement],
-        initialization: Option<&super::super::same_library_class::LocalInstanceInitialization<'a>>,
+        delegation: OwnDelegation<'a, '_>,
         statements: &'a [KlibIrStatement],
     ) -> Lowered<ExprId> {
+        let OwnDelegation {
+            arguments,
+            temporaries,
+            initialization,
+        } = delegation;
         let (target, prefix) =
             match &self.ir.classes[class as usize].secondary_ctors[secondary].delegate {
                 // The target's parameters follow the constructor prefix, the outer instance an inner
@@ -469,4 +478,13 @@ impl<'a> BodyLowering<'a> {
         }
         self
     }
+}
+
+/// What a secondary constructor's delegation to another constructor of its own class carries: the
+/// arguments it passes, the temporaries a reordered delegation evaluates them into, and the
+/// initializer a constructor that leaves the class runs after it.
+struct OwnDelegation<'a, 'b> {
+    arguments: &'b [Option<crate::metadata::klib_ir::tree::KlibIrExprId>],
+    temporaries: &'a [KlibIrStatement],
+    initialization: Option<&'b super::super::same_library_class::LocalInstanceInitialization<'a>>,
 }
