@@ -391,14 +391,27 @@ impl KlibBackend {
             .iter()
             .map(|segment| (*segment).to_owned())
             .collect();
-        for source in &ir.package_functions {
-            if !ir.plugin_extended_signatures.contains(&source.function) {
-                continue;
-            }
-            match super::physical_signatures::physical_signature(ir, &ir_package, source.function) {
+        let rewritten = ir
+            .package_functions
+            .iter()
+            .map(|source| (None, source.function))
+            .chain(
+                package_exports
+                    .declarations
+                    .functions()
+                    .filter_map(|function| {
+                        let owner = ir.functions.get(function as usize)?.dispatch_receiver?;
+                        Some((Some(owner), function))
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .filter(|(_, function)| ir.plugin_extended_signatures.contains(function))
+            .collect::<Vec<_>>();
+        for (owner, function) in rewritten {
+            match super::physical_signatures::physical_signature(ir, &ir_package, owner, function) {
                 Ok(signature) => package_exports
                     .declarations
-                    .realize_physical(source.function, signature),
+                    .realize_physical(function, signature),
                 Err(error) => {
                     diags.error(
                         crate::diag::Span::new(0, 0),

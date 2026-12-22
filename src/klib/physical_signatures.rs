@@ -8,19 +8,47 @@
 
 use crate::ir::{FunId, IrFile};
 use crate::metadata::id_signature::{
-    callable_signature, CallableShape, DeclarationContainer, KlibPublicIdSignature, ManglingError,
-    Placement,
+    callable_signature, CallableShape, ClassScope, DeclarationContainer, KlibPublicIdSignature,
+    ManglingError, Placement,
 };
+use crate::types::{Ty, TypeName};
 
-/// The identity of the package function `function` of `package`, signed from its physical
-/// parameters: its context parameters, extension receiver and value parameters, with whatever a
-/// plugin appended after them.
+/// The identity of the function `function` of `package`, signed from its physical parameters:
+/// its context parameters, extension receiver and value parameters, with whatever a plugin
+/// appended after them. A member is declared in `owner`, a package function in none.
 pub(super) fn physical_signature(
     ir: &IrFile,
     package: &[String],
+    owner: Option<TypeName>,
     function: FunId,
 ) -> Result<KlibPublicIdSignature, ManglingError> {
     let declaration = &ir.functions[function as usize];
+    let mut scopes = Vec::new();
+    let mut enclosing = owner;
+    while let Some(class) = enclosing {
+        let declared = ir
+            .class_id_by_name(class)
+            .and_then(|class| ir.classes.get(class as usize))
+            .ok_or_else(|| {
+                ManglingError::new(format!(
+                    "function {} is declared in an unknown class",
+                    declaration.name
+                ))
+            })?;
+        if !declared.type_params.is_empty() || !declared.captured_type_params.is_empty() {
+            return Err(ManglingError::new(format!(
+                "function {} of a generic class was rewritten by a compiler plugin",
+                declaration.name
+            )));
+        }
+        scopes.push(ClassScope::<Ty> {
+            name: class.nested_segment_ref(),
+            type_parameters: Vec::new(),
+            expect: false,
+        });
+        enclosing = class.exact_nested_owner();
+    }
+    scopes.reverse();
     if ir
         .signatures
         .get(&function)
@@ -68,7 +96,7 @@ pub(super) fn physical_signature(
     callable_signature(
         DeclarationContainer {
             package,
-            classes: &[],
+            classes: &scopes,
             native_interop_library: false,
         },
         &shape,

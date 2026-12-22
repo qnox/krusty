@@ -176,6 +176,87 @@ fn function_headers(dump: &str) -> Vec<&str> {
         .collect()
 }
 
+/// The class and function declarations of a dump, to the depth of a class member's parameters: what
+/// a consumer links against. Fake overrides and compiler-generated members are the plugin's and the
+/// frontend's, and both writers derive them alike.
+fn declaration_headers(dump: &str) -> Vec<&str> {
+    dump.lines()
+        .filter(|line| {
+            let declaration = line.trim_start();
+            let indent = line.len() - declaration.len();
+            indent <= 8
+                && !declaration.contains("FAKE_OVERRIDE")
+                && !declaration.contains("LOCAL_FUNCTION")
+                // A class's stability getter is the Compose plugin's class-stability work, which
+                // is no part of how a member is declared.
+                && !declaration.contains("$stableprop_getter")
+                && ["CLASS ", "FUN ", "CONSTRUCTOR ", "VALUE_PARAMETER "]
+                    .iter()
+                    .any(|kind| declaration.starts_with(kind))
+        })
+        .collect()
+}
+
+/// [`assert_kotlinc_headers`], for a source whose composables are class members.
+fn assert_kotlinc_declarations(source: &str, name: &str) {
+    let work = common::scratch_dir()
+        .expect("allocate the dump directory")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).expect("create the dump directory");
+    let Some(krusty) = krusty_library(&work, source) else {
+        return;
+    };
+    let kotlinc = kotlinc_library(&work, source);
+    let krusty = dump_ir(&krusty);
+    let kotlinc = dump_ir(&kotlinc);
+    assert_eq!(declaration_headers(&krusty), declaration_headers(&kotlinc));
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
+const MEMBERS: &str = "package lib
+
+import androidx.compose.runtime.Composable
+
+class Box {
+    @Composable
+    fun Show(name: String) {}
+}
+";
+
+const DEFAULTS: &str = "package lib
+
+import androidx.compose.runtime.Composable
+
+@Composable
+fun Greet(name: String = \"x\", count: Int = 1) {}
+";
+
+const MEMBER_DEFAULTS: &str = "package lib
+
+import androidx.compose.runtime.Composable
+
+class Panel {
+    @Composable
+    fun Title(text: String = \"t\") {}
+}
+";
+
+#[test]
+fn a_composable_class_member_is_declared_as_kotlinc_declares_it() {
+    assert_kotlinc_declarations(MEMBERS, "compose-klib-members");
+}
+
+#[test]
+fn a_composable_member_with_defaults_is_declared_as_kotlinc_declares_it() {
+    assert_kotlinc_declarations(MEMBER_DEFAULTS, "compose-klib-member-defaults");
+}
+
+#[test]
+fn a_composable_with_defaults_is_declared_as_kotlinc_declares_it() {
+    assert_kotlinc_declarations(DEFAULTS, "compose-klib-defaults");
+}
+
 /// `klib dump-ir` prints the same function declarations for `source` whether krusty or
 /// kotlinc-native wrote the library: the name, the identity it is linked by and every parameter,
 /// the composer, `$changed` and `$default` ones the plugin appended included.

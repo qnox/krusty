@@ -14,7 +14,7 @@ use super::ir_tables::{
     RECEIVER_PARAMETER_SYMBOL, TYPE_PARAMETER_SYMBOL, VALUE_PARAMETER_SYMBOL,
 };
 use crate::fx_hash::HashMap;
-use crate::ir::{FunId, IrExpr, IrFile, IrParameterRole, IrTypeOp};
+use crate::ir::{FunId, IrExpr, IrFile, IrGeneratedParameterRole, IrParameterRole, IrTypeOp};
 use crate::klib_lowering::ir_builtins::IrBuiltinOperators;
 use crate::kotlin_version::KotlinVersion;
 use crate::metadata::id_signature::KlibPublicIdSignature;
@@ -182,6 +182,7 @@ pub(super) struct PreparedCopy {
 
 /// What a value parameter's declaration states beside its name and type.
 struct ParameterFacts<'a> {
+    origin: &'static str,
     default: Option<u32>,
     annotations: &'a [super::annotation_ir::PreparedAnnotation],
     inline_modifier: crate::types::InlineParameterModifier,
@@ -191,6 +192,8 @@ struct ParameterFacts<'a> {
 #[derive(Clone)]
 pub(super) struct PreparedParameter {
     pub(super) name: String,
+    /// The declaration origin kotlinc records for the parameter.
+    pub(super) origin: &'static str,
     pub(super) ty: Ty,
     /// The value a call that omits the argument passes.
     pub(super) default: Option<ParameterDefault>,
@@ -473,9 +476,13 @@ pub(super) fn prepared_function(
         .zip(inline_modifiers)
         .enumerate()
         .map(|(index, ((identity, &ty), inline_modifier))| {
-            let name = match (&identity.source_name, identity.role) {
-                (Some(name), _) => name.clone(),
-                (None, IrParameterRole::ExtensionReceiver) => "<this>".to_owned(),
+            let (name, origin) = match (&identity.source_name, identity.role) {
+                (Some(name), _) => (name.clone(), "DEFINED"),
+                (None, IrParameterRole::ExtensionReceiver) => ("<this>".to_owned(), "DEFINED"),
+                // The mask a compiler plugin's own default handling takes, as kotlinc declares it.
+                (None, IrParameterRole::Generated(IrGeneratedParameterRole::DefaultMask)) => {
+                    ("$default".to_owned(), "MASK_FOR_DEFAULT_FUNCTION")
+                }
                 _ => return None,
             };
             let default = match ir
@@ -497,6 +504,7 @@ pub(super) fn prepared_function(
             };
             super::body_tree::supported_type(ty, &scope_parameters).then_some(PreparedParameter {
                 name,
+                origin,
                 ty,
                 default,
                 vararg_element,
@@ -1134,6 +1142,7 @@ impl FileWriter {
                 dispatch,
                 parameter_symbols[physical],
                 ParameterFacts {
+                    origin: "DEFINED",
                     default: None,
                     annotations: &[],
                     inline_modifier: crate::types::InlineParameterModifier::None,
@@ -1162,6 +1171,7 @@ impl FileWriter {
                 parameter.ty,
                 parameter_symbols[physical],
                 ParameterFacts {
+                    origin: parameter.origin,
                     default,
                     annotations: &parameter.annotations,
                     inline_modifier: parameter.inline_modifier,
@@ -1222,6 +1232,7 @@ impl FileWriter {
         parameters: &[(usize, &PreparedTypeParameter, u64)],
     ) -> Pb {
         let ParameterFacts {
+            origin,
             default,
             annotations,
             inline_modifier,
@@ -1229,7 +1240,7 @@ impl FileWriter {
         } = declared;
         let mut base = Pb::new();
         base.field_varint(1, symbol);
-        base.field_varint(2, u64::from(self.tables.string("DEFINED")));
+        base.field_varint(2, u64::from(self.tables.string(origin)));
         // IrFlags: IS_CROSSINLINE is bit 2, IS_NOINLINE bit 3 and IS_ASSIGNABLE bit 5, the layout
         // the reader decodes.
         let flags = match inline_modifier {
@@ -1586,6 +1597,7 @@ mod tests {
                 })),
                 dispatch_receiver: None,
                 parameters: vec![PreparedParameter {
+                    origin: "DEFINED",
                     name: "value".to_owned(),
                     ty: Ty::nullable(Ty::obj("kotlin/Any")),
                     default: Some(ParameterDefault::Null),
