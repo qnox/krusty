@@ -767,7 +767,17 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             let unread = backend
                 .common_ir_preparation()
                 .and_then(|preparation| preparation.target_calls)
-                .map(|calls| (calls.bound_objects)(unit.ir(), platform, &getter_classifiers))
+                .map(|calls| {
+                    let type_of_targets =
+                        crate::backend::target_calls::type_of_targets(unit.ir(), platform);
+                    (calls.bound_objects)(
+                        unit.ir(),
+                        &crate::backend::target_calls::TargetCallFacts {
+                            type_of_targets: &type_of_targets,
+                            classifiers: &getter_classifiers,
+                        },
+                    )
+                })
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|companion| {
