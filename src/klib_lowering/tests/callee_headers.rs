@@ -1625,7 +1625,39 @@ fn stdlib_calls_reach_header_declared_callees() {
         }
     }
     assert_eq!(undeclared, Vec::<String>::new());
-    assert_eq!(lowered_with_callees, Vec::<String>::new());
+    // A callee that is a Native runtime entry (`@GCUnsafeCall`) is declared by the runtime, not
+    // serialized, so a body that reaches only such entries now lowers past them. These are exactly
+    // those bodies, measured on this stdlib; a body that gains or loses a callee changes the list.
+    lowered_with_callees.sort();
+    assert_eq!(
+        lowered_with_callees,
+        [
+            "kotlin.countLeadingZeroBits",
+            "kotlin.countLeadingZeroBits",
+            "kotlin.countTrailingZeroBits",
+            "kotlin.countTrailingZeroBits",
+            "kotlin/math.max",
+            "kotlin/math.max",
+            "kotlin/math.min",
+            "kotlin/math.min",
+            "kotlin/math.pow",
+            "kotlin/math.pow",
+            "kotlin/math.truncate",
+            "kotlin/math.truncate",
+            "kotlin/math.withSign",
+            "kotlin/math.withSign",
+            "kotlin/native/concurrent.WorkerExecuteAfterLaunchpad",
+            "kotlin/native/concurrent.WorkerExecuteLaunchpad",
+            "kotlin/native/concurrent.attachObjectGraphInternal",
+            "kotlin/native/concurrent.consumeFuture",
+            "kotlin/native/concurrent.detachObjectGraphInternal",
+            "kotlin/native/internal.executeAndRelease",
+            "kotlin/test.todo",
+            "kotlinx/cinterop.toKString",
+            "kotlinx/cinterop.toKStringFromUtf8",
+        ]
+        .map(str::to_owned)
+    );
     // Both name the same-library private class `OpaqueNativePointed` and then call
     // `interpretNullablePointed`, an external identity intrinsic. That declaration serializes
     // no body, so each call is unserialized.
@@ -1671,19 +1703,19 @@ fn stdlib_calls_reach_header_declared_callees() {
     // Distributions can contain a stdlib built by a development compiler. Key the measured
     // counts by the producer identity embedded in that archive.
     let (generics, members, unserialized) = match manifest.compiler_version() {
-        Some("2.4.20-dev-7885") => (168, 97, 100),
-        Some("2.5.0-dev-9169") => (157, 101, 112),
+        Some("2.4.20-dev-7885") => (168, 103, 10),
+        Some("2.5.0-dev-9169") => (157, 108, 10),
         producer => panic!("no measured Native stdlib callee counts for {producer:?}"),
     };
     let expected = vec![
                 ("it calls `kotlin.ArithmeticException.<init>`)", 2),
                 ("it calls `kotlin.NumberFormatException.<init>`)", 4),
                 ("it calls `kotlin.UInt.<init>`)", 4),
-                ("it converts a value implicitly)", 4),
+                ("it converts a value implicitly)", 5),
                 ("it declares type parameters)", generics),
                 (
                     "it uses a `for` loop over a progression that is not a range literal)",
-                    4,
+                    5,
                 ),
                 (
                     "it uses a `for` loop over an extension property that is not an array's \
@@ -1691,7 +1723,7 @@ fn stdlib_calls_reach_header_declared_callees() {
                     6,
                 ),
                 ("it uses a call of a member function)", members),
-                ("it uses a call through a property accessor signature)", 47),
+                ("it uses a call through a property accessor signature)", 49),
                 (
                     "it uses an enum value whose class the closure did not read)",
                     1,
