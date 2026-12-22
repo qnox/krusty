@@ -57,8 +57,9 @@ const OUTER: &str = include_str!("box_regressions/multimodule/atomicfuDependency
 const NOT_NULL: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNotNull.kt");
 const GENERIC_RECEIVER: &str =
     include_str!("box_regressions/multimodule/atomicfuDependencyGenericReceiver.kt");
-const EXTENSION_REFERENCE: &str =
-    include_str!("box_regressions/multimodule/DependencyReferencesExtensionFunctionAsReflectiveType.kt");
+const EXTENSION_REFERENCE: &str = include_str!(
+    "box_regressions/multimodule/DependencyReferencesExtensionFunctionAsReflectiveType.kt"
+);
 const ARRAY_ELEMENTS: &str =
     include_str!("box_regressions/multimodule/atomicfuDependencyArrayElementsAsTypeParameter.kt");
 
