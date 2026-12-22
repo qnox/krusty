@@ -549,7 +549,6 @@ inference/tryCatchAtAssignmentWithSmartCast.kt
 inference/varargInConstructor.kt
 inference/whenAtAssignmentWithSmartCast.kt
 inference/whenAtAssignmentWithSmartCastInsideCapturedLambda.kt
-initializers/initializers5.kt
 initializers/initializers9.kt
 inline/LocalEntitiesInAnonymousObjectInInlineCallables.kt
 inline/blocksMaterialization.kt
@@ -694,7 +693,6 @@ innerNested/superConstructorCall/objectExtendsInnerOfLocalWithCapture.kt
 innerNested/superConstructorCall/objectOuterDiffersFromInnerOuter.kt
 intrinsics/kt12125_inc_2.kt
 intrinsics/kt8666.kt
-ir/anonymousClassLeak.kt
 ir/kt52677.kt
 ir/privateSignatures/enumEntryArguments.kt
 ir/privateSignatures/privateLeakThroughInline.kt
@@ -748,15 +746,11 @@ nonLocalReturns/returnInsideTwoLambdas.kt
 nonLocalReturns/suspendConversion.kt
 objects/compoundAssignmentToArrayAccessToExtensionPropertyImportedFromObject.kt
 objects/flist.kt
-objects/interfaceCompanionObjectReference.kt
 objects/kt2663.kt
 objects/kt2663_3.kt
-objects/localFunctionInObjectInitializer_kt4516.kt
 objects/objectInLocalAnonymousObject.kt
-objects/objectInitialization_kt5523.kt
 objects/objectLiteral.kt
 objects/objectVsClassInitialization_kt5291.kt
-objects/privateFunctionFromClosureInInitializer_kt5582.kt
 objects/selfReferenceToCompanionObjectInInlineLambdaInSuperConstructorCall.kt
 objects/selfReferenceToInterfaceCompanionObjectInAnonymousObjectInSuperConstructorCall.kt
 objects/selfReferenceToInterfaceCompanionObjectInInlineLambdaInSuperConstructorCall.kt
@@ -765,7 +759,6 @@ operatorConventions/BoundedGenericValueInRangeCheck.kt
 operatorConventions/compareTo/customCompareTo.kt
 operatorConventions/incDecOnObject.kt
 operatorConventions/kt14201_2.kt
-operatorConventions/operatorSetLambda.kt
 operatorConventions/overloadedSet.kt
 optimizations/kt20844.kt
 platformTypes/primitives/dec.kt
@@ -784,7 +777,6 @@ properties/classFieldInsideLocalInSetter.kt
 properties/classFieldInsideNested.kt
 properties/classObjectProperties.kt
 properties/const/intermoduleInlineConst.kt
-properties/kt1159.kt
 properties/lateinit/accessorExceptionPublic.kt
 properties/primitiveOverrideDelegateAccessor.kt
 properties/privateAccessorOfOverriddenProperty.kt
