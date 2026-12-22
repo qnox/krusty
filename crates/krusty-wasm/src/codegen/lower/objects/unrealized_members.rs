@@ -345,15 +345,28 @@ impl<'a> UnprintedValues<'a> {
 }
 
 fn first_unprinted_value(ir: &IrFile, callables: &CheckedBackendCallables) -> Option<u32> {
-    krusty::ir::emitted_body_roots(ir)
+    krusty::ir::emitted_declaration_roots(ir)
         .into_iter()
-        .flat_map(|root| krusty::ir::value_namespace_expressions(ir, root))
-        .find(|&expression| {
-            let node = ir.expr(expression);
-            matches!(node, IrExpr::Lambda { .. } | IrExpr::CallableReference(_))
-                && named_shape(node, ir.checked_type(expression)).is_none()
-                && sam_class_name(ir, expression).is_none()
-                && !prints_as_property(ir, callables, node)
+        .find_map(|root| {
+            let enclosing_class = match root.declaration {
+                krusty::ir::EmittedDeclaration::Function(function) => ir.functions
+                    [function as usize]
+                    .dispatch_receiver
+                    .and_then(|owner| ir.class_id_by_name(owner)),
+                krusty::ir::EmittedDeclaration::PrimaryConstructor(class)
+                | krusty::ir::EmittedDeclaration::SecondaryConstructor { class, .. } => Some(class),
+                krusty::ir::EmittedDeclaration::Static(_)
+                | krusty::ir::EmittedDeclaration::LocalDelegateAccessor { .. } => None,
+            };
+            krusty::ir::value_namespace_expressions(ir, root.root)
+                .into_iter()
+                .find(|&expression| {
+                    let node = ir.expr(expression);
+                    matches!(node, IrExpr::Lambda { .. } | IrExpr::CallableReference(_))
+                        && named_shape(node, ir.checked_type(expression)).is_none()
+                        && sam_class_name(ir, expression, enclosing_class).is_none()
+                        && !prints_as_property(ir, callables, node)
+                })
         })
 }
 
