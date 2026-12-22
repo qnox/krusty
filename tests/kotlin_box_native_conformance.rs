@@ -2899,6 +2899,15 @@ fn native_calls_a_member_a_library_class_inherits_by_interface_delegation() {
     );
 }
 
+/// A library function passes a reference to a suspend function as a suspend function value.
+#[test]
+fn native_official_dependency_references_a_suspend_function_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyReferencesASuspendFunction.kt"),
+        "DependencyReferencesASuspendFunction",
+    );
+}
+
 /// A library body declares a local suspend function that captures a variable and suspends.
 #[test]
 fn native_official_dependency_declares_a_local_suspend_function() {

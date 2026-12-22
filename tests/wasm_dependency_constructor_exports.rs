@@ -1089,6 +1089,28 @@ fn wasm_legacy_dependency_safe_call_reads_smart_cast_snapshots() {
     std::fs::remove_dir_all(work).expect("remove the safe snapshot fixture directory");
 }
 
+/// A library function passes a reference to a suspend function as a suspend function value.
+#[test]
+fn wasm_library_references_a_suspend_function_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyReferencesASuspendFunction.kt");
+    let stem = "DependencyReferencesASuspendFunction";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library reference to a suspend function on {}",
+            target.name()
+        );
+    }
+}
+
 /// A library body declares a local suspend function that captures a variable and suspends.
 #[test]
 fn wasm_library_declares_a_local_suspend_function() {

@@ -116,13 +116,6 @@ pub(super) fn emit_lambda_class(
         }
         (enclosure, _) => enclosure,
     };
-    let enclosure = enclosure.map(|(owner, method)| {
-        let method = lambda
-            .default_stub_owner
-            .map(|function| super::method_defaults::default_stub_method(ir, function, &owner))
-            .or(method);
-        (owner, method)
-    });
     if let Some((owner, method)) = enclosure {
         super::enclosure::write_enclosure(&mut cw, &owner, method.as_ref());
     }

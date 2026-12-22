@@ -151,6 +151,7 @@ impl InlineScopes {
     ) -> Option<FunId> {
         match scope {
             IrEnclosure::Function(function)
+            | IrEnclosure::DefaultFunction(function)
             | IrEnclosure::VersionWrapper { function, .. }
             | IrEnclosure::Lambda(function) => {
                 if ir.inline_fns.contains(&function) {
@@ -168,6 +169,7 @@ impl InlineScopes {
                 self.inline_owner(ir, class_scope(ir, class)?, visited)
             }
             IrEnclosure::Constructor { class, .. }
+            | IrEnclosure::DefaultConstructor { class, .. }
             | IrEnclosure::ClassInitializer(class)
             | IrEnclosure::Classifier(class) => {
                 self.inline_owner(ir, class_scope(ir, class)?, visited)

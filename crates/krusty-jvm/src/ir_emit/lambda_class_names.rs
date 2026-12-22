@@ -47,6 +47,7 @@ fn semantic_owner(
     let class = match specialization.caller {
         Some(
             IrEnclosure::Function(function)
+            | IrEnclosure::DefaultFunction(function)
             | IrEnclosure::VersionWrapper { function, .. }
             | IrEnclosure::Lambda(function),
         ) => {
@@ -57,6 +58,7 @@ fn semantic_owner(
         }
         Some(
             IrEnclosure::Constructor { class, .. }
+            | IrEnclosure::DefaultConstructor { class, .. }
             | IrEnclosure::ClassInitializer(class)
             | IrEnclosure::Classifier(class),
         ) => Some(class),
