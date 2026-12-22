@@ -405,10 +405,12 @@ impl Checker<'_> {
                     let explicit_lambda = is_lambda
                         && !self.file.anon_fun_lambdas.contains(&argument.0)
                         && !self.lambda_parameters_are_contextual(argument)
-                        && !self.functional_parameter_shape(element).is_some_and(|shape| {
-                            matches!(shape.kind(), TyKind::Fun(function)
+                        && !self
+                            .functional_parameter_shape(element)
+                            .is_some_and(|shape| {
+                                matches!(shape.kind(), TyKind::Fun(function)
                                 if function.has_receiver || function.context_count > 0)
-                        });
+                            });
                     if unshaped_lambda || explicit_lambda {
                         let natural = self.check_unshaped_argument(
                             scope,
