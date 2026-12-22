@@ -1402,15 +1402,7 @@ fn realize_expressions(
                         })
                     {
                         *dispatch_receiver = Some(produced);
-                        **callee = Callee::Virtual {
-                            owner: krusty::types::wk::java_object(),
-                            name: physical_name.clone(),
-                            descriptor,
-                            params: None,
-                            interface: false,
-                            module_target: None,
-                            target: Some(selected),
-                        };
+                        **callee = object_hash_code(physical_name.clone(), descriptor, selected);
                     } else if let Some((owner, descriptor)) = (semantic_role
                         == Some(krusty::types::SemanticCallRole::KotlinAnyHashCode))
                     .then(|| ir.ext_call_source_receiver.get(&expression).copied())
@@ -1614,15 +1606,11 @@ fn realize_expressions(
                             }) =>
                         {
                             *dispatch_receiver = boxed_hash_receiver;
-                            Box::new(Callee::Virtual {
-                                owner: krusty::types::wk::java_object(),
-                                name: physical_name.clone(),
+                            Box::new(object_hash_code(
+                                physical_name.clone(),
                                 descriptor,
-                                params: None,
-                                interface: false,
-                                module_target: None,
-                                target: Some(selected),
-                            })
+                                selected,
+                            ))
                         }
                         Some((owner, descriptor)) => {
                             args.insert(0, dispatch_receiver.take().ok_or(target)?);
@@ -1899,6 +1887,23 @@ fn boxed_scalar_receiver(ir: &IrFile, receiver: krusty::ir::ExprId) -> Option<kr
             .logical_type(produced)
             .is_some_and(|ty| ty.is_platform_nullable()))
     .then_some(produced)
+}
+
+/// The `Object.hashCode` call a scalar `hashCode` on a boxed receiver is.
+fn object_hash_code(
+    name: String,
+    descriptor: String,
+    selected: krusty::ir::IrVirtualTarget,
+) -> Callee {
+    Callee::Virtual {
+        owner: krusty::types::wk::java_object(),
+        name,
+        descriptor,
+        params: None,
+        interface: false,
+        module_target: None,
+        target: Some(selected),
+    }
 }
 
 fn primitive_hash_code(receiver: krusty::types::Ty) -> Option<(krusty::types::TypeName, String)> {
