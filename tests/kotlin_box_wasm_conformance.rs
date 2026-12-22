@@ -1770,6 +1770,28 @@ fn wasm_library_bound_adapter_binds_the_extension_receiver_runs() {
 }
 
 #[test]
+fn wasm_library_calls_an_abstract_member_of_an_internal_class_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyCallsAbstractMemberOfInternalClass.kt"
+    );
+    let stem = "DependencyBodyCallsAbstractMemberOfInternalClass";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the abstract member call");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "an abstract member of an internal class no program class constructs on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn wasm_library_not_null_assertion_into_a_nullable_property_runs() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt"
