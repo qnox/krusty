@@ -1,5 +1,5 @@
 // A library interface's default member hands a lambda to a pipeline, and the lambda calls a
-// private member of the interface: the member is the one the interface declares, whichever
+// private function and a private property getter of the interface: the member is the one the interface declares, whichever
 // class installs it (a Ktor client engine's `install` does this with its private
 // `checkExtensions`).
 // MODULE: lib
@@ -16,7 +16,9 @@ class Pipeline {
 interface Engine {
     val name: String
 
-    private fun check(text: String): String = "$name:$text"
+    private val closed: Boolean get() = name.isEmpty()
+
+    private fun check(text: String): String = if (closed) "closed" else "$name:$text"
 
     fun install(pipeline: Pipeline) {
         pipeline.intercept { check("x") }
