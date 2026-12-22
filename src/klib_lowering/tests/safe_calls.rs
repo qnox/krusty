@@ -22,25 +22,33 @@ enum Defect {
     BareSelectorRead,
     /// The selector reads the nullable parameter itself, not the temporary the null test proved.
     SelectorReadsParameter,
+    /// The block's own type excludes null, though a safe call's result admits it.
+    NonNullResultType,
 }
 
 /// kotlinc's `fun f(a: Boolean?): Boolean? = a?.not()`.
 fn fixture(defect: Defect) -> Demo {
+    fixture_with_snapshot(defect, T::NullableBoolean)
+}
+
+fn fixture_with_snapshot(defect: Defect, snapshot: T) -> Demo {
     demo(
         &[("f", &[T::NullableBoolean], T::NullableBoolean)],
         move |_, body| {
-            let value = body.param(0);
+            let mut value = body.param(0);
+            if snapshot == T::Boolean {
+                value = body.type_operator(KlibIrTypeOperator::ImplicitCast, value, snapshot);
+            }
             let origin = if defect == Defect::SourceVariable {
                 "DEFINED"
             } else {
                 "IR_TEMPORARY_VARIABLE"
             };
-            let (temporary, symbol) =
-                body.variable_with(T::NullableBoolean, Some(value), 0, origin);
+            let (temporary, symbol) = body.variable_with(snapshot, Some(value), 0, origin);
             let read = if defect == Defect::ConditionReadsParameter {
                 body.param(0)
             } else {
-                body.get(&symbol, T::NullableBoolean)
+                body.get(&symbol, snapshot)
             };
             let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
             let condition = body.expr(
@@ -63,11 +71,12 @@ fn fixture(defect: Defect) -> Demo {
             let receiver = if defect == Defect::SelectorReadType {
                 body.get(&symbol, T::NullableString)
             } else {
-                body.get(&symbol, T::NullableBoolean)
+                body.get(&symbol, snapshot)
             };
             let receiver = match defect {
                 Defect::BareSelectorRead => receiver,
                 Defect::SelectorReadsParameter => body.param(0),
+                _ if snapshot == T::Boolean => receiver,
                 _ => body.type_operator(KlibIrTypeOperator::ImplicitCast, receiver, T::Boolean),
             };
             let selector = body.builtin(not(), vec![receiver], None);
@@ -93,8 +102,13 @@ fn fixture(defect: Defect) -> Demo {
                 let extra = body.param(0);
                 statements.insert(1, KlibIrStatement::Expression(extra));
             }
+            let block_type = if defect == Defect::NonNullResultType {
+                T::Boolean
+            } else {
+                T::NullableBoolean
+            };
             let block = body.expr(
-                T::NullableBoolean,
+                block_type,
                 KlibIrExprKind::Block {
                     statements,
                     origin: Some("SAFE_CALL".to_owned()),
@@ -120,6 +134,44 @@ fn a_safe_call_lowers_as_checked_fir_lowers_it() {
         )
     );
     assert_eq!(unit.ir().safe_calls.len(), 1);
+}
+
+/// A legacy producer can preserve the safe-call shape after smart-casting its receiver.
+#[test]
+fn a_non_null_safe_call_snapshot_executes_only_the_selector() {
+    let candidate = fixture_with_snapshot(Defect::None, T::Boolean);
+    let mut unit = DependencyBodyUnit::default();
+    candidate.lower(&mut unit, "f", &[]).unwrap();
+    validated(unit.ir());
+    assert!(unit.ir().safe_calls.is_empty());
+    assert!(unit.ir().null_guards.is_empty());
+    assert_eq!(
+        unit.ir()
+            .exprs
+            .iter()
+            .filter(|expression| matches!(expression, crate::ir::IrExpr::Variable { .. }))
+            .count(),
+        1,
+    );
+
+    for defect in [Defect::ConditionReadsParameter, Defect::NonNullAbsentResult] {
+        assert_eq!(
+            fixture_with_snapshot(defect, T::Boolean).declined("f", &[]),
+            "the KLIB body of `demo.f` (its serialized declaration disagrees with the selected one: a safe-call null proof does not name its exact temporary)",
+            "{defect:?}",
+        );
+    }
+}
+
+#[test]
+fn a_safe_call_block_with_a_non_null_type_is_declined() {
+    for snapshot in [T::NullableBoolean, T::Boolean] {
+        assert_eq!(
+            fixture_with_snapshot(Defect::NonNullResultType, snapshot).declined("f", &[]),
+            "the KLIB body of `demo.f` (its serialized declaration disagrees with the selected one: a safe call has a non-null result type)",
+            "{snapshot:?}",
+        );
+    }
 }
 
 #[test]

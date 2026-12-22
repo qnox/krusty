@@ -66,7 +66,11 @@ pub(super) fn named_shape(expression: &IrExpr, instance: Option<Ty>) -> Option<N
 /// `$0` name. `wasm_sam_conversions_print_their_class_names` and
 /// `wasm_local_and_anonymous_sam_conversions_print_their_class_names` in
 /// `tests/kotlin_box_wasm_conformance.rs` pin them.
-pub(super) fn sam_class_name(ir: &IrFile, expression: ExprId) -> Option<String> {
+pub(super) fn sam_class_name(
+    ir: &IrFile,
+    expression: ExprId,
+    enclosing_class: Option<ClassId>,
+) -> Option<String> {
     let IrExpr::Lambda {
         sam: Some(target), ..
     } = ir.expr(expression)
@@ -75,10 +79,21 @@ pub(super) fn sam_class_name(ir: &IrFile, expression: ExprId) -> Option<String> 
     };
     // Boundary conversions: kotlinc-wasm spells these names into the class name it prints.
     let mut name = match target.placement {
-        IrSamPlacement::ThisFile => match ir.expression_owners.get(&expression) {
-            Some(&owner) => sam_container_name(ir, owner)?,
-            None => ir.package.clone().unwrap_or_default(),
-        },
+        IrSamPlacement::ThisFile => {
+            if enclosing_class.is_some_and(|class| {
+                ir.classes
+                    .get(class as usize)
+                    .is_some_and(|declaration| declaration.is_enum_entry)
+            }) {
+                // Expressions in an enum entry body record the parent enum in `expression_owners`,
+                // not the entry subclass, so check the enclosing body's own class first.
+                return None;
+            }
+            match ir.expression_owners.get(&expression) {
+                Some(&owner) => sam_container_name(ir, owner)?,
+                None => ir.package.clone().unwrap_or_default(),
+            }
+        }
         IrSamPlacement::Dependency(IrSiteClassContainer::Class(class)) => {
             sam_container_name_for_class(ir, class)?
         }

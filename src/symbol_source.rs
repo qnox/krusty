@@ -464,6 +464,17 @@ pub trait SymbolSource {
         None
     }
 
+    /// The receiver-first holder static `dispatch_interface` republishes the already-selected
+    /// default `identity` as, when that interface is not the one declaring it. The default
+    /// answers nothing, for a source whose interfaces republish nothing.
+    fn republished_default_holder(
+        &self,
+        _dispatch_interface: TypeName,
+        _identity: crate::fir::ExternalCallableId,
+    ) -> Option<crate::libraries::NonvirtualCallRealization> {
+        None
+    }
+
     /// The class contract of `classifier`, when this provider published that class. A singleton
     /// edge's class is the singleton it dispatches to, and this is how the edge learns it.
     fn klib_body_class_contract(
@@ -492,6 +503,15 @@ pub trait SymbolSource {
     /// `@ExportForCppRuntime` under a symbol the runtime references. Nothing in Kotlin calls them,
     /// so they are roots of the program, as Kotlin/Native keeps every such export.
     fn runtime_export_roots(&self) -> Vec<crate::libraries::KlibDependencyCallable> {
+        Vec::new()
+    }
+
+    /// The serialized declarations the member `identity` overrides, linked as the program links
+    /// them. A provider without serialized bodies answers none.
+    fn klib_overridden_callables(
+        &self,
+        _identity: &crate::libraries::KlibDependencyCallable,
+    ) -> Vec<crate::libraries::KlibDependencyCallable> {
         Vec::new()
     }
 
@@ -734,6 +754,16 @@ impl SymbolSource for CompositeSource<'_> {
             .find_map(|child| child.external_callable(identity))
     }
 
+    fn republished_default_holder(
+        &self,
+        dispatch_interface: TypeName,
+        identity: crate::fir::ExternalCallableId,
+    ) -> Option<crate::libraries::NonvirtualCallRealization> {
+        self.children
+            .iter()
+            .find_map(|child| child.republished_default_holder(dispatch_interface, identity))
+    }
+
     fn klib_body_class_contract(
         &self,
         classifier: TypeName,
@@ -759,6 +789,16 @@ impl SymbolSource for CompositeSource<'_> {
         self.children
             .iter()
             .flat_map(|child| child.runtime_export_roots())
+            .collect()
+    }
+
+    fn klib_overridden_callables(
+        &self,
+        identity: &crate::libraries::KlibDependencyCallable,
+    ) -> Vec<crate::libraries::KlibDependencyCallable> {
+        self.children
+            .iter()
+            .flat_map(|child| child.klib_overridden_callables(identity))
             .collect()
     }
 
@@ -1036,6 +1076,15 @@ impl SymbolSource for CachedCompositeSource<'_> {
         identity: crate::fir::ExternalCallableId,
     ) -> Option<crate::libraries::ExternalCallableRealization> {
         self.source.external_callable(identity)
+    }
+
+    fn republished_default_holder(
+        &self,
+        dispatch_interface: TypeName,
+        identity: crate::fir::ExternalCallableId,
+    ) -> Option<crate::libraries::NonvirtualCallRealization> {
+        self.source
+            .republished_default_holder(dispatch_interface, identity)
     }
 
     fn klib_body_class_contract(
@@ -1356,6 +1405,7 @@ mod tests {
                     annotation_targets: None,
                     mapped_collection: None,
                     mapped_builtin: false,
+                    is_external: false,
                     annotation_element_defaults: Vec::new(),
                     deprecation: None,
                 }))

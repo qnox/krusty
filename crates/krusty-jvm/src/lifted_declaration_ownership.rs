@@ -19,10 +19,7 @@ pub(super) fn move_lifted_declarations_to_class(
     declared.dedup();
     let owner = ir.classes[class as usize].fq_name;
     for &function in &declared {
-        for other in &mut ir.classes {
-            other.methods.retain(|&method| method != function);
-        }
-        ir.class_method_owners.remove(&function);
+        ir.detach_class_method(function);
         ir.classes[class as usize].methods.push(function);
         ir.note_class_method(class, function);
         ir.class_static_local_functions.insert(function, owner);

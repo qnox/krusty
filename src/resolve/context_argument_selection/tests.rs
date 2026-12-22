@@ -165,3 +165,41 @@ fn named_alias_class_certificate_requires_the_selected_lexical_identity() {
         Err(())
     );
 }
+
+#[test]
+fn local_context_parameter_call_binds_formal_open_after_value_arguments() {
+    use crate::ast::{Expr, ExprId};
+    use crate::diag::DiagSink;
+
+    let source = "\
+// LANGUAGE: +ContextParameters
+class Slot<V>(val value: V)
+fun Slot<String>.run(): String {
+    context(s: Slot<T>)
+    fun <T> pick(): Slot<T> = s
+    return pick().value
+}
+";
+    let mut diagnostics = DiagSink::new();
+    let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+    let info = info.expect("checked TypeInfo");
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+    let call = file
+        .expr_arena
+        .iter()
+        .enumerate()
+        .find_map(|(index, expr)| {
+            matches!(
+                expr,
+                Expr::Call { callee, .. }
+                    if matches!(file.expr(*callee), Expr::Name(name) if name == "pick")
+            )
+            .then_some(ExprId(index as u32))
+        })
+        .expect("pick call");
+    let Some(crate::resolve::ResolvedCall::LocalFunction(local)) = info.resolved_calls.get(&call)
+    else {
+        panic!("pick is not a resolved local function call");
+    };
+    assert_eq!(local.sig.ret, Ty::obj_args("Slot", &[Ty::String]));
+}

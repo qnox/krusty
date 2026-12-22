@@ -261,3 +261,77 @@ fn interface_delegation_initializer_reads_enclosing_instance_after_super() {
         "post-super interface delegation field initializer must read this$0 from this"
     );
 }
+
+#[test]
+fn default_argument_lambdas_record_default_enclosure_across_declaration_forms() {
+    let ir = lower_single_source_with_jvm_stdlib(
+        r#"inline fun makeEscaping(crossinline fn: () -> String): () -> String = { fn() }
+
+fun nonInlineTop(fn: () -> String = { "OK" }): String = fn()
+
+fun nonInlineEscaping(fn: () -> String = makeEscaping { "OK" }): String = fn()
+
+inline fun inlineTop(fn: () -> String = { "OK" }): String = fn()
+
+fun host(): String {
+    fun localNonInline(fn: () -> String = { "OK" }): String = fn()
+    return nonInlineTop() + nonInlineEscaping() + inlineTop() + localNonInline()
+}
+"#,
+        "DefaultLambdaEnclosures",
+    );
+
+    let function_named = |name: &str| -> crate::ir::FunId {
+        ir.functions
+            .iter()
+            .position(|function| {
+                function.name == name || function.name.starts_with(&format!("{name}$fir_"))
+            })
+            .map(|id| id as crate::ir::FunId)
+            .unwrap_or_else(|| panic!("missing function {name}"))
+    };
+    let default_node = |owner: crate::ir::FunId| -> crate::ir::ExprId {
+        ir.facts(owner)
+            .params
+            .as_ref()
+            .and_then(|info| info.defaults.as_ref())
+            .and_then(|defaults| defaults.iter().flatten().copied().next())
+            .unwrap_or_else(|| panic!("missing default expression for function {owner}"))
+    };
+
+    for owner_name in ["nonInlineTop", "inlineTop", "localNonInline"] {
+        let owner = function_named(owner_name);
+        let default_expr = default_node(owner);
+        assert!(
+            matches!(ir.expr(default_expr), IrExpr::Lambda { .. }),
+            "expected lambda default on {owner_name}, got {:?}",
+            ir.expr(default_expr),
+        );
+        assert_eq!(
+            ir.callable_reference_enclosures.get(&default_expr).copied(),
+            Some(crate::ir::IrEnclosure::DefaultFunction(owner)),
+            "{owner_name} default lambda must record DefaultFunction enclosure"
+        );
+    }
+
+    let escaping_owner = function_named("nonInlineEscaping");
+    let mut escaping_default = default_node(escaping_owner);
+    while let IrExpr::Block {
+        value: Some(inner), ..
+    } = ir.expr(escaping_default)
+    {
+        escaping_default = *inner;
+    }
+    assert!(
+        matches!(ir.expr(escaping_default), IrExpr::Lambda { .. }),
+        "expected specialized escaping lambda default on nonInlineEscaping, got {:?}",
+        ir.expr(escaping_default),
+    );
+    assert_eq!(
+        ir.callable_reference_enclosures
+            .get(&escaping_default)
+            .copied(),
+        Some(crate::ir::IrEnclosure::DefaultFunction(escaping_owner)),
+        "escaping lambda specialized into a default argument must record DefaultFunction enclosure"
+    );
+}
