@@ -332,6 +332,7 @@ impl BodyLowering<'_> {
                 None
                 | Some(
                     crate::ir::IrEnclosure::Constructor { .. }
+                    | crate::ir::IrEnclosure::DefaultConstructor { .. }
                     | crate::ir::IrEnclosure::File
                     | crate::ir::IrEnclosure::ClassInitializer(_)
                     | crate::ir::IrEnclosure::Classifier(_)
@@ -344,6 +345,7 @@ impl BodyLowering<'_> {
                 // retain its source spelling. Never invent one when that provenance is absent.
                 Some(
                     crate::ir::IrEnclosure::Function(_)
+                    | crate::ir::IrEnclosure::DefaultFunction(_)
                     | crate::ir::IrEnclosure::VersionWrapper { .. }
                     | crate::ir::IrEnclosure::Lambda(_),
                 ) => return None,

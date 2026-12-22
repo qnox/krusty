@@ -488,10 +488,16 @@ fn orphan_anchors(
                         index,
                         matches!(slot.holder, Holder::Class | Holder::Parameter(_)),
                     ));
-                } else if !seen[index] && !orphaned[index] {
+                } else if !seen[index]
+                    && !orphaned[index]
+                    && !matches!(slot.holder, Holder::AttributeName)
+                {
                     // `reached` follows ASM's component interning order. Settle at the next
                     // freshly interned component, not the numerically smallest old pool index:
                     // an orphaned descriptor in a later NameAndType belongs after its fresh name.
+                    // An attribute's name is no such component: the writer interns it when it
+                    // writes the attribute, after everything the visit interned, so it must not
+                    // end the orphan a method header named ahead of that header's annotations.
                     settle(&mut pending, index, &mut anchored);
                 }
                 // Only a header entry the visit interns itself places what is pending after it; a

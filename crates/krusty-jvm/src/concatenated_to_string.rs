@@ -117,10 +117,15 @@ impl AnyToStringCalls {
             {
                 let resolved_target = target
                     .and_then(|target| match target {
-                        IrVirtualTarget::Function(function) => Some(function),
-                        IrVirtualTarget::PropertyGetter(_) | IrVirtualTarget::PropertySetter(_) => {
-                            None
-                        }
+                        IrVirtualTarget::Function(function)
+                        | IrVirtualTarget::DelegatedFunction {
+                            overridden: function,
+                            ..
+                        } => Some(function),
+                        IrVirtualTarget::PropertyGetter(_)
+                        | IrVirtualTarget::PropertySetter(_)
+                        | IrVirtualTarget::DelegatedPropertyGetter { .. }
+                        | IrVirtualTarget::DelegatedPropertySetter { .. } => None,
                     })
                     .or_else(|| module_target.map(ResolvedFunctionOverrideTarget::Module));
                 let matches = match resolved_target {
@@ -269,6 +274,7 @@ mod tests {
         for &target in externals.0.keys() {
             stub.add_expr(IrExpr::Call {
                 callee: Box::new(Callee::External {
+                    delegated_forwarder: None,
                     target,
                     default_provider: None,
                     params: Vec::new(),
@@ -540,6 +546,7 @@ mod tests {
         });
         let ext_receiver_call = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target: ext_extension,
                 default_provider: None,
                 params: vec![Ty::obj_name(wk::any())],

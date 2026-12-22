@@ -435,14 +435,14 @@ impl Checker<'_> {
                 .lexical_declaration
                 .and_then(|declaration| self.lexical_binding_by_declaration(scope, declaration));
             let Some((name, local, depth)) = selected else {
-                self.diags.error(
+                self.diags.internal_error(
                     span,
                     "published anonymous object capture has no matching value declaration",
                 );
                 return false;
             };
             let Some(identity) = local.lexical_capture_identity else {
-                self.diags.error(
+                self.diags.internal_error(
                     span,
                     "published anonymous object value declaration has no current binding",
                 );
@@ -482,7 +482,7 @@ impl Checker<'_> {
                 ReceiverFnValueOrigin::Local => AnonymousObjectCaptureSource::LexicalValue,
                 ReceiverFnValueOrigin::DispatchProperty { .. }
                 | ReceiverFnValueOrigin::TopLevelProperty => {
-                    self.diags.error(
+                    self.diags.internal_error(
                         span,
                         "published lexical capture selected nonlexical declaration storage",
                     );
@@ -1435,17 +1435,30 @@ fn anonymous_descendant_uses_selected_local_callable_capture(
     })
 }
 
+pub(super) struct AnonymousCaptureRecording<'a> {
+    pub(super) construction: ExprId,
+    pub(super) lexical_scope: &'a AnonymousLexicalClassScope,
+    pub(super) candidates: &'a [AnonymousCaptureCandidate],
+    pub(super) established: Option<&'a [AnonymousObjectCapture]>,
+    pub(super) preserve_missing: bool,
+    pub(super) selected_local_callables: SelectedLocalCallableCaptures<'a>,
+}
+
 pub(super) fn record_anonymous_construction_captures(
     file: &File,
-    construction: ExprId,
-    lexical_scope: &AnonymousLexicalClassScope,
-    candidates: &[AnonymousCaptureCandidate],
-    preserve_missing: bool,
-    selected_local_callables: SelectedLocalCallableCaptures<'_>,
+    recording: AnonymousCaptureRecording<'_>,
     captures: &mut HashMap<DeclId, Vec<AnonymousObjectCapture>>,
-) -> Vec<Option<u32>> {
+) {
+    let AnonymousCaptureRecording {
+        construction,
+        lexical_scope,
+        candidates,
+        established,
+        preserve_missing,
+        selected_local_callables,
+    } = recording;
     let Some(&declaration) = file.anonymous_object_classes.get(&construction) else {
-        return Vec::new();
+        return;
     };
     // A forwarded argument and its nested declarations execute outside this classifier.
     // Their captures belong to the construction site, not this classifier's storage prefix.
@@ -1542,17 +1555,12 @@ pub(super) fn record_anonymous_construction_captures(
         "resolve",
         "anonymous capture selection declaration={declaration:?} captures={selected:?}",
     );
-    let (selected, field_remap) = capture_field_order::reconcile(
-        captures.get(&declaration).map(Vec::as_slice),
-        selected,
-        preserve_missing,
-    );
+    let (selected, _) = capture_field_order::reconcile(established, selected, preserve_missing);
     crate::trace_compiler!(
         "resolve",
         "anonymous captures selected declaration={declaration:?} captures={selected:?}",
     );
     captures.insert(declaration, selected);
-    field_remap
 }
 
 /// A context-parameter receiver whose types can be published. An unresolved type is already
@@ -1635,7 +1643,7 @@ impl Checker<'_> {
                             }),
                     };
                     let Some(local) = selected else {
-                        self.diags.error(
+                        self.diags.internal_error(
                             span,
                             "anonymous object capture has no selected value binding",
                         );
@@ -1695,6 +1703,7 @@ pub fn discover_anonymous_object_captures(
                 syms,
                 None,
                 None,
+                super::SourceFragmentMode::Complete,
             ));
         }
         discovered
@@ -1730,6 +1739,7 @@ pub(crate) fn discover_inline_anonymous_object_captures(
                 syms,
                 Some(declarations),
                 Some(bodies),
+                super::SourceFragmentMode::InlinePreparation,
             );
         }
     });

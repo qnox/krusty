@@ -738,6 +738,7 @@ mod tests {
         let mut ir = IrFile::default();
         let argument = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
         let source_callee = Callee::External {
+            delegated_forwarder: None,
             target: crate::fir::ExternalCallableId::from_raw(3),
             default_provider: None,
             params: vec![Ty::Int],

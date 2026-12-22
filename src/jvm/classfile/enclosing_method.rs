@@ -42,24 +42,19 @@ impl ClassWriter {
             .extend([owner, method]);
     }
 
-    /// Set the enclosing class and method for a local class.
-    pub fn set_enclosing_method(&mut self, owner: &str, method: &str, descriptor: &str) {
-        self.enclosing_method.current = Some((
-            owner.to_string(),
-            method.to_string(),
-            descriptor.to_string(),
-        ));
+    /// Set the `EnclosingMethod` of a local, anonymous or generated class: its owner class and,
+    /// when a method or constructor immediately encloses it, that method's `(name, descriptor)`.
+    ///
+    /// With no method the attribute carries `method_index = 0` ("not immediately enclosed by a
+    /// method or constructor"). Its presence is what makes reflection treat the class as local
+    /// rather than top-level, which decides `simpleName`. Every producer states its enclosure
+    /// through this one operation.
+    pub fn set_enclosure(&mut self, owner: &str, method: Option<(&str, &str)>) {
+        let (name, descriptor) = method.unwrap_or_default();
+        self.enclosing_method.current =
+            Some((owner.to_string(), name.to_string(), descriptor.to_string()));
         // The memoized mentions are keyed by sizes that setting the descriptor does not change.
         self.mentioned_names.borrow_mut().take();
-    }
-
-    /// Set only the enclosing CLASS. The JVM spec allows `method_index = 0` — "not immediately
-    /// enclosed by a method or constructor" — and the attribute's presence is what makes reflection
-    /// treat the class as local rather than top-level, which is what decides `simpleName`. Used
-    /// where the enclosing method's descriptor is not reconstructable; a wrong one would make
-    /// `Class.getEnclosingMethod()` throw, while absent is well-defined.
-    pub fn set_enclosing_class(&mut self, owner: &str) {
-        self.enclosing_method.current = Some((owner.to_string(), String::new(), String::new()));
     }
 
     /// Intern the `EnclosingMethod` refs (owner class, method NameAndType). kotlinc visits them

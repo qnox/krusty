@@ -15,23 +15,11 @@ fn an_object_field_signature_interns_at_the_field_table_visit() {
     assert_eq!(classes.differences(), Vec::<String>::new());
 }
 
-const INTERLEAVED_SOURCE: &str = "object Limits {\n\
-    \x20 private const val LOW = 3\n\
-    \x20 const val MID = 4\n\
-    \x20 private val pattern = Regex(\"[a-z]+\")\n\
-    \x20 private const val HIGH = 5\n\
-    \x20 val names: List<String> = listOf(\"ok\")\n\
-    \x20 fun accepts(s: String): Boolean = s.length in LOW..HIGH && pattern.matches(s)\n\
-    }\n\
-    fun box(): String = if (Limits.accepts(\"okay\") && Limits.MID == 4) Limits.names.single().uppercase() else \"fail\"\n";
+const INTERLEAVED_SOURCE: &str =
+    include_str!("box_regressions/anObjectWithInterleavedConstFieldsRuns.kt");
 
 #[test]
 fn an_object_declares_its_const_and_backing_fields_in_source_order() {
     let classes = common::classes_against_kotlinc_module(&[("Limits.kt", INTERLEAVED_SOURCE)]);
     assert_eq!(classes.differences(), Vec::<String>::new());
-}
-
-#[test]
-fn an_object_with_interleaved_const_fields_runs() {
-    common::expect_box_ok_with_stdlib(INTERLEAVED_SOURCE, "object interleaved const fields");
 }
