@@ -897,6 +897,23 @@ fn an_ieee754_equality_reads_a_proven_non_null_operand_at_its_floating_point_typ
 }
 
 #[test]
+fn an_ieee754_equality_of_an_unproven_nullable_operand_declines() {
+    let demo = demo(
+        &[("f", &[T::Double, T::NullableDouble], T::Boolean)],
+        |_, body| {
+            let (a, b) = (body.param(0), body.param(1));
+            let equal = body.builtin(ieee754equals("Double"), vec![a, b], Some("EQEQ"));
+            Some(vec![body.ret(equal)])
+        },
+    );
+    let decline = demo.declined("f", &[]);
+    assert!(
+        decline.starts_with("the KLIB body of `demo.f`"),
+        "an operand no null test proves is not coerced to its non-null type: {decline}"
+    );
+}
+
+#[test]
 fn an_equality_the_checker_would_classify_otherwise_declines() {
     let ints = binary(&[T::Int, T::Int], |body, a, b| {
         body.builtin(ieee754equals("Double"), vec![a, b], Some("EQEQ"))

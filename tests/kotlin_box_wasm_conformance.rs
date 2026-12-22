@@ -1195,6 +1195,27 @@ fn wasm_library_reads_the_name_of_a_function_reference_runs() {
 }
 
 #[test]
+fn wasm_library_compares_a_smart_cast_floating_point_operand_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodyComparesSmartCastFloatingPoint.kt");
+    let stem = "DependencyBodyComparesSmartCastFloatingPoint";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the smart-cast floating-point module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library comparison of a smart-cast floating-point operand on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn wasm_library_continuation_bound_of_a_class_formal_runs() {
     let source =
         include_str!("box_regressions/multimodule/DependencyContinuationBoundOfAClassFormal.kt");

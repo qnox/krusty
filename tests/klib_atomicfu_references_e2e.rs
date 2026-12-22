@@ -43,6 +43,8 @@ const CAPTURED_POSTFIX: &str =
     include_str!("box_regressions/multimodule/DependencyPostfixIncrementOfACapturedVar.kt");
 const FUNCTION_REFERENCE_NAME: &str =
     include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt");
+const SMART_CAST_FLOATING_POINT: &str =
+    include_str!("box_regressions/multimodule/DependencyBodyComparesSmartCastFloatingPoint.kt");
 const GENERIC_CONSTRUCTOR_REFERENCE: &str =
     include_str!("box_regressions/multimodule/DependencyReferencesGenericConstructor.kt");
 const PRIVATE_SETUP: &str = include_str!(
@@ -152,6 +154,11 @@ fn a_dependency_post_increments_a_captured_variable() {
 #[test]
 fn a_dependency_reads_the_name_of_a_function_reference() {
     atomicfu_consumer_runs(FUNCTION_REFERENCE_NAME, &[]);
+}
+
+#[test]
+fn a_dependency_compares_a_smart_cast_floating_point_operand() {
+    atomicfu_consumer_runs(SMART_CAST_FLOATING_POINT, &[]);
 }
 
 #[test]

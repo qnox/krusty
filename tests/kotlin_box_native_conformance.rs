@@ -1388,6 +1388,15 @@ fn native_official_dependency_reads_the_name_of_a_function_reference_runs() {
     );
 }
 
+/// A library body compares a floating-point value with an operand its null or type test proved.
+#[test]
+fn native_official_dependency_compares_a_smart_cast_floating_point_operand_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyComparesSmartCastFloatingPoint.kt"),
+        "DependencyBodyComparesSmartCastFloatingPoint",
+    );
+}
+
 /// A library member passes a reference to a generic class's constructor as an initializer.
 #[test]
 fn native_official_dependency_references_a_generic_class_constructor_runs() {
