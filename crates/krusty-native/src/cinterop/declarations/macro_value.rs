@@ -112,13 +112,32 @@ impl<'t> Parser<'t> {
         let Type::Function(function) = self.declarations.ty(self.declarations.canonical(ty)) else {
             return None;
         };
-        let returns_pointer = matches!(
-            self.declarations
-                .ty(self.declarations.canonical(function.result)),
-            Type::Pointer(_)
+        // The dereference is a load only when it yields a scalar object: an array or function
+        // designator decays to its own address, and `void` has no value to load.
+        let Type::Pointer(pointee) = self
+            .declarations
+            .ty(self.declarations.canonical(function.result))
+        else {
+            return None;
+        };
+        let loads = !matches!(
+            self.declarations.ty(self.declarations.canonical(*pointee)),
+            Type::Array { .. } | Type::Function(_) | Type::Void
         );
-        (function.params.is_empty() && !function.variadic && returns_pointer)
-            .then(|| name.text.clone())
+        if !(function.params.is_empty() && !function.variadic && loads) {
+            return None;
+        }
+        // The symbol an `__asm__` label binds the function to, as an ordinary binding calls it.
+        let declared = self
+            .declarations
+            .functions
+            .iter()
+            .find(|function| function.name == name.text);
+        Some(
+            declared
+                .and_then(|function| function.asm_name.clone())
+                .unwrap_or_else(|| name.text.clone()),
+        )
     }
 
     fn conditional(&mut self, evaluate: bool) -> Option<Operand> {

@@ -452,13 +452,17 @@ fn a_macro_dereferencing_a_call_of_no_parameters_records_the_function() {
                   extern int *with_argument (int);\n\
                   extern int number (void);\n\
                   extern long *variadic_where (void *, ...);\n\
+                  extern int *renamed (void) __asm__ (\"actual_renamed\");\n\
+                  extern int (*rows (void))[2];\n\
                   #define PLAIN (*where ())\n\
                   #define BARE *where ()\n\
                   #define NESTED ((*where ()))\n\
                   #define ARGUMENT (*with_argument (1))\n\
                   #define NOT_A_POINTER (*number ())\n\
                   #define SUM (*where () + 1)\n\
-                  #define TWICE (*where () + *where ())\n";
+                  #define TWICE (*where () + *where ())\n\
+                  #define RENAMED (*renamed ())\n\
+                  #define ROWS (*rows ())\n";
     assert_eq!(
         macro_values(X86_64, source),
         [
@@ -468,6 +472,8 @@ fn a_macro_dereferencing_a_call_of_no_parameters_records_the_function() {
             "ARGUMENT = expression: int",
             "SUM = expression: int",
             "TWICE = expression: int",
+            "RENAMED = dereference actual_renamed(): int",
+            "ROWS = expression: int [2]",
         ]
     );
 }
