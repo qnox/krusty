@@ -449,7 +449,7 @@ fn publish_checked_local_signatures_selected(
         declaration: DeclarationId,
         transient: DeclId,
         class: &ClassDecl,
-    ) -> Option<Vec<(Ty, crate::fir::ResolvedInterfaceDelegateSource)>> {
+    ) -> Option<Vec<super::super::interface_delegation::InterfaceDelegationInput>> {
         let anonymous_construction =
             file.anonymous_object_classes
                 .iter()
@@ -510,7 +510,13 @@ fn publish_checked_local_signatures_selected(
                     }
                     None => crate::fir::ResolvedInterfaceDelegateSource::ConstructorBodyInitializer,
                 };
-                Some((interface, source))
+                Some(
+                    super::super::interface_delegation::InterfaceDelegationInput {
+                        interface,
+                        source,
+                        delegate_line: file.expr_line(delegation.value),
+                    },
+                )
             })
             .collect()
     }
@@ -646,18 +652,23 @@ fn publish_checked_local_signatures_selected(
         let Some(root) = index.classifier_self_type(declaration) else {
             return false;
         };
-        let hierarchy = {
+        let (hierarchy, superclass_chain) = {
             let module = crate::fir::StreamedModuleSymbols::for_file(index, source.raw());
             let symbols = crate::symbol_source::CompositeSource::new(vec![
                 &module as &dyn crate::symbol_source::SymbolSource,
                 platform as &dyn crate::symbol_source::SymbolSource,
             ]);
-            crate::symbol_resolver::applied_hierarchy(&symbols, root)
+            let hierarchy = crate::symbol_resolver::applied_hierarchy(&symbols, root);
+            let superclass_chain = root
+                .obj_internal()
+                .map(|classifier| crate::symbol_resolver::superclass_chain(&symbols, classifier))
+                .unwrap_or_default();
+            (hierarchy, superclass_chain)
         };
         if hierarchy.is_empty() {
             return false;
         }
-        index.publish_classifier_hierarchy(declaration, hierarchy);
+        index.publish_classifier_hierarchy(declaration, hierarchy, superclass_chain);
         true
     }
 
@@ -780,6 +791,13 @@ fn publish_checked_local_signatures_selected(
         })
         .collect::<Vec<_>>();
     for declaration in local_classifiers.iter().copied() {
+        if pass_one_finalized_headers.contains(&declaration)
+            && index
+                .declaration_header(declaration)
+                .is_some_and(|header| header.flags.has(DeclarationFlags::COMPILER_GENERATED))
+        {
+            continue;
+        }
         let Some(anchor) = index.declaration_anchor(declaration) else {
             failed.push(declaration);
             continue;
@@ -824,6 +842,15 @@ fn publish_checked_local_signatures_selected(
             );
             failed.push(declaration);
             continue;
+        };
+        let publish_parents = |index: &mut crate::fir::ResolvedModuleIndex| {
+            let checked = info.checked_local_supertypes.get(&declaration);
+            index.publish_local_written_parents(
+                declaration,
+                checked.map(|parents| &parents[..]),
+                class_decl,
+                platform,
+            )
         };
         let finalized_header = pass_one_finalized_headers.contains(&declaration);
         if finalized_header
@@ -923,6 +950,10 @@ fn publish_checked_local_signatures_selected(
                 failed.push(declaration);
                 continue;
             }
+            if !publish_parents(index) {
+                failed.push(declaration);
+                continue;
+            }
             let Some(interface_delegations) =
                 local_interface_delegations(file, info, index, declaration, transient, class_decl)
             else {
@@ -999,6 +1030,10 @@ fn publish_checked_local_signatures_selected(
                 failed.push(declaration);
                 continue;
             }
+        }
+        if !publish_parents(index) {
+            failed.push(declaration);
+            continue;
         }
         let Some(interface_delegations) =
             local_interface_delegations(file, info, index, declaration, transient, class_decl)
@@ -2033,7 +2068,7 @@ fn publish_checked_local_signatures_selected(
                             false,
                         )
                     } else if let Some(property) = property {
-                        if property.receiver.is_some() {
+                        if let Some(receiver_ref) = property.receiver.as_ref() {
                             let Some(candidate) = class
                                 .member_ext_props
                                 .get(&property.name)
@@ -2046,11 +2081,19 @@ fn publish_checked_local_signatures_selected(
                                 failed.push(declaration);
                                 continue;
                             };
+                            let Some(receiver) = info.resolved_declaration_type(receiver_ref)
+                            else {
+                                failed.push(declaration);
+                                continue;
+                            };
                             (
-                                candidate.ret(),
+                                info.property_decl_types
+                                    .get(&(property.span.lo, property.span.hi))
+                                    .copied()
+                                    .unwrap_or_else(|| candidate.ret()),
                                 candidate.context_params().len(),
                                 property.context_value_count(),
-                                Some(candidate.receiver_ty()),
+                                Some(receiver),
                                 property.is_var,
                             )
                         } else {
@@ -2256,7 +2299,7 @@ fn publish_checked_local_signatures_selected(
     for (declaration, classifier, delegations) in deferred_interface_delegations {
         let delegations = delegations
             .into_iter()
-            .map(|(interface, delegate_source)| {
+            .map(|delegation| {
                 let resolved = match table {
                     Some(table) => {
                         super::super::interface_delegation::resolve_interface_delegation(
@@ -2264,8 +2307,7 @@ fn publish_checked_local_signatures_selected(
                             index,
                             source.raw(),
                             classifier,
-                            interface,
-                            delegate_source,
+                            delegation,
                         )
                     }
                     None => super::super::interface_delegation::resolve_streamed_interface_delegation(
@@ -2273,13 +2315,14 @@ fn publish_checked_local_signatures_selected(
                         index,
                         source.raw(),
                         classifier,
-                        interface,
-                        delegate_source,
+                        delegation,
                     ),
                 };
                 crate::trace_compiler!(
                     "signature",
-                    "local interface delegation declaration={declaration:?} classifier={classifier} interface={interface:?} source={delegate_source:?} resolved={}",
+                    "local interface delegation declaration={declaration:?} classifier={classifier} interface={:?} source={:?} resolved={}",
+                    delegation.interface,
+                    delegation.source,
                     resolved.is_some(),
                 );
                 resolved

@@ -193,13 +193,16 @@ impl<'a> EnumPrimaryConstructor<'a> {
         // kotlinc's `Signature` on the enum ctor lists only the USER params, without the synthetic
         // leading `(String, int)`: `()V` for a plain enum, `(I)V` for `E(val n: Int)`.
         seed_enum_constructor_locals(ir, c, self_desc, cw);
-        cw.add_method_sig(
+        if !self.env.run.add_method_sig(
+            cw,
             base_ctor_acc | method_access::primary_constructor_varargs(c),
             "<init>",
             ctor_desc,
             &ctor,
             Some(ctor_sig),
-        );
+        ) {
+            return;
+        }
         cw.set_method_parameters("<init>", ctor_desc, ctor_parameters);
         // The synthetic `(String, int)` prefix is not annotable: the attributes count only the
         // source parameters.

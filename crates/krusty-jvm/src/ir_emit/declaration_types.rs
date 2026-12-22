@@ -9,6 +9,13 @@ use super::*;
 pub(crate) use krusty::jvm::method_descriptors::jvm_tys;
 pub(crate) use krusty::jvm::method_descriptors::{ir_method_desc, jvm_declared_ty, jvm_value_ty};
 
+/// An instance expression's JVM operand type: its recorded physical type when lowering
+/// specialized one, else its nominal classifier.
+pub(super) fn instance_jvm_ty(ir: &IrFile, expr: ExprId, nominal: krusty::types::TypeName) -> Ty {
+    ir.physical_type(expr)
+        .map_or(Ty::obj_name(nominal), |physical| jvm_value_ty(&physical))
+}
+
 pub(super) fn jvm_function_params(ir: &IrFile, function: krusty::ir::FunId) -> Vec<Ty> {
     let mut parameters = jvm_tys(&ir.functions[function as usize].params);
     for (parameter, physical) in parameters.iter_mut().enumerate() {
@@ -63,6 +70,13 @@ pub(super) fn jvm_is_erased_top(ty: Ty) -> bool {
 
 pub(super) fn ir_type_desc(ty: &Ty) -> String {
     type_descriptor(jvm_declared_ty(ty))
+}
+
+/// The `java.lang.Void` a source `Nothing`, `Nothing?` or inferred `null` declaration is named
+/// in the local-variable table, or `None` for any other declared type.
+pub(super) fn void_declaration_ty(declared: &Ty) -> Option<Ty> {
+    let ty = jvm_value_ty(declared);
+    (ty.obj_internal() == Some(krusty::types::wk::java_void())).then_some(ty)
 }
 
 pub(super) fn local_variable_desc(ty: Ty) -> String {

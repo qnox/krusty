@@ -43,6 +43,8 @@ enum Appended {
     CharSequence,
     /// An `Any?`, appended as its `toString()`, or as `"null"`.
     Any,
+    /// A `CharArray`, appended as the characters it holds.
+    Chars,
     /// A `Boolean` or a number, appended as the string a template renders it as.
     Scalar,
 }
@@ -59,6 +61,8 @@ enum Member {
     /// `insert(index, value)`: the value at a unit of the builder, rendered as an `append`
     /// renders it.
     Insert(Inserted),
+    /// `deleteAt(index)`: one unit removed, the builder answered.
+    DeleteAt,
     Length,
     Get,
     /// `setLength(newLength)`: a shorter count drops units, a longer one appends NUL units.
@@ -96,6 +100,9 @@ fn appended(param: Ty) -> Option<Appended> {
     if param == Ty::Char {
         return Some(Appended::Char);
     }
+    if param == Ty::array(Ty::Char) {
+        return Some(Appended::Chars);
+    }
     if matches!(
         param,
         Ty::Boolean | Ty::Byte | Ty::Short | Ty::Int | Ty::Long | Ty::Float | Ty::Double
@@ -129,6 +136,7 @@ fn member(fact: &BackendCallableFact) -> Option<Member> {
         ("insert", [Ty::Int, value]) if fact.ret == builder_type() => {
             inserted(*value).map(Member::Insert)
         }
+        ("deleteAt", [Ty::Int]) if fact.ret == builder_type() => Some(Member::DeleteAt),
         ("<get-length>", []) if fact.ret == Ty::Int => Some(Member::Length),
         ("get", [Ty::Int]) if fact.ret == Ty::Char => Some(Member::Get),
         ("reverse", []) if fact.ret == builder_type() => Some(Member::Reverse),
@@ -226,6 +234,7 @@ impl Body<'_> {
             length,
             get,
             insert_string,
+            delete_at,
             reverse,
             set_length,
             to_string,
@@ -235,6 +244,7 @@ impl Body<'_> {
             builders.length,
             builders.get,
             builders.insert_string,
+            builders.delete_at,
             builders.reverse,
             builders.set_length,
             builders.to_string,
@@ -247,6 +257,10 @@ impl Body<'_> {
             (Member::Append(Appended::Char), [value]) => {
                 self.value(*value, Ty::Char)?;
                 self.code.call(append_char);
+            }
+            (Member::Append(Appended::Chars), [value]) => {
+                self.char_array_to_string(krusty::libraries::CharArrayRange::Whole, &[*value])?;
+                self.code.call(append_string);
             }
             (Member::Append(Appended::Any), [value]) => {
                 // `append(value: Any?)` appends `value.toString()`, or `"null"`.
@@ -328,6 +342,19 @@ impl Body<'_> {
                     .local_get(offset)
                     .local_get(inserted)
                     .call(insert_string);
+            }
+            (Member::DeleteAt, [index]) => {
+                // `deleteAt` throws for an index outside the units in use, before the builder
+                // changes.
+                let (builder, offset) = (self.local(REFERENCE), self.local(ValType::I32));
+                self.code.local_set(builder);
+                self.value(*index, Ty::Int)?;
+                self.code.local_tee(offset).local_get(builder).call(length);
+                self.throw_unless_index_below()?;
+                self.code
+                    .local_get(builder)
+                    .local_get(offset)
+                    .call(delete_at);
             }
             (Member::Length, []) => {
                 self.code.call(length);
@@ -754,5 +781,20 @@ impl Body<'_> {
         let identity = library_member_identity(&fact, role)
             .ok_or("a `CharSequence` member without its identity")?;
         self.library_member_of(&fact, identity, role, name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appended_only_admits_char_array_among_array_types() {
+        assert_eq!(appended(Ty::array(Ty::Char)), Some(Appended::Chars));
+        assert_eq!(appended(Ty::array(Ty::Int)), None);
+        assert_eq!(
+            appended(Ty::obj_args_name(krusty::types::wk::array(), &[Ty::Char])),
+            None
+        );
     }
 }

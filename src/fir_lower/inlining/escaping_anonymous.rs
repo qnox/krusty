@@ -395,7 +395,12 @@ fn specialized_class(
         .site
         .caller_site
         .map(crate::ir::IrSiteClassName::anonymous_object);
-    copy.enclosure = expansion.site.caller.or(copy.enclosure);
+    let caller_enclosure = if expansion.site.caller_is_default {
+        super::super::default_enclosure(expansion.site.caller)
+    } else {
+        expansion.site.caller
+    };
+    copy.enclosure = caller_enclosure.or(copy.enclosure);
     copy.methods = cloned_methods.clone();
     // The copy's declared types are the template's, applied to this call's type arguments.
     let applied = |ty: Ty| ty_subst_keep_unbound(ty, expansion.bindings);
@@ -856,9 +861,12 @@ fn copy_override_edges(
         }
         ir.function_overrides.insert(target_name, copied);
     }
-    // The copy inherits the same interface defaults as the class it copies.
+    // The copy inherits the same interface defaults and superclass chain as the class it copies.
     if let Some(defaults) = ir.inherited_defaults.get(&source_name).cloned() {
         ir.inherited_defaults.insert(target_name, defaults);
+    }
+    if let Some(chain) = ir.superclass_chains.get(&source_name).cloned() {
+        ir.superclass_chains.insert(target_name, chain);
     }
     Ok(())
 }
