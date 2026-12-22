@@ -170,7 +170,17 @@ impl BodyLowering<'_> {
         let mut defaults = Vec::new();
         for (ordinal, (argument, parameter)) in arguments.into_iter().zip(&params).enumerate() {
             match argument {
-                Some(argument) => args.push(self.operand(argument, *parameter)?),
+                Some(argument) => {
+                    let (declared, formals) = declaration.capture_formals();
+                    let site = declared
+                        .get(ordinal)
+                        .map(|&declared_parameter| super::CaptureSite {
+                            declared: declared_parameter,
+                            parameters: &declared,
+                            formals: &formals,
+                        });
+                    args.push(self.operand_capturing(argument, *parameter, site)?)
+                }
                 // A default's ordinal counts the value parameters, after an outer instance.
                 None if declaration.default_allowed(ordinal) => {
                     defaults.push((ordinal - usize::from(declaration.enclosing_instance)) as u32)

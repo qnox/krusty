@@ -627,6 +627,14 @@ fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
 }
 
 #[test]
+fn native_library_body_passes_a_star_projected_argument_to_a_constructor() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyConstructsWithStarArgument.kt"),
+        "DependencyBodyConstructsWithStarArgument",
+    );
+}
+
+#[test]
 fn native_library_object_literal_reads_a_lazy_delegated_property() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyBodyDelegatesObjectLiteralProperty.kt"),

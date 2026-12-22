@@ -442,6 +442,36 @@ impl ConstructorDeclaration {
             })
     }
 
+    /// The declared parameters of the constructor, each type parameter of its class read at the
+    /// bound the class declares it with, and the class's type parameters: the site a
+    /// star-projected argument of a call is captured at.
+    pub(super) fn capture_formals(&self) -> (Vec<Ty>, Vec<crate::types::TyParamName>) {
+        let mut names = Vec::new();
+        let mut bindings = HashMap::default();
+        for (formal, bounds) in self
+            .class_parameters
+            .formals
+            .iter()
+            .zip(self.class_parameters.bounds.iter())
+        {
+            let TyKind::TyParam(name, _) = formal.kind() else {
+                continue;
+            };
+            let bound = bounds
+                .first()
+                .copied()
+                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
+            bindings.insert(name.clone(), Ty::ty_param(name.as_str(), bound));
+            names.push(name);
+        }
+        let parameters = self
+            .params
+            .iter()
+            .map(|declared| crate::types::ty_subst_formals(*declared, &names, &bindings))
+            .collect();
+        (parameters, names)
+    }
+
     pub(super) fn instantiate(
         &self,
         arguments: &[Ty],
