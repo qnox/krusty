@@ -149,18 +149,20 @@ pub(super) fn publish(
                     signature.result.get(),
                 );
                 if header.flags.has(DeclarationFlags::EXTERNAL) {
-                    ir.source_external_functions.push(crate::ir::IrSourceExternalFunction {
-                        function,
-                        flags: header.flags,
-                        annotations: super::module_declarations::header_annotations(
-                            index, declaration,
-                        ),
-                        file_annotations: index
-                            .file_applied_annotations(source)
-                            .iter()
-                            .map(|annotation| annotation.annotation)
-                            .collect(),
-                    });
+                    ir.source_external_functions
+                        .push(crate::ir::IrSourceExternalFunction {
+                            function,
+                            flags: header.flags,
+                            annotations: super::module_declarations::header_annotations(
+                                index,
+                                declaration,
+                            ),
+                            file_annotations: index
+                                .file_applied_annotations(source)
+                                .iter()
+                                .map(|annotation| annotation.annotation)
+                                .collect(),
+                        });
                 }
                 ir.package_functions.push(IrPackageFunction {
                     function,
