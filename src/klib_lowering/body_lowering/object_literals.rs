@@ -1415,10 +1415,22 @@ impl<'a> BodyLowering<'a> {
         ret: Ty,
     ) -> Lowered<()> {
         use crate::fir::ResolvedFunctionOverrideTarget;
+        let mut records = Vec::new();
         for symbol in &function.overridden {
-            let Some(record) = self.linker.dependency_override(symbol, supertypes, false)? else {
-                continue;
-            };
+            for record in self
+                .linker
+                .dependency_overrides(symbol, supertypes, false)?
+            {
+                if !records.iter().any(
+                    |known: &super::super::same_library_class::MemberOverride| {
+                        known.identity == record.identity
+                    },
+                ) {
+                    records.push(record);
+                }
+            }
+        }
+        for record in records {
             let target = ResolvedFunctionOverrideTarget::External(
                 self.linker.external_override(&record.identity)?,
             );
@@ -1507,10 +1519,19 @@ impl<'a> BodyLowering<'a> {
     ) -> Lowered<bool> {
         use crate::fir::ResolvedPropertyOverrideTarget;
         let mut dispatched = false;
+        let mut records = Vec::new();
         for symbol in &getter.overridden {
-            let Some(record) = self.linker.dependency_override(symbol, supertypes, true)? else {
-                continue;
-            };
+            for record in self.linker.dependency_overrides(symbol, supertypes, true)? {
+                if !records.iter().any(
+                    |known: &super::super::same_library_class::MemberOverride| {
+                        known.identity == record.identity
+                    },
+                ) {
+                    records.push(record);
+                }
+            }
+        }
+        for record in records {
             let external = self.linker.external_override(&record.identity)?;
             let interface = self.linker.is_interface(record.owner)?;
             // An accessor a class this unit materializes declares is a method of that class,
