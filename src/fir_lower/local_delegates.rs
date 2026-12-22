@@ -398,7 +398,10 @@ impl BodyLowering<'_> {
         };
         self.same_file_call(super::source_calls::SameFileCall {
             target,
-            dispatch: super::source_calls::DispatchOperand::plain(dispatch_receiver),
+            dispatch: super::source_calls::DispatchOperand {
+                receiver: dispatch_receiver,
+                class: super::delegated_properties::delegate_dispatch_class(call),
+            },
             extension_receiver,
             arguments: &checked,
             specialized_parameters: &selected_parameters,
