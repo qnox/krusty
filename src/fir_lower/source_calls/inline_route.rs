@@ -37,9 +37,9 @@ pub(in super::super) enum ExpansionReason {
     /// expands the function's template splices its own literal for that parameter, which reaches
     /// the literal only through an expanded body.
     InlineParameterInNestedLiteral,
-    /// The callee is a suspend function that is not private, or the call is written in a suspend inline function.
-    /// Such a function's template is expanded in IR at its call sites, and the calls it holds are
-    /// expanded with it.
+    /// The callee is a suspend function that is not private, or the call is written in a suspend
+    /// inline function. Such a function's template is expanded in IR at its call sites, and the
+    /// calls it holds are expanded with it.
     SuspendCallee,
     /// The call omits an argument that has a default.
     DefaultArguments,
