@@ -206,6 +206,7 @@ fn load_package(
             internal_friend,
             module.as_deref(),
             native_interop_library,
+            &compiled,
         )?;
         loaded.compiler_builtin_owner = compiler_builtin_owner;
         if declared.insert((module.clone(), loaded.signature.clone())) {
