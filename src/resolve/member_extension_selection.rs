@@ -1,3 +1,4 @@
+use super::member_extension_instantiation::ResultPreference;
 use super::*;
 use crate::types::TyKind;
 
@@ -407,6 +408,7 @@ pub(super) fn candidate(
         priority: shape.priority,
         dispatch_receiver: shape.dispatch_receiver,
         score: instantiated.score,
+        result_preference: instantiated.result_preference,
         physical_receiver: shape.function.physical_receiver,
         extension_receiver: instantiated.extension_receiver,
         params: instantiated.logical_params,
@@ -755,8 +757,14 @@ pub(super) fn member_extension_lambda_shape_with(
             .iter()
             .any(|count| *count > 0)
             .then_some(context_counts);
-        plans.push((shape.priority, instantiated.score, lambda_shape));
+        plans.push((
+            shape.priority,
+            instantiated.score,
+            instantiated.result_preference,
+            lambda_shape,
+        ));
     }
+    ResultPreference::retain_preferred(&mut plans, |plan| plan.2);
     let maximal = maximal_member_extensions(oracle, &plans, |(priority, ..)| *priority);
     let Some(best_score) = maximal.iter().map(|index| plans[*index].1).max() else {
         return MemberExtensionLambdaShape::Absent;
@@ -767,10 +775,10 @@ pub(super) fn member_extension_lambda_shape_with(
     let Some(selected) = best.next() else {
         return MemberExtensionLambdaShape::Absent;
     };
-    if best.any(|index| plans[index].2 != plans[selected].2) {
+    if best.any(|index| plans[index].3 != plans[selected].3) {
         return MemberExtensionLambdaShape::Ambiguous;
     }
-    MemberExtensionLambdaShape::Selected(Box::new(plans.swap_remove(selected).2))
+    MemberExtensionLambdaShape::Selected(Box::new(plans.swap_remove(selected).3))
 }
 
 #[cfg(test)]

@@ -22620,6 +22620,10 @@ fn member_extension_function_with(
         candidates.push(member_extension_selection::candidate(&shape, instantiated));
     }
     member_extension_selection::retain_selected(&mut candidates, selection);
+    member_extension_instantiation::ResultPreference::retain_preferred(
+        &mut candidates,
+        |candidate| candidate.result_preference,
+    );
     let mut maximal =
         member_extension_selection::maximal_member_extensions(oracle, &candidates, |candidate| {
             candidate.priority
@@ -24367,6 +24371,7 @@ pub(crate) struct MemberExtensionFunctionCandidate {
     priority: MemberExtensionPriority,
     dispatch_receiver: ImplicitReceiver,
     score: (usize, std::cmp::Reverse<usize>, bool),
+    result_preference: member_extension_instantiation::ResultPreference,
     physical_receiver: Ty,
     extension_receiver: Ty,
     /// Full semantic parameters (contexts first) and the source-visible subset.
