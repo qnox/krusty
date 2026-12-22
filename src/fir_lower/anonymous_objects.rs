@@ -132,7 +132,9 @@ impl BodyLowering<'_> {
             }));
             forwarded_values.insert(argument.slot, self.ir.add_expr(IrExpr::GetValue(temporary)));
         }
-        forwards.sort_by_key(|(slot, _, _, _)| *slot);
+        // Keep forwarded parameters in source evaluation order so `$super_call_param$N` and
+        // construction-site arguments match kotlinc; `anonymous_super_forwards` maps each
+        // superclass slot back to its forwarded constructor parameter index.
         if !forwards.is_empty() {
             let start = u32::try_from(self.ir.classes[class as usize].ctor_args.len())
                 .map_err(|_| FirLoweringFailure::ValueIdentityOverflow)?;
@@ -194,6 +196,13 @@ impl BodyLowering<'_> {
             defaults: Box::new([]),
             default_prefix_count: 0,
         });
+        // An anonymous object declares only its primary constructor. Naming it here keeps a copy
+        // of the construction, whose parameter types an inline expansion substitutes, from being
+        // matched to the constructor by those types.
+        self.ir.construction_targets.insert(
+            construction,
+            crate::ir::IrConstructorTarget::UNRESTRICTED_PRIMARY,
+        );
         Ok(if prelude.is_empty() {
             construction
         } else {
@@ -245,5 +254,53 @@ fn implicit_receiver_classifier(
         FirExprKind::ImplicitReceiver { .. } => expression.ty.get().non_null().obj_internal(),
         FirExprKind::ImplicitConversion { value, .. } => implicit_receiver_classifier(body, *value),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::fir_lower::single_source_lowering::lower_source_from_set;
+    use crate::ir::IrExpr;
+    use crate::types::Ty;
+
+    #[test]
+    fn forwarded_super_arguments_stay_in_source_evaluation_order() {
+        let ir = lower_source_from_set(
+            &[(
+                r#"
+                fun makeLabel(): String = "OK"
+                fun makeCount(): Int = 1
+                open class Base(val count: Int, val label: String)
+                fun make(): Base = object : Base(label = makeLabel(), count = makeCount()) {}
+                "#,
+                "Test",
+            )],
+            0,
+        );
+        let anonymous = ir
+            .classes
+            .iter()
+            .find(|class| class.is_anonymous_object)
+            .expect("anonymous class lowered");
+        assert_eq!(
+            anonymous
+                .ctor_args
+                .iter()
+                .map(|arg| (arg.ty, arg.anonymous_super_forward))
+                .collect::<Vec<_>>(),
+            vec![(Ty::String, Some(1)), (Ty::Int, Some(2))],
+        );
+        assert_eq!(
+            anonymous
+                .super_args
+                .iter()
+                .map(|expr| match ir.expr(*expr) {
+                    IrExpr::GetValue(index) => *index,
+                    other => panic!("expected GetValue, got {other:?}"),
+                })
+                .collect::<Vec<_>>(),
+            // Local 0 is `this`; `count` reads ctor parameter 1 (local 2) and `label` reads parameter 0 (local 1).
+            vec![2, 1],
+        );
     }
 }

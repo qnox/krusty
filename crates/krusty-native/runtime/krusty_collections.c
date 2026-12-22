@@ -742,10 +742,26 @@ kt_boolean kt_mutable_list_add(KRef self, KRef value) {
     return true;
 }
 
-/* `list += element`. Kotlin's `plusAssign` on a mutable collection IS `add`, and it answers
-   `Unit` rather than the `Boolean` `add` answers — so it is its own entry point rather than a
-   result the caller has to remember to drop. */
-void kt_mutable_list_plus_assign(KRef self, KRef value) { kt_mutable_list_add(self, value); }
+/* `ArrayList.ensureCapacity(minCapacity)`: storage for at least that many elements, which no
+   program can observe beyond a request no storage could satisfy. A range of a list owns no storage
+   of its own, and a negative count is the overflow Kotlin/Native reports as running out of memory. */
+void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum) {
+    if (minimum < 0) {
+        kt_fail_oom();
+    }
+    if (kt_is_sub_list(self)) {
+        return;
+    }
+    KMutableList *list = (KMutableList *)self;
+    if (minimum <= kt_length_of(list->elements)) {
+        return;
+    }
+    /* The allocation can collect, and `self` is a root in the caller's frame, so the old array
+       stays reachable through it until the new one is stored. */
+    KRef replacement = kt_array_new(&kt_type_array, minimum);
+    kt_array_copy_into(replacement, 0, list->elements);
+    list->elements = replacement;
+}
 
 /* `list += elements` and `addAll(elements)`, where the right-hand side is something to walk. Kotlin
    has one `plusAssign` per shape of that — an `Iterable`, an `Array`, a `Sequence` — and each
@@ -819,10 +835,6 @@ static void kt_list_append_all(KRef self, KRef elements, kt_boolean read_first) 
 
 void kt_mutable_list_add_all(KRef self, KRef elements) {
     kt_list_append_all(self, elements, false);
-}
-
-void kt_mutable_list_add_all_reading_first(KRef self, KRef elements) {
-    kt_list_append_all(self, elements, true);
 }
 
 /* Make room for `count` elements at `index` of a list that is no range: the storage grows to hold

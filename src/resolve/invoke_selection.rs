@@ -111,7 +111,7 @@ impl Checker<'_> {
                         property,
                         receiver_identity,
                     ) {
-                        self.diags.error(
+                        self.diags.internal_error(
                             self.span(expression),
                             "selected enum-entry property has no declaring receiver",
                         );
@@ -256,19 +256,21 @@ impl Checker<'_> {
     /// calls `F.invoke` rather than `Function1.invoke`. The builtin function classifiers
     /// (`KFunction0`, `KSuspendFunction1`) are function types of a reflective kind, so a value of
     /// one is still invoked as its function type.
+    fn is_nominal_callable_object(ty: Ty) -> bool {
+        matches!(
+            ty.non_null().kind(),
+            TyKind::Obj(classifier, _)
+                if crate::libraries::function_classifiers::classifier(classifier).is_none()
+        )
+    }
+
     pub(super) fn invoke_function_view(
         &self,
         scope: &CheckerScope<'_>,
         receiver: ExprId,
         receiver_ty: Ty,
     ) -> Option<Ty> {
-        let callable_object = match receiver_ty.non_null().kind() {
-            TyKind::Obj(classifier, _) => {
-                crate::libraries::function_classifiers::classifier(classifier).is_none()
-            }
-            _ => false,
-        };
-        if callable_object {
+        if Self::is_nominal_callable_object(receiver_ty) {
             // Only a callable reference carries an exact function shape beside its nominal
             // reflection type; any other classifier value is invoked through its member.
             return self
@@ -910,7 +912,12 @@ impl Checker<'_> {
                 args,
                 arg_tys,
             },
-            SelectedParameters::new(&shape.params, &shape.params, None),
+            SelectedParameters::new(
+                CalleeDeclaration::Function(&selected.info),
+                &shape.params,
+                &shape.params,
+                None,
+            ),
             &shape.call_sig,
             None,
         ) {
@@ -1027,7 +1034,7 @@ impl Checker<'_> {
             },
             result_constraint,
         ) else {
-            self.diags.error(
+            self.diags.internal_error(
                 self.call_callee_name_span(call),
                 "the selected invoke operator is not applicable to the completed arguments"
                     .to_string(),
@@ -1048,7 +1055,7 @@ impl Checker<'_> {
             .as_deref()
             != Some(argument_parameters)
         {
-            self.diags.error(
+            self.diags.internal_error(
                 self.call_callee_name_span(call),
                 "the selected invoke operator changed its argument mapping".to_string(),
             );
@@ -1088,7 +1095,18 @@ impl Checker<'_> {
                 args,
                 arg_tys,
             },
-            SelectedParameters::new(&validation_params, &validation_params, None),
+            SelectedParameters::new(
+                CalleeDeclaration::Signature(CalleeSignature {
+                    name: "invoke",
+                    params: &validation_params,
+                    call_sig: &candidate.call_sig,
+                    context_count: 0,
+                    ret: candidate.ret,
+                }),
+                &validation_params,
+                &validation_params,
+                None,
+            ),
             &candidate.call_sig,
             None,
         ) {
@@ -1423,7 +1441,12 @@ impl Checker<'_> {
                             args,
                             arg_tys,
                         },
-                        SelectedParameters::new(&shape.params, &shape.params, None),
+                        SelectedParameters::new(
+                            CalleeDeclaration::Function(&selected.info),
+                            &shape.params,
+                            &shape.params,
+                            None,
+                        ),
                         &shape.call_sig,
                         None,
                     ) {
@@ -1616,7 +1639,12 @@ impl Checker<'_> {
                             args,
                             arg_tys,
                         },
-                        SelectedParameters::new(&shape.params, &shape.params, None),
+                        SelectedParameters::new(
+                            CalleeDeclaration::Function(&selected.info),
+                            &shape.params,
+                            &shape.params,
+                            None,
+                        ),
                         &shape.call_sig,
                         None,
                     ) {
@@ -1759,8 +1787,22 @@ impl Checker<'_> {
         // A bare local call selects the receiver value and its function signature together. Publish
         // that committed semantic type on the callee expression; checked FIR consumes the same
         // decision instead of recovering from an earlier placeholder or re-reading storage type.
-        if semantic_receiver_ty.is_fun() && matches!(self.file.expr(receiver), Expr::Name(_)) {
-            self.set(receiver, semantic_receiver_ty);
+        // A safe-call receiver (`receiver?.invoke(...)`) stays nullable before the guard so lowerers
+        // do not emit a non-null declaration-result cast ahead of the null check.
+        // Nominal callable objects (`KProperty0`, etc.) keep their reflection type on the receiver
+        // so checked FIR retains the interface owner for bytecode dispatch.
+        if semantic_receiver_ty.is_fun()
+            && !Self::is_nominal_callable_object(receiver_ty)
+            && matches!(self.file.expr(receiver), Expr::Name(_))
+        {
+            let published = if matches!(self.file.expr(call), Expr::SafeCall { .. })
+                && self.expr_types[receiver.0 as usize].is_nullable()
+            {
+                Ty::nullable(semantic_receiver_ty)
+            } else {
+                semantic_receiver_ty
+            };
+            self.set(receiver, published);
         }
         self.expr_lowers.insert(
             call,

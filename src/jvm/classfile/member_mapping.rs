@@ -105,6 +105,20 @@ impl MappedMembers {
 }
 
 impl ClassWriter {
+    /// Add an implemented interface / extended interface by internal name.
+    pub fn add_interface(&mut self, internal: &str) {
+        let c = self.class_ref(internal);
+        self.interfaces.push(c);
+    }
+
+    /// Add an implemented interface without mapping it through the type mapper (such as kotlinc's
+    /// synthetic collection/suspend marker interfaces), so it contributes no `InnerClasses` row
+    /// unless mapped elsewhere by the class.
+    pub fn add_unmapped_interface(&mut self, internal: &str) {
+        let c = self.copying(|writer| writer.class_ref(internal));
+        self.interfaces.push(c);
+    }
+
     /// Constant-pool index of a `Class` entry, for `new`, `checkcast` and the like.
     pub fn class_ref(&mut self, internal: &str) -> u16 {
         self.with_class_origin(internal, |pool| pool.class(internal))

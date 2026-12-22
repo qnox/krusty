@@ -137,7 +137,7 @@ impl SignatureReader<'_> {
 
 /// The sizes a [`DescriptorMentionCache`] was computed from: fields, methods, pool entries, the
 /// class signature, and the member references the class's own code names. Anything appended or set changes one of them.
-pub(super) type MentionSizes = (usize, usize, usize, Option<u16>, usize);
+pub(super) type MentionSizes = (usize, usize, usize, Option<u16>, usize, usize);
 
 pub(super) struct DescriptorMentionCache {
     sizes: MentionSizes,
@@ -148,6 +148,23 @@ pub(super) struct DescriptorMentionCache {
 }
 
 impl ClassWriter {
+    /// Attach a class-level generic `Signature` attribute (e.g. `<T:Ljava/lang/Object;>Ljava/lang/Object;`).
+    /// Record the class's generic `Signature`. The VALUE is interned here (it dedups onto the slot
+    /// [`ClassWriter::new_generic`] reserved between the class and superclass names); the attribute
+    /// NAME is interned late, with the other attribute names, matching kotlinc.
+    pub fn set_signature(&mut self, signature: &str) {
+        self.set_signature_with_mapped_prefix(signature, signature.len());
+    }
+
+    /// Record a class generic `Signature` whose trailing suffix past `mapped_len` bytes was
+    /// appended without type mapping (such as synthetic supertype markers), so only the mapped
+    /// prefix contributes `InnerClasses` references.
+    pub fn set_signature_with_mapped_prefix(&mut self, signature: &str, mapped_len: usize) {
+        let sig = self.cp.utf8(signature);
+        self.class_signature = Some(sig);
+        self.class_signature_mapped_len = mapped_len.min(signature.len());
+    }
+
     /// Whether a declared member, a typed constant-pool descriptor, or a generic signature
     /// references `internal`.
     ///
@@ -217,6 +234,7 @@ impl ClassWriter {
             self.methods.len(),
             self.cp.entries.len(),
             self.class_signature,
+            self.class_signature_mapped_len,
             self.members.mapped_count(),
         )
     }
@@ -273,13 +291,21 @@ impl ClassWriter {
             .iter()
             .filter_map(|field| field.signature)
             .chain(self.methods.iter().filter_map(|method| method.signature))
-            .chain(self.class_signature)
         {
             if let Some(value) = self.cp.utf8_value(index) {
                 record_signature_classes(value, &mut |class| {
                     classes.insert(class.to_string());
                 });
             }
+        }
+        if let Some(value) = self
+            .class_signature
+            .and_then(|index| self.cp.utf8_value(index))
+        {
+            let mapped = &value[..self.class_signature_mapped_len.min(value.len())];
+            record_signature_classes(mapped, &mut |class| {
+                classes.insert(class.to_string());
+            });
         }
         for class in &classes {
             names.insert(class.clone(), ());

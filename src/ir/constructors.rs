@@ -343,6 +343,16 @@ impl IrFile {
         );
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn record_generated_secondary_constructor_for_test(
+        &mut self,
+        class: ClassId,
+        role: IrSecondaryConstructorRole,
+        ordinal: u32,
+    ) {
+        self.record_generated_secondary_constructor(class, role, ordinal);
+    }
+
     pub(crate) fn generated_secondary_constructor(
         &self,
         class: ClassId,

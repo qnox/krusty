@@ -1037,3 +1037,76 @@ fn wasm_legacy_dependency_negates_a_positive_membership_call() {
     assert_eq!(run.stdout.as_slice(), reference.as_bytes());
     std::fs::remove_dir_all(work).expect("remove the membership fixture directory");
 }
+
+/// Kotlin/Wasm 2.3.20 retains safe-call wrappers around receivers already smart-cast to non-null.
+/// The shared program's consumer runs against the archive that release wrote from its producer.
+#[test]
+fn wasm_legacy_dependency_safe_call_reads_smart_cast_snapshots() {
+    let source = include_str!("box_regressions/multimodule/dependencySafeCallOnNonNullSnapshot.kt");
+    let archive = include_bytes!("fixtures/klib_non_null_safe_snapshot/smartCastSafe.klib");
+    let modules =
+        krusty::conformance::split_modules(source).expect("the entire shared two-module program");
+    let [producer, consumer] = modules.as_slice() else {
+        panic!("producer and consumer modules")
+    };
+    assert_eq!(consumer.deps, std::slice::from_ref(&producer.name));
+    let lane = WasmLane {
+        target: WasmTarget::Js,
+    };
+    if !focused_wasm_lane_available(&lane, "legacySafeCallSnapshot") {
+        return;
+    }
+    let backend = lane
+        .backend(source)
+        .expect("the module graph's Wasm configuration");
+    let work = crate::common::scratch_dir().expect("allocate the safe snapshot fixture directory");
+    let library_path = work.join("smartCastSafe.klib");
+    std::fs::write(&library_path, archive).expect("write the Kotlin/Wasm 2.3.20 archive");
+    let stems = consumer
+        .files
+        .iter()
+        .map(|(stem, _)| stem.clone())
+        .collect::<Vec<_>>();
+    let inputs = consumer
+        .files
+        .iter()
+        .zip(&stems)
+        .map(|((_, text), stem)| krusty::source::SourceInput::kotlin(text).with_file_stem(stem))
+        .collect::<Vec<_>>();
+    let (artifacts, diags) = emit_dependency_consumer(library_path, &inputs, &stems, &backend);
+    assert!(diags.diags.is_empty(), "{:#?}", diags.diags);
+    let outcome = lane.run_artifacts(
+        &work,
+        "legacySafeCallSnapshot",
+        "import",
+        source,
+        box_lane::CompiledProgram {
+            artifacts,
+            native_imports: Vec::new(),
+        },
+    );
+    assert_eq!(outcome, Outcome::Pass);
+    std::fs::remove_dir_all(work).expect("remove the safe snapshot fixture directory");
+}
+
+/// A library function passes a reference to a suspend function as a suspend function value.
+#[test]
+fn wasm_library_references_a_suspend_function_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyReferencesASuspendFunction.kt");
+    let stem = "DependencyReferencesASuspendFunction";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library reference to a suspend function on {}",
+            target.name()
+        );
+    }
+}

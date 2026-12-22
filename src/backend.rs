@@ -21,6 +21,7 @@ mod dependency_facts;
 mod dependency_inline_bodies;
 mod dependency_metadata;
 pub mod fragment_actualization;
+pub mod kotlinc_crashes;
 pub(crate) use constructor_initializers::initializer_declarations;
 pub use constructor_initializers::ConstructorInitializerDeclaration;
 mod dependency_signature;
@@ -52,7 +53,7 @@ pub use dependency_facts::referenced_dependencies;
 pub use dependency_facts::{
     BackendCallableFact, BackendCompilerIntrinsic, BackendPropertyFact, BackendSemanticCallRole,
     CheckedBackendCallables, DependencyCallableSignature, DependencyClassifier,
-    DependencyFactError, DependencyGetterSignature,
+    DependencyFactError, DependencyGetterSignature, InheritedDefaultHolder,
 };
 pub(crate) use dependency_inline_bodies::{
     CheckedDependencyInlineBodies, CheckedDependencyInlineBody, PrepareDependencyInlineBodies,
@@ -256,7 +257,7 @@ pub trait Backend: Sync {
                 crate::diag::Span::new(0, 0),
                 self.capability_decline(declined.construct()),
             ),
-            CommonIrPreparationError::Invariant(error) => diags.error(
+            CommonIrPreparationError::Invariant(error) => diags.internal_error(
                 crate::diag::Span::new(0, 0),
                 format!("internal error: {error}"),
             ),

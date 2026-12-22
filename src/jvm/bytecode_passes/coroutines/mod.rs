@@ -159,7 +159,7 @@ pub(crate) struct StateMachine {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Transformed {
     /// Every suspension point is a tail call: no continuation class is generated.
-    TailCalls(MethodNode),
+    TailCalls(Box<MethodNode>),
     StateMachine(Box<StateMachine>),
 }
 
