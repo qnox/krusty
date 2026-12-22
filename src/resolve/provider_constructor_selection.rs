@@ -399,9 +399,16 @@ impl Checker<'_> {
                     // An anonymous function is excluded: kotlinc checks its written parameter
                     // types against the expected function type, which this standalone check
                     // would skip.
+                    // Written value-parameter types do not supply a receiver or context
+                    // parameters the expected function shape carries, so such a lambda stays
+                    // postponed for the selected parameter.
                     let explicit_lambda = is_lambda
                         && !self.file.anon_fun_lambdas.contains(&argument.0)
-                        && !self.lambda_parameters_are_contextual(argument);
+                        && !self.lambda_parameters_are_contextual(argument)
+                        && !self.functional_parameter_shape(element).is_some_and(|shape| {
+                            matches!(shape.kind(), TyKind::Fun(function)
+                                if function.has_receiver || function.context_count > 0)
+                        });
                     if unshaped_lambda || explicit_lambda {
                         let natural = self.check_unshaped_argument(
                             scope,

@@ -2,6 +2,10 @@ class Pair2<A, out R>(val a: A, val f: (A) -> R) {
     fun r(): R = f(a)
 }
 
+class WithReceiver<T>(val f: String.(Int) -> T) {
+    fun r(): T = "ab".f(1)
+}
+
 class Two<B, D, out R>(val b: B, val d: D, val f: (B) -> R, val g: (D) -> R) {
     fun second(): R = g(d)
 }
@@ -28,5 +32,10 @@ fun box(): String {
     // other producer's expectation; the variable is their common supertype.
     val both: Any = Two("s", 1, identityFunction(), identityFunction()).second()
     if (both != 1) return "both"
+
+    // The written value-parameter type does not supply the extension receiver: `length` still
+    // resolves against the expected `String`.
+    val receiver: Int = WithReceiver<Int>({ x: Int -> length + x }).r()
+    if (receiver != 3) return "receiver"
     return "OK"
 }
