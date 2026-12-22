@@ -4768,7 +4768,7 @@ impl<'a> Emitter<'a> {
     }
 
     fn completes_bottom_value(&self, expression: u32) -> bool {
-        !self.in_default_argument || self.ir.is_inline_copy(expression)
+        self.bottom_value_completes_at(expression)
     }
 
     /// Realize `IrExpr::PropertyRead` — the one place that decides what reading a Kotlin property
@@ -4777,103 +4777,8 @@ impl<'a> Emitter<'a> {
     /// and says whether it takes a receiver. A class this compilation is still emitting has no class file
     /// to ask, so it falls back to the JVM convention kotlinc itself follows: `get<Name>()`.
     fn emit_property_read(&mut self, operation: PropertyOperation<'_>, code: &mut CodeBuilder) {
-        use krusty::jvm::inline::PropertyAccess;
-        let receiver_ty = operation.receiver.map(|receiver| self.value_ty(receiver));
-        let receiver_class = self.ir.dispatch_classes.get(&operation.expression).copied();
-        let selected = self
-            .ir
-            .property_selected_accessors
-            .get(&operation.expression);
-        let stamped = self
-            .ir
-            .property_accessor_jvm_realizations
-            .get(&operation.expression);
-        // Resolution records a declaration type independently of where the owner was found. A JVM
-        // realization stamp is more specific (notably for a value-class-mangled accessor); otherwise
-        // the semantic declaration type supplies the descriptor and the node's logical type remains
-        // the value consumed by the surrounding expression.
-        let physical = stamped
-            .map(|(_, physical)| physical)
-            .or_else(|| selected.map(|(_, physical)| physical))
-            .or_else(|| {
-                self.ir
-                    .property_declaration_types
-                    .get(&operation.expression)
-            });
-        let declaration_ty = *physical.unwrap_or(operation.ty);
-        if let Some(realization) = self.property_realizations.get(operation.expression) {
-            let selected_accessor = selected.map(|(name, _)| name.as_str());
-            let access =
-                self.realized_property_read_access(&operation, realization, selected_accessor);
-            if let Some(mut access) = access {
-                self.retarget_explicit_backing_read(&operation, &mut access);
-                return self.emit_realized_property_read(&operation, access, code);
-            }
-        }
-        krusty::trace_compiler!(
-            "emit",
-            "property read owner={} name={} receiver={receiver_ty:?} declaration={:?}",
-            operation.owner,
-            operation.name,
-            declaration_ty,
-        );
-        if let Some(access) = self
-            .ir
-            .property_external_accessors
-            .get(&operation.expression)
-            .and_then(|accessor| self.bodies.external_property_access(*accessor))
-        {
-            return self.emit_realized_property_read(&operation, access, code);
-        }
-        // A source declaration from this compilation supplies the invocation shape; a checker-selected
-        // spelling refines only its otherwise-conventional accessor name.
-        if let Some(mut access) = self.declared_property_read_access(
-            operation.owner,
-            operation.name,
-            None,
-            selected.map(|(name, _)| name.as_str()),
-            operation.interface,
-            receiver_class,
-        ) {
-            self.retarget_explicit_backing_read(&operation, &mut access);
-            return self.emit_realized_property_read(&operation, access, code);
-        }
-        // A loaded classfile supplies the authoritative JVM realization, including static value-class
-        // accessors. The selected spelling intentionally carries no duplicate invocation shape.
-        if let Some(access) = self
-            .bodies
-            .property_read_access(operation.owner, operation.name)
-        {
-            return self.emit_realized_property_read(&operation, access, code);
-        }
-        let access = PropertyAccess::Accessor {
-            is_private: false,
-            owner: operation.owner,
-            // A sibling source class has no classfile in `bodies`, so this is the only realization
-            // that cannot read the exact JVM accessor spelling from a declaration. Exact selected
-            // spellings returned above; an unstamped ordinary property keeps Kotlin's convention.
-            name: stamped
-                .map(|(name, _)| name.clone())
-                .or_else(|| selected.map(|(name, _)| name.clone()))
-                .unwrap_or_else(|| krusty::names::property_getter_name(operation.name)),
-            // Keep the logical type on the node; the call boundary uses the JVM realization when
-            // present, otherwise the declaration type. That prevents calling generic `getA(): Object`
-            // as `getA(): A`, or mangled `getId-…(): String` as `getId-…(): Id`.
-            descriptor: method_descriptor(
-                &[],
-                ir_ty_to_jvm(&crate::annotation_kclass::annotation_member_read_type(
-                    self.classifiers,
-                    operation.owner,
-                    stored_value_ty(*physical.unwrap_or(operation.ty)),
-                )),
-            ),
-            is_static: false,
-            // Resolution carries source-module shape because a sibling class is not in `bodies`.
-            is_interface: operation.interface
-                || self.bodies.owner_is_interface_name(operation.owner),
-            static_receiver: None,
-        };
-        self.emit_realized_property_read(&operation, access, code)
+        let access = self.select_property_read_access(&operation);
+        self.emit_realized_property_read(&operation, access, code);
     }
 
     /// Realize `IrExpr::PropertyWrite` — the write analogue of [`Self::emit_property_read`], and the same
@@ -5344,7 +5249,7 @@ impl<'a> Emitter<'a> {
             e,
             false,
             &|id| self.completes_bottom_value(id),
-            &|_, _| false,
+            &|id, node| self.diverges_via_nothing_field_accessor(id, node),
         )
     }
 
@@ -5356,7 +5261,7 @@ impl<'a> Emitter<'a> {
             e,
             true,
             &|id| self.completes_bottom_value(id),
-            &|_, _| false,
+            &|id, node| self.diverges_via_nothing_field_accessor(id, node),
         )
     }
 

@@ -225,6 +225,84 @@ impl Emitter<'_> {
         }
     }
 
+    pub(super) fn select_property_read_access(
+        &self,
+        operation: &PropertyOperation<'_>,
+    ) -> krusty::jvm::inline::PropertyAccess {
+        use krusty::jvm::inline::PropertyAccess;
+        let receiver_class = self.ir.dispatch_classes.get(&operation.expression).copied();
+        let selected = self
+            .ir
+            .property_selected_accessors
+            .get(&operation.expression);
+        let stamped = self
+            .ir
+            .property_accessor_jvm_realizations
+            .get(&operation.expression);
+        let physical = stamped
+            .map(|(_, physical)| physical)
+            .or_else(|| selected.map(|(_, physical)| physical))
+            .or_else(|| {
+                self.ir
+                    .property_declaration_types
+                    .get(&operation.expression)
+            });
+        if let Some(realization) = self.property_realizations.get(operation.expression) {
+            let selected_accessor = selected.map(|(name, _)| name.as_str());
+            if let Some(mut access) =
+                self.realized_property_read_access(operation, realization, selected_accessor)
+            {
+                self.retarget_explicit_backing_read(operation, &mut access);
+                return access;
+            }
+        }
+        if let Some(access) = self
+            .ir
+            .property_external_accessors
+            .get(&operation.expression)
+            .and_then(|accessor| self.bodies.external_property_access(*accessor))
+        {
+            return access;
+        }
+        if let Some(mut access) = self.declared_property_read_access(
+            operation.owner,
+            operation.name,
+            None,
+            selected.map(|(name, _)| name.as_str()),
+            operation.interface,
+            receiver_class,
+        ) {
+            self.retarget_explicit_backing_read(operation, &mut access);
+            return access;
+        }
+        if let Some(access) = self
+            .bodies
+            .property_read_access(operation.owner, operation.name)
+        {
+            return access;
+        }
+        PropertyAccess::Accessor {
+            is_private: false,
+            owner: operation.owner,
+            name: stamped
+                .map(|(name, _)| name.clone())
+                .or_else(|| selected.map(|(name, _)| name.clone()))
+                .unwrap_or_else(|| krusty::names::property_getter_name(operation.name)),
+            descriptor: method_descriptor(
+                &[],
+                ir_ty_to_jvm(&crate::annotation_kclass::annotation_member_read_type(
+                    self.classifiers,
+                    operation.owner,
+                    stored_value_ty(*physical.unwrap_or(operation.ty)),
+                )),
+            ),
+            is_static: false,
+            is_interface: operation.interface
+                || self.bodies.owner_is_interface_name(operation.owner),
+            static_receiver: None,
+        }
+    }
+
     /// Emit one already-chosen realization of a property read: push the receiver (or drop it, when the
     /// realization takes none), perform the field load or accessor call, and bridge the physical result to
     /// the property read's Kotlin type.
@@ -650,14 +728,14 @@ impl Emitter<'_> {
         }
     }
 
-    /// `access$get<X>$p` / `access$set<X>$p` for the exact local property this inline template
-    /// must not name. The checked operation identity reaches its declaration layout directly;
-    /// emitted owner and field spellings remain classfile output facts, never lookup keys.
-    pub(super) fn exporting_instance_field_method(
-        &mut self,
+    fn exporting_instance_field_accessor_shape(
+        &self,
         operation: krusty::ir::ExprId,
         write: bool,
-    ) -> Option<u16> {
+    ) -> Option<(
+        crate::private_static_access::StaticOwner,
+        static_accessors::FieldAccessorShape,
+    )> {
         if !self.export_private_calls {
             return None;
         }
@@ -679,11 +757,9 @@ impl Emitter<'_> {
             return None;
         };
         let planned = self.run.static_accessor_plan.borrow();
-        static_accessors::cross_class_backing_field_method(
-            self.cw,
+        static_accessors::cross_class_backing_field_accessor_shape(
             self.ir,
             self.run,
-            &self.facade,
             &planned,
             None,
             static_accessors::BackingFieldAccess {
@@ -692,6 +768,34 @@ impl Emitter<'_> {
                 write,
             },
         )
+    }
+
+    pub(super) fn has_exporting_instance_field_method(
+        &self,
+        operation: krusty::ir::ExprId,
+        write: bool,
+    ) -> bool {
+        self.exporting_instance_field_accessor_shape(operation, write)
+            .is_some()
+    }
+
+    /// `access$get<X>$p` / `access$set<X>$p` for the exact local property this inline template
+    /// must not name. The checked operation identity reaches its declaration layout directly;
+    /// emitted owner and field spellings remain classfile output facts, never lookup keys.
+    pub(super) fn exporting_instance_field_method(
+        &mut self,
+        operation: krusty::ir::ExprId,
+        write: bool,
+    ) -> Option<u16> {
+        let (owner, shape) = self.exporting_instance_field_accessor_shape(operation, write)?;
+        Some(static_accessors::static_methodref(
+            self.cw,
+            self.ir,
+            &self.facade,
+            owner,
+            &shape.name,
+            &shape.descriptor,
+        ))
     }
 
     /// Store into an already-selected field. An exported inline template calls `access$set<X>$p`
