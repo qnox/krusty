@@ -363,7 +363,7 @@ impl Checker<'_> {
             .all(|error| matches!(error, CallArgMappingError::MissingRequired { .. }))
         {
             for error in &failure.errors {
-                self.diags.report_finding(keyword, error.finding());
+                self.diags.report_finding(keyword, error.finding(None));
             }
             return true;
         }
@@ -402,7 +402,7 @@ impl Checker<'_> {
                 .copied()
                 .flatten()
                 .unwrap_or(keyword);
-            self.diags.report_finding(name_span, error.finding());
+            self.diags.report_finding(name_span, error.finding(None));
         }
         true
     }

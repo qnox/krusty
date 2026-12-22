@@ -2559,13 +2559,11 @@ pub(crate) fn lower_value_classes(
                     {
                         strip.push((id, *arg));
                     } else if (!to_self && is_ref(type_operand))
-                        // `is X` on the unboxed value itself: the underlying is not an `X` instance, so
-                        // the `instanceof X` must run on the box, like the supertype case.
-                        || (to_self
-                            && matches!(
-                                op,
-                                krusty::ir::IrTypeOp::InstanceOf | krusty::ir::IrTypeOp::NotInstanceOf
-                            ))
+                        // `is T` on an unboxed value class always tests the box, never its carrier.
+                        || matches!(
+                            op,
+                            krusty::ir::IrTypeOp::InstanceOf | krusty::ir::IrTypeOp::NotInstanceOf
+                        )
                     {
                         ops.push((*arg, repr_ctx.box_op(*arg, x)));
                         if ir.written_casts.contains(&id)

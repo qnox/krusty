@@ -178,10 +178,15 @@ impl BodyLowering<'_> {
         let arg = self.expression(argument)?;
         let actual = self.lowered_type(arg);
         let erased = self.cast_erasure(target, true)?;
+        let shape = crate::ir::SafeCastShape {
+            erased,
+            same_erased_upper_bound: self.linker.same_erased_upper_bound(actual, target),
+            reified_target: self.header.is_reified(target.non_null()),
+        };
         let locals = &mut self.locals;
         let cast = self
             .ir
-            .safe_cast(arg, actual, target, erased, || locals.anonymous_slot());
+            .safe_cast(arg, actual, target, shape, || locals.anonymous_slot());
         Ok(self.typed(cast, ty))
     }
 

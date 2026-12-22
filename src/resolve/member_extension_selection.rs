@@ -629,7 +629,18 @@ impl Checker<'_> {
                 args,
                 arg_tys,
             },
-            SelectedParameters::new(&validation_params, &validation_params, None),
+            SelectedParameters::new(
+                CalleeDeclaration::Signature(CalleeSignature {
+                    name,
+                    params: &validation_params,
+                    call_sig: &candidate.call_sig,
+                    context_count: 0,
+                    ret: candidate.ret,
+                }),
+                &validation_params,
+                &validation_params,
+                None,
+            ),
             &candidate.call_sig,
             None,
         ) {
