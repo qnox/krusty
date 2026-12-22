@@ -1786,6 +1786,7 @@ impl<'a> Parser<'a> {
             name_span,
             primary_ctor_visibility: Visibility::Public,
             primary_ctor_visibility_span: None,
+            primary_ctor_is_actual: false,
             name,
             visibility: visibility_of(modifiers),
             annotations,
@@ -1961,6 +1962,7 @@ impl<'a> Parser<'a> {
         ClassDecl {
             primary_ctor_visibility: primary_constructor_prefix.visibility,
             primary_ctor_visibility_span: primary_constructor_prefix.visibility_span,
+            primary_ctor_is_actual: primary_constructor_prefix.is_actual,
             name,
             name_span,
             visibility: Visibility::Public,
@@ -2474,6 +2476,7 @@ impl<'a> Parser<'a> {
         let primary_constructor_prefix = self.parse_primary_constructor_prefix();
         let primary_ctor_visibility = primary_constructor_prefix.visibility;
         let primary_ctor_visibility_span = primary_constructor_prefix.visibility_span;
+        let primary_ctor_is_actual = primary_constructor_prefix.is_actual;
         let primary_constructor_annotations = primary_constructor_prefix.annotations;
         let primary_constructor_annotation_args = primary_constructor_prefix.annotation_args;
         let mut ctor_open_offset = primary_constructor_prefix.open_offset;
@@ -2599,6 +2602,7 @@ impl<'a> Parser<'a> {
             name_span,
             primary_ctor_visibility,
             primary_ctor_visibility_span,
+            primary_ctor_is_actual,
             name,
             visibility: Visibility::Public,
             annotations,
@@ -2765,6 +2769,7 @@ impl<'a> Parser<'a> {
             name_span,
             primary_ctor_visibility: Visibility::Public,
             primary_ctor_visibility_span: None,
+            primary_ctor_is_actual: false,
             name,
             visibility: Visibility::Public,
             annotations,
@@ -2887,6 +2892,7 @@ impl<'a> Parser<'a> {
         let synth = ClassDecl {
             primary_ctor_visibility: Visibility::Public,
             primary_ctor_visibility_span: None,
+            primary_ctor_is_actual: false,
             name: name.clone(),
             name_span: span,
             visibility: Visibility::Public,
@@ -3023,6 +3029,7 @@ impl<'a> Parser<'a> {
             name_span,
             primary_ctor_visibility: Visibility::Public,
             primary_ctor_visibility_span: None,
+            primary_ctor_is_actual: false,
             name,
             visibility: Visibility::Public,
             annotations,

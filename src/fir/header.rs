@@ -1106,7 +1106,8 @@ fn extract_file_stub_inventory(
                 initialization_order: None,
                 kind: DeclarationKind::Constructor,
                 visibility: class.primary_ctor_visibility,
-                flags: DeclarationFlags::default(),
+                flags: DeclarationFlags::default()
+                    .with(DeclarationFlags::ACTUAL, class.primary_ctor_is_actual),
             });
         }
         if let Some(companion) = class.companion {

@@ -11,6 +11,8 @@ use super::*;
 pub(super) struct PrimaryConstructorPrefix {
     pub(super) visibility: Visibility,
     pub(super) visibility_span: Option<Span>,
+    /// Whether `actual` is among the modifiers.
+    pub(super) is_actual: bool,
     pub(super) annotations: Vec<crate::ast::AnnotationRef>,
     pub(super) annotation_args: Vec<Vec<crate::ast::ExprId>>,
     /// Where the primary constructor starts: its first annotation, modifier, `constructor`
@@ -54,6 +56,7 @@ impl Parser<'_> {
             // The declared constructor visibility survives into `@Metadata` (and, for
             // `protected`, the JVM `<init>` access flags).
             prefix.visibility = visibility_of(&modifiers);
+            prefix.is_actual = modifiers.iter().any(|modifier| modifier == "actual");
             prefix.annotations = self.take_pending_annotations();
             prefix.annotation_args = self.take_pending_annotation_args();
         }

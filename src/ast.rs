@@ -1061,6 +1061,9 @@ pub struct ClassDecl {
     /// Span of an explicit primary-constructor visibility modifier. The data-copy visibility
     /// migration diagnostic points at the modifier rather than the whole constructor.
     pub primary_ctor_visibility_span: Option<Span>,
+    /// Whether the primary constructor wrote `actual` (`actual class C actual constructor()`).
+    /// Like every other member it actualizes, or fails to, independently of its class.
+    pub primary_ctor_is_actual: bool,
     /// Properties declared in the class *body* (`class C { val x = … }`) — backing field + accessor,
     /// initialized in the primary constructor.
     pub body_props: Vec<PropDecl>,
