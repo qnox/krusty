@@ -69,7 +69,7 @@ pub(crate) fn authenticate_file_private_global(
         &header,
         &function.name,
     )?;
-    declaration.operation.package = declaring_package(bodies, identity);
+    declaration.operation.package = declaring_package(bodies, identity)?;
     Ok(Some(declaration))
 }
 
@@ -217,7 +217,7 @@ pub(crate) fn authenticate(
         &header,
         selected.name(),
     )?;
-    declaration.operation.package = declaring_package(bodies, identity);
+    declaration.operation.package = declaring_package(bodies, identity)?;
     Ok(Some(declaration))
 }
 
@@ -226,8 +226,8 @@ pub(crate) fn authenticate(
 fn declaring_package(
     bodies: &KlibDeclarationBodies,
     identity: &KlibDependencyCallable,
-) -> Vec<String> {
-    match &identity.declaration {
+) -> Result<Vec<String>, KlibBodyDeclineReason> {
+    Ok(match &identity.declaration {
         KlibDeclarationSignature::Public(signature) => signature.package().segments().to_vec(),
         KlibDeclarationSignature::Accessor(signature) => {
             signature.property().package().segments().to_vec()
@@ -235,8 +235,8 @@ fn declaring_package(
         KlibDeclarationSignature::FileLocal { file, .. } => bodies
             .module_file_package(&identity.module, *file)
             .map(<[String]>::to_vec)
-            .unwrap_or_default(),
-    }
+            .ok_or(KlibBodyDeclineReason::Unjoined)?,
+    })
 }
 
 fn external_declaration(
