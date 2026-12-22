@@ -4,7 +4,6 @@
 # Regenerate both exact inventories with KRUSTY_BLESS_BOX_EXPECTATIONS=1 on a full local
 # wasm-wasi-klib run. The lists only shrink.
 annotations/instances/AnnotationInstantiationWithArray.kt
-annotations/instances/annotationFromStdlib.kt
 annotations/instances/annotationInstancesEmptyDefaultLowered.kt
 annotations/instances/inInlineFunction.kt
 annotations/instances/multimoduleTypeParams.kt
