@@ -13,7 +13,7 @@
 
 use super::encode::{Code, Function, FunctionImport, Module, ValType};
 use super::host::{NEW_STRING, SET_STRING_UNIT};
-use krusty::types::Ty;
+use krusty::ir::IrJsExternalCallback;
 
 /// The import module the loader's JavaScript functions are supplied under.
 const IMPORT_MODULE: &str = "js_code";
@@ -36,6 +36,48 @@ pub(super) enum Crossing {
     /// A Kotlin function value, which the loader wraps as a JavaScript function calling it
     /// through the module's export.
     Closure(Closure),
+    /// A nullable scalar, passed as two parameters: whether it is `null`, then its value.
+    Nullable(Scalar),
+}
+
+/// A scalar, and how its carrier converts to and from the JavaScript value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Scalar {
+    /// A number the JavaScript API converts itself.
+    Number,
+    /// A signed 64-bit integer, which is a `BigInt`.
+    Wide,
+    Boolean,
+    UnsignedInt,
+    UnsignedLong,
+}
+
+impl Scalar {
+    /// The JavaScript value of the carrier `value`.
+    fn js_value(self, value: &str) -> String {
+        match self {
+            Self::Number | Self::Wide => value.to_owned(),
+            Self::Boolean => format!("Boolean({value})"),
+            Self::UnsignedInt => format!("({value} >>> 0)"),
+            Self::UnsignedLong => format!("BigInt.asUintN(64, {value})"),
+        }
+    }
+
+    /// The carrier of the JavaScript value `value`.
+    fn kotlin_value(self, value: &str) -> String {
+        match self {
+            Self::Boolean => format!("({value} ? 1 : 0)"),
+            _ => value.to_owned(),
+        }
+    }
+
+    /// The carrier's zero, which a `null` is paired with.
+    fn zero(self) -> &'static str {
+        match self {
+            Self::Wide | Self::UnsignedLong => "0n",
+            _ => "0",
+        }
+    }
 }
 
 /// How a value crosses between a Kotlin function value and the JavaScript function that wraps it.
@@ -45,8 +87,16 @@ pub(super) enum CallbackValue {
     UnsignedInt,
     UnsignedLong,
     Boolean,
-    String { nullable: bool },
+    String {
+        nullable: bool,
+    },
     Unit,
+    /// A nullable scalar, which crosses as whether it is `null` and its value.
+    Nullable(Scalar),
+    /// A JavaScript reference, which the loader wraps as the module's opaque host value.
+    Reference {
+        nullable: bool,
+    },
 }
 
 /// The module's export that calls a Kotlin function value, and how the wrapper converts the
@@ -76,6 +126,14 @@ impl Closure {
                     CallbackValue::String { nullable } => {
                         format!("kotlinStringFromJs({argument}, {nullable})")
                     }
+                    CallbackValue::Reference { nullable } => {
+                        format!("kotlinJsReference({argument}, {nullable})")
+                    }
+                    CallbackValue::Nullable(scalar) => format!(
+                        "({argument} === null ? 1 : 0), ({argument} === null ? {} : {})",
+                        scalar.zero(),
+                        scalar.kotlin_value(&argument)
+                    ),
                 }
             })
             .collect::<Vec<_>>();
@@ -88,12 +146,18 @@ impl Closure {
                 .join(", ")
         );
         let wrapper = match self.result {
-            CallbackValue::Number => format!("(...args) => {call}"),
+            CallbackValue::Number | CallbackValue::Reference { .. } => {
+                format!("(...args) => {call}")
+            }
             CallbackValue::UnsignedInt => format!("(...args) => {call} >>> 0"),
             CallbackValue::UnsignedLong => format!("(...args) => BigInt.asUintN(64, {call})"),
             CallbackValue::Boolean => format!("(...args) => Boolean({call})"),
             CallbackValue::String { .. } => format!("(...args) => kotlinString({call})"),
             CallbackValue::Unit => format!("(...args) => {{ {call}; }}"),
+            CallbackValue::Nullable(scalar) => format!(
+                "(...args) => {{ const result = {call}; return result[0] ? null : {}; }}",
+                scalar.js_value("result[1]")
+            ),
         };
         let cached = format!(
             "kotlinFunction({value}, '{}', () => {wrapper})",
@@ -114,8 +178,14 @@ impl Closure {
 #[derive(Clone, Copy)]
 pub(super) enum JsResult {
     Direct,
-    String { nullable: bool },
-    Reference { nullable: bool },
+    String {
+        nullable: bool,
+    },
+    Reference {
+        nullable: bool,
+    },
+    /// A nullable scalar, which the module reads as whether it is `null` and its value.
+    Nullable(Scalar),
 }
 
 pub(super) enum JsSource {
@@ -142,6 +212,18 @@ pub(super) struct JsFunction {
 }
 
 impl JsFunction {
+    /// Whether the loader wraps a JavaScript reference as a Kotlin value for this function.
+    fn wraps_references(&self) -> bool {
+        matches!(self.result, JsResult::Reference { .. })
+            || self.crossings.iter().any(|crossing| {
+                matches!(crossing, Crossing::Closure(closure)
+                    if closure
+                        .parameters
+                        .iter()
+                        .any(|value| matches!(value, CallbackValue::Reference { .. })))
+            })
+    }
+
     /// Whether the loader reads a Kotlin string out of the module for this function.
     fn reads_strings(&self) -> bool {
         self.crossings.iter().any(|crossing| match crossing {
@@ -171,7 +253,7 @@ pub(super) struct JsFunctions {
     /// takes a string.
     string_reader: bool,
     /// The exports that call Kotlin function values, by the parameter and result types they take.
-    closure_exports: Vec<(Vec<Ty>, Ty, String)>,
+    closure_exports: Vec<(IrJsExternalCallback, String)>,
 }
 
 /// The JavaScript source of a function whose body is `js(code)`, as kotlinc writes it.
@@ -186,17 +268,19 @@ pub(super) fn arrow_function(parameters: &[String], code: &str, returns_the_call
 impl JsFunctions {
     /// The export that calls function values taking `params` and answering `ret`; `Err` carries the
     /// name of one that the caller must now define.
-    pub(super) fn closure_export(&mut self, params: &[Ty], ret: Ty) -> Result<String, String> {
-        if let Some((_, _, name)) = self
+    pub(super) fn closure_export(
+        &mut self,
+        callback: &IrJsExternalCallback,
+    ) -> Result<String, String> {
+        if let Some((_, name)) = self
             .closure_exports
             .iter()
-            .find(|(existing, answer, _)| existing == params && *answer == ret)
+            .find(|(existing, _)| existing == callback)
         {
             return Ok(name.clone());
         }
         let name = format!("krusty_call_function_{}", self.closure_exports.len());
-        self.closure_exports
-            .push((params.to_vec(), ret, name.clone()));
+        self.closure_exports.push((callback.clone(), name.clone()));
         Err(name)
     }
 
@@ -307,11 +391,7 @@ impl JsFunctions {
                  return string;\n}};\n"
             ));
         }
-        if self
-            .functions
-            .iter()
-            .any(|f| matches!(f.result, JsResult::Reference { .. }))
-        {
+        if self.functions.iter().any(JsFunction::wraps_references) {
             use super::js_external_reference::BOX_REFERENCE;
             source.push_str(&format!(
                 "const kotlinJsReferences = new WeakMap();\n\
@@ -351,22 +431,31 @@ impl JsFunctions {
         }
         source.push_str("const js_code = {\n");
         for (name, function) in self.functions.iter().enumerate() {
-            let parameters = (0..function.crossings.len())
-                .map(|parameter| format!("p{parameter}"))
-                .collect::<Vec<_>>();
-            let arguments = function
-                .crossings
-                .iter()
-                .zip(&parameters)
-                .map(|(crossing, parameter)| match crossing {
+            let mut parameters = Vec::new();
+            let mut arguments = Vec::new();
+            for crossing in &function.crossings {
+                let slot = parameters.len();
+                if let Crossing::Nullable(scalar) = crossing {
+                    parameters.push(format!("p{slot}"));
+                    parameters.push(format!("p{}", slot + 1));
+                    arguments.push(format!(
+                        "(p{slot} ? null : {})",
+                        scalar.js_value(&format!("p{}", slot + 1))
+                    ));
+                    continue;
+                }
+                let parameter = format!("p{slot}");
+                arguments.push(match crossing {
                     Crossing::Number | Crossing::Reference => parameter.clone(),
-                    Crossing::Closure(closure) => closure.wrapper(exports, parameter),
+                    Crossing::Closure(closure) => closure.wrapper(exports, &parameter),
                     Crossing::Boolean => format!("Boolean({parameter})"),
                     Crossing::UnsignedInt => format!("({parameter} >>> 0)"),
                     Crossing::UnsignedLong => format!("BigInt.asUintN(64, {parameter})"),
                     Crossing::String => format!("kotlinString({parameter})"),
-                })
-                .collect::<Vec<_>>();
+                    Crossing::Nullable(_) => unreachable!("two parameters, handled above"),
+                });
+                parameters.push(parameter);
+            }
             let call = match &function.source {
                 JsSource::Inline(code) => format!("({code})({})", arguments.join(", ")),
                 JsSource::GlobalBinding(_) => format!("{table}['{name}']()"),
@@ -378,6 +467,10 @@ impl JsFunctions {
                 JsResult::Reference { nullable } => {
                     format!("kotlinJsReference({call}, {nullable})")
                 }
+                JsResult::Nullable(scalar) => format!(
+                    "((value) => value === null ? [1, {}] : [0, value])({call})",
+                    scalar.zero()
+                ),
             };
             source.push_str(&format!(
                 "  '{name}': ({}) => {result},\n",

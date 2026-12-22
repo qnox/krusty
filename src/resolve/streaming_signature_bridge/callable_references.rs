@@ -100,7 +100,7 @@ impl ProductionSignatureSemantics<'_> {
         candidates.retain(|candidate| candidate.kind == crate::libraries::FnKind::Extension);
         for candidate in &mut candidates {
             if let Some(signature) =
-                self.demanded_source_signature(None, candidate.stable_declaration, demand)?
+                self.demanded_source_signature(candidate.stable_declaration, demand)?
             {
                 let result = signature.result.get();
                 match candidate.generic_sig.as_mut() {
@@ -171,14 +171,11 @@ impl ProductionSignatureSemantics<'_> {
     ) -> Result<Vec<Ty>, crate::fir::DiagnosticId> {
         let mut candidates_with_finalized_signatures = Vec::with_capacity(candidates.len());
         for mut candidate in candidates {
-            let signature = match self.demanded_source_signature(
-                Some(scope),
-                candidate.stable_declaration,
-                demand,
-            )? {
-                Some(signature) => Some(signature),
-                None => self.demanded_member_signature(candidate.stable_declaration, demand)?,
-            };
+            let signature =
+                match self.demanded_source_signature(candidate.stable_declaration, demand)? {
+                    Some(signature) => Some(signature),
+                    None => self.demanded_member_signature(candidate.stable_declaration, demand)?,
+                };
             if let Some(signature) = signature {
                 let parameters = signature
                     .parameters

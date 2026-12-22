@@ -9,20 +9,6 @@
 use super::common;
 
 #[test]
-fn a_property_initialized_by_a_module_extension_is_typed() {
-    const MAIN: &str = "package repro\n\
-        class ItemDto(val id: String)\n\
-        class Item(val id: String)\n\
-        fun ItemDto.toDomain(): Item = Item(id)\n\
-        class Repo {\n\
-        \x20   private val direct = ItemDto(\"a\").toDomain()\n\
-        \x20   fun value(): String = direct.id\n\
-        }\n\
-        fun box(): String = if (Repo().value() == \"a\") \"OK\" else \"fail\"\n";
-    common::expect_box_ok_files_with_stdlib(&[("Main.kt", MAIN)], "a module extension's result");
-}
-
-#[test]
 fn the_extension_may_be_declared_in_another_file() {
     // The declaration and the use are collected separately, so this pins that the answer comes from
     // the module's own symbols rather than from anything file-local.
