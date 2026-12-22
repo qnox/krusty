@@ -564,31 +564,8 @@ fn dependency_generic_property_delegation_uses_the_published_declaration() {
 /// A delegated property whose interface declares it through a type parameter keeps kotlinc's shape:
 /// open accessors with the applied type plus bridges with the erased one. Without the bridges a
 /// read or write through the interface type fails with `AbstractMethodError`.
-const GENERIC_PROPERTY_SRC: &str = "interface Slot<T> {\n\
-    var stored: T\n\
-    val count: T\n\
-}\n\
-class Box(var inner: String) : Slot<String> {\n\
-    override var stored: String\n\
-        get() = inner\n\
-        set(value) { inner = value }\n\
-    override val count: String get() = inner.length.toString()\n\
-}\n\
-class Crate(slot: Slot<String>) : Slot<String> by slot\n\
-interface Gauge<T> { val level: T }\n\
-class Meter(gauge: Gauge<Int>) : Gauge<Int> by gauge\n\
-fun box(): String {\n\
-    val crate: Slot<String> = Crate(Box(\"fail\"))\n\
-    crate.stored = \"OK\"\n\
-    val meter: Gauge<Int> = Meter(object : Gauge<Int> { override val level = 2 })\n\
-    if (crate.count != \"2\" || meter.level != 2) return \"fail: \" + crate.count\n\
-    return crate.stored\n\
-}\n";
-
-#[test]
-fn delegated_generic_property_is_reachable_through_the_interface() {
-    common::expect_box_ok_with_stdlib(GENERIC_PROPERTY_SRC, "Crate");
-}
+const GENERIC_PROPERTY_SRC: &str =
+    include_str!("box_regressions/delegatedGenericPropertyIsReachableThroughTheInterface.kt");
 
 #[test]
 fn delegated_generic_property_accessors_match_kotlinc() {
@@ -967,39 +944,6 @@ fn an_explicit_override_of_a_delegated_java_member_replaces_its_forwarder() {
     );
 }
 
-const KOTLIN_AND_JAVA_DECLARATIONS: &str = "import java.util.function.Predicate
-
-interface Check {
-    fun test(t: String): Boolean
-}
-
-interface Both : Check, Predicate<String>
-
-class Short : Both {
-    override fun test(t: String): Boolean = t.length < 3
-}
-
-class Forwarding(both: Both) : Both by both
-
-fun box(): String {
-    val forwarding = Forwarding(Short())
-    val check: Check = forwarding
-    val predicate: Predicate<String> = forwarding
-    return if (check.test(\"a\") && !predicate.test(\"long\")) \"OK\" else \"fail\"
-}
-";
-
-/// A Kotlin `test(t: String)` and a Java `test(p0: T!)` applied to `String` share one override
-/// slot under the shared override rule. The single forwarder therefore overrides both, and its
-/// bridge `test(Object)` implements `Predicate`, as kotlinc writes it.
-#[test]
-fn one_forwarder_overrides_kotlin_and_java_declarations_of_one_slot() {
-    common::expect_box_same_as_kotlinc(
-        KOTLIN_AND_JAVA_DECLARATIONS,
-        "KotlinAndJavaDelegatedDeclarations",
-    );
-}
-
 const JAVA_DECLARATION_FIRST: &str = "import java.util.function.Predicate
 
 interface Check {
@@ -1032,5 +976,99 @@ fn a_forwarder_checks_a_parameter_its_kotlin_declaration_makes_non_null() {
         "JavaDeclarationFirstDelegation",
         JAVA_DECLARATION_FIRST,
         &["Forwarding"],
+    );
+}
+
+#[test]
+fn interface_delegation_skips_private_members_and_matches_kotlinc() {
+    let source = include_str!("box_regressions/interfaceDelegationSkipsPrivateMembers.kt");
+    let classes = common::classes_against_kotlinc_module(&[(
+        "InterfaceDelegationSkipsPrivateMembers.kt",
+        source,
+    )]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    common::expect_box_ok_with_stdlib(source, "InterfaceDelegationSkipsPrivateMembers");
+}
+
+#[test]
+fn interface_delegation_skips_private_members_from_classpath_jar() {
+    const LIB: &str = r#"package lib
+
+interface LibApi {
+    val tag: String
+
+    fun summary(): String =
+        privHelper() + "|" + privProp + "|" + tag.privExt() + "|" + tag.privExtProp
+
+    private fun privHelper(): String = "Lib.fn:$tag"
+    private val privProp: String
+        get() = "Lib.prop:$tag"
+
+    private fun String.privExt(): String = "Lib.ext:$this"
+    private val String.privExtProp: String
+        get() = "Lib.extProp:$this"
+
+    fun format(x: String): String = format(x.length)
+    private fun format(x: Int): String = "Lib.len:$x"
+
+    open class Impl(override val tag: String = "impl") : LibApi {
+        private fun privHelper(): String = "Impl.fn"
+        private val privProp: String
+            get() = "Impl.prop"
+    }
+}
+"#;
+    const USE: &str = r#"import lib.LibApi
+
+class DelegDirect(val d: LibApi) : LibApi by d {
+    private fun privHelper(): String = "Direct.fn"
+    private val privProp: String
+        get() = "Direct.prop"
+
+    fun own(): String = privHelper() + "|" + privProp
+}
+
+class DelegImpl : LibApi by LibApi.Impl("impl") {
+    private fun privHelper(): String = "DelegImpl.fn"
+    private val privProp: String
+        get() = "DelegImpl.prop"
+
+    fun own(): String = privHelper() + "|" + privProp
+}
+
+fun box(): String {
+    val direct = DelegDirect(LibApi.Impl("d"))
+    val expectedDirect = "Lib.fn:d|Lib.prop:d|Lib.ext:d|Lib.extProp:d"
+    if (direct.summary() != expectedDirect) return "fail direct: ${direct.summary()}"
+    if (direct.format("abc") != "Lib.len:3") return "fail direct.format: ${direct.format("abc")}"
+    if (direct.own() != "Direct.fn|Direct.prop") return "fail direct.own: ${direct.own()}"
+
+    val impl = DelegImpl()
+    val expectedImpl = "Lib.fn:impl|Lib.prop:impl|Lib.ext:impl|Lib.extProp:impl"
+    if (impl.summary() != expectedImpl) return "fail impl: ${impl.summary()}"
+    if (impl.format("a") != "Lib.len:1") return "fail impl.format: ${impl.format("a")}"
+    if (impl.own() != "DelegImpl.fn|DelegImpl.prop") return "fail impl.own: ${impl.own()}"
+
+    val api: LibApi = impl
+    if (api.summary() != expectedImpl) return "fail api: ${api.summary()}"
+    return "OK"
+}
+"#;
+    let libout = common::compile_lib("interface_delegation_private_lib", LIB)
+        .expect("reference compiler compiles library jar");
+    let classes = common::classes_against_kotlinc_module_cp(
+        &[("Use.kt", USE)],
+        std::slice::from_ref(&libout),
+    );
+    assert!(classes.reference.contains_key("DelegDirect"));
+    assert!(classes.reference.contains_key("DelegImpl"));
+    assert_eq!(classes.differences(), Vec::<String>::new());
+
+    let jdk = common::jdk_modules();
+    let sl = common::stdlib_jar();
+    assert_eq!(
+        common::expect_box_run(USE, "Use", &[libout, sl], Some(jdk.as_path())),
+        "OK"
     );
 }

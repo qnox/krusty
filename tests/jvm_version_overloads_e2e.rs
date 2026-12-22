@@ -60,8 +60,6 @@ fn assert_source_set_classes_with_dependency(
 ) {
     let release = krusty::kotlin_version::KotlinVersion::V2_5_0;
     let name = release.to_string();
-    let table = krusty::features::FeatureTable::for_version(release)
-        .expect("Kotlin 2.5.0 has a feature table");
     let work = common::scratch_dir().expect("allocate a scratch directory");
     let reference = work.join("kotlinc");
     let mut args = Vec::new();
@@ -70,25 +68,8 @@ fn assert_source_set_classes_with_dependency(
         let path = work.join(file);
         std::fs::write(&path, source).expect("write the fixture");
         args.push(path.to_string_lossy().into_owned());
-        for token in source
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("// LANGUAGE:"))
-            .flat_map(str::split_whitespace)
-        {
-            let token = token.trim_end_matches(',');
-            args.extend(table.language_arguments(token));
-            if let Some(name) = token.strip_prefix('+') {
-                features.push(krusty::features::FeatureSetting {
-                    feature: name.to_string(),
-                    enabled: true,
-                });
-            } else if let Some(name) = token.strip_prefix('-') {
-                features.push(krusty::features::FeatureSetting {
-                    feature: name.to_string(),
-                    enabled: false,
-                });
-            }
-        }
+        args.extend(common::language_directives::kotlinc_args_for(release, source));
+        features.extend(common::language_directives::feature_settings(source));
     }
     let stdlib = common::kotlinc_server::kotlinc_lib_for_release(&name)
         .unwrap_or_else(|| panic!("kotlinc {name}"))
@@ -877,5 +858,29 @@ companion fun Owner.companionExtensionFun(
         "CompanionVersionOverloads",
         source,
         &["Owner", "CompanionVersionOverloadsKt"],
+    );
+}
+
+/// The wrapper that keeps no parameter of an inline function with a crossinline default lambda
+/// inlines the default: the object the declaration wraps around the lambda is regenerated inside the
+/// wrapper, as a class of the wrapper, and is part of the public inline ABI like the declaration's.
+#[test]
+fn an_inline_version_wrapper_regenerates_the_crossinline_object_of_its_default() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+
+fun invokeVersionedBlock(block: () -> String): String = block()
+
+inline fun crossinlineVersioned(
+    @IntroducedAt("1") crossinline block: () -> String = { "O" },
+): String = invokeVersionedBlock { block() }
+"#;
+    assert_classes_identical_on_2_5(
+        "CrossinlineVersionedDefault",
+        source,
+        &[
+            "CrossinlineVersionedDefaultKt$crossinlineVersioned$$inlined$crossinlineVersioned$default$1",
+            "CrossinlineVersionedDefaultKt$crossinlineVersioned$1",
+            "CrossinlineVersionedDefaultKt$crossinlineVersioned$2",
+        ],
     );
 }

@@ -23,6 +23,7 @@ mod builtin_operation_tests;
 mod call_result_tests;
 #[cfg(test)]
 mod call_target_tests;
+mod callable_reference_adapters;
 mod char_sequence_loops;
 mod checked;
 mod checked_arguments;
@@ -34,6 +35,7 @@ mod constant_evaluation;
 mod construction_target_tests;
 mod constructors;
 mod data_classes;
+mod delegated_calls;
 mod delegated_properties;
 mod dependency_templates;
 #[cfg(test)]
@@ -314,13 +316,18 @@ pub(crate) fn lower_body_with_context(
         lowering.inline_parameter_values =
             source_calls::InlineParameterValues::of_inline_function(&body);
     }
-    if !root_is_default {
+    if root_is_default {
+        lowering.enclosure = default_enclosure(lowering.expansion_enclosure);
+    } else {
         lowering.enclosure = lowering.expansion_enclosure;
     }
     lowering.prepare_local_delegate_plans()?;
     lowering.prepare_local_functions()?;
     lowering.realize_local_functions()?;
     lowering.in_default_argument = true;
+    if !root_is_default && !body.default_values().is_empty() {
+        lowering.enclosure = default_enclosure(lowering.expansion_enclosure);
+    }
     let defaults = body
         .default_values()
         .iter()
@@ -354,6 +361,11 @@ pub(crate) fn lower_body_with_context(
             Ok((default.parameter, value))
         })
         .collect::<Result<Vec<_>, FirLoweringFailure>>()?;
+    lowering.enclosure = if root_is_default {
+        default_enclosure(lowering.expansion_enclosure)
+    } else {
+        lowering.expansion_enclosure
+    };
     lowering.in_default_argument = root_is_default;
     let mut roots = lowering.equality_bound_prologue(declaration)?;
     for root in body.roots().iter().copied() {
@@ -596,6 +608,18 @@ fn root_enclosure(
         }),
         DeclarationKind::Initializer => classifier().map(crate::ir::IrEnclosure::ClassInitializer),
         _ => None,
+    }
+}
+
+fn default_enclosure(enclosure: Option<crate::ir::IrEnclosure>) -> Option<crate::ir::IrEnclosure> {
+    match enclosure {
+        Some(crate::ir::IrEnclosure::Function(function)) => {
+            Some(crate::ir::IrEnclosure::DefaultFunction(function))
+        }
+        Some(crate::ir::IrEnclosure::Constructor { class, ordinal }) => {
+            Some(crate::ir::IrEnclosure::DefaultConstructor { class, ordinal })
+        }
+        other => other,
     }
 }
 
@@ -1031,6 +1055,11 @@ impl<'a> BodyLowering<'a> {
         root: ExprId,
         cause: crate::fir::OriginId,
     ) {
+        let generated_kind = if self.body.is_plugin_operand_origin(cause) {
+            crate::fir::SyntheticOriginKind::PluginOperand
+        } else {
+            crate::fir::SyntheticOriginKind::GeneratedControlFlow
+        };
         for raw in first..self.ir.exprs.len() {
             let expression = u32::try_from(raw).expect("too many common IR expressions");
             self.ir
@@ -1038,19 +1067,29 @@ impl<'a> BodyLowering<'a> {
                 .entry(expression)
                 .or_insert(IrNodeOrigin::Synthetic {
                     cause,
-                    kind: crate::fir::SyntheticOriginKind::GeneratedControlFlow,
+                    kind: generated_kind,
                 });
         }
-        // A statement whose root is an expression that ends an inlined call (`d.code;`) keeps that
-        // provenance: the JVM still forgets the caller's line after the discarded root.
+        // A statement whose root is an expression that ends an inlined call (`d.code;`), a
+        // directly invoked lambda/reference, or a plugin-synthesized operand keeps that provenance.
         if !matches!(
             self.ir.fir_origins.get(&root),
             Some(IrNodeOrigin::Synthetic {
-                kind: crate::fir::SyntheticOriginKind::InlinedCall,
+                kind: crate::fir::SyntheticOriginKind::InlinedCall
+                    | crate::fir::SyntheticOriginKind::DirectInvokeBlock
+                    | crate::fir::SyntheticOriginKind::PluginOperand,
                 ..
             })
         ) {
-            self.ir.fir_origins.insert(root, IrNodeOrigin::Fir(cause));
+            let root_origin = if self.body.is_plugin_operand_origin(cause) {
+                IrNodeOrigin::Synthetic {
+                    cause,
+                    kind: crate::fir::SyntheticOriginKind::PluginOperand,
+                }
+            } else {
+                IrNodeOrigin::Fir(cause)
+            };
+            self.ir.fir_origins.insert(root, root_origin);
         }
     }
 }
@@ -1186,7 +1225,15 @@ pub(super) fn implicit_return_end(ir: &IrFile, value: ExprId) -> Option<u32> {
     // value that region returns, keep their own ends for SMAP and do not replace the call.
     // `suspendCoroutineUninterceptedOrReturn` is an inline call too, whose block is its body.
     let is_inline_call = |expression| {
-        ir.inline_regions.contains(&expression) || ir.is_unintercepted_suspension(expression)
+        ir.inline_regions.contains(&expression)
+            || ir.is_unintercepted_suspension(expression)
+            || matches!(
+                ir.fir_origins.get(&expression),
+                Some(crate::ir::IrNodeOrigin::Synthetic {
+                    kind: crate::fir::SyntheticOriginKind::DirectInvokeBlock,
+                    ..
+                })
+            )
     };
     let mut inline_call_end = is_inline_call(value);
     let mut returned = value;

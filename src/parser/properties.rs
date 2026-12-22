@@ -42,6 +42,7 @@ impl Parser<'_> {
         is_abstract: bool,
     ) -> PropDecl {
         let lateinit_span = declaration_modifiers::span(self, modifiers, "lateinit");
+        let const_span = declaration_modifiers::span(self, modifiers, "const");
         let annotations = self.take_pending_annotations();
         let annotation_args = self.take_pending_annotation_args();
         let context_params = std::mem::take(&mut self.pending_context_params);
@@ -121,6 +122,7 @@ impl Parser<'_> {
             let mut visibility = None;
             let mut visibility_span = None;
             let mut is_inline = false;
+            let mut inline_span = None;
             let mut is_external = false;
             loop {
                 self.skip_semicolons();
@@ -153,7 +155,10 @@ impl Parser<'_> {
                             visibility_span = Some(self.tok().span);
                         }
                     }
-                    is_inline |= self.keyword_text("inline");
+                    if self.keyword_text("inline") {
+                        is_inline = true;
+                        inline_span = Some(self.tok().span);
+                    }
                     is_external |= self.keyword_text("external");
                     self.bump();
                     continue;
@@ -211,6 +216,23 @@ impl Parser<'_> {
             let is_get = self.keyword_text("get");
             let accessor_keyword = self.tok().span;
             self.bump(); // 'get' / 'set'
+            if let Some(span) = inline_span {
+                let mut modifiers = crate::ast::WrittenModifiers::default();
+                modifiers.insert(crate::ast::ModifierKeyword::Inline);
+                self.file.declaration_prefixes.record(
+                    &[accessor_keyword.lo],
+                    crate::ast::DeclarationPrefix {
+                        start: span,
+                        keyword: accessor_keyword,
+                        visibility,
+                        declaration_start: accessor_declaration_start,
+                        classifier_keyword: None,
+                        modifiers,
+                        keywords: (0, 0),
+                    },
+                    &[(crate::ast::ModifierKeyword::Inline, span)],
+                );
+            }
             accessor_external |= is_external;
             if is_get {
                 getter_declared = true;
@@ -310,6 +332,7 @@ impl Parser<'_> {
             override_span: None,
             is_lateinit: lateinit_span.is_some(),
             lateinit_span,
+            const_span,
             is_external: accessor_external,
             is_expect: false,
             is_actual: false,

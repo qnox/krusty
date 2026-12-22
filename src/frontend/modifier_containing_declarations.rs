@@ -185,7 +185,11 @@ pub(super) fn check(file: &File, diagnostics: &mut DiagSink) {
     }
     findings.reports.sort_by_key(|(span, _)| span.lo);
     for (span, message) in findings.reports {
-        diagnostics.error(span, message);
+        diagnostics.error_named(
+            span,
+            crate::diag::names::WRONG_MODIFIER_CONTAINING_DECLARATION,
+            message,
+        );
     }
 }
 
@@ -272,7 +276,7 @@ impl Findings<'_> {
             self.reports.push((
                 span,
                 format!(
-                    "modifier '{}' is not applicable inside '{}'.",
+                    "Modifier '{}' is not applicable inside '{}'.",
                     modifier.keyword(),
                     container.description
                 ),

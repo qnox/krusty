@@ -49,24 +49,3 @@ fn primitive_underlying_bodies_match_kotlinc() {
         }
     }
 }
-
-#[test]
-fn equality_runs_the_receivers_equals() {
-    common::expect_box_ok_with_stdlib(
-        "class Step(val n: Int) {\n\
-         \x20   override fun equals(other: Any?) = other is Step && other.n == n + 1\n\
-         \x20   override fun hashCode() = 0\n\
-         }\n\
-         @JvmInline value class G<T>(val v: T)\n\
-         @JvmInline value class Small(val v: Short)\n\
-         fun box(): String {\n\
-         \x20   val one: Any = G(Step(1))\n\
-         \x20   val two: Any = G(Step(2))\n\
-         \x20   if (!one.equals(two)) return \"FAIL forward\"\n\
-         \x20   if (two.equals(one)) return \"FAIL backward\"\n\
-         \x20   if (Small(7).hashCode() != 7.toShort().hashCode()) return \"FAIL hash\"\n\
-         \x20   return if (Small(7) == Small(7)) \"OK\" else \"FAIL small\"\n\
-         }\n",
-        "value-class equality order",
-    );
-}

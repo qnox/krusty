@@ -192,16 +192,31 @@ pub(crate) fn explicit_setter_name(ir: &IrFile, setter: Option<u32>) -> Option<S
         .flatten()
 }
 
+const UNUSED_VAR: &str = "<unused var>";
+
 /// Kotlin metadata accepts only a declaration/producer-published semantic name. A lambda's `_`
 /// parameter, which declares no name, is kotlinc's `<unused var>` like an anonymous context
 /// parameter; a destructuring one is `<destruct>`.
 pub fn parameter_name(identity: &IrParameterIdentity) -> Option<&str> {
     match identity.role {
         IrParameterRole::AnonymousContextParameter { .. } | IrParameterRole::UnusedValue => {
-            Some("<unused var>")
+            Some(UNUSED_VAR)
         }
         IrParameterRole::DestructuredValue => Some(DESTRUCTURED),
         _ => identity.source_name.as_deref(),
+    }
+}
+
+/// Kotlin metadata name for a context parameter given its semantic kind and declared source name.
+pub(crate) fn context_parameter_name(
+    kind: crate::types::ContextParameterKind,
+    source_name: &str,
+) -> &str {
+    match kind {
+        crate::types::ContextParameterKind::Anonymous => UNUSED_VAR,
+        crate::types::ContextParameterKind::None
+        | crate::types::ContextParameterKind::Named
+        | crate::types::ContextParameterKind::LegacyReceiver => source_name,
     }
 }
 
