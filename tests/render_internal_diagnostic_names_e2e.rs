@@ -737,21 +737,24 @@ fun use() { one(1, 2, b = 3); Q(1, 2, y = 3) }
                 "TooManyAndNamed.kt:3:39: error: [NAMED_PARAMETER_NOT_FOUND] No parameter with name 'y' found.",
             ],
         },
-        // Type arguments whose count the classifier, typealias or constructor does not declare: kotlinc names each one and quotes the declaration.
+        // Type arguments whose count the classifier, typealias, function or constructor does not declare: kotlinc names each one and quotes the declaration.
         Case {
             file: "WrongTypeArgs.kt",
             source: "\
 class Box<T>(val t: T)
+fun <T> ident(x: T) = x
 fun f(b: Box) {}
+fun g() = ident<Int, Int>(1)
 fun k() = Box<Int, Int>(1)
 typealias A<T> = List<T>
 fun h(a: A) {}
 ",
             arguments: &[],
             diagnostics: &[
-                "WrongTypeArgs.kt:2:10: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'class Box<T> : Any'.",
-                "WrongTypeArgs.kt:3:14: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'constructor<T>(t: T): Box<T>'.",
-                "WrongTypeArgs.kt:5:10: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'typealias A<T> = List<T>'.",
+                "WrongTypeArgs.kt:3:10: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'class Box<T> : Any'.",
+                "WrongTypeArgs.kt:4:16: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'fun <T> ident(x: T): T'.",
+                "WrongTypeArgs.kt:5:14: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'constructor<T>(t: T): Box<T>'.",
+                "WrongTypeArgs.kt:7:10: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'typealias A<T> = List<T>'.",
             ],
         },
         // A block body that can reach its end where a value is required: kotlinc reports it at the

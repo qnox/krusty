@@ -11,6 +11,7 @@
 //! on every platform, and a platform's checks run only when compiling for it. Adding a check is
 //! one module plus one entry in the set it belongs to.
 
+mod collection_literal;
 mod jvm_static;
 mod tailrec;
 
@@ -51,25 +52,43 @@ pub(in crate::resolve) struct FunctionSubject {
     pub(in crate::resolve) is_public: bool,
 }
 
+/// What a typed expression is, as far as the expression checks go.
+pub(in crate::resolve) enum ExpressionKind {
+    /// A `[…]` written outside an annotation. `feature_unsupported` is the `UNSUPPORTED_FEATURE`
+    /// message of the `CollectionLiterals` feature when the file does not enable it.
+    CollectionLiteral { feature_unsupported: Option<String> },
+}
+
+/// A typed expression. The `Checker` builds it once the expression is finalized, so a check reads
+/// resolved facts only.
+pub(in crate::resolve) struct ExpressionSubject {
+    pub(in crate::resolve) spans: SourceSpans,
+    pub(in crate::resolve) kind: ExpressionKind,
+}
+
 type ClassCheck = fn(&ClassSubject, &mut Reporter<'_>);
 type FunctionCheck = fn(&FunctionSubject, &mut Reporter<'_>);
+type ExpressionCheck = fn(&ExpressionSubject, &mut Reporter<'_>);
 
 /// The checks one platform runs, per subject kind.
 struct CheckSet {
     class: &'static [ClassCheck],
     function: &'static [FunctionCheck],
+    expression: &'static [ExpressionCheck],
 }
 
 /// Checks every platform runs.
 const COMMON_CHECKS: CheckSet = CheckSet {
     class: &[tailrec::check],
     function: &[],
+    expression: &[collection_literal::check],
 };
 
 /// Checks only a JVM compilation runs.
 const JVM_CHECKS: CheckSet = CheckSet {
     class: &[],
     function: &[jvm_static::check],
+    expression: &[],
 };
 
 /// The platform set for `target`, if it has one.
@@ -110,11 +129,26 @@ pub(in crate::resolve) fn check_function(
     }
 }
 
+/// Run every expression check that applies to `target`.
+pub(in crate::resolve) fn check_expression(
+    target: CompilationTarget,
+    subject: &ExpressionSubject,
+    reporter: &mut Reporter<'_>,
+) {
+    for check in COMMON_CHECKS.expression.iter().chain(
+        platform_checks(target)
+            .into_iter()
+            .flat_map(|set| set.expression),
+    ) {
+        check(subject, reporter);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ast::ModifierKeyword;
-    use crate::diag::{DiagSink, Span};
+    use crate::diag::{DiagSink, DiagnosticName, Span};
     use crate::kotlin_version::{KotlinVersion, ReferenceProfile};
     use crate::types::type_name;
 
@@ -149,6 +183,54 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    fn collection_literal(feature_unsupported: Option<&str>) -> ExpressionSubject {
+        ExpressionSubject {
+            spans: SourceSpans {
+                default: Span::new(4, 9),
+                modifiers: Vec::new(),
+                annotations: Vec::new(),
+            },
+            kind: ExpressionKind::CollectionLiteral {
+                feature_unsupported: feature_unsupported.map(str::to_string),
+            },
+        }
+    }
+
+    fn run_expression(subject: &ExpressionSubject) -> Vec<String> {
+        let mut diags = DiagSink::new();
+        let mut reporter = Reporter::new(&mut diags, reference(), &[]);
+        check_expression(CompilationTarget::Jvm, subject, &mut reporter);
+        diags
+            .diags
+            .iter()
+            .map(|diagnostic| {
+                format!(
+                    "{}..{} {} {}",
+                    diagnostic.span.lo,
+                    diagnostic.span.hi,
+                    diagnostic.name.map_or("<unnamed>", DiagnosticName::as_str),
+                    diagnostic.msg
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_collection_literal_with_the_feature_off_reports_both_names_on_the_literal() {
+        assert_eq!(
+            run_expression(&collection_literal(Some("feature off"))),
+            [
+                "4..9 UNSUPPORTED_ARRAY_LITERAL_OUTSIDE_OF_ANNOTATION_ERROR Array literals outside of annotations are unsupported.",
+                "4..9 UNSUPPORTED_FEATURE feature off",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_collection_literal_with_the_feature_on_reports_nothing() {
+        assert!(run_expression(&collection_literal(None)).is_empty());
     }
 
     #[test]
