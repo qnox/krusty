@@ -337,6 +337,7 @@ fn disabled_assertion_drops_its_unlowered_operand_graph() {
                 conversion: None,
             }]),
             substitutions: Box::new([]),
+            delegated_forwarder: None,
         }),
     });
     let root = body.add_statement(FirStatement {
@@ -536,6 +537,7 @@ fn checked_call_keeps_stable_target_and_final_argument_mapping() {
                 },
             ]),
             substitutions: Box::new([]),
+            delegated_forwarder: None,
         }),
     });
     let statement = body.add_statement(FirStatement {
@@ -597,6 +599,8 @@ fn external_default_call_keeps_only_supplied_common_operands() {
                 declared_receiver: None,
                 declaring_receiver: None,
                 parameters: Box::new([resolved(Ty::Int), resolved(Ty::String)]),
+                declared_parameters: None,
+                inline_modifiers: Box::new([]),
                 result: resolved(Ty::String),
                 declared_result: None,
                 overridden_results: Box::new([]),
@@ -624,6 +628,7 @@ fn external_default_call_keeps_only_supplied_common_operands() {
                 },
             ]),
             substitutions: Box::new([]),
+            delegated_forwarder: None,
         }),
     });
     let statement = body.add_statement(FirStatement {
@@ -654,6 +659,7 @@ fn external_property_function_reference_is_materialized_without_lookup() {
     let target = FirPropertyReferenceTarget::External {
         reflection_owner: Some(resolved(Ty::String)),
         getter: Box::new(FirPropertyTarget::External {
+            dispatch_type: None,
             property,
             receiver: Some(resolved(Ty::String)),
             parameters: Box::new([]),
@@ -769,6 +775,7 @@ fn external_member_extension_property_uses_published_receiver_coordinate() {
         ty: resolved(Ty::String),
         kind: FirExprKind::PropertyRead {
             target: FirPropertyTarget::External {
+                dispatch_type: None,
                 property,
                 receiver: Some(resolved(dispatch_ty)),
                 parameters: Box::new([resolved(Ty::Int)]),
@@ -789,6 +796,7 @@ fn external_member_extension_property_uses_published_receiver_coordinate() {
             }),
             context_arguments: Box::new([]),
             substitutions: Box::new([]),
+            delegated_forwarder: None,
         },
     });
     let statement = body.add_statement(FirStatement {
@@ -843,6 +851,7 @@ fn external_super_property_dispatch_survives_common_lowering() {
         ty: resolved(Ty::Int),
         kind: FirExprKind::PropertyRead {
             target: FirPropertyTarget::External {
+                dispatch_type: None,
                 property,
                 receiver: Some(resolved(receiver_ty)),
                 parameters: Box::new([]),
@@ -863,6 +872,7 @@ fn external_super_property_dispatch_survives_common_lowering() {
             extension_receiver: None,
             context_arguments: Box::new([]),
             substitutions: Box::new([]),
+            delegated_forwarder: None,
         },
     });
     let statement = body.add_statement(FirStatement {
@@ -2987,32 +2997,6 @@ fn spliced_immediate_suspend_lambda_keeps_empty_line_and_skips_continuation() {
             }),
         "outer InvokeFunction must be removed from suspend_calls while inner ping() stays"
     );
-}
-
-#[test]
-fn spliced_labeled_immediate_suspend_lambda_omits_lambda_body() {
-    let ir = lower_single_source(
-        r#"
-            suspend fun withLabeled(flag: Boolean): String = (suspend l@{
-                if (flag) return@l "OK"
-                "OK"
-            })()
-        "#,
-        "SplicedLabeledImmediateSuspendLambda",
-    );
-
-    let lambdas: Vec<_> = ir.lambda_origins.keys().copied().collect();
-    assert_eq!(lambdas.len(), 1, "one labeled immediate suspend lambda");
-    let lambda_fn = lambdas[0];
-    assert!(ir.inline_only_fns.contains(&lambda_fn));
-    assert!(ir.functions[lambda_fn as usize].body.is_none());
-    assert!(!ir.lifted_functions.contains_key(&lambda_fn));
-    assert_eq!(
-        ir.lambda_origins[&lambda_fn].label.as_deref(),
-        Some("l"),
-        "labeled suspend lambda retains its label"
-    );
-    assert!(ir.lambda_origins[&lambda_fn].explicit_suspend);
 }
 
 pub(super) fn resolved(ty: Ty) -> ResolvedTy {

@@ -310,6 +310,9 @@ mod tests {
         let allowed = [
             "ast",
             "backend",
+            // The reporter every declaration check reports through; the JVM registers the checks
+            // that need its physical signatures with it and brings no facts of its own to core.
+            "checker_registry",
             // The JVM backend names the target it emits for.
             "compilation_target",
             "contracts",
@@ -930,6 +933,9 @@ mod tests {
             "klib_libraries",
             // The unit lowers under the reference profile its compilation was checked against.
             "kotlin_version",
+            // A constant folded into a string template is rendered by Kotlin's `String` value
+            // model, the one rule checked lowering folds a source template constant with.
+            "kt_string",
             "libraries",
             "metadata",
             "symbol_source",

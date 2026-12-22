@@ -99,7 +99,7 @@ impl Emitter<'_> {
         let owner = class_decl.fq_name();
         if field_in_static_storage(self.ir, class_decl, index as usize) {
             let store = (statement, receiver, value);
-            self.emit_static_storage_field(store, &owner, &name, field_ty, code);
+            self.emit_static_storage_field(store, class, &owner, &name, field_ty, code);
             return;
         }
         let reader = (!self.export_private_calls)
@@ -173,6 +173,7 @@ impl Emitter<'_> {
     fn emit_static_storage_field(
         &mut self,
         (statement, receiver, value): (u32, u32, u32),
+        class: ClassId,
         owner: &str,
         name: &str,
         field_ty: Ty,
@@ -181,8 +182,10 @@ impl Emitter<'_> {
         // A static-storage object field has no instance operand. Evaluate a non-trivial receiver only
         // for its effects; the value then runs on a clean stack. A property's own initializer store
         // has no receiver in kotlinc, so its `this` loads nothing.
+        let owner_name = self.ir.classes[class as usize].fq_name;
         if !self.reads_local_value(receiver)
             && !self.reads_singleton_receiver(receiver)
+            && !self.reads_own_singleton_instance(receiver, owner_name)
             && !self.ir.property_initializer_stores.contains(&statement)
         {
             self.emit_value(receiver, code);

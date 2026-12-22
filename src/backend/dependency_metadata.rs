@@ -485,6 +485,16 @@ impl DependencyExportSignatures {
         self.constructors.push((constructor, identity));
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn record_constructor_for_test(
+        &mut self,
+        class: crate::ir::ClassId,
+        secondary: Option<usize>,
+        identity: KlibDependencyCallable,
+    ) {
+        self.record_constructor(ExportedConstructor { class, secondary }, identity);
+    }
+
     /// Record a physically defined initializer without promising an allocation entry.
     pub(crate) fn record_constructor_declaration(
         &mut self,
@@ -796,6 +806,7 @@ mod tests {
         let read = ir.add_expr(IrExpr::GetValue(0));
         let call = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target,
                 default_provider: None,
                 params: Vec::new(),

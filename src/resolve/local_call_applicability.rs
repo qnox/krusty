@@ -107,6 +107,7 @@ pub(super) struct LexicalCallArguments<'a> {
     pub(super) names: Option<&'a [Option<String>]>,
     pub(super) candidate_tys: Option<&'a Vec<Ty>>,
     pub(super) callee: &'a str,
+    pub(super) origin: super::LexicalCallableOrigin,
 }
 
 impl<'a> Checker<'a> {
@@ -118,8 +119,12 @@ impl<'a> Checker<'a> {
         call: ExprId,
         sig: &mut Signature,
         arguments: LexicalCallArguments<'_>,
-    ) -> Option<Vec<Option<Ty>>> {
+    ) -> (
+        Option<Vec<Option<Ty>>>,
+        Option<Vec<super::context_argument_selection::ResolvedContextArgument>>,
+    ) {
         let mut inferred_type_arguments = None;
+        let context_sources;
         // Lexical member callables (notably methods on an enum-entry subclass) own the
         // same generic specialization step as local functions. The origin changes only
         // receiver realization; it must not leave `T` unsubstituted before argument
@@ -156,30 +161,48 @@ impl<'a> Checker<'a> {
             .unwrap_or_else(|| (0..actuals.len()).collect());
             let explicit = self.resolved_explicit_type_args(scope, call);
             let mut bindings = crate::symbol_resolver::seeded_gsig_binds(&generic, &explicit);
-            let inferred = crate::symbol_resolver::infer_generic_call_bindings(
+            // Every argument, a bare enclosing type variable included, is a constraint of the
+            // one solve: a formal that several arguments bind takes their joint solution. A
+            // variable a postponed body call still owns is that frame's to commit, not evidence.
+            let source = self.fed_source();
+            let inferred = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
+                &source,
                 &generic,
                 parameters
                     .iter()
                     .copied()
                     .zip(actuals.iter().copied())
-                    // A constructed symbolic type is useful evidence (`Context<T>` can
-                    // bind a helper's `U`); only a bare foreign type variable is wholly
-                    // postponed. Declaration identity keeps same-spelled formals apart.
-                    .filter(|(_, actual)| !actual.is_ty_param())
+                    .filter(|(_, actual)| {
+                        !actual.is_ty_param()
+                            || self.postponed_type_variables_in(*actual).is_empty()
+                    })
                     .map(|(parameter, actual)| (parameter, actual, false)),
                 sig.vararg_index,
             );
             for (formal, actual) in inferred {
                 bindings.entry(formal).or_insert(actual);
             }
+            let substitute = |ty: Ty, bindings: &crate::symbol_resolver::GSigBinds| {
+                crate::symbol_resolver::ty_subst_keep_unbound(ty, bindings)
+            };
+            let wanted: Vec<Ty> = generic
+                .params
+                .iter()
+                .take(self.lexical_context_count(arguments.origin))
+                .map(|&parameter| substitute(parameter, &bindings))
+                .collect();
+            context_sources = self.context_arguments_for_lexical_call(
+                scope,
+                &wanted,
+                Some((&generic, &mut bindings)),
+                sig,
+            );
             sig.params = generic
                 .params
                 .iter()
-                .map(|parameter| {
-                    crate::symbol_resolver::ty_subst_keep_unbound(*parameter, &bindings)
-                })
+                .map(|&parameter| substitute(parameter, &bindings))
                 .collect();
-            sig.ret = crate::symbol_resolver::ty_subst_keep_unbound(generic.ret, &bindings);
+            sig.ret = substitute(generic.ret, &bindings);
             inferred_type_arguments = Some(
                 generic
                     .formals
@@ -187,8 +210,13 @@ impl<'a> Checker<'a> {
                     .map(|formal| bindings.get(formal.as_str()).copied())
                     .collect::<Vec<_>>(),
             );
+        } else {
+            let wanted = &sig.params[..self
+                .lexical_context_count(arguments.origin)
+                .min(sig.params.len())];
+            context_sources = self.context_arguments_for_lexical_call(scope, wanted, None, sig);
         }
-        inferred_type_arguments
+        (inferred_type_arguments, context_sources)
     }
 
     /// A lexical member is a selected generic call like any other module member: its checked
@@ -256,6 +284,47 @@ enum class Mode {
                 .get(&call)
                 .map(|selected| selected.arguments()),
             Some([Some(Ty::String)].as_slice())
+        );
+    }
+
+    #[test]
+    fn local_call_binds_formal_from_an_enclosing_type_variable_argument() {
+        let source = "\
+fun <T> outer(outerValue: T): String {
+    fun <S : T> forward(value: S): String = \"$value\"
+    return forward(outerValue)
+}
+";
+        let mut diagnostics = DiagSink::new();
+        let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let info = info.expect("checked TypeInfo");
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+        let call = file
+            .expr_arena
+            .iter()
+            .enumerate()
+            .find_map(|(index, expr)| {
+                matches!(
+                    expr,
+                    Expr::Call { callee, .. }
+                        if matches!(file.expr(*callee), Expr::Name(name) if name == "forward")
+                )
+                .then_some(ExprId(index as u32))
+            })
+            .expect("forward call");
+        let Some(super::ResolvedCall::LocalFunction(local)) = info.resolved_calls.get(&call) else {
+            panic!("forward is not a resolved local function call");
+        };
+        // `S` is bound to the enclosing `T`, whose own bound is `Any?`; an unbound `S` would
+        // stay a type variable bounded by `T`.
+        let parameter = local.sig.params[0];
+        assert!(
+            matches!(
+                parameter.kind(),
+                crate::types::TyKind::TyParam(_, bound)
+                    if bound == Ty::nullable(Ty::obj("kotlin/Any"))
+            ),
+            "{parameter:?}"
         );
     }
 }

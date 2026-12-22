@@ -159,7 +159,7 @@ impl ProductionSignatureSemantics<'_> {
             }
         } else if let Some(source) = selected.source_key {
             if let Some(signature) =
-                self.demanded_source_signature(None, selected.stable_declaration, demand)?
+                self.demanded_source_signature(selected.stable_declaration, demand)?
             {
                 return self
                     .apply_demanded_source_callable(

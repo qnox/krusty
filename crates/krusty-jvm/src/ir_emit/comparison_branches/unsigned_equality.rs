@@ -92,6 +92,23 @@ impl Emitter<'_> {
         true
     }
 
+    /// Evaluate a mixed unsigned comparison in statement position and discard its Boolean.
+    pub(super) fn emit_unsigned_mixed_equality_discard(
+        &mut self,
+        lhs: ExprId,
+        rhs: ExprId,
+        code: &mut CodeBuilder,
+    ) -> bool {
+        let Some(shape) = self.unsigned_mixed(lhs, rhs) else {
+            return false;
+        };
+        self.emit_unsigned_equal(lhs, rhs, &shape, code);
+        if !code.is_dead() {
+            code.pop();
+        }
+        true
+    }
+
     fn unsigned_mixed(&self, lhs: ExprId, rhs: ExprId) -> Option<UnsignedMixed> {
         let left = self.unsigned_operand(lhs)?;
         let right = self.unsigned_operand(rhs)?;
