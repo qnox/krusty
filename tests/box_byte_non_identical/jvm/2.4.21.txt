@@ -478,7 +478,6 @@ funInterface/typealiasedFunInterface.kt
 function/localFunction2.kt
 functions/functionExpression/functionExpression.kt
 functions/functionExpression/functionLiteralExpression.kt
-functions/functionNtoString.kt
 functions/invoke/invoke.kt
 functions/invoke/kt3190.kt
 functions/kt47449.kt
@@ -508,13 +507,11 @@ inference/noCoercionToUniForNullableLambdaReturnType.kt
 inference/overrideGenericDefaultMethod.kt
 inference/pcla/callableReferenceAndCoercionToUnit.kt
 inference/pcla/callableReferencesProperCompletion.kt
-inference/pcla/issues/kt41164.kt
 inference/pcla/issues/kt45083.kt
 inference/pcla/issues/kt48633.kt
 inference/pcla/issues/kt60291b.kt
 inference/pcla/issues/kt63840b.kt
 inference/pcla/issues/kt63840c.kt
-inference/pcla/issues/kt66272.kt
 inference/pcla/issues/kt74819e.kt
 inference/pcla/issues/kt76058.kt
 inference/pcla/memberScope.kt
@@ -766,7 +763,6 @@ reflection/kClassCompanion.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithInline.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithoutInline.kt
 reflection/types/innerGenericArguments.kt
-reflection/types/typeArguments.kt
 reflection/types/useSiteVariance.kt
 regressions/ContinuationInterceptorLookupInSuspension.kt
 regressions/FunctionArgumentParameterVariance.kt
@@ -912,7 +908,6 @@ specialBuiltins/bridges.kt
 specialBuiltins/emptyMap.kt
 specialBuiltins/emptyStringMap.kt
 specialBuiltins/irrelevantRemoveAtOverride.kt
-specialBuiltins/notEmptyMap.kt
 specialBuiltins/redundantStubForSize.kt
 specialBuiltins/removeAtTwoSpecialBridges.kt
 statics/incInClassObject.kt

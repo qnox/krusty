@@ -54,7 +54,7 @@ impl BodyFirChecker<'_> {
         })?;
         let cause = self.expression_origin(source)?;
         let actual_type = self.expression_type(source)?;
-        let value = self.expression(source)?;
+        let value = self.expression_for_target(source, target_type)?;
         let conversion = self
             .selected_value_conversion(source, value, target_type, cause)?
             .filter(|conversion| {

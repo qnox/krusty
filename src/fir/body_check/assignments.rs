@@ -408,6 +408,23 @@ impl BodyFirChecker<'_> {
         }
     }
 
+    /// Check the RHS of a direct backing-field write against its declared property type.
+    pub(super) fn backing_field_write_value(
+        &mut self,
+        target: crate::fir::PropertyId,
+        value: ExprId,
+    ) -> Result<FirExprId, BodyCheckFailure> {
+        let expected = self
+            .index
+            .property(target)
+            .and_then(|header| self.index.signature(header.declaration))
+            .map(|signature| signature.result);
+        match expected {
+            Some(expected) => self.expression_for_target(value, expected),
+            None => self.expression(value),
+        }
+    }
+
     /// The parser represents `receiver.name op= rhs` as a write whose value contains the matching
     /// read and deliberately reuses the same receiver expression identity.
     fn is_compound_member_assignment(&self, receiver: ExprId, name: &str, value: ExprId) -> bool {

@@ -1327,6 +1327,95 @@ impl BodyFirChecker<'_> {
         Some(format!("{name}(...)").into())
     }
 
+    /// Whether a coerced value boundary with expected type `expected` adopts its target for a
+    /// `Nothing`-typed `!!` (`NotNullAssertion`), matching `kotlinc`'s `Fir2IrImplicitCastInserter`.
+    fn adopts_bottom_not_null_target(expected: Ty) -> bool {
+        if expected.upper_bound_admits_null() {
+            return false;
+        }
+        let non_null = expected.non_null();
+        non_null != Ty::obj("kotlin/Any")
+            && non_null != Ty::obj("java/lang/Object")
+            && expected.canonical_semantic() != Ty::Unit
+            && non_null != Ty::Nothing
+    }
+
+    /// Re-type a `Nothing`-typed `NotNullAssertion` (and through any enclosing `Elvis` RHS chain)
+    /// to `expected` at a coerced value boundary. Returns whether a `NotNullAssertion` was rewritten.
+    pub(super) fn adopt_bottom_not_null_target(
+        &mut self,
+        value: crate::fir::FirExprId,
+        expected: ResolvedTy,
+    ) -> bool {
+        if !Self::adopts_bottom_not_null_target(expected.get()) {
+            return false;
+        }
+        let Some(expr) = self.body.expr_mut(value) else {
+            return false;
+        };
+        if expr.ty.get() == Ty::Nothing {
+            if let FirExprKind::TypeOperation {
+                operation: FirTypeOperation::NotNullAssertion,
+                target,
+                ..
+            } = &mut expr.kind
+            {
+                expr.ty = expected;
+                *target = expected;
+                return true;
+            }
+        }
+        if let FirExprKind::Elvis { rhs, .. } = expr.kind {
+            if self.adopt_bottom_not_null_target(rhs, expected) {
+                if let Some(elvis) = self.body.expr_mut(value) {
+                    if elvis.ty.get() == Ty::Nothing {
+                        elvis.ty = expected;
+                    }
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Apply bottom-not-null target adoption at a lambda root, unwrapping a synthetic block if needed.
+    pub(super) fn adopt_lambda_root_bottom_not_null_target(
+        &mut self,
+        value: crate::fir::FirExprId,
+        expected: ResolvedTy,
+    ) {
+        if !Self::adopts_bottom_not_null_target(expected.get()) {
+            return;
+        }
+        if let Some(FirExprKind::Block {
+            result: Some(trailing),
+            ..
+        }) = self.body.expr(value).map(|expr| &expr.kind)
+        {
+            let trailing = *trailing;
+            if self.adopt_bottom_not_null_target(trailing, expected) {
+                if let Some(block) = self.body.expr_mut(value) {
+                    if block.ty.get() == Ty::Nothing {
+                        block.ty = expected;
+                    }
+                }
+            }
+            return;
+        }
+        self.adopt_bottom_not_null_target(value, expected);
+    }
+
+    /// Check `expression` at a coerced value boundary expecting `expected`.
+    pub(super) fn expression_for_target(
+        &mut self,
+        expression: ExprId,
+        expected: ResolvedTy,
+    ) -> Result<crate::fir::FirExprId, BodyCheckFailure> {
+        let value = self.expression(expression)?;
+        self.adopt_bottom_not_null_target(value, expected);
+        Ok(value)
+    }
+
     /// Materialize one frontend-committed value boundary. The target and any representation-changing
     /// conversion were already selected by resolution; this only embeds that checked decision in FIR.
     pub(super) fn value_at_selected_boundary(
@@ -1334,8 +1423,54 @@ impl BodyFirChecker<'_> {
         expression: ExprId,
         target: ResolvedTy,
     ) -> Result<crate::fir::FirExprId, BodyCheckFailure> {
-        let origin = self.expression_origin(expression)?;
         let value = self.expression(expression)?;
+        self.finish_selected_boundary(expression, value, target)
+    }
+
+    /// Materialize a declaration body's root value, adopting `target` onto trailing `Nothing`-typed
+    /// assertions only when the declaration wrote an explicit type.
+    pub(super) fn root_value_at_boundary(
+        &mut self,
+        expression: ExprId,
+        target: ResolvedTy,
+        explicit_target: bool,
+    ) -> Result<crate::fir::FirExprId, BodyCheckFailure> {
+        if explicit_target {
+            self.value_at_coerced_boundary(expression, target)
+        } else {
+            self.value_at_selected_boundary(expression, target)
+        }
+    }
+
+    /// Materialize one coerced value boundary (return, explicit local/property/default, condition,
+    /// or interface delegate) after adopting `target` onto any trailing `Nothing`-typed `!!`.
+    pub(super) fn value_at_coerced_boundary(
+        &mut self,
+        expression: ExprId,
+        target: ResolvedTy,
+    ) -> Result<crate::fir::FirExprId, BodyCheckFailure> {
+        let value = self.expression_for_target(expression, target)?;
+        self.finish_selected_boundary(expression, value, target)
+    }
+
+    /// Materialize a lambda result boundary after adopting `target` onto any trailing `Nothing`-typed `!!`.
+    pub(super) fn lambda_result_at_coerced_boundary(
+        &mut self,
+        expression: ExprId,
+        target: ResolvedTy,
+    ) -> Result<crate::fir::FirExprId, BodyCheckFailure> {
+        let value = self.expression(expression)?;
+        self.adopt_lambda_root_bottom_not_null_target(value, target);
+        self.finish_selected_boundary(expression, value, target)
+    }
+
+    fn finish_selected_boundary(
+        &mut self,
+        expression: ExprId,
+        value: crate::fir::FirExprId,
+        target: ResolvedTy,
+    ) -> Result<crate::fir::FirExprId, BodyCheckFailure> {
+        let origin = self.expression_origin(expression)?;
         let actual = self
             .body
             .expr(value)
@@ -1347,6 +1482,19 @@ impl BodyFirChecker<'_> {
             return Ok(value);
         };
         Ok(self.body.add_implicit_conversion(value, target, conversion))
+    }
+
+    /// Check an assigned value against `target` and return both the checked FIR expression and any
+    /// selected boundary conversion.
+    pub(super) fn checked_assigned_value(
+        &mut self,
+        value: ExprId,
+        target: ResolvedTy,
+        cause: OriginId,
+    ) -> Result<(crate::fir::FirExprId, Option<FirConversion>), BodyCheckFailure> {
+        let checked = self.expression_for_target(value, target)?;
+        let conversion = self.selected_value_conversion(value, checked, target, cause)?;
+        Ok((checked, conversion))
     }
 
     /// The value a block yields, including a fun-interface conversion recorded on a trailing lambda.
