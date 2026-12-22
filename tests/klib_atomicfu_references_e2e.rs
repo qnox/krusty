@@ -400,3 +400,17 @@ fn a_dependency_overrides_a_member_of_a_private_nested_interface() {
 fn an_uninlined_dependency_overrides_a_member_of_a_private_nested_interface() {
     atomicfu_consumer_runs(PRIVATE_INTERFACE_MEMBER, &["-Xklib-ir-inliner=disabled"]);
 }
+
+const PRIVATE_DEFAULT: &str =
+    include_str!("box_regressions/multimodule/DependencyPrivateNestedInterfaceDefaultBody.kt");
+/// A library calls a default body of an interface private to its enclosing class.
+#[test]
+fn a_dependency_calls_a_default_body_of_a_private_nested_interface() {
+    atomicfu_consumer_runs(PRIVATE_DEFAULT, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_calls_a_default_body_of_a_private_nested_interface() {
+    atomicfu_consumer_runs(PRIVATE_DEFAULT, &["-Xklib-ir-inliner=disabled"]);
+}
