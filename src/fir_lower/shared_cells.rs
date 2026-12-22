@@ -16,64 +16,76 @@ use crate::fir::{
     LocalValueId, ResolvedTy,
 };
 
-/// Lambdas in `body` that `BodyLowering` unconditionally splices in place (`{ ... }()`,
-/// `receiver.{ ... }()`, and `Array(size) { ... }` constructors).
-pub(super) fn direct_inlined_lambdas(body: &FirBody) -> HashSet<FirExprId> {
-    let mut direct = HashSet::default();
+/// The single lambda expression directly spliced by `site`, if any:
+/// - `{ ... }()` or `receiver.(...)()` (`FirExprKind::FunctionInvoke`),
+/// - `Array(size) { ... }` (`FirExprKind::ArrayConstruction` or `ArrayConstructor` call).
+pub(super) fn direct_inlined_lambda_of(body: &FirBody, site: FirExprId) -> Option<FirExprId> {
     let is_lambda = |expression: FirExprId| {
         matches!(
             body.expr(expression).map(|expr| &expr.kind),
             Some(FirExprKind::Lambda { .. })
         )
     };
-
-    for raw in 0..body.expression_count() {
-        let expression = FirExprId::from_raw(u32::try_from(raw).expect("too many FIR expressions"));
-        let Some(expr) = body.expr(expression) else {
-            continue;
-        };
-        match &expr.kind {
-            FirExprKind::FunctionInvoke { callee, .. } => {
-                let target = match body.expr(*callee).map(|callee| &callee.kind) {
-                    Some(FirExprKind::ExtensionFunctionBinding { callable, .. }) => *callable,
-                    _ => *callee,
-                };
-                if is_lambda(target) {
-                    direct.insert(target);
-                }
-            }
-            FirExprKind::ArrayConstruction {
-                initializer: Some(initializer),
-                ..
-            } if is_lambda(*initializer) => {
-                direct.insert(*initializer);
-            }
-            FirExprKind::Call(call)
-                if matches!(
-                    call.target,
-                    FirCallTarget::Classifier {
-                        operation: FirClassifierCallable::ArrayConstructor { .. },
-                        ..
-                    }
-                ) && call.dispatch_receiver.is_none()
-                    && call.extension_receiver.is_none() =>
-            {
-                if let [FirCallArgument::Expression { parameter: 0, .. }, FirCallArgument::Expression {
-                    parameter: 1,
-                    value,
-                    conversion: None,
-                }] = &*call.arguments
-                {
-                    if is_lambda(*value) {
-                        direct.insert(*value);
-                    }
-                }
-            }
-            _ => {}
+    let expr = body.expr(site)?;
+    match &expr.kind {
+        FirExprKind::FunctionInvoke { callee, .. } => {
+            let target = match body.expr(*callee).map(|callee| &callee.kind) {
+                Some(FirExprKind::ExtensionFunctionBinding { callable, .. }) => *callable,
+                _ => *callee,
+            };
+            is_lambda(target).then_some(target)
         }
+        FirExprKind::ArrayConstruction {
+            initializer: Some(initializer),
+            ..
+        } if is_lambda(*initializer) => Some(*initializer),
+        FirExprKind::Call(call) => array_constructor_direct_lambda(body, call),
+        _ => None,
     }
+}
 
-    direct
+/// The direct initializer lambda of a checked `Array(size, init)` classifier call with no
+/// outer receiver and no conversion on the initializer operand, if any.
+pub(super) fn array_constructor_direct_lambda(
+    body: &FirBody,
+    call: &crate::fir::FirCall,
+) -> Option<FirExprId> {
+    if !matches!(
+        call.target,
+        FirCallTarget::Classifier {
+            operation: FirClassifierCallable::ArrayConstructor { .. },
+            ..
+        }
+    ) || call.dispatch_receiver.is_some()
+        || call.extension_receiver.is_some()
+    {
+        return None;
+    }
+    let [FirCallArgument::Expression { parameter: 0, .. }, FirCallArgument::Expression {
+        parameter: 1,
+        value,
+        conversion: None,
+    }] = &*call.arguments
+    else {
+        return None;
+    };
+    matches!(
+        body.expr(*value).map(|expr| &expr.kind),
+        Some(FirExprKind::Lambda { .. })
+    )
+    .then_some(*value)
+}
+
+/// Lambdas in `body` that `BodyLowering` unconditionally splices in place (`{ ... }()`,
+/// `receiver.(...)()`, and `Array(size) { ... }` constructors).
+pub(super) fn direct_inlined_lambdas(body: &FirBody) -> HashSet<FirExprId> {
+    (0..body.expression_count())
+        .filter_map(|raw| {
+            let expression =
+                FirExprId::from_raw(u32::try_from(raw).expect("too many FIR expressions"));
+            direct_inlined_lambda_of(body, expression)
+        })
+        .collect()
 }
 
 /// Locals declared directly in `body` that must live in `IrExpr::RefNew` shared cells.
@@ -362,5 +374,32 @@ mod tests {
             }
         "#;
         assert!(has_shared_cell_ops(source, "InlineFunBoxes").0);
+    }
+
+    #[test]
+    fn receiver_bound_and_suspend_direct_invokes_keep_captures_out_of_shared_cells() {
+        let receiver_source = r#"
+            fun test(s: String): Int {
+                var count = 0
+                s.(fun String.(delta: Int) { count += length + delta })(3)
+                return count
+            }
+        "#;
+        assert_eq!(
+            has_shared_cell_ops(receiver_source, "ReceiverBoundDirectPlainLocals"),
+            (false, false, false, 0)
+        );
+
+        let suspend_source = r#"
+            suspend fun test(): Int {
+                var count = 0
+                (suspend { count += 4 })()
+                return count
+            }
+        "#;
+        assert_eq!(
+            has_shared_cell_ops(suspend_source, "SuspendDirectPlainLocals"),
+            (false, false, false, 0)
+        );
     }
 }

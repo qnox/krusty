@@ -996,7 +996,14 @@ impl BodyLowering<'_> {
                 if *suspend {
                     self.ir.suspend_calls.insert(invoke, result.get());
                 }
-                immediate_splice = super::inlining::splice_immediate_lambda(self, invoke, origin)?;
+                let direct_lambda =
+                    super::shared_cells::direct_inlined_lambda_of(self.body, expression_id);
+                immediate_splice = super::inlining::splice_immediate_lambda(
+                    self,
+                    invoke,
+                    origin,
+                    direct_lambda.is_some(),
+                )?;
                 invoke
             }
             FirExprKind::ExtensionFunctionBinding {

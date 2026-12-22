@@ -690,7 +690,11 @@ impl BodyLowering<'_> {
                     result,
                     element,
                     *size,
-                    Some((*initializer, parameters[1].get())),
+                    Some(super::arrays::ArrayInitializerInput {
+                        value: *initializer,
+                        ty: parameters[1].get(),
+                        direct_inlined: false,
+                    }),
                 )?,
             (FirClassifierCallable::SamConstructor { conversion }, [function]) => self
                 .sam_function_value_adapter(&conversion, *function)
