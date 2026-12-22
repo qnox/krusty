@@ -7,13 +7,42 @@ use super::common;
 const PROGRAM: &str =
     include_str!("box_regressions/crossinlineSuspendLambdaRetainedByPrivateInline.kt");
 
+/// A private suspend inline function that both invokes its suspend parameter and hands it to a
+/// suspend lambda. PLATFORM-SPECIFIC: the Wasm backend's IR expansion of such an inline function
+/// declines ("a call to an inline-only function that was not spliced"), so the program stays here
+/// rather than in the shared box regressions, which no lane may fail.
+const BOTH: &str = r#"import kotlin.coroutines.*
+
+private suspend fun <T> scoped(block: suspend () -> T): T = block()
+
+private suspend inline fun <T> twice(crossinline step: suspend () -> T): String {
+    val first = step()
+    val second = scoped { step() }
+    return "$first$second"
+}
+
+private fun <T> blocking(block: suspend () -> T): T {
+    var outcome: Result<T>? = null
+    block.startCoroutine(Continuation(EmptyCoroutineContext) { outcome = it })
+    return outcome!!.getOrThrow()
+}
+
+private class Counter(private var next: String) {
+    fun counted(): String = blocking { twice { next } }
+}
+
+fun box(): String {
+    val counted = Counter("K").counted()
+    return if (counted == "KK") "OK" else "Fail: $counted"
+}
+"#;
+
 fn byte_identical(class: &str) {
-    match common::byte_diff_against_kotlinc_cp(
-        "crossinline_suspend_regeneration",
-        PROGRAM,
-        class,
-        &[common::stdlib_jar()],
-    ) {
+    byte_identical_in("crossinline_suspend_regeneration", PROGRAM, class);
+}
+
+fn byte_identical_in(stem: &str, program: &str, class: &str) {
+    match common::byte_diff_against_kotlinc_cp(stem, program, class, &[common::stdlib_jar()]) {
         None => eprintln!("skip ({class}: reference toolchain unavailable)"),
         Some(Ok(())) => {}
         Some(Err(e)) => panic!("{e}"),
@@ -104,5 +133,29 @@ fn a_suspending_map_inlines_the_library_bytecode_into_the_suspend_function() {
             Some(Ok(())) => {}
             Some(Err(e)) => panic!("{e}"),
         }
+    }
+}
+
+#[test]
+fn a_lambda_both_invoked_and_retained_runs() {
+    let jdk = common::jdk_modules();
+    let cp = [common::stdlib_jar(), jdk.clone()];
+    assert_eq!(
+        common::compile_and_run_box(BOTH, "Main", &cp, Some(jdk.as_path()))
+            .expect("the program must compile and run"),
+        "OK"
+    );
+}
+
+#[test]
+fn a_lambda_both_invoked_and_retained_matches_kotlinc_in_every_class() {
+    for class in [
+        "Counter",
+        "Counter$counted$1",
+        "Crossinline_suspend_both_placementsKt",
+        "Counter$counted$1$invokeSuspend$$inlined$twice$1",
+        "Crossinline_suspend_both_placementsKt$twice$second$1",
+    ] {
+        byte_identical_in("crossinline_suspend_both_placements", BOTH, class);
     }
 }
