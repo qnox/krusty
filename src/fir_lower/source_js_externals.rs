@@ -75,6 +75,7 @@ pub(super) fn recipe(
 fn requires_separate_host_contract(identity: TypeName) -> bool {
     identity.starts_with("kotlin/wasm/")
         || [
+            "kotlin/JsFun",
             "kotlin/js/JsFun",
             "kotlin/js/JsModule",
             "kotlin/js/JsQualifier",
@@ -108,6 +109,7 @@ fn crossing(ty: Ty, callbacks: &mut Vec<IrJsExternalCallback>) -> Option<IrJsExt
 
 #[test]
 fn host_annotations_use_the_resolved_qualified_identity() {
+    assert!(requires_separate_host_contract(type_name("kotlin/JsFun")));
     assert!(requires_separate_host_contract(type_name(
         "kotlin/js/JsFun"
     )));

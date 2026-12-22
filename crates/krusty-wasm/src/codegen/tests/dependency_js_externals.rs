@@ -110,6 +110,7 @@ fn source_external_functions_run_against_the_javascript_host() {
 fn a_source_external_with_a_module_does_not_import_a_global_function() {
     let target = WasmTarget::Js;
     let source = r#"
+        @file:OptIn(kotlin.js.ExperimentalWasmJsInterop::class)
         import kotlin.js.JsModule
         @JsModule("host-module.mjs")
         external fun hostAdd(left: Int, right: Int): Int
@@ -132,7 +133,8 @@ fn a_source_external_with_a_module_does_not_import_a_global_function() {
 fn a_source_external_with_jsfun_does_not_import_a_global_function() {
     let target = WasmTarget::Js;
     let source = r#"
-        import kotlin.js.JsFun
+        @file:OptIn(kotlin.js.ExperimentalWasmJsInterop::class)
+        import kotlin.JsFun
         @JsFun("() => 13")
         external fun hostAnswer(): Int
         fun main() { println(hostAnswer()) }

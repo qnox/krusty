@@ -468,7 +468,8 @@ fn target_annotation(symbol: &KlibIrSymbol) -> bool {
         && matches!(&symbol.signature, KlibIrSignature::Public(signature)
         if matches!(signature.package().segments(), [first, second, ..]
                 if first == "kotlin" && second == "wasm")
-            || (signature.package().segments() == ["kotlin", "js"]
+            || ((signature.package().segments() == ["kotlin"]
+                || signature.package().segments() == ["kotlin", "js"])
                 && signature.declaration().segments() == ["JsFun", "<init>"]))
 }
 
