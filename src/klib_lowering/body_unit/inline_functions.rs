@@ -1000,8 +1000,19 @@ fn passed_to_retained_crossinline(
                     if let Ok(callee_body) = Expansion::body(ir, callee) {
                         visiting.push(callee);
                         let retained = args.iter().enumerate().any(|(position, argument)| {
+                            // A published body passes the lambda under an implicit coercion to its
+                            // function type.
+                            let mut value = *argument;
+                            while let IrExpr::TypeOp {
+                                op: IrTypeOp::ImplicitCoercion,
+                                arg,
+                                ..
+                            } = ir.expr(value)
+                            {
+                                value = *arg;
+                            }
                             let passed = matches!(
-                                ir.expr(*argument),
+                                ir.expr(value),
                                 IrExpr::GetValue(read) if *read == slot
                             ) && modes.get(position)
                                 == Some(&InlineExpansionMode::Splice);
