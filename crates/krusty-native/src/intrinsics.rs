@@ -11,6 +11,7 @@
 use krusty::types::any_member::AnyMember;
 use krusty::types::{SemanticCallableOwner, Ty, TyKind, TypeName};
 
+mod platform_process_facts;
 mod regex_decomposition;
 
 /// Exact selected declaration owner as the native runtime tables see it.
@@ -446,24 +447,7 @@ pub(super) fn runtime_function(signature: FunctionSignature<'_>) -> Option<Strin
         return regex_decomposition::runtime_function(signature);
     }
     if signature.owner.package_matches("kotlin/native") {
-        // The stdlib's two bodyless process facts behind `Platform.availableProcessors`: the
-        // `KOTLIN_NATIVE_AVAILABLE_PROCESSORS` override, which is absent unless set, and the
-        // count of processors the process may use.
-        return match (
-            signature.name,
-            signature.params,
-            signature.ret.canonical_semantic(),
-        ) {
-            ("Platform_getAvailableProcessorsEnv", [], text)
-                if text.is_nullable() && classifier_is(text.non_null(), "kotlin/String") =>
-            {
-                Some("kt_platform_available_processors_env".to_string())
-            }
-            ("Platform_getAvailableProcessors", [], Ty::Int) => {
-                Some("kt_platform_available_processors".to_string())
-            }
-            _ => None,
-        };
+        return platform_process_facts::runtime_function(signature);
     }
     if signature.owner.package_matches("kotlin/native/internal") {
         return match (
@@ -2797,26 +2781,6 @@ mod tests {
         assert_eq!(parse_double(&[Ty::Int, Ty::Int], Ty::Double), None);
         assert_eq!(parse_double(&[Ty::String, Ty::Int], Ty::Float), None);
         assert_eq!(parse_float(&[Ty::String, Ty::Int], Ty::Double), None);
-    }
-
-    #[test]
-    fn platform_process_facts_are_matched_by_their_whole_declaration() {
-        let read = |name, ret| runtime_function(function(package("kotlin/native"), name, &[], ret));
-        assert_eq!(
-            read("Platform_getAvailableProcessors", Ty::Int).as_deref(),
-            Some("kt_platform_available_processors")
-        );
-        assert_eq!(
-            read(
-                "Platform_getAvailableProcessorsEnv",
-                Ty::nullable(Ty::String)
-            )
-            .as_deref(),
-            Some("kt_platform_available_processors_env")
-        );
-        // The override is optional: a non-null `String` is not that declaration.
-        assert_eq!(read("Platform_getAvailableProcessorsEnv", Ty::String), None);
-        assert_eq!(read("Platform_getAvailableProcessors", Ty::Long), None);
     }
 
     #[test]
