@@ -1176,6 +1176,11 @@ fn compose_member_functions_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_abstract_members_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("abstractMembers");
+}
+
+#[test]
 fn compose_member_call_stability_follows_tracked_order_like_kotlinc() {
     assert_compose_fixture_matches_kotlinc("memberRuntimeStability");
 }
@@ -1196,6 +1201,11 @@ fn compose_call_arguments_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_calls_as_call_arguments_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("callsAsCallArguments");
+}
+
+#[test]
 fn compose_stored_lambdas_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("storedLambdas");
 }
@@ -1203,6 +1213,21 @@ fn compose_stored_lambdas_are_byte_identical_to_kotlinc() {
 #[test]
 fn compose_root_package_keys_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("rootPackageKeys");
+}
+
+#[test]
+fn compose_captured_call_arguments_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("capturedCallArguments");
+}
+
+#[test]
+fn compose_initializer_stability_arguments_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("initializerStabilityArguments");
+}
+
+#[test]
+fn compose_generic_class_members_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("genericClassMembers");
 }
 
 #[test]

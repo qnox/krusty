@@ -35,6 +35,10 @@ fn record_serialize_lines(
 /// The getter is chosen by the property's modality, so a target that cannot describe its result
 /// is an unsupported representation, never a reason to read the field instead.
 fn overridable_getter_descriptor(ctx: &PluginContext, property: &str, ty: &Ty) -> String {
+    // A target that names the getter by its property spells no descriptor for it.
+    if ctx.property_bound_getters() {
+        return String::new();
+    }
     super::ty_descriptor(ctx, ty).unwrap_or_else(|| {
         panic!("the target describes no getter result for overridable serialized property `{property}`")
     })

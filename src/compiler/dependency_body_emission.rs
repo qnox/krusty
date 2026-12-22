@@ -1112,6 +1112,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             program_module_name: anchor.program_module_name,
             stems: anchor.stems,
             origins: anchor.origins,
+            plugins_realized: false,
         };
 
         // Reserve only identities this concrete unit has already proved it will publish. The
@@ -1848,6 +1849,11 @@ impl BodylessExternalPreparation<'_, '_> {
         };
         if has_body {
             self.pending.push_back(callee);
+            return true;
+        }
+        // A member bound to a runtime entry that no provider records, a private member of a class
+        // the unit emits members of, is emitted with its class and realized by the runtime entry.
+        if emitted_roots::is_unpublished_runtime_entry(self.bodies, &callee) {
             return true;
         }
         // An abstract member of a class the unit materializes is a slot of its dispatch

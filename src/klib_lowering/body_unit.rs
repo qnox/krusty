@@ -1701,6 +1701,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         super::same_library_class::declared_override(
             identity,
             self.sources.declarations,
+            self.sources.bodies,
             supertypes,
             property,
             &|sub, owner| self.applied_supertype(sub, owner),
@@ -2577,6 +2578,22 @@ impl<'s> Linker<'_, 's> {
         // A host function has no body to queue; the target imports it.
         if let Some(declared) = host_imports::declare(ir, arena, function, &header) {
             self.functions.insert(identity.clone(), declared);
+            return Ok(declared);
+        }
+        // A member bound to a runtime entry is declared without a body and called through it.
+        if let Some(symbol) = crate::klib_libraries::runtime_entry_symbol(arena, function) {
+            let declared = declare_function(ir, &header);
+            ir.runtime_bindings.insert(
+                declared,
+                crate::ir::RuntimeBinding::Entry(symbol.to_owned()),
+            );
+            self.functions.insert(identity.clone(), declared);
+            if let Some(formals) = self.private_members.get_mut(identity) {
+                *formals = header.own_formals(function);
+            }
+            if let Some(receiver) = header.value_receiver() {
+                self.member_receivers.insert(identity.clone(), receiver);
+            }
             return Ok(declared);
         }
         let statements = block_statements(function)?;
