@@ -142,7 +142,6 @@ classes/nestedInitBlocksWithLambda.kt
 classes/typedDelegation.kt
 closures/captureExtensionReceiver.kt
 closures/captureInSuperConstructorCall/constructorParameterAndLocalCapturedInLambdaInLocalClass.kt
-closures/captureInSuperConstructorCall/kt4174a.kt
 closures/captureInSuperConstructorCall/localCapturedInAnonymousObjectInLocalClass2.kt
 closures/captureInSuperConstructorCall/localCapturedInLambdaInInnerClassInLocalClass.kt
 closures/captureInSuperConstructorCall/localFunctionCapturedInLambda.kt
@@ -693,7 +692,6 @@ localClasses/kt10835.kt
 localClasses/kt10835a.kt
 localClasses/kt2700.kt
 localClasses/kt3584.kt
-localClasses/kt4174.kt
 localClasses/kt45383.kt
 localClasses/localClassCaptureExtensionReceiver.kt
 localClasses/localDataClass.kt
@@ -716,9 +714,6 @@ nonLocalReturns/suspendConversion.kt
 objects/compoundAssignmentToArrayAccessToExtensionPropertyImportedFromObject.kt
 objects/compoundAssignmentToArrayAccessToPropertyImportedFromObject.kt
 objects/flist.kt
-objects/kt2663.kt
-objects/kt2663_3.kt
-objects/objectInLocalAnonymousObject.kt
 objects/objectLiteral.kt
 objects/objectVsClassInitialization_kt5291.kt
 objects/selfReferenceToCompanionObjectInInlineLambdaInSuperConstructorCall.kt
@@ -733,7 +728,6 @@ operatorConventions/kt14201_2.kt
 operatorConventions/overloadedSet.kt
 optimizations/kt20844.kt
 platformTypes/primitives/dec.kt
-platformTypes/primitives/hashCode.kt
 platformTypes/primitives/inc.kt
 primitiveTypes/equalityWithObject/intEqualsNullableIntWithSmartCasts.kt
 primitiveTypes/equalityWithObject/whenNullableBoxed.kt
@@ -766,7 +760,6 @@ reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithoutInline.kt
 reflection/types/innerGenericArguments.kt
 reflection/types/typeArguments.kt
 reflection/types/useSiteVariance.kt
-regressions/ContinuationInterceptorLookupInSuspension.kt
 regressions/FunctionValueWrongArityYieldsToReceiverMember.kt
 regressions/LambdaResultIntersectionArgument.kt
 regressions/LocalIntersectionArgument.kt

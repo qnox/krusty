@@ -261,6 +261,14 @@ impl BodyFirChecker<'_> {
         if let Some(form) = form {
             self.body.record_source_form(expression, form);
         }
+        if self.info.enhanced_values.contains(&source)
+            && matches!(
+                self.body.expr(expression).map(|e| &e.kind),
+                Some(FirExprKind::Call(_))
+            )
+        {
+            self.body.mark_enhanced_result(expression);
+        }
         Ok(expression)
     }
 

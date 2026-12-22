@@ -2988,3 +2988,12 @@ fn native_official_dependency_overrides_a_member_of_a_private_nested_interface_r
         "DependencyOverrideOfAPrivateNestedInterfaceMember",
     );
 }
+
+/// A library calls a default body of an interface private to its enclosing class.
+#[test]
+fn native_official_dependency_calls_a_default_body_of_a_private_nested_interface_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyPrivateNestedInterfaceDefaultBody.kt"),
+        "DependencyPrivateNestedInterfaceDefaultBody",
+    );
+}
