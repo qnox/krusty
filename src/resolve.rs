@@ -240,6 +240,7 @@ mod declaration_rules;
 mod declaration_usage;
 mod dependency_platform;
 mod deprecation_phase;
+mod expression_rules;
 mod java_class_property_reference;
 use deprecation_phase::DeprecationNames;
 mod classifier_access_diagnostics;
@@ -6698,6 +6699,12 @@ impl<'a> Checker<'a> {
         let expected = expected
             .filter(|expected| *expected != Ty::Error)
             .map(Ty::non_null);
+        // With the feature off, `[…]` outside an annotation is an array literal whatever it is
+        // expected to be: its elements build an array, and a mismatch with the expectation is the
+        // ordinary one. The expression checks report the literal itself.
+        if self.file.language.unsupported_collection_literals.is_some() {
+            return self.check_disabled_collection_literal(scope, call, args, span, expected);
+        }
         let Some(expected) = self.collection_literal_expectation(call, span, expected) else {
             return Ty::Error;
         };
@@ -6706,24 +6713,8 @@ impl<'a> Checker<'a> {
         // classifier rather than from the provisional parser spelling. Primitive and unsigned
         // arrays use their specialized vararg operation; `Array<T>` uses the reference one.
         if let Some((expected, element)) = expected.zip(expected.and_then(Ty::array_elem)) {
-            let kind = if expected.is_reference_array() {
-                crate::synthetics::SyntheticKind::ReferenceVararg
-            } else {
-                crate::synthetics::SyntheticKind::PrimitiveVararg(element)
-            };
-            let Some(result) = self.check_array_builtin(
-                scope,
-                call,
-                ArrayBuiltin::of(kind),
-                args,
-                span,
-                Some(element),
-            ) else {
-                return Ty::Error;
-            };
-            self.expr_lowers
-                .insert(call, ExprLowering::CompilerSynthetic(kind));
-            return result;
+            let kind = expression_rules::ArrayVarargKind::from_expected(expected, element);
+            return self.check_array_literal(scope, call, kind, args, span, Some(element));
         }
 
         let classifier = expected.and_then(Ty::kotlin_class_internal);
@@ -10150,9 +10141,8 @@ impl<'a> Checker<'a> {
                     let parameters = known_argument_parameters.as_deref();
                     self.record_call_reference_type_variable_inputs(args, signature, parameters);
                 }
-                // EXPLICIT type arguments (`build<C> { … }`): they bind the callee's formals ahead
-                // of any argument unification, so the lambda shape's receiver/params substitute to
-                // the written types instead of the formals' bounds.
+                // EXPLICIT type arguments (`build<C> { … }`) bind the callee's formals ahead of any
+                // argument unification: the lambda shape substitutes the written types, not bounds.
                 let explicit_type_args = self.resolved_explicit_type_args(scope, call);
                 let untyped_lambda_call = |partial| UntypedLambdaCall {
                     args,
@@ -10205,6 +10195,7 @@ impl<'a> Checker<'a> {
                     .map(|partial| {
                         self.receiverless_lambda_shape(
                             scope,
+                            call,
                             lambda_shape_family,
                             &fname,
                             untyped_lambda_call(partial),
@@ -42450,86 +42441,33 @@ impl<'a> Checker<'a> {
             kind,
             initializer_label,
         } = builtin;
-        let argument_names = self.file.call_arg_names.get(&call.0);
-        let whole_array_arguments = args
-            .iter()
-            .enumerate()
-            .map(|(index, &argument)| {
-                self.file.is_spread_arg(argument)
-                    || argument_names
-                        .and_then(|names| names.get(index))
-                        .is_some_and(Option::is_some)
-            })
-            .collect::<Vec<_>>();
-        for (&argument, &whole_array) in args.iter().zip(&whole_array_arguments) {
-            if whole_array && !self.file.is_spread_arg(argument) {
-                self.resolved_whole_array_vararg_args.insert(argument);
+        match kind {
+            SyntheticKind::ReferenceVararg => {
+                return Some(self.check_vararg_array_builtin(
+                    scope,
+                    call,
+                    expression_rules::ArrayVarargKind::Reference,
+                    args,
+                    span,
+                    element_hint,
+                ));
             }
+            SyntheticKind::PrimitiveVararg(elem) => {
+                return Some(self.check_vararg_array_builtin(
+                    scope,
+                    call,
+                    expression_rules::ArrayVarargKind::Primitive(elem),
+                    args,
+                    span,
+                    element_hint,
+                ));
+            }
+            _ => {}
         }
         // `Array<out Bound>` / `Array<in Bound>` constrains the produced array (and bounds a spread
         // array) but does not select its invariant element type. Infer that type from the arguments,
         // then let the enclosing assignability check validate `Array<T>` against the projection.
-        let raw_hint = element_hint;
-        let element_hint = raw_hint.filter(|element| element.projection_inner().is_none());
-        if let SyntheticKind::PrimitiveVararg(elem) = kind {
-            for (&argument, &whole_array) in args.iter().zip(&whole_array_arguments) {
-                let expected = if whole_array { Ty::array(elem) } else { elem };
-                let actual = self.expr_expected(scope, argument, expected);
-                self.expect_assignable(expected, actual, self.span(argument), "array element");
-            }
-            return Some(Ty::array(elem));
-        }
-        if kind == SyntheticKind::ReferenceVararg {
-            // An explicit type argument (`arrayOf<Byte>(1)`) or contextual `Array<T>` expectation fixes
-            // the element type; otherwise infer it as the common type of the arguments.
-            let mut elem: Option<Ty> = element_hint;
-            let arg_tys = args
-                .iter()
-                .zip(&whole_array_arguments)
-                .map(|(&argument, &whole_array)| {
-                    if !whole_array {
-                        return match element_hint {
-                            Some(expected) => self.expr_expected(scope, argument, expected),
-                            None => self.expr(scope, argument),
-                        };
-                    }
-                    self.reference_array_spread_element(scope, argument, raw_hint)
-                })
-                .collect::<Vec<_>>();
-            self.commit_checked_single_vararg_arguments(
-                scope,
-                call,
-                args,
-                &arg_tys,
-                &whole_array_arguments,
-            );
-            if element_hint.is_none() {
-                for &t in &arg_tys {
-                    elem = Some(match elem {
-                        Some(prev) => self.join(prev, t, span),
-                        None => t,
-                    });
-                }
-            }
-            if let Some(e) = elem {
-                for (&argument, &actual) in args.iter().zip(&arg_tys) {
-                    self.expect_assignable(e, actual, self.span(argument), "array element");
-                }
-            }
-            match elem {
-                // `arrayOf` always produces the semantic reference-array type `Array<T>`. Whether
-                // `T` needs a wrapper, value-class carrier, or another physical representation is
-                // exclusively a backend decision and cannot make a source element inapplicable.
-                Some(e) => return Some(Ty::obj_args("kotlin/Array", &[e])),
-                None => {
-                    self.diags.error(
-                        span,
-                        "krusty: empty arrayOf() needs an explicit type (unsupported)".to_string(),
-                    );
-                    return Some(Ty::Error);
-                }
-            }
-        }
+        let element_hint = element_hint.filter(|element| element.projection_inner().is_none());
         // Size constructor: `IntArray(n)`, or `IntArray(n, init)` where `init` is any expression
         // assignable to `(Int) -> Element`. Lambda literals and callable references are not different
         // call shapes; both receive the selected initializer parameter type here.
