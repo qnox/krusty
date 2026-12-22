@@ -1682,6 +1682,14 @@ impl super::IrFile {
             package_type_parameters(&mut function.type_params, names);
             declared_spellings(&mut function.spellings, names);
         }
+        for external in &mut self.source_external_functions {
+            for annotation in &mut external.annotations {
+                name(&mut annotation.identity, names);
+            }
+            for annotation in &mut external.file_annotations {
+                name(annotation, names);
+            }
+        }
         for property in &mut self.package_properties {
             property.ty = ty(property.ty, names);
             package_type_parameters(&mut property.type_params, names);

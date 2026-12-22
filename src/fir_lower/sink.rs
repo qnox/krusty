@@ -123,7 +123,6 @@ fn lower_function_override_plans(
 /// predeclare common-IR functions, and each accepted body is lowered and attached exactly once.
 pub struct CommonIrBodySink<'a> {
     source: SourceFileId,
-    target: Option<crate::compilation_target::CompilationTarget>,
     ir: &'a mut IrFile,
     failure: Option<FirFileLoweringFailure>,
     lowering_context: FileLoweringContext,
@@ -137,18 +136,8 @@ impl<'a> CommonIrBodySink<'a> {
         source: SourceFileId,
         ir: &'a mut IrFile,
     ) -> Result<Self, FirFileLoweringFailure> {
-        Self::new_for_target(index, source, ir, None)
-    }
-
-    pub(crate) fn new_for_target(
-        index: &ResolvedModuleIndex,
-        source: SourceFileId,
-        ir: &'a mut IrFile,
-        target: Option<crate::compilation_target::CompilationTarget>,
-    ) -> Result<Self, FirFileLoweringFailure> {
         let mut sink = Self {
             source,
-            target,
             ir,
             failure: None,
             lowering_context: FileLoweringContext::default(),
@@ -1396,15 +1385,6 @@ impl<'a> CommonIrBodySink<'a> {
                 is_static: class.is_none(),
                 dispatch_receiver: class.map(|class| self.ir.classes[class as usize].fq_name_id()),
             });
-            if self.target == Some(crate::compilation_target::CompilationTarget::WasmJs)
-                && declaration_header
-                    .flags
-                    .has(crate::fir::DeclarationFlags::EXTERNAL)
-            {
-                if let Some(recipe) = super::source_js_externals::recipe(index, callable)? {
-                    self.ir.js_externals.insert(function, recipe);
-                }
-            }
             // A member of a class an inline template declares in another file is compiled only to
             // be read; its source unit is gone, so it carries no declaration line, but it still
             // names its receiver, parameters and locals as the declaring file's own does.

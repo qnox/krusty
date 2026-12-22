@@ -54,6 +54,17 @@ pub struct IrPackageFunction {
     pub signature_span: crate::diag::Span,
 }
 
+/// A package function with an external declaration modifier. The checked function's source
+/// signature is the exact `IrPackageFunction` with this function identity. The target consumes
+/// these compact annotation facts to choose its external calling representation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IrSourceExternalFunction {
+    pub function: FunId,
+    pub flags: crate::fir::DeclarationFlags,
+    pub annotations: Box<[super::IrHeaderAnnotation]>,
+    pub file_annotations: Box<[TypeName]>,
+}
+
 /// Backend-neutral package-property declaration metadata. The checked property table retains its
 /// exact stable identity while bodies stream; this compact record is what survives into backend
 /// metadata formatting after common lowering has finished.

@@ -1,73 +1,88 @@
-//! Checked source declarations for the JavaScript host's global function adapters.
+//! Realize checked source external functions as the Wasm/JS global host adapters.
 
-use crate::fir::{DeclarationFlags, ResolvedCallableHeader, ResolvedModuleIndex};
-use crate::ir::{
-    IrJsExternal, IrJsExternalCallback, IrJsExternalOperation, IrJsExternalType, IrStaticPlacement,
+use krusty::fir::DeclarationFlags;
+use krusty::ir::{
+    IrFile, IrJsExternal, IrJsExternalCallback, IrJsExternalOperation, IrJsExternalType,
+    IrPackageFunction, IrSourceExternalFunction,
 };
-use crate::types::{type_name, Ty, TyKind, TypeName};
+use krusty::types::{type_name, Ty, TyKind, TypeName};
 
-use super::FirFileLoweringFailure;
+pub(super) fn realize(ir: &mut IrFile) -> Result<(), String> {
+    for external in &ir.source_external_functions {
+        let declaration = ir
+            .package_functions
+            .iter()
+            .find(|declaration| declaration.function == external.function)
+            .ok_or("an external function without its checked package declaration")?;
+        if let Some(recipe) = recipe(declaration, external) {
+            if ir.js_externals.insert(external.function, recipe).is_some() {
+                return Err(
+                    "a source external function with a second JavaScript host declaration".into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
 
 /// The ordinary global function contract. Unsupported external declarations remain bodyless,
 /// so the backend reports its existing explicit unsupported-declaration diagnostic.
-pub(super) fn recipe(
-    index: &ResolvedModuleIndex,
-    callable: ResolvedCallableHeader,
-) -> Result<Option<IrJsExternal>, FirFileLoweringFailure> {
-    if callable.shape.context_parameter_count != 0 || callable.shape.extension_receiver.is_some() {
-        return Ok(None);
-    }
-    let (declaration, _) = super::module_declarations::module_callable_record(index, callable.id)?;
-    if declaration.owner.is_some()
-        || declaration.placement != IrStaticPlacement::Package
-        || declaration.flags.has(DeclarationFlags::SUSPEND)
-        || declaration.flags.has(DeclarationFlags::COMPANION)
-        || !declaration.type_parameters.is_empty()
-        || !declaration.default_parameters.is_empty()
-        || declaration.vararg_parameter.is_some()
+fn recipe(
+    declaration: &IrPackageFunction,
+    external: &IrSourceExternalFunction,
+) -> Option<IrJsExternal> {
+    if !external.flags.has(DeclarationFlags::EXTERNAL)
+        || declaration.context_count != 0
+        || declaration.receiver.is_some()
+        || declaration.suspend
+        || declaration.companion
+        || !declaration.type_params.is_empty()
+        || declaration.param_defaults.iter().any(|&default| default)
+        || declaration.vararg_index.is_some()
     {
-        return Ok(None);
+        return None;
     }
-    if index
-        .file_applied_annotations(declaration.source.source)
+    if external
+        .file_annotations
         .iter()
-        .any(|annotation| requires_separate_host_contract(annotation.annotation))
-        || declaration
+        .copied()
+        .any(requires_separate_host_contract)
+        || external
             .annotations
             .iter()
             .any(|annotation| requires_separate_host_contract(annotation.identity))
     {
-        return Ok(None);
+        return None;
     }
-    let mut renamed = declaration
+    let mut renamed = external
         .annotations
         .iter()
         .filter(|annotation| annotation.identity == type_name("kotlin/js/JsName"));
     let name = match renamed.next() {
         Some(annotation) => match annotation.string_arguments.as_ref() {
             [name] if renamed.next().is_none() => name.to_string(),
-            _ => return Ok(None),
+            _ => return None,
         },
-        None => declaration.name.into(),
+        None => declaration.name.clone(),
     };
-    let Some(result) = by_value(declaration.result) else {
-        return Ok(None);
+    let Some(result) = by_value(declaration.ret) else {
+        return None;
     };
     let mut callbacks = Vec::new();
     let Some(parameters) = declaration
-        .parameters
+        .params
         .iter()
-        .map(|&ty| crossing(ty, &mut callbacks))
+        .map(|(_, ty)| crossing(*ty, &mut callbacks))
         .collect::<Option<Vec<_>>>()
     else {
-        return Ok(None);
+        return None;
     };
-    Ok(Some(IrJsExternal {
+    Some(IrJsExternal {
         operation: IrJsExternalOperation::GlobalCall { name },
         parameters,
         result,
         callbacks,
-    }))
+    })
 }
 
 /// The provider or target owns these explicit host contracts. Treating their declarations

@@ -288,6 +288,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         generated_secondary_constructors: _,
         class_type_aliases: _,
         package_functions: _,
+        source_external_functions: _,
         entry_point: _,
         box_entry: _,
         package_properties: _,

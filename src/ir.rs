@@ -224,7 +224,8 @@ pub use null_checks::{NullCheck, NullCheckSite};
 pub use operators::{IrBinOp, IrTypeOp};
 pub use overrides::{IrFunctionOverride, IrPropertyOverride};
 pub use package_declarations::{
-    IrEntryPoint, IrPackageFunction, IrPackageProperty, IrPackageTypeParameter, MainEntryParameters,
+    IrEntryPoint, IrPackageFunction, IrPackageProperty, IrPackageTypeParameter,
+    IrSourceExternalFunction, MainEntryParameters,
 };
 pub use progression::{IrProgressionSource, IrRuntimeConstruction, IrRuntimeFunction};
 pub use properties::{
@@ -1792,6 +1793,8 @@ pub struct IrFile {
     /// declaration records copied from finalized Pass-1 headers. A backend may combine them with
     /// the post-pass physical function realization, but must not reopen the frontend index.
     pub package_functions: Vec<IrPackageFunction>,
+    /// Checked external declaration facts for a sparse subset of this file's package functions.
+    pub source_external_functions: Vec<IrSourceExternalFunction>,
     /// The Kotlin `main` this file declares, if any. See [`IrEntryPoint`].
     pub entry_point: Option<IrEntryPoint>,
     /// The `fun box(): String` test entry this file declares, as the frontend selected it

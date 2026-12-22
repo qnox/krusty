@@ -27,7 +27,7 @@ pub struct IrJsExternalCallback {
 
 impl IrJsExternalCallback {
     /// Register the checked crossing contract, using one ordinal for equal callback shapes.
-    pub(crate) fn register(self, callbacks: &mut Vec<Self>, nullable: bool) -> IrJsExternalType {
+    pub fn register(self, callbacks: &mut Vec<Self>, nullable: bool) -> IrJsExternalType {
         let index = callbacks
             .iter()
             .position(|known| *known == self)
