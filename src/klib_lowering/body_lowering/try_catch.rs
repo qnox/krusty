@@ -62,7 +62,7 @@ impl BodyLowering<'_> {
         if ty == Ty::Unit {
             return Ok(lowered);
         }
-        self.branch_value(lowered, ty)
+        self.branch_result_value(branch, lowered, ty)
     }
 }
 

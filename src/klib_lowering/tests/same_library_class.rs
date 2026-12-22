@@ -2057,12 +2057,30 @@ private interface Empty : WithMembers
 
 private interface Derived : Empty
 
+interface PublicWithMembers {
+    fun accept(value: String): String
+}
+
+private interface EmptyPublic : PublicWithMembers
+
+private interface DerivedPublic : EmptyPublic
+
+interface PublicMarker
+
+private interface EmptyMarker : PublicMarker
+
+private interface DerivedMarker : EmptyMarker
+
 fun probe(target: Any?): Boolean = target is Derived
+
+fun probePublic(target: Any?): Boolean = target is DerivedPublic
+
+fun probeMarker(target: Any?): Boolean = target is DerivedMarker
 "#;
 
-/// A non-public interface that declares nothing itself but inherits members from another has
-/// members: one extending it would share their numbers, so the chain is declined as the direct
-/// extension is.
+/// A non-public interface that declares nothing itself but inherits members from another (private
+/// or published) has members: one extending it would share their numbers, so the chain is declined
+/// as the direct extension is. A chain over memberless interfaces takes no number and installs.
 #[test]
 fn official_klib_private_interface_extending_one_that_inherits_members_is_declined() {
     let Some((_, lowered)) =
@@ -2076,6 +2094,27 @@ fn official_klib_private_interface_extending_one_that_inherits_members_is_declin
             "a non-public interface extending a non-public interface that declares members"
         ))
     );
+    let Some((_, lowered_public)) = lower_fixture_function(
+        "private-interface-chain-public",
+        PRIVATE_INTERFACE_CHAIN,
+        "probePublic",
+    ) else {
+        return;
+    };
+    assert_eq!(
+        lowered_public,
+        Err(super::super::KlibBodyDeclineReason::UnsupportedOperation(
+            "a non-public interface extending a non-public interface that declares members"
+        ))
+    );
+    let Some((_, lowered_marker)) = lower_fixture_function(
+        "private-interface-chain-marker",
+        PRIVATE_INTERFACE_CHAIN,
+        "probeMarker",
+    ) else {
+        return;
+    };
+    assert_eq!(lowered_marker, Ok(()));
 }
 
 mod hierarchy_publication;

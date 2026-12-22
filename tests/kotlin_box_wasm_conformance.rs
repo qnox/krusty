@@ -1300,71 +1300,6 @@ fn wasm_library_inline_bound_of_a_private_nested_classifier_runs() {
 }
 
 #[test]
-fn wasm_library_overrides_a_member_of_a_private_nested_interface_runs() {
-    let source = include_str!(
-        "box_regressions/multimodule/DependencyOverrideOfAPrivateNestedInterfaceMember.kt"
-    );
-    let stem = "DependencyOverrideOfAPrivateNestedInterfaceMember";
-    super::box_reference_classes::checked_box(source, stem)
-        .expect("pinned kotlinc must run the module graph");
-    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
-    let units = krusty::conformance::module_units(&modules);
-    for target in WasmTarget::ALL {
-        let lane = WasmLane { target };
-        assert!(focused_wasm_lane_available(&lane, stem));
-        assert_eq!(
-            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
-            Outcome::Pass,
-            "a library member of a private nested interface on {}",
-            target.name()
-        );
-    }
-}
-
-#[test]
-fn wasm_library_calls_a_default_body_of_a_private_nested_interface_runs() {
-    let source =
-        include_str!("box_regressions/multimodule/DependencyPrivateNestedInterfaceDefaultBody.kt");
-    let stem = "DependencyPrivateNestedInterfaceDefaultBody";
-    super::box_reference_classes::checked_box(source, stem)
-        .expect("pinned kotlinc must run the module graph");
-    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
-    let units = krusty::conformance::module_units(&modules);
-    for target in WasmTarget::ALL {
-        let lane = WasmLane { target };
-        assert!(focused_wasm_lane_available(&lane, stem));
-        assert_eq!(
-            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
-            Outcome::Pass,
-            "a library default body of a private nested interface on {}",
-            target.name()
-        );
-    }
-}
-
-#[test]
-fn wasm_library_references_a_private_nested_class_constructor_runs() {
-    let source = include_str!(
-        "box_regressions/multimodule/DependencyReferencesAPrivateNestedClassConstructor.kt"
-    );
-    let stem = "DependencyReferencesAPrivateNestedClassConstructor";
-    super::box_reference_classes::checked_box(source, stem)
-        .expect("pinned kotlinc must run the module graph");
-    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
-    let units = krusty::conformance::module_units(&modules);
-    for target in WasmTarget::ALL {
-        let lane = WasmLane { target };
-        assert!(focused_wasm_lane_available(&lane, stem));
-        assert_eq!(
-            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
-            Outcome::Pass,
-            "a Wasm library references the constructor of a private nested class on {}",
-            target.name()
-        );
-    }
-}
-
-#[test]
 fn wasm_library_references_a_generic_class_constructor_runs() {
     let source =
         include_str!("box_regressions/multimodule/DependencyReferencesGenericConstructor.kt");
@@ -1719,6 +1654,41 @@ fn wasm_library_not_null_assertion_into_a_nullable_property_runs() {
             target.name()
         );
     }
+}
+
+fn assert_wasm_multimodule_program_runs(source: &str, stem: &str, label: &str) {
+    super::box_reference_classes::checked_box(source, stem)
+        .unwrap_or_else(|error| panic!("pinned kotlinc must run {label}: {error}"));
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "{label} on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_library_body_constructs_and_compares_annotation_runs() {
+    assert_wasm_multimodule_program_runs(
+        include_str!("box_regressions/multimodule/DependencyBodyConstructsAnnotation.kt"),
+        "DependencyBodyConstructsAnnotation",
+        "a library annotation construction and comparison",
+    );
+}
+
+#[test]
+fn wasm_library_body_reads_annotation_property_runs() {
+    assert_wasm_multimodule_program_runs(
+        include_str!("box_regressions/multimodule/DependencyBodyReadsAnnotationProperty.kt"),
+        "DependencyBodyReadsAnnotationProperty",
+        "a library annotation property read",
+    );
 }
 
 // PLATFORM-SPECIFIC: Wasm's checked-access default and host trap are independent of the portable
@@ -3119,4 +3089,69 @@ fn wasm_links_a_library_s_value_classes_from_its_klib() {
         include_str!("box_regressions/multimodule/libraryValueClasses.kt"),
         "wasmLibraryValueClasses",
     );
+}
+
+#[test]
+fn wasm_library_overrides_a_member_of_a_private_nested_interface_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyOverrideOfAPrivateNestedInterfaceMember.kt"
+    );
+    let stem = "DependencyOverrideOfAPrivateNestedInterfaceMember";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library member of a private nested interface on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_library_calls_a_default_body_of_a_private_nested_interface_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyPrivateNestedInterfaceDefaultBody.kt");
+    let stem = "DependencyPrivateNestedInterfaceDefaultBody";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library default body of a private nested interface on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_library_references_a_private_nested_class_constructor_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyReferencesAPrivateNestedClassConstructor.kt"
+    );
+    let stem = "DependencyReferencesAPrivateNestedClassConstructor";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a Wasm library references the constructor of a private nested class on {}",
+            target.name()
+        );
+    }
 }

@@ -1381,37 +1381,6 @@ fn native_official_dependency_inline_bound_of_a_private_nested_classifier_runs()
     );
 }
 
-/// A library class implements a member of a class-private interface that an inline member calls.
-#[test]
-fn native_official_dependency_overrides_a_member_of_a_private_nested_interface_runs() {
-    run_native_against_official_producer(
-        include_str!(
-            "box_regressions/multimodule/DependencyOverrideOfAPrivateNestedInterfaceMember.kt"
-        ),
-        "DependencyOverrideOfAPrivateNestedInterfaceMember",
-    );
-}
-
-/// A library calls a default body of an interface private to its enclosing class.
-#[test]
-fn native_official_dependency_calls_a_default_body_of_a_private_nested_interface_runs() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencyPrivateNestedInterfaceDefaultBody.kt"),
-        "DependencyPrivateNestedInterfaceDefaultBody",
-    );
-}
-
-/// A library member references the constructor of a class private to its enclosing class.
-#[test]
-fn a_native_library_references_a_private_nested_class_constructor() {
-    run_native_against_official_producer(
-        include_str!(
-            "box_regressions/multimodule/DependencyReferencesAPrivateNestedClassConstructor.kt"
-        ),
-        "DependencyReferencesAPrivateNestedClassConstructor",
-    );
-}
-
 /// A library body holds function references that kotlinc adapts to their expected function type.
 #[test]
 fn native_official_dependency_adapted_function_references_run() {
@@ -2938,5 +2907,45 @@ fn native_calls_a_member_a_library_class_inherits_by_interface_delegation() {
         ),
         Outcome::Pass,
         "a library class's delegated member must be callable from the consumer"
+    );
+}
+
+/// A library function passes a reference to a suspend function as a suspend function value.
+#[test]
+fn native_official_dependency_references_a_suspend_function_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyReferencesASuspendFunction.kt"),
+        "DependencyReferencesASuspendFunction",
+    );
+}
+
+/// A library class implements a member of a class-private interface that an inline member calls.
+#[test]
+fn native_official_dependency_overrides_a_member_of_a_private_nested_interface_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyOverrideOfAPrivateNestedInterfaceMember.kt"
+        ),
+        "DependencyOverrideOfAPrivateNestedInterfaceMember",
+    );
+}
+
+/// A library calls a default body of an interface private to its enclosing class.
+#[test]
+fn native_official_dependency_calls_a_default_body_of_a_private_nested_interface_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyPrivateNestedInterfaceDefaultBody.kt"),
+        "DependencyPrivateNestedInterfaceDefaultBody",
+    );
+}
+
+/// A library member references the constructor of a class private to its enclosing class.
+#[test]
+fn a_native_library_references_a_private_nested_class_constructor() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyReferencesAPrivateNestedClassConstructor.kt"
+        ),
+        "DependencyReferencesAPrivateNestedClassConstructor",
     );
 }
