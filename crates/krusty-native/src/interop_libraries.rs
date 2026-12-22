@@ -126,6 +126,8 @@ impl NativeKlibInputs {
                 })
             })
             .collect::<Result<Vec<_>, NativeKlibInputsOpenError>>()?;
+        let mut substituted = substituted;
+        substituted.extend(distribution_dependencies(&substituted, platform)?);
         let mut opened = Self::assemble(&substituted, target, link, |opened| {
             for (stock_path, stock_manifest) in &stock {
                 let module = stock_manifest.unique_name().unwrap_or_default();
@@ -183,6 +185,42 @@ impl NativeKlibInputs {
     pub fn imports(&self) -> &[ImportLibrary] {
         &self.imports
     }
+}
+
+/// The platform libraries the selected inputs depend on without selecting them, as kotlinc-native
+/// resolves a manifest's `depends` against the distribution's platform libraries. Each one is
+/// krusty's build of that library, followed through its own `depends` in turn.
+fn distribution_dependencies(
+    inputs: &[KlibLibraryInput],
+    platform: &PlatformLibraries,
+) -> Result<Vec<KlibLibraryInput>, NativeKlibInputsOpenError> {
+    let klib_error = |error| NativeKlibInputsOpenError::Klib(Box::new(error));
+    let mut present = std::collections::HashSet::new();
+    let mut pending = Vec::new();
+    for input in inputs {
+        let manifest = input
+            .manifest()
+            .map_err(|error| klib_error(KlibLibrariesOpenError::Archive(error)))?;
+        present.extend(manifest.unique_name().map(str::to_owned));
+        pending.extend(manifest.depends().into_iter().map(str::to_owned));
+    }
+    let mut added = Vec::new();
+    while let Some(module) = pending.pop() {
+        if present.contains(&module) {
+            continue;
+        }
+        let Some(library) = platform.replacement(&module) else {
+            continue;
+        };
+        let input = KlibLibraryInput::dependency(library.to_path_buf());
+        let manifest = input
+            .manifest()
+            .map_err(|error| klib_error(KlibLibrariesOpenError::Archive(error)))?;
+        present.insert(module);
+        pending.extend(manifest.depends().into_iter().map(str::to_owned));
+        added.push(input);
+    }
+    Ok(added)
 }
 
 /// Why a selected Native KLIB input set could not be assembled.
@@ -601,5 +639,67 @@ mod tests {
                 stock.display()
             )
         );
+    }
+
+    #[test]
+    fn a_platform_library_a_manifest_depends_on_is_read_from_krustys_build() {
+        let scratch = Scratch::new("platform-depends");
+        let consumer = scratch.klib(
+            "consumer",
+            &[
+                ("native_targets", "linux_x64"),
+                ("depends", "platform.example"),
+            ],
+            None,
+        );
+        let mut properties = interop("linux_x64").to_vec();
+        properties.push(("depends", "platform.inner"));
+        let outer = scratch.klib_file(
+            "outer",
+            "platform.example",
+            &properties,
+            Some(b"library libexample.so\nfunction example_call\n"),
+        );
+        let inner = scratch.klib_file(
+            "inner",
+            "platform.inner",
+            &interop("linux_x64"),
+            Some(b"library libinner.so\nfunction inner_call\n"),
+        );
+        let inputs = [KlibLibraryInput::dependency(consumer.clone())];
+        let platform = PlatformLibraries::from_paths([outer, inner]).expect("platform libraries");
+        let opened = NativeKlibInputs::open_with_platform(
+            &inputs,
+            LINUX_X64,
+            KlibSignatureLink::default(),
+            &platform,
+        )
+        .expect("the unselected platform libraries are resolved from the distribution");
+        let mut sonames = opened
+            .imports()
+            .iter()
+            .map(|library| library.soname().to_owned())
+            .collect::<Vec<_>>();
+        sonames.sort();
+        assert_eq!(sonames, ["libexample.so", "libinner.so"]);
+        assert_eq!(opened.module_name(&consumer), Some("consumer"));
+    }
+
+    #[test]
+    fn a_dependency_no_platform_library_stands_for_is_left_unresolved() {
+        let scratch = Scratch::new("platform-depends-absent");
+        let consumer = scratch.klib(
+            "consumer",
+            &[("native_targets", "linux_x64"), ("depends", "unrelated")],
+            None,
+        );
+        let replacement = scratch.klib_file(
+            "replacement",
+            "platform.example",
+            &interop("linux_x64"),
+            Some(b"library libexample.so\nfunction example_call\n"),
+        );
+        let inputs = open_with_platform(vec![consumer], replacement).expect("assembled");
+        assert_eq!(inputs.imports(), [].as_slice());
     }
 }
