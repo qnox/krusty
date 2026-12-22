@@ -7,13 +7,15 @@ use super::common;
 const PROGRAM: &str =
     include_str!("box_regressions/crossinlineSuspendLambdaRetainedByPrivateInline.kt");
 
+const BOTH: &str =
+    include_str!("box_regressions/crossinlineSuspendLambdaInvokedAndRetainedByPrivateInline.kt");
+
 fn byte_identical(class: &str) {
-    match common::byte_diff_against_kotlinc_cp(
-        "crossinline_suspend_regeneration",
-        PROGRAM,
-        class,
-        &[common::stdlib_jar()],
-    ) {
+    byte_identical_in("crossinline_suspend_regeneration", PROGRAM, class);
+}
+
+fn byte_identical_in(stem: &str, program: &str, class: &str) {
+    match common::byte_diff_against_kotlinc_cp(stem, program, class, &[common::stdlib_jar()]) {
         None => eprintln!("skip ({class}: reference toolchain unavailable)"),
         Some(Ok(())) => {}
         Some(Err(e)) => panic!("{e}"),
@@ -49,4 +51,28 @@ fn the_facade_requests_its_accessors_in_kotlincs_order() {
 #[test]
 fn the_regenerated_scope_lambda_matches_kotlinc() {
     byte_identical("Crossinline_suspend_regenerationKt$once$2");
+}
+
+#[test]
+fn a_lambda_both_invoked_and_retained_runs() {
+    let jdk = common::jdk_modules();
+    let cp = [common::stdlib_jar(), jdk.clone()];
+    assert_eq!(
+        common::compile_and_run_box(BOTH, "Main", &cp, Some(jdk.as_path()))
+            .expect("the program must compile and run"),
+        "OK"
+    );
+}
+
+#[test]
+fn a_lambda_both_invoked_and_retained_matches_kotlinc_in_every_class() {
+    for class in [
+        "Counter",
+        "Counter$counted$1",
+        "Crossinline_suspend_both_placementsKt",
+        "Counter$counted$1$invokeSuspend$$inlined$twice$1",
+        "Crossinline_suspend_both_placementsKt$twice$second$1",
+    ] {
+        byte_identical_in("crossinline_suspend_both_placements", BOTH, class);
+    }
 }

@@ -5,8 +5,6 @@
 //! for compiled bodies ([`SameModuleInlining::CompiledBodies`]) receives the calls whose shape it
 //! inlines that way; every other call is expanded in IR, for a named reason.
 
-mod parameter_uses;
-
 use super::super::BodyLowering;
 use crate::fir::{
     CallableId, DeclarationFlags, FirBody, FirCapture, FirCaptureSource, LocalValueId,
@@ -152,19 +150,9 @@ impl BodyLowering<'_> {
             .extension_receiver
             .is_some_and(|receiver| suspend_function(receiver.get()));
         // A suspend lambda a non-suspend callee inlines suspends inside the caller's machine, which
-        // the expansion builds. A suspend callee's compiled body places the lambda at the invokes
-        // it holds, or inside the object it regenerates for a suspend lambda that captures it, as kotlinc's
-        // inliner does, when it does nothing else with it.
-        let places_in_compiled_body = suspend_callee
-            && !suspend_receiver
-            && parameter_uses::places_each_in_compiled_body(
-                self.ir,
-                function,
-                callable.shape.extension_receiver.is_some(),
-                &inlined_suspend_parameters,
-            );
-        if !places_in_compiled_body && (suspend_receiver || !inlined_suspend_parameters.is_empty())
-        {
+        // the expansion builds. A private suspend callee's compiled body places the lambda at the
+        // invokes it holds and inside the objects it regenerates, as kotlinc's inliner does.
+        if !suspend_callee && (suspend_receiver || !inlined_suspend_parameters.is_empty()) {
             return Some(ExpansionReason::SuspendFunctionParameter);
         }
         let Some(body) = self

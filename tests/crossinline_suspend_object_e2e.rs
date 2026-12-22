@@ -369,7 +369,7 @@ fn a_suspend_inline_factorys_object_resumes_through_its_continuation() {
 }
 
 /// A factory that both invokes its lambda and hands it to the object it returns places one body
-/// in two frames. Placement has no answer for that yet, so the call is refused, naming the body.
+/// in two frames: the caller's, and the regenerated object's method.
 const PRIMED_LIB: &str = r#"
 package lib
 
@@ -385,28 +385,15 @@ suspend inline fun <T> primed(crossinline produce: suspend () -> T): Source<T> {
 }
 "#;
 
+const PRIMED_MAIN: &str = "import lib.*\n\nsuspend fun answer() = primed { 42 }\n";
+
 #[test]
-fn a_lambda_both_invoked_and_retained_is_refused_with_its_placement() {
-    let library =
-        common::kotlinc_library(PRIMED_LIB).expect("reference compiler must build the fixture");
-    let jdk = common::jdk_modules();
-    let classpath = [library, common::stdlib_jar(), jdk.clone()];
-    let outcome = common::backend_outcome_in_process(
-        "import lib.*\n\nsuspend fun answer() = primed { 42 }\n",
-        "Main",
-        &classpath,
-        Some(jdk.as_path()),
-    )
-    .expect("the call is frontend-valid");
-    assert_eq!(
-        outcome,
-        common::BackendOutcome::Rejected(vec![
-            "krusty: cannot tell where lib/LibKt.primed$$forInline\
-             (Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object; \
-             places its suspend lambdas: inline lambda 0 is both invoked and retained"
-                .to_string()
-        ])
-    );
+fn a_lambda_both_invoked_and_retained_is_placed_in_both_frames_like_kotlinc() {
+    let classes =
+        common::classes_against_kotlinc_lib("Primed", &[("Lib.kt", PRIMED_LIB)], PRIMED_MAIN)
+            .expect("reference kotlinc is provisioned");
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
 
 /// A `suspend inline` function whose body never uses its lambda runs the lambda nowhere: the
