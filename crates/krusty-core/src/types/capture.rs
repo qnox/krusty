@@ -34,6 +34,10 @@ enum Projected {
     /// A type that declares the values it receives: what a projection or a function parameter
     /// admits is read, as the type of the declaration that introduces them.
     Declared,
+    /// The type kotlinc's IR serializer writes for a call result: a capture a position produces
+    /// reads as its upper bound and one it consumes as `Nothing`; see
+    /// [`Ty::approximate_serialized_call_captures`].
+    Serialized,
 }
 
 impl Flow {
@@ -137,7 +141,12 @@ impl Ty {
         self,
         variance: &dyn Fn(TypeName, usize) -> TypeVariance,
     ) -> Option<Ty> {
-        approximate_serialized(self, Flow::Read, variance)
+        Some(approximate(
+            self,
+            Flow::Read,
+            Projected::Serialized,
+            Some(variance),
+        ))
     }
 
     /// Approximate a selected result for publication through its declared classifier slots.
@@ -391,70 +400,49 @@ fn published_argument(
     })
 }
 
-fn approximate_serialized(
-    ty: Ty,
+/// The arguments of an application in the serialized configuration. A consumed application with
+/// an invariant argument that names a capture is `Nothing`, which no application of the class is a
+/// subtype of; a produced invariant one is an `out` projection of its approximation; a consumed
+/// capture that is itself an argument of a contravariant slot reads as the star of its bound.
+fn serialized_application(
+    classifier: TypeName,
+    arguments: &[Ty],
     flow: Flow,
-    variance: &dyn Fn(TypeName, usize) -> TypeVariance,
-) -> Option<Ty> {
-    if !ty.mentions_capture() {
-        return Some(ty);
+    variance: Variance<'_>,
+) -> Ty {
+    let declared = |index| variance.map_or(TypeVariance::Invariant, |of| of(classifier, index));
+    if flow == Flow::Write
+        && arguments.iter().enumerate().any(|(index, argument)| {
+            declared(index) == TypeVariance::Invariant && argument.mentions_capture()
+        })
+    {
+        return Ty::Nothing;
     }
-    let star_of_bound = |capture: Ty| match capture.kind() {
-        TyKind::Captured(_, bounds) => Some(Ty::star_projection(Ty::nullable(bounds.upper))),
-        _ => None,
-    };
-    match ty.kind() {
-        TyKind::Captured(_, bounds) => Some(match flow {
-            Flow::Read => bounds.upper,
-            Flow::Write => Ty::Nothing,
-        }),
-        TyKind::Nullable(inner) => approximate_serialized(inner, flow, variance).map(Ty::nullable),
-        TyKind::Obj(owner, arguments) => {
-            let mut approximated = Vec::with_capacity(arguments.len());
-            for (index, &argument) in arguments.iter().enumerate() {
-                let declared = variance(owner, index);
-                if flow == Flow::Write
-                    && declared == TypeVariance::Invariant
-                    && argument.mentions_capture()
-                {
-                    return Some(Ty::Nothing);
-                }
-                let direct = matches!(argument.kind(), TyKind::Captured(..));
-                approximated.push(match (declared, flow) {
-                    _ if !argument.mentions_capture() => argument,
-                    (TypeVariance::Out, _) => approximate_serialized(argument, flow, variance)?,
-                    (TypeVariance::In, Flow::Read) if direct => star_of_bound(argument)?,
-                    (TypeVariance::In, _) => {
-                        approximate_serialized(argument, flow.flipped(), variance)?
-                    }
-                    (TypeVariance::Invariant, Flow::Read) => {
-                        Ty::out_projection(approximate_serialized(argument, Flow::Read, variance)?)
-                    }
-                    (TypeVariance::Invariant, Flow::Write) => return None,
-                });
+    let approximated = arguments
+        .iter()
+        .enumerate()
+        .map(|(index, &argument)| match (declared(index), flow) {
+            _ if !argument.mentions_capture() => argument,
+            (TypeVariance::Out, _) => approximate(argument, flow, Projected::Serialized, variance),
+            (TypeVariance::In, Flow::Read) if argument.is_captured() => star_of_bound(argument),
+            (TypeVariance::In, _) => {
+                approximate(argument, flow.flipped(), Projected::Serialized, variance)
             }
-            Some(Ty::obj_args_name(owner, &approximated))
-        }
-        TyKind::Fun(signature) => {
-            let mut params = Vec::with_capacity(signature.params.len());
-            for &param in &signature.params {
-                let direct = matches!(param.kind(), TyKind::Captured(..));
-                params.push(match (direct, flow) {
-                    (true, Flow::Read) => star_of_bound(param)?,
-                    _ => approximate_serialized(param, flow.flipped(), variance)?,
-                });
-            }
-            let ret = approximate_serialized(signature.ret, flow, variance)?;
-            Some(Ty::fun_annotated(
-                params,
-                ret,
-                signature.context_count,
-                signature.has_receiver,
-                signature.suspend,
-                signature.annotations.clone(),
-            ))
-        }
-        _ => None,
+            (TypeVariance::Invariant, _) => Ty::out_projection(approximate(
+                argument,
+                Flow::Read,
+                Projected::Serialized,
+                variance,
+            )),
+        })
+        .collect::<Vec<_>>();
+    Ty::obj_args_name(classifier, &approximated)
+}
+
+fn star_of_bound(capture: Ty) -> Ty {
+    match capture.kind() {
+        TyKind::Captured(_, bounds) => Ty::star_projection(Ty::nullable(bounds.upper)),
+        _ => capture,
     }
 }
 
@@ -465,8 +453,12 @@ fn approximate(ty: Ty, flow: Flow, projected: Projected, variance: Variance<'_>)
     match ty.kind() {
         TyKind::Captured(_, bounds) => match flow {
             Flow::Read => approximate(bounds.upper, flow, projected, variance),
+            Flow::Write if projected == Projected::Serialized => Ty::Nothing,
             Flow::Write => approximate(bounds.lower, flow, projected, variance),
         },
+        TyKind::Obj(classifier, arguments) if projected == Projected::Serialized => {
+            serialized_application(classifier, &arguments, flow, variance)
+        }
         TyKind::Obj(classifier, arguments) => Ty::obj_args_name(
             classifier,
             &arguments
@@ -527,6 +519,21 @@ fn approximate(ty: Ty, flow: Flow, projected: Projected, variance: Variance<'_>)
                     }
                 })
                 .collect::<Vec<_>>(),
+        ),
+        TyKind::Fun(signature) if projected == Projected::Serialized => Ty::fun_annotated(
+            signature
+                .params
+                .iter()
+                .map(|&parameter| match (parameter.is_captured(), flow) {
+                    (true, Flow::Read) => star_of_bound(parameter),
+                    _ => approximate(parameter, flow.flipped(), projected, variance),
+                })
+                .collect::<Vec<_>>(),
+            approximate(signature.ret, flow, projected, variance),
+            signature.context_count,
+            signature.has_receiver,
+            signature.suspend,
+            signature.annotations.clone(),
         ),
         TyKind::Fun(signature) => Ty::fun_with_shape(
             signature
