@@ -6,7 +6,7 @@ description = "Module graph, ABI fingerprinting and cache keys for a Go-like kru
 license = "Apache-2.0"
 
 [dependencies]
-# The only dependency, and only for `abi`'s class-file adapter: the compiler's own class reader
+# Compiler dependency for `abi`'s class-file adapter: the compiler's own class reader
 # yields signatures, `ConstantValue`s and decoded `@kotlin.Metadata` while carrying no method
 # bodies, which is exactly the ABI/Impl cut this crate needs.
 #
@@ -16,6 +16,7 @@ license = "Apache-2.0"
 # graph/cache/abi core on std alone shows that half of the crate never needs them; only the build
 # providers (Gradle/Maven/BSP/JPS), which are not here yet, raise the question at all.
 krusty = { path = "../.." }
+krusty-artifacts = { path = "../krusty-artifacts", features = ["file-digests"] }
 
 [lib]
 name = "krusty_build"
@@ -32,8 +33,3 @@ krusty-native = { path = "../krusty-native", features = ["test-support"] }
 libc = { version = "0.2", features = ["extra_traits"] }
 object = { version = "0.40.0", default-features = false, features = ["archive", "unaligned"] }
 once_cell = "1"
-
-# `cargo llvm-cov` sets `coverage_nightly` on its nightly instrumented builds; the digest's SIMD
-# kernel opts out of instrumentation under it (see `digest/lanes.rs`).
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage_nightly)"] }

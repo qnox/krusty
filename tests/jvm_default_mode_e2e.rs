@@ -1776,3 +1776,26 @@ class MarkerC : MarkerI
         }
     }
 }
+
+/// A class declared in a defaulted interface member's default argument is enclosed by the
+/// member's `$default` stub, which is a static of `$DefaultImpls` under `disable` and of the
+/// interface itself under `enable`.
+#[test]
+fn a_class_in_an_interface_default_argument_is_enclosed_by_the_stub_that_holds_it() {
+    const SOURCE: &str = "interface EncI { fun g(o: Any = object {}): Any = o }\n";
+    for (mode, flag) in [
+        (JvmDefaultMode::Disable, "disable"),
+        (JvmDefaultMode::Enable, "enable"),
+    ] {
+        let ours = compile_source(mode, SOURCE, "EncI");
+        let reference = compile_reference_source(flag, SOURCE, "EncI");
+        assert_eq!(class_names(&ours), class_names(&reference), "{flag}");
+        for (name, bytes) in ours.iter().filter(|(name, _)| name.starts_with("EncI$g")) {
+            let expected = reference
+                .iter()
+                .find_map(|(other, bytes)| (other == name).then_some(bytes))
+                .expect("kotlinc class");
+            assert_eq!(bytes, expected, "{flag}: {name}");
+        }
+    }
+}

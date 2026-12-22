@@ -89,6 +89,16 @@ fn collect(ir: &IrFile, body: ExprId, index: u32, seen: &mut HashSet<ExprId>, us
                 }
             }
         }
+        IrExpr::New { args, .. } => {
+            // An anonymous object the body constructs reads what it captures in its methods.
+            for &argument in args {
+                if reads(ir, argument, index) {
+                    uses.retained = true;
+                } else {
+                    collect(ir, argument, index, seen, uses);
+                }
+            }
+        }
         IrExpr::Call { .. } | IrExpr::MethodCall { .. } if calls_an_inline_function(ir, body) => {
             let args = call_arguments(ir, body).unwrap_or_default();
             for (position, &argument) in args.iter().enumerate() {
@@ -257,6 +267,27 @@ mod tests {
         assert_eq!(
             placements(&ir, 0, &[0]),
             Ok(vec![InlineLambdaPlacement::InvokedAndRetained])
+        );
+    }
+
+    #[test]
+    fn a_parameter_captured_by_an_object_the_body_constructs_is_retained() {
+        let mut ir = IrFile::default();
+        let parameter = ir.add_expr(IrExpr::GetValue(0));
+        let object = ir.add_expr(IrExpr::New {
+            internal: type_name("Holder"),
+            args: vec![parameter],
+            ctor_params: None,
+            declared_params: None,
+            ctor_desc: None,
+            external_target: None,
+            defaults: Box::default(),
+            default_prefix_count: 0,
+        });
+        callee(&mut ir, object);
+        assert_eq!(
+            placements(&ir, 0, &[0]),
+            Ok(vec![InlineLambdaPlacement::Retained])
         );
     }
 

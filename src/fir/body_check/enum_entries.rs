@@ -16,6 +16,7 @@ impl BodyFirChecker<'_> {
             classifier: entry.classifier,
             ordinal: entry.ordinal,
             name: entry.name.clone().into_boxed_str(),
+            self_receiver: None,
         };
         let Some(path) = entry
             .declaration
@@ -130,22 +131,9 @@ enum class Test : IFoo {
             &LangFeatures::new(),
         );
         let mut sink = RecordingSink::default();
-        for work in prepared.ordinary {
-            let unit = crate::fir::BodyCheckUnit {
-                file: &prepared.file,
-                info: &prepared.info,
-                source: prepared.source,
-                index: &prepared.index,
-            };
-            crate::fir::check_and_dispatch_body(
-                unit,
-                work,
-                prepared.sources.origins_mut(),
-                &mut prepared.inline_bodies,
-                &mut sink,
-            )
-            .expect("enum entry body must check");
-        }
+        prepared
+            .check_all_bodies(&mut sink)
+            .expect("enum entry bodies must check");
 
         let self_ref_body = &sink
             .0
@@ -230,6 +218,224 @@ enum class Test : IFoo {
         assert!(
             !has_cast_over_receiver,
             "enum entry receiver must not be wrapped in Cast"
+        );
+    }
+
+    #[test]
+    fn enum_entry_implicit_receivers_type_as_entry_subclass_while_casts_keep_enum() {
+        let source = "\
+enum class Choice {
+    ENTRY {
+        override val value: String = \"OK\"
+        val rThis = this::value
+        val rImplicit = ::value
+        val rLambda = { this::value }
+        val rNested = object {
+            fun outerRef() = this@ENTRY::value
+        }
+        val rCast = (this as Choice)::value
+        val rFoo = this::foo
+        override fun foo(): String = \"OK\"
+        fun explicitEnum(): () -> String {
+            val e: Choice = this
+            return e::value
+        }
+    };
+    abstract val value: String
+    abstract fun foo(): String
+}
+";
+        let inputs = [SourceInput::kotlin(source).with_file_stem("EnumEntryImplicitThisTypes")];
+        let mut prepared = prepare_fir_source(
+            &inputs,
+            0,
+            Box::new(EmptySymbolSource),
+            &LangFeatures::new(),
+        );
+        let mut sink = RecordingSink::default();
+        prepared
+            .check_all_bodies(&mut sink)
+            .expect("enum entry bodies must check");
+
+        let entry_owner = crate::types::type_name("Choice$ENTRY");
+        let enum_owner = crate::types::type_name("Choice");
+        let mut property_owners = Vec::new();
+        let mut callable_owners = Vec::new();
+        fn visit_body(
+            body: &FirBody,
+            property_owners: &mut Vec<(Option<crate::types::TypeName>, Option<Ty>)>,
+            callable_owners: &mut Vec<Option<crate::types::TypeName>>,
+        ) {
+            for raw in 0..body.expression_count() {
+                let Some(expression) = body.expr(FirExprId::from_raw(raw as u32)) else {
+                    continue;
+                };
+                match &expression.kind {
+                    FirExprKind::PropertyReference {
+                        target:
+                            crate::fir::FirPropertyReferenceTarget::SpecializedModule {
+                                reflection_owner,
+                                ..
+                            },
+                        dispatch_receiver,
+                        ..
+                    } => {
+                        let recv_ty = dispatch_receiver
+                            .and_then(|receiver| body.expr(receiver.value))
+                            .map(|expr| expr.ty.get());
+                        property_owners.push((*reflection_owner, recv_ty));
+                    }
+                    FirExprKind::CallableReference {
+                        reflection_owner, ..
+                    } => callable_owners.push(*reflection_owner),
+                    FirExprKind::Lambda { body: nested, .. } => {
+                        visit_body(nested, property_owners, callable_owners);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (_, body) in &sink.0 {
+            visit_body(body, &mut property_owners, &mut callable_owners);
+        }
+
+        let entry_prop_count = property_owners
+            .iter()
+            .filter(|(owner, _)| *owner == Some(entry_owner))
+            .count();
+        let enum_prop_count = property_owners
+            .iter()
+            .filter(|(owner, _)| *owner == Some(enum_owner))
+            .count();
+        // `this::value`, `::value`, `{ this::value }`, `this@ENTRY::value` -> `Choice$ENTRY`;
+        // `(this as Choice)::value`, `val e: Choice = this; e::value` -> `Choice`.
+        assert_eq!(entry_prop_count, 4, "{property_owners:?}");
+        assert_eq!(enum_prop_count, 2, "{property_owners:?}");
+        assert_eq!(callable_owners, vec![Some(entry_owner)]);
+    }
+
+    #[test]
+    fn when_subject_equality_preserves_enum_entry_identity_for_enclosing_entry() {
+        let source = "\
+fun other(): Test = Test.BAR
+enum class Test {
+    BAR,
+    FOO {
+        inner class Inner {
+            fun nestedSwitch(x: Test): Int = when (x) {
+                FOO -> 1
+                BAR -> 2
+            }
+        }
+        fun ownSwitch(x: Test): Int = when (x) {
+            FOO -> 1
+            BAR -> 2
+        }
+        fun literalThis(x: Test): Int = when (x) {
+            this -> 1
+            BAR -> 2
+            else -> 3
+        }
+        fun nonSwitch(x: Test): Int = when (x) {
+            FOO -> 1
+            other() -> 2
+            else -> 3
+        }
+    }
+}
+";
+        let inputs = [SourceInput::kotlin(source).with_file_stem("EnumEntryWhenSwitch")];
+        let mut prepared = prepare_fir_source(
+            &inputs,
+            0,
+            Box::new(EmptySymbolSource),
+            &LangFeatures::new(),
+        );
+        let test_enum = prepared
+            .index
+            .classifier_declaration(crate::types::type_name("Test"))
+            .expect("Test enum declaration");
+        let entry_order: Vec<_> = prepared
+            .index
+            .owned_declarations(test_enum)
+            .iter()
+            .copied()
+            .filter(|declaration| {
+                prepared
+                    .index
+                    .declaration_anchor(*declaration)
+                    .is_some_and(|anchor| anchor.kind == crate::fir::DeclarationKind::EnumEntry)
+            })
+            .filter_map(|declaration| prepared.index.declaration_name(declaration))
+            .collect();
+        assert_eq!(entry_order, vec!["BAR", "FOO"]);
+        let mut sink = RecordingSink::default();
+        prepared
+            .check_all_bodies(&mut sink)
+            .expect("enum entry when bodies must check");
+
+        let find_body = |name: &str| -> &FirBody {
+            &sink
+                .0
+                .iter()
+                .find(|(_, body)| {
+                    prepared
+                        .index
+                        .declaration_name(DeclarationId::from_raw(body.owner().raw()))
+                        == Some(name)
+                })
+                .expect("checked method body")
+                .1
+        };
+        fn first_subject_condition(body: &FirBody) -> Option<&FirExprKind> {
+            (0..body.expression_count())
+                .filter_map(|raw| body.expr(FirExprId::from_raw(raw as u32)))
+                .find_map(|expr| match &expr.kind {
+                    FirExprKind::When { branches, .. } => branches
+                        .first()?
+                        .conditions
+                        .first()
+                        .and_then(|cond| match cond {
+                            crate::fir::FirWhenCondition::SubjectEquals { candidate, .. } => {
+                                Some(&body.expr(*candidate)?.kind)
+                            }
+                            crate::fir::FirWhenCondition::Predicate(_) => None,
+                        }),
+                    _ => None,
+                })
+        }
+
+        assert!(matches!(
+            first_subject_condition(find_body("ownSwitch")),
+            Some(FirExprKind::EnumEntry {
+                name,
+                self_receiver: Some(_),
+                ..
+            }) if &**name == "FOO"
+        ));
+        assert!(matches!(
+            first_subject_condition(find_body("nestedSwitch")),
+            Some(FirExprKind::EnumEntry {
+                name,
+                self_receiver: Some(_),
+                ..
+            }) if &**name == "FOO"
+        ));
+        assert!(matches!(
+            first_subject_condition(find_body("nonSwitch")),
+            Some(FirExprKind::EnumEntry {
+                name,
+                self_receiver: Some(_),
+                ..
+            }) if &**name == "FOO"
+        ));
+        let literal_this = first_subject_condition(find_body("literalThis"));
+        assert!(
+            matches!(
+                literal_this,
+                Some(FirExprKind::EnclosingReceiver { path }) if path.is_empty()
+            ),
+            "unexpected literalThis condition: {literal_this:?}"
         );
     }
 }

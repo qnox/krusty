@@ -726,10 +726,7 @@ fn become_invoke_suspend(ir: &mut IrFile, fid: u32, class: TypeName) {
             Some("$result".to_string()),
         ),
     ]));
-    for owner in &mut ir.classes {
-        owner.methods.retain(|&method| method != fid);
-    }
-    ir.class_method_owners.remove(&fid);
+    ir.detach_class_method(fid);
     let function = &mut ir.functions[fid as usize];
     function.name = "invokeSuspend".to_string();
     function.params = vec![object];

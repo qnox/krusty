@@ -627,7 +627,7 @@ fn a_reified_sibling_does_not_reify_an_ordinary_parameter() {
         "the reified check becomes Token: {call_operands:?}"
     );
     assert!(
-        call_operands.iter().any(|ty| ty.is_ty_param()),
+        call_operands.iter().any(|ty| ty.non_null().is_ty_param()),
         "the ordinary cast stays a type parameter: {call_operands:?}"
     );
     assert!(
