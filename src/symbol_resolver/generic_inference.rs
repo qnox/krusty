@@ -334,10 +334,18 @@ pub(crate) fn seed_unbound_constructor_result_from_symbols<S: AsRef<str>>(
         "expected_call",
         "constructor result seed owner={owner:?} formals={type_params:?} expected={expected:?} existing={bindings:?} direct={direct:?}",
     );
-    if type_params
-        .iter()
-        .all(|formal| direct.contains_key(formal.as_str()))
-    {
+    // A star projection in the expected type (`Req<*, String>`) says nothing about its slot, which
+    // the arguments still infer; every other slot must be completed by the expected application.
+    let star_slots = match expected.non_null().kind() {
+        TyKind::Obj(expected_owner, expected_args) if expected_owner == owner => expected_args
+            .iter()
+            .map(|argument| argument.is_star_projection())
+            .collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    if type_params.iter().enumerate().all(|(index, formal)| {
+        direct.contains_key(formal.as_str()) || star_slots.get(index).copied().unwrap_or(false)
+    }) {
         for formal in type_params {
             if let Some(&seed) = direct.get(formal.as_str()) {
                 bindings.entry(*formal).or_insert(seed);
