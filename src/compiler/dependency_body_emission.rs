@@ -761,21 +761,21 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         // would close the companion later, in a nested unit lowered before the unit that owns
         // its superclasses. Close over it with the roots, in the unit that reads it.
         if !requires_intrinsic_link {
-            let unread = crate::backend::interop_type_of::companions(
-                unit.ir(),
-                platform,
-                &getter_classifiers,
-            )
-            .into_iter()
-            .filter(|companion| {
-                !bound_objects.contains(companion)
-                    && !root_objects
-                        .iter()
-                        .any(|object| object.classifier == *companion)
-                    && !support_state.materialized_classes.contains_key(companion)
-                    && !support_state.materializing_classes.contains_key(companion)
-            })
-            .collect::<Vec<_>>();
+            let unread = backend
+                .common_ir_preparation()
+                .and_then(|preparation| preparation.target_calls)
+                .map(|calls| (calls.bound_objects)(unit.ir(), platform, &getter_classifiers))
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|companion| {
+                    !bound_objects.contains(companion)
+                        && !root_objects
+                            .iter()
+                            .any(|object| object.classifier == *companion)
+                        && !support_state.materialized_classes.contains_key(companion)
+                        && !support_state.materializing_classes.contains_key(companion)
+                })
+                .collect::<Vec<_>>();
             if !unread.is_empty() {
                 let mut bound = bound_objects.to_vec();
                 bound.extend(unread);
