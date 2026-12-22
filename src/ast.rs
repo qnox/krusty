@@ -2189,6 +2189,14 @@ impl File {
         &self.expr_arena[id.0 as usize]
     }
 
+    /// 1-based start line of parsed expression `expr`, when recorded.
+    pub fn expr_line(&self, expr: ExprId) -> Option<u32> {
+        self.expr_lines
+            .get(expr.0 as usize)
+            .copied()
+            .filter(|&line| line != 0)
+    }
+
     pub fn stmt(&self, id: StmtId) -> &Stmt {
         &self.stmt_arena[id.0 as usize]
     }

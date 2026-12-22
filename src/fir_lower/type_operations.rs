@@ -112,13 +112,12 @@ impl BodyLowering<'_> {
         &mut self,
         operand: FirExprId,
         target: Ty,
-        erased: Option<Ty>,
-        trusts_smart_cast: bool,
+        plan: &crate::fir::FirCastPlan,
     ) -> Result<ExprId, FirLoweringFailure> {
         // The checker marks `as? T` after Kotlin/Native's `WhileBreakPublishesFalseEdge`: the
         // subject of `while (x !is String) break` is not a `String`, the member `x.length` stays
         // unresolved, and kotlinc-native still answers the cast with that value (`"1"`).
-        if trusts_smart_cast {
+        if plan.trusts_smart_cast {
             if let Some(trusted) = self.smart_cast_already_target(operand, target)? {
                 return Ok(trusted);
             }
@@ -139,8 +138,13 @@ impl BodyLowering<'_> {
             .ty
             .get();
         let value = self.expression(operand)?;
+        let shape = crate::ir::SafeCastShape {
+            erased: plan.erased,
+            same_erased_upper_bound: plan.same_erased_upper_bound,
+            reified_target: self.is_reified_type_parameter(target),
+        };
         let next_temporary = &mut self.next_temporary;
-        Ok(self.ir.safe_cast(value, operand_type, target, erased, || {
+        Ok(self.ir.safe_cast(value, operand_type, target, shape, || {
             let temporary = *next_temporary;
             *next_temporary = temporary
                 .checked_add(1)
@@ -326,9 +330,27 @@ mod tests {
         });
         body.push_root(statement);
 
+        let mut index = ResolvedModuleIndex::default();
+        index
+            .publish_type_parameters_atomically(
+                crate::fir::DeclarationId::from_raw(0),
+                [(
+                    0,
+                    "T".to_string(),
+                    "T@safecast".to_string(),
+                    crate::fir::ResolvedTypeParameterFlags::new(
+                        crate::types::TypeVariance::Invariant,
+                        true,
+                        true,
+                    ),
+                    [(Ty::obj("kotlin/Any"), false)],
+                )],
+            )
+            .expect("publish reified type parameter");
+
         let mut ir = IrFile::default();
-        let lowered = lower_body(body, &ResolvedModuleIndex::default(), &mut ir)
-            .expect("a safe cast to a type parameter lowers");
+        let lowered =
+            lower_body(body, &index, &mut ir).expect("a safe cast to a type parameter lowers");
         let mut operations = Vec::new();
         for &root in &lowered.roots {
             collect_type_ops(&ir, root, &mut operations);
@@ -346,6 +368,70 @@ mod tests {
                 .any(|(op, ty)| { *op == IrTypeOp::Cast && *ty == Ty::nullable(parameter) }),
             "the success cast names T?, got {operations:?}"
         );
+    }
+
+    #[test]
+    fn a_non_reified_safe_cast_to_an_any_bounded_type_parameter_uses_a_null_check() {
+        let origin = OriginId::from_raw(0);
+        let parameter = Ty::ty_param("T@safecast", Ty::obj("kotlin/Any"));
+        let mut body = FirBody::new(BodyOwnerId::from_raw(1));
+        let operand = body.add_expr(FirExpr {
+            origin,
+            ty: resolved(Ty::obj("kotlin/Any")),
+            kind: FirExprKind::Constant(crate::fir::FirConstant::Int(7)),
+        });
+        let cast = body.add_expr(FirExpr {
+            origin,
+            ty: resolved(Ty::nullable(parameter)),
+            kind: FirExprKind::TypeOperation {
+                operation: FirTypeOperation::SafeCast(Default::default()),
+                operand,
+                target: resolved(parameter),
+            },
+        });
+        let statement = body.add_statement(FirStatement {
+            origin,
+            kind: FirStatementKind::Expression(cast),
+        });
+        body.push_root(statement);
+
+        let mut ir = IrFile::default();
+        let lowered = lower_body(body, &ResolvedModuleIndex::default(), &mut ir)
+            .expect("a non-reified safe cast to a type parameter lowers");
+        let mut operations = Vec::new();
+        for &root in &lowered.roots {
+            collect_type_ops(&ir, root, &mut operations);
+        }
+
+        assert!(
+            operations
+                .iter()
+                .any(|(op, ty)| { *op == IrTypeOp::Cast && *ty == Ty::nullable(parameter) }),
+            "the success cast names T?, got {operations:?}"
+        );
+        assert!(
+            operations.iter().all(|(op, _)| *op != IrTypeOp::InstanceOf),
+            "an Any-erased non-reified temporary safe cast must not emit InstanceOf: {operations:?}"
+        );
+        let root = *lowered.roots.last().expect("one root");
+        let IrExpr::Block {
+            value: Some(when_id),
+            ..
+        } = ir.expr(root)
+        else {
+            panic!("expected block around temporary: {:?}", ir.expr(root));
+        };
+        let IrExpr::When { branches, .. } = ir.expr(*when_id) else {
+            panic!("expected When: {:?}", ir.expr(*when_id));
+        };
+        let Some(cond) = branches[0].0 else {
+            panic!("expected guard condition");
+        };
+        assert!(matches!(
+            ir.expr(cond),
+            IrExpr::PrimitiveBinOp { op: IrBinOp::RefNe, rhs, .. }
+                if matches!(ir.expr(*rhs), IrExpr::Const(IrConst::Null))
+        ));
     }
 
     #[test]

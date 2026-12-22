@@ -44,7 +44,7 @@ mod override_bridges;
 mod root_any;
 mod unrealized_members;
 
-pub(super) use unrealized_members::holds_unprinted_values;
+pub(super) use unrealized_members::UnprintedValues;
 
 #[cfg(test)]
 mod tests;

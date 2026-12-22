@@ -230,6 +230,7 @@ use provider_constructor_selection::{
 mod script_receivers;
 pub(crate) use delegated_properties::DelegateGetValueTarget;
 mod call_argument_position;
+mod checkers;
 mod contract_declarations;
 mod contract_effects;
 mod declaration_rendering;

@@ -198,13 +198,15 @@ pub(super) fn emit_annotation_impl_class(
     let mut cw = new_registered_writer(env, &fq, "java/lang/Object", opts);
     cw.set_access(0x0001 | 0x0010 | 0x0020 | 0x1000); // PUBLIC | FINAL | SUPER | SYNTHETIC
     cw.add_interface(iface);
-    let (owner, method) = super::class_enclosure(ir, env.override_results, c, facade)
+    let (owner, method) = env
+        .inner_classes
+        .enclosure_of(c)
         .expect("an annotation implementation has an owner");
     assert!(
         method.is_none(),
         "an annotation implementation is enclosed by its owner as a whole"
     );
-    cw.set_enclosure(&owner, None);
+    cw.set_enclosure(owner, None);
     for ((name, declared), jt) in members.iter().zip(&stored) {
         // SYNTHETIC: nothing in source declares these — the class is generated for an annotation
         // instantiation, and kotlinc marks its fields and member accessors so tooling skips them.
