@@ -2409,11 +2409,14 @@ impl BodyFirChecker<'_> {
                     return Err(self.failure(None, BodyCheckFailureKind::MissingSourceSpan));
                 };
                 let local_ty = self.resolved_type(type_span, local_ty)?;
-                if ty.is_some() {
-                    self.adopt_bottom_not_null_target(initializer, local_ty);
-                }
-                let conversion =
-                    self.selected_value_conversion(*init, initializer, local_ty, origin)?;
+                let conversion = self.selected_boundary_conversion(
+                    *init,
+                    initializer,
+                    local_ty,
+                    origin,
+                    ty.is_some(),
+                    false,
+                )?;
                 FirStatementKind::Local {
                     target: self.bind_variable(name, local_ty, *is_var, false),
                     ty: local_ty,
@@ -2452,12 +2455,7 @@ impl BodyFirChecker<'_> {
                         self.file.stmt_spans.get(statement.0 as usize).copied(),
                         object.as_ref(),
                     )?;
-                    FirExprKind::BackingFieldWrite {
-                        target,
-                        dispatch_receiver,
-                        value: self.backing_field_write_value(target, *value)?,
-                        conversion: None,
-                    }
+                    self.backing_field_write_kind(target, dispatch_receiver, *value, origin)?
                 } else if let Some(binding) = self.lexical_binding(name) {
                     match binding {
                         outer_values::LexicalBinding::LocalDelegate(delegate)
@@ -2508,8 +2506,11 @@ impl BodyFirChecker<'_> {
                                     ),
                                 ));
                             }
-                            let value = self.expression_for_target(*value, binding.ty)?;
-                            self.class_storage_shared_write_kind(binding, origin, value, None)?
+                            let (checked, conversion) =
+                                self.checked_assigned_value(*value, binding.ty, origin)?;
+                            self.class_storage_shared_write_kind(
+                                binding, origin, checked, conversion,
+                            )?
                         }
                     }
                 } else if let Some(StmtLowering::DeferredPropertyWrite {
@@ -2556,12 +2557,7 @@ impl BodyFirChecker<'_> {
                             delegated_forwarder: None,
                         }
                     } else {
-                        FirExprKind::BackingFieldWrite {
-                            target,
-                            dispatch_receiver,
-                            value: self.backing_field_write_value(target, *value)?,
-                            conversion: None,
-                        }
+                        self.backing_field_write_kind(target, dispatch_receiver, *value, origin)?
                     }
                 } else if let Some(property) =
                     self.source_property_write(statement, None, *value)?

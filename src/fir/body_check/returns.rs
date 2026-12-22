@@ -54,9 +54,9 @@ impl BodyFirChecker<'_> {
         })?;
         let cause = self.expression_origin(source)?;
         let actual_type = self.expression_type(source)?;
-        let value = self.expression_for_target(source, target_type)?;
+        let value = self.expression(source)?;
         let conversion = self
-            .selected_value_conversion(source, value, target_type, cause)?
+            .selected_coerced_value_conversion(source, value, target_type, cause)?
             .filter(|conversion| {
                 // A named function's Unit return is a statement boundary. Its effect must remain
                 // void here; callable realization materializes Unit only for lambdas/adapters that

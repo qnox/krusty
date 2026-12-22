@@ -408,21 +408,32 @@ impl BodyFirChecker<'_> {
         }
     }
 
-    /// Check the RHS of a direct backing-field write against its declared property type.
-    pub(super) fn backing_field_write_value(
+    /// Build a direct backing-field write with a checked RHS and any boundary conversion.
+    pub(super) fn backing_field_write_kind(
         &mut self,
         target: crate::fir::PropertyId,
+        dispatch_receiver: Option<FirReceiver>,
         value: ExprId,
-    ) -> Result<FirExprId, BodyCheckFailure> {
+        cause: OriginId,
+    ) -> Result<FirExprKind, BodyCheckFailure> {
         let expected = self
             .index
             .property(target)
             .and_then(|header| self.index.signature(header.declaration))
             .map(|signature| signature.result);
-        match expected {
-            Some(expected) => self.expression_for_target(value, expected),
-            None => self.expression(value),
-        }
+        let checked = self.expression(value)?;
+        let conversion = match expected {
+            Some(expected) => {
+                self.selected_coerced_value_conversion(value, checked, expected, cause)?
+            }
+            None => None,
+        };
+        Ok(FirExprKind::BackingFieldWrite {
+            target,
+            dispatch_receiver,
+            value: checked,
+            conversion,
+        })
     }
 
     /// The parser represents `receiver.name op= rhs` as a write whose value contains the matching

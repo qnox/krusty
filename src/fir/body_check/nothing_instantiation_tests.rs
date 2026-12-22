@@ -135,7 +135,7 @@ fn an_out_projected_argument_instantiates_the_call_at_nothing() {
 }
 
 #[test]
-fn bottom_not_null_adopts_proper_non_null_targets_at_coerced_boundaries() {
+fn bottom_not_null_records_boundary_conversion_without_retyping_assertion() {
     for (source, function, expected) in [
         ("fun f(): String = null!!\n", "f", Some(Ty::String)),
         ("fun f(): Int = null!!\n", "f", Some(Ty::Int)),
@@ -152,11 +152,23 @@ fn bottom_not_null_adopts_proper_non_null_targets_at_coerced_boundaries() {
             "f",
             Some(Ty::String),
         ),
+        (
+            "fun f(): () -> String = { null!! }\n",
+            "f",
+            Some(Ty::String),
+        ),
     ] {
         let (body, _) = checked_function_body(source, function);
         let expected = expected.unwrap_or_else(|| body.result_type().expect("result type").get());
-        let assertion = (0..body.expression_count())
+        let search_body = (0..body.expression_count())
             .filter_map(|raw| body.expr(FirExprId::from_raw(raw as u32)))
+            .find_map(|expr| match &expr.kind {
+                FirExprKind::Lambda { body, .. } => Some(body.as_ref()),
+                _ => None,
+            })
+            .unwrap_or(&body);
+        let assertion = (0..search_body.expression_count())
+            .filter_map(|raw| search_body.expr(FirExprId::from_raw(raw as u32)))
             .find(|expression| {
                 matches!(
                     expression.kind,
@@ -167,7 +179,43 @@ fn bottom_not_null_adopts_proper_non_null_targets_at_coerced_boundaries() {
                 )
             })
             .expect("not-null assertion");
-        assert_eq!(assertion.ty.get(), expected, "source: {source}");
+        assert_eq!(assertion.ty.get(), Ty::Nothing, "source: {source}");
+        assert!(
+            matches!(
+                assertion.kind,
+                FirExprKind::TypeOperation { target, .. } if target.get() == Ty::Nothing
+            ),
+            "source: {source}"
+        );
+        let has_conversion = (0..search_body.expression_count())
+            .filter_map(|raw| search_body.expr(FirExprId::from_raw(raw as u32)))
+            .any(|expr| {
+                matches!(
+                    expr.kind,
+                    FirExprKind::ImplicitConversion {
+                        conversion: FirConversion {
+                            kind: FirConversionKind::BottomNotNullAssertion { to },
+                            ..
+                        },
+                        ..
+                    } if to.get() == expected
+                )
+            })
+            || (0..search_body.statement_count())
+                .filter_map(|raw| search_body.statement(FirStatementId::from_raw(raw as u32)))
+                .any(|stmt| {
+                    matches!(
+                        stmt.kind,
+                        FirStatementKind::Local {
+                            conversion: Some(FirConversion {
+                                kind: FirConversionKind::BottomNotNullAssertion { to },
+                                ..
+                            }),
+                            ..
+                        } if to.get() == expected
+                    )
+                });
+        assert!(has_conversion, "missing boundary conversion: {source}");
     }
 }
 
@@ -184,6 +232,10 @@ fn bottom_not_null_stays_nothing_outside_proper_non_null_coerced_boundaries() {
         ("fun f() { null!! }\n", "f"),
         ("fun f(x: String?) { val s = x ?: null!! }\n", "f"),
         ("fun f(x: String?) = x ?: null!!\n", "f"),
+        (
+            "fun f(b: Boolean, x: String): String = if (b) x else { null!! }\n",
+            "f",
+        ),
     ] {
         let (body, _) = checked_function_body(source, function);
         let assertion = (0..body.expression_count())
@@ -199,6 +251,35 @@ fn bottom_not_null_stays_nothing_outside_proper_non_null_coerced_boundaries() {
             })
             .expect("not-null assertion");
         assert_eq!(assertion.ty.get(), Ty::Nothing, "source: {source}");
+        let has_conversion = (0..body.expression_count())
+            .filter_map(|raw| body.expr(FirExprId::from_raw(raw as u32)))
+            .any(|expr| {
+                matches!(
+                    expr.kind,
+                    FirExprKind::ImplicitConversion {
+                        conversion: FirConversion {
+                            kind: FirConversionKind::BottomNotNullAssertion { .. },
+                            ..
+                        },
+                        ..
+                    }
+                )
+            })
+            || (0..body.statement_count())
+                .filter_map(|raw| body.statement(FirStatementId::from_raw(raw as u32)))
+                .any(|stmt| {
+                    matches!(
+                        stmt.kind,
+                        FirStatementKind::Local {
+                            conversion: Some(FirConversion {
+                                kind: FirConversionKind::BottomNotNullAssertion { .. },
+                                ..
+                            }),
+                            ..
+                        }
+                    )
+                });
+        assert!(!has_conversion, "unexpected boundary conversion: {source}");
     }
 }
 
