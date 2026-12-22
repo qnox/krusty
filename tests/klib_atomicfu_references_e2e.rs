@@ -39,6 +39,10 @@ const LATEINIT_INITIALIZATION: &str =
     include_str!("box_regressions/multimodule/DependencyTestsLateinitInitialization.kt");
 const WHEN_SUBJECT_PROOF: &str =
     include_str!("box_regressions/multimodule/DependencyWhenSubjectProvesNonNull.kt");
+const CAPTURED_POSTFIX: &str =
+    include_str!("box_regressions/multimodule/DependencyPostfixIncrementOfACapturedVar.kt");
+const PRIVATE_BOUND: &str =
+    include_str!("box_regressions/multimodule/DependencyInlineBoundOfAPrivateNestedClassifier.kt");
 const FUNCTION_REFERENCE_NAME: &str =
     include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt");
 const GENERIC_CONSTRUCTOR_REFERENCE: &str =
@@ -139,6 +143,18 @@ fn a_dependency_tests_whether_a_lateinit_property_is_initialized_in_an_uninlined
 #[test]
 fn a_dependency_when_subject_proves_a_parameter_non_null() {
     atomicfu_consumer_runs(WHEN_SUBJECT_PROOF, &[]);
+}
+
+/// A library lambda post-increments a variable it captures.
+#[test]
+fn a_dependency_post_increments_a_captured_variable() {
+    atomicfu_consumer_runs(CAPTURED_POSTFIX, &["-Xklib-ir-inliner=disabled"]);
+}
+
+/// A library inline member bounded by a nested interface of a private sealed interface.
+#[test]
+fn a_dependency_inline_member_bounded_by_a_private_nested_interface_runs() {
+    atomicfu_consumer_runs(PRIVATE_BOUND, &[]);
 }
 
 #[test]
@@ -353,4 +369,34 @@ fn atomicfu_consumer_runs(program: &str, producer_arguments: &[&str]) {
     );
     assert_eq!(output.stderr, Vec::<u8>::new());
     std::fs::remove_dir_all(work).unwrap();
+}
+
+const SUSPEND_REFERENCE: &str =
+    include_str!("box_regressions/multimodule/DependencyReferencesASuspendFunction.kt");
+
+/// A library function passes a reference to a suspend function as a suspend function value.
+#[test]
+fn a_dependency_references_a_suspend_function() {
+    atomicfu_consumer_runs(SUSPEND_REFERENCE, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_references_a_suspend_function() {
+    atomicfu_consumer_runs(SUSPEND_REFERENCE, &["-Xklib-ir-inliner=disabled"]);
+}
+
+const PRIVATE_INTERFACE_MEMBER: &str = include_str!(
+    "box_regressions/multimodule/DependencyOverrideOfAPrivateNestedInterfaceMember.kt"
+);
+/// A library class implements a member of a class-private interface that an inline member calls.
+#[test]
+fn a_dependency_overrides_a_member_of_a_private_nested_interface() {
+    atomicfu_consumer_runs(PRIVATE_INTERFACE_MEMBER, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_overrides_a_member_of_a_private_nested_interface() {
+    atomicfu_consumer_runs(PRIVATE_INTERFACE_MEMBER, &["-Xklib-ir-inliner=disabled"]);
 }

@@ -394,6 +394,36 @@ fn native_dependency_interface_aliases_join_by_identity() {
     );
 }
 
+fn assert_native_library_abi_case(source: &str, stem: &str, message: &str) {
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, stem),
+        Outcome::Pass,
+        "{message}"
+    );
+}
+
+#[test]
+fn native_library_class_calls_super_of_a_method_of_its_own_library() {
+    assert_native_library_abi_case(
+        include_str!("box_regressions/multimodule/DependencyBodySuperCallsMethodOfLibraryClass.kt"),
+        "DependencyBodySuperCallsMethodOfLibraryClass",
+        "a library class must call the base method of its own library through super",
+    );
+}
+
+#[test]
+fn native_library_class_calls_super_of_open_and_final_members_of_its_own_library() {
+    assert_native_library_abi_case(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodySuperCallsOpenAndFinalMembersOfLibraryClass.kt"
+        ),
+        "DependencyBodySuperCallsOpenAndFinalMembersOfLibraryClass",
+        "a library class must call open and final base members of its own library through super",
+    );
+}
+
 #[test]
 fn native_library_class_calls_super_of_a_method_of_its_own_library() {
     let source =
@@ -1374,6 +1404,26 @@ fn native_official_dependency_when_subject_proves_non_null_runs() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyWhenSubjectProvesNonNull.kt"),
         "DependencyWhenSubjectProvesNonNull",
+    );
+}
+
+/// A library lambda post-increments a variable it captures.
+#[test]
+fn native_official_dependency_post_increments_a_captured_variable_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyPostfixIncrementOfACapturedVar.kt"),
+        "DependencyPostfixIncrementOfACapturedVar",
+    );
+}
+
+/// A library inline member bounded by a nested interface of a private sealed interface.
+#[test]
+fn native_official_dependency_inline_bound_of_a_private_nested_classifier_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyInlineBoundOfAPrivateNestedClassifier.kt"
+        ),
+        "DependencyInlineBoundOfAPrivateNestedClassifier",
     );
 }
 
@@ -2903,5 +2953,25 @@ fn native_calls_a_member_a_library_class_inherits_by_interface_delegation() {
         ),
         Outcome::Pass,
         "a library class's delegated member must be callable from the consumer"
+    );
+}
+
+/// A library function passes a reference to a suspend function as a suspend function value.
+#[test]
+fn native_official_dependency_references_a_suspend_function_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyReferencesASuspendFunction.kt"),
+        "DependencyReferencesASuspendFunction",
+    );
+}
+
+/// A library class implements a member of a class-private interface that an inline member calls.
+#[test]
+fn native_official_dependency_overrides_a_member_of_a_private_nested_interface_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyOverrideOfAPrivateNestedInterfaceMember.kt"
+        ),
+        "DependencyOverrideOfAPrivateNestedInterfaceMember",
     );
 }

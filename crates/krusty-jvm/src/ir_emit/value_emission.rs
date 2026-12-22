@@ -218,7 +218,7 @@ impl super::Emitter<'_> {
                 receiver,
                 class,
                 index,
-            } => self.emit_get_field(*receiver, *class, *index, code),
+            } => self.emit_get_field(e, *receiver, *class, *index, code),
             IrExpr::LateinitInitialized {
                 receiver,
                 class,
@@ -1291,11 +1291,19 @@ impl super::Emitter<'_> {
                 }
             }
             IrExpr::StringConcat(parts, ..) => self.emit_string_concat(e, parts, code),
-            IrExpr::EnumEntry { classifier, name } => {
-                let fq_name = classifier.render();
-                let desc = format!("L{fq_name};");
-                let f = self.cw.fieldref(&fq_name, name, &desc);
-                code.getstatic(f, 1);
+            IrExpr::EnumEntry {
+                classifier,
+                name,
+                self_receiver,
+            } => {
+                if let Some(receiver) = *self_receiver {
+                    self.emit_value(receiver, code);
+                } else {
+                    let fq_name = classifier.render();
+                    let desc = format!("L{fq_name};");
+                    let f = self.cw.fieldref(&fq_name, name, &desc);
+                    code.getstatic(f, 1);
+                }
             }
             IrExpr::StaticInstance { owner, ty, field } => {
                 let ty_name = self.ir.classes[*ty as usize].fq_name;

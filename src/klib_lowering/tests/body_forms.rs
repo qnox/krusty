@@ -833,6 +833,43 @@ fn a_condition_proven_local_under_an_implicit_cast_narrows_as_source_does() {
     );
 }
 
+/// A branch that is a read of a value its condition proves non-null is that value's smart cast, as
+/// the source's branch is; a block of that one read is the same read.
+#[test]
+fn a_proven_read_as_a_branch_result_narrows_as_source_does() {
+    let form = |wrapped: bool| {
+        demo(&[("f", &[T::NullableString], T::String)], |_, body| {
+            let initial = body.param(0);
+            let (variable, symbol) = body.val(T::NullableString, initial);
+            let checked = body.get(&symbol, T::NullableString);
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            let equals = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
+            let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
+            let mut branch = body.get(&symbol, T::NullableString);
+            if wrapped {
+                branch = body.block(vec![KlibIrStatement::Expression(branch)], T::NullableString);
+            }
+            let fallback = body.string("");
+            let guarded = body.when_("IF", vec![(condition, branch)], fallback, T::String);
+            Some(vec![variable, body.ret(guarded)])
+        })
+    };
+    assert_eq!(
+        lowered_f(&form(false)),
+        source_body(
+            "fun f(a: String?): String {\n val g = a\n return if (g != null) g else \"\"\n}\n",
+            "f",
+            1
+        )
+    );
+    assert_eq!(
+        lowered_f(&form(true)),
+        "scope {scope {val v1: String? = v0!: String?; return@Some(0) when[Ne.Structural(v1!: \
+         String?, Null: Null): Boolean -> Cast<String>({ => v1!: String?}: String?): String, \
+         else -> String(\"\"): String]: String: Nothing}: Nothing}"
+    );
+}
+
 #[test]
 fn an_equality_the_checker_would_classify_otherwise_declines() {
     let ints = binary(&[T::Int, T::Int], |body, a, b| {

@@ -1863,6 +1863,7 @@ mod tests {
         let call = |ir: &mut IrFile, target| {
             ir.add_expr(IrExpr::Call {
                 callee: Box::new(Callee::External {
+                    delegated_forwarder: None,
                     target,
                     default_provider: None,
                     params: Vec::new(),
