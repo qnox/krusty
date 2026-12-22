@@ -56,7 +56,7 @@ impl NativeKlibInputs {
         target: NativeTarget,
         link: KlibSignatureLink,
     ) -> Result<Self, NativeKlibInputsOpenError> {
-        Self::assemble(inputs, target, link, |_| Ok(()))
+        Self::assemble(inputs, target, link, None, |_| Ok(()))
     }
 
     /// Open `inputs`, let `verify` refuse the frozen archives, and only then publish them.
@@ -64,10 +64,35 @@ impl NativeKlibInputs {
         inputs: &[KlibLibraryInput],
         target: NativeTarget,
         link: KlibSignatureLink,
+        platform: Option<&PlatformLibraries>,
         verify: impl FnOnce(&OpenedKlibLibraries<'_>) -> Result<(), NativeKlibInputsOpenError>,
     ) -> Result<Self, NativeKlibInputsOpenError> {
-        let opened = OpenedKlibLibraries::open_native(inputs)
-            .map_err(|error| NativeKlibInputsOpenError::Klib(Box::new(error)))?;
+        // The platform libraries the inputs depend on are read from the same opened archives the
+        // published declarations come from: a library added is opened and its own `depends`
+        // read before the set is published, so the closure always matches what is assembled.
+        let mut selected = inputs.to_vec();
+        loop {
+            let opened = OpenedKlibLibraries::open_native(&selected)
+                .map_err(|error| NativeKlibInputsOpenError::Klib(Box::new(error)))?;
+            let missing = match platform {
+                Some(platform) => missing_distribution_libraries(&opened, platform)
+                    .map_err(|error| NativeKlibInputsOpenError::Klib(Box::new(error)))?,
+                None => Vec::new(),
+            };
+            if missing.is_empty() {
+                return Self::publish(opened, target, link, verify);
+            }
+            drop(opened);
+            selected.extend(missing);
+        }
+    }
+
+    fn publish(
+        opened: OpenedKlibLibraries<'_>,
+        target: NativeTarget,
+        link: KlibSignatureLink,
+        verify: impl FnOnce(&OpenedKlibLibraries<'_>) -> Result<(), NativeKlibInputsOpenError>,
+    ) -> Result<Self, NativeKlibInputsOpenError> {
         verify(&opened)?;
         let imports = interop_link_libraries(&opened, target)
             .map_err(|error| NativeKlibInputsOpenError::Link(Box::new(error)))?;
@@ -126,9 +151,7 @@ impl NativeKlibInputs {
                 })
             })
             .collect::<Result<Vec<_>, NativeKlibInputsOpenError>>()?;
-        let mut substituted = substituted;
-        substituted.extend(distribution_dependencies(&substituted, platform)?);
-        let mut opened = Self::assemble(&substituted, target, link, |opened| {
+        let mut opened = Self::assemble(&substituted, target, link, Some(platform), |opened| {
             for (stock_path, stock_manifest) in &stock {
                 let module = stock_manifest.unique_name().unwrap_or_default();
                 let replacement = platform
@@ -187,40 +210,33 @@ impl NativeKlibInputs {
     }
 }
 
-/// The platform libraries the selected inputs depend on without selecting them, as kotlinc-native
-/// resolves a manifest's `depends` against the distribution's platform libraries. Each one is
-/// krusty's build of that library, followed through its own `depends` in turn.
-fn distribution_dependencies(
-    inputs: &[KlibLibraryInput],
+/// The platform libraries the opened archives depend on without selecting them, as kotlinc-native
+/// resolves a manifest's `depends` against the distribution's platform libraries: krusty's build
+/// of each one, one dependency level at a time.
+fn missing_distribution_libraries(
+    opened: &OpenedKlibLibraries<'_>,
     platform: &PlatformLibraries,
-) -> Result<Vec<KlibLibraryInput>, NativeKlibInputsOpenError> {
-    let klib_error = |error| NativeKlibInputsOpenError::Klib(Box::new(error));
+) -> Result<Vec<KlibLibraryInput>, KlibLibrariesOpenError> {
     let mut present = std::collections::HashSet::new();
-    let mut pending = Vec::new();
-    for input in inputs {
-        let manifest = input
+    let mut wanted = Vec::new();
+    for (_, archive) in opened.archives() {
+        let manifest = archive
             .manifest()
-            .map_err(|error| klib_error(KlibLibrariesOpenError::Archive(error)))?;
+            .map_err(KlibLibrariesOpenError::Archive)?;
         present.extend(manifest.unique_name().map(str::to_owned));
-        pending.extend(manifest.depends().into_iter().map(str::to_owned));
+        wanted.extend(manifest.depends().into_iter().map(str::to_owned));
     }
-    let mut added = Vec::new();
-    while let Some(module) = pending.pop() {
+    let mut missing = Vec::new();
+    for module in wanted {
         if present.contains(&module) {
             continue;
         }
-        let Some(library) = platform.replacement(&module) else {
-            continue;
-        };
-        let input = KlibLibraryInput::dependency(library.to_path_buf());
-        let manifest = input
-            .manifest()
-            .map_err(|error| klib_error(KlibLibrariesOpenError::Archive(error)))?;
-        present.insert(module);
-        pending.extend(manifest.depends().into_iter().map(str::to_owned));
-        added.push(input);
+        if let Some(library) = platform.replacement(&module) {
+            present.insert(module);
+            missing.push(KlibLibraryInput::dependency(library.to_path_buf()));
+        }
     }
-    Ok(added)
+    Ok(missing)
 }
 
 /// Why a selected Native KLIB input set could not be assembled.
