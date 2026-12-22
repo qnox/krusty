@@ -79,6 +79,8 @@ pub(super) fn declared_nullability(ir: &IrFile, fid: u32) -> DeclaredNullability
         let semantic = value_class_declaration
             .map(|(_, _, result)| *result)
             .or_else(|| value_class_constructor.and_then(|signature| signature.ret))
+            .or_else(|| member_sem.map(|(_, result)| *result))
+            .or_else(|| gsig.and_then(|signature| signature.ret))
             .unwrap_or(f.ret);
         ann_of(f.ret, semantic)
     })

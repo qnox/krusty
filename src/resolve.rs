@@ -28115,20 +28115,18 @@ impl<'a> Checker<'a> {
         parameter: usize,
         fixed: impl FnOnce(usize) -> bool,
     ) -> Option<String> {
-        let (TyKind::TyParam(formal, bound) | TyKind::Var(formal, bound)) =
-            (*signature.params.get(parameter)?).kind()
-        else {
+        let TyKind::DefinitelyNotNull(inner) = (*signature.params.get(parameter)?).kind() else {
+            return None;
+        };
+        let (TyKind::TyParam(formal, _) | TyKind::Var(formal, _)) = inner.kind() else {
             return None;
         };
         let formal_index = signature
             .formals
             .iter()
             .position(|candidate| candidate == formal)?;
-        let declared_bounds = signature.formal_bounds.get(formal_index)?;
-        (!fixed(formal_index)
-            && !bound.admits_null()
-            && declared_bounds.iter().all(|bound| bound.admits_null()))
-        .then(|| crate::types::type_parameter_source_name(formal.as_str()).to_string())
+        (!fixed(formal_index))
+            .then(|| crate::types::type_parameter_source_name(formal.as_str()).to_string())
     }
 
     fn null_only_type(ty: Ty) -> bool {
