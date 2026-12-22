@@ -317,13 +317,18 @@ pub(crate) fn lower_body_with_context(
         lowering.inline_parameter_values =
             source_calls::InlineParameterValues::of_inline_function(&body);
     }
-    if !root_is_default {
+    if root_is_default {
+        lowering.enclosure = default_enclosure(lowering.expansion_enclosure);
+    } else {
         lowering.enclosure = lowering.expansion_enclosure;
     }
     lowering.prepare_local_delegate_plans()?;
     lowering.prepare_local_functions()?;
     lowering.realize_local_functions()?;
     lowering.in_default_argument = true;
+    if !root_is_default && !body.default_values().is_empty() {
+        lowering.enclosure = default_enclosure(lowering.expansion_enclosure);
+    }
     let defaults = body
         .default_values()
         .iter()
@@ -357,6 +362,11 @@ pub(crate) fn lower_body_with_context(
             Ok((default.parameter, value))
         })
         .collect::<Result<Vec<_>, FirLoweringFailure>>()?;
+    lowering.enclosure = if root_is_default {
+        default_enclosure(lowering.expansion_enclosure)
+    } else {
+        lowering.expansion_enclosure
+    };
     lowering.in_default_argument = root_is_default;
     let mut roots = lowering.equality_bound_prologue(declaration)?;
     for root in body.roots().iter().copied() {
@@ -600,6 +610,18 @@ fn root_enclosure(
         }),
         DeclarationKind::Initializer => classifier().map(crate::ir::IrEnclosure::ClassInitializer),
         _ => None,
+    }
+}
+
+fn default_enclosure(enclosure: Option<crate::ir::IrEnclosure>) -> Option<crate::ir::IrEnclosure> {
+    match enclosure {
+        Some(crate::ir::IrEnclosure::Function(function)) => {
+            Some(crate::ir::IrEnclosure::DefaultFunction(function))
+        }
+        Some(crate::ir::IrEnclosure::Constructor { class, ordinal }) => {
+            Some(crate::ir::IrEnclosure::DefaultConstructor { class, ordinal })
+        }
+        other => other,
     }
 }
 

@@ -179,6 +179,8 @@ pub enum HeaderInterfaceDelegateSource {
 pub struct HeaderInterfaceDelegation {
     pub supertype: u32,
     pub source: HeaderInterfaceDelegateSource,
+    /// 1-based source line of the delegate expression after `by`.
+    pub line: Option<u32>,
 }
 
 /// Temporary packed syntax required to resolve explicit declaration signatures after the source
@@ -2226,7 +2228,12 @@ pub fn extract_file_header_syntax(
                         })
                     })
                     .unwrap_or(HeaderInterfaceDelegateSource::ConstructorBodyInitializer);
-                Some(HeaderInterfaceDelegation { supertype, source })
+                let line = file.expr_line(delegation.value);
+                Some(HeaderInterfaceDelegation {
+                    supertype,
+                    source,
+                    line,
+                })
             }),
         );
         headers.insert_declaration(HeaderDeclaration {

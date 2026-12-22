@@ -472,6 +472,9 @@ impl<'s> Linker<'_, 's> {
         ir: &mut IrFile,
         prepared: Box<super::super::same_library_class::PreparedLocalInterface<'s>>,
     ) -> Result<(), KlibBodyDeclineReason> {
+        for interface in &prepared.local_interfaces {
+            self.install_local_interface(ir, interface)?;
+        }
         if ir.class_id_by_name(prepared.classifier).is_some() {
             return Err(KlibBodyDeclineReason::SignatureMismatch(
                 "different dependency identities claim the same materialized classifier".to_owned(),
