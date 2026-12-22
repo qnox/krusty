@@ -321,8 +321,8 @@ pub(super) fn prepare_common_ir(
         &mut file.dependency_exports,
     )
     .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
-    if preparation.interop_type_of {
-        crate::backend::interop_type_of::realize(&mut file.ir, provider, &file.classifiers)
+    if let Some(realize) = preparation.target_calls {
+        realize(&mut file.ir, provider, &file.classifiers)
             .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     }
     let classifiers = file.classifiers.module();

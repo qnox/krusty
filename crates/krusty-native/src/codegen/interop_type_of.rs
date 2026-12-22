@@ -4,15 +4,15 @@
 //! specialization, which binds its type argument like any other call's. kotlinc's interop
 //! lowering replaces it with the companion object of `T`, the `CVariable.Type` that
 //! `sizeOf<T>()`, `alignOf<T>()` and `alloc<T>()` read. A target that asks for this
-//! ([`super::CommonIrPreparation::interop_type_of`]) replaces each emitted call of that exact
+//! ([`krusty::backend::CommonIrPreparation::interop_type_of`]) replaces each emitted call of that exact
 //! declaration in place, so the dependency inventory roots the companion like any other object a
 //! body reads. A use whose type argument is still a reified parameter of an inline template stays
 //! for its call site's specialization.
 
-use super::BackendClassifierSource;
-use crate::fx_hash::HashSet;
-use crate::ir::{Callee, IrExpr, IrFile};
-use crate::libraries::SemanticPlatform;
+use krusty::backend::{BackendClassifierSource, DependencyCallableSignature};
+use krusty::fx_hash::HashSet;
+use krusty::ir::{Callee, IrExpr, IrFile};
+use krusty::libraries::SemanticPlatform;
 
 /// Replace each call of `typeOf` whose type argument is a class with a companion object by that
 /// companion. A class without one is a diagnostic: the stdlib body only throws.
@@ -22,10 +22,10 @@ pub fn realize(
     classifiers: &dyn BackendClassifierSource,
 ) -> Result<(), String> {
     let mut seen = HashSet::default();
-    let mut roots = crate::ir::emitted_body_roots(ir);
-    roots.extend(super::enums::emitted_use_roots(ir));
+    let mut roots = krusty::ir::emitted_body_roots(ir);
+    roots.extend(krusty::backend::enums::emitted_use_roots(ir));
     for root in roots {
-        for expression in crate::ir::value_namespace_expressions(ir, root) {
+        for expression in krusty::ir::value_namespace_expressions(ir, root) {
             if !seen.insert(expression) {
                 continue;
             }
@@ -48,7 +48,7 @@ pub fn realize(
                 .external_callable(*target)
                 .is_some_and(|realization| {
                     realization.declaration_owner.is_some_and(|owner| {
-                        super::DependencyCallableSignature {
+                        DependencyCallableSignature {
                             owner,
                             name: &realization.callable.name,
                             kind: realization.kind,

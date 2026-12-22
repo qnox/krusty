@@ -154,7 +154,7 @@ impl Backend for WasmBackend {
             // `KProperty` one included: its entry reads the property, and its `get` forwards to
             // that entry.
             property_reference_values: true,
-            interop_type_of: false,
+            target_calls: None,
         })
     }
 

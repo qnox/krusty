@@ -31,7 +31,6 @@ pub mod enums;
 pub(crate) mod function_value_conversions;
 pub mod instance_links;
 pub mod interface_identity;
-pub mod interop_type_of;
 pub mod local_properties;
 mod module_facts;
 pub mod module_links;
@@ -195,8 +194,16 @@ pub struct FloatingPointText {
     pub double: KlibDependencyCallable,
 }
 
+/// A target's rewrite of the calls it realizes itself in an emitted file's IR. An `Err` is a
+/// diagnostic of the program, not a compiler invariant.
+pub type TargetCallRealization = fn(
+    &mut crate::ir::IrFile,
+    &dyn crate::libraries::SemanticPlatform,
+    &dyn BackendClassifierSource,
+) -> Result<(), String>;
+
 /// Target-owned policy for common IR lowerings which run before emission closure.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy)]
 pub struct CommonIrPreparation {
     pub counted_loops: counted_loops::CountedLoopPolicy,
     pub enums: enums::Contract,
@@ -204,9 +211,11 @@ pub struct CommonIrPreparation {
     /// ([`property_reference_values::realize`]) instead of leaving it to the target's own
     /// reference objects.
     pub property_reference_values: bool,
-    /// Replace each call of `kotlinx.cinterop.typeOf` by the companion of its type argument
-    /// ([`interop_type_of::realize`]).
-    pub interop_type_of: bool,
+    /// The target's own rewrite of the calls it realizes itself, run once the common lowerings
+    /// above have bound each call's type arguments: Native reads `kotlinx.cinterop.typeOf<T>()`
+    /// as the companion of `T`. It runs ahead of the emission closure because the dependency
+    /// units are cut and lowered from the bodies it leaves behind.
+    pub target_calls: Option<TargetCallRealization>,
 }
 
 /// An unsupported checked shape or a failed invariant during common-IR preparation.
