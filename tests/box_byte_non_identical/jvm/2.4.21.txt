@@ -378,7 +378,6 @@ delegatedProperty/DelegationByFunctionWithEnumUpperBound.kt
 delegatedProperty/beforeDeclarationContainerOptimization.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericSetValueViaSyntheticAccessor.kt
-delegatedProperty/kt35707.kt
 delegatedProperty/kt4138.kt
 delegatedProperty/local/kt16864.kt
 delegatedProperty/local/kt21085.kt
