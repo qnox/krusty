@@ -166,6 +166,7 @@ impl super::IrExpr {
             klib_operand_coercion: false,
             same_erased_upper_bound: false,
             upcast: false,
+            leaves_number_read: false,
             parameter_names: None,
             klib: super::IrKlibChecks::default(),
         }
@@ -186,6 +187,17 @@ impl super::IrExpr {
     pub fn with_upcast(mut self, is_upcast: bool) -> Self {
         if let Self::TypeOp { upcast, .. } = &mut self {
             *upcast = is_upcast;
+        }
+        self
+    }
+
+    /// This declaration-result coercion recording that no `Number` read applies to its value.
+    pub fn with_leaves_number_read(mut self, leaves: bool) -> Self {
+        if let Self::TypeOp {
+            leaves_number_read, ..
+        } = &mut self
+        {
+            *leaves_number_read = leaves;
         }
         self
     }

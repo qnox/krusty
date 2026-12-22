@@ -533,6 +533,11 @@ pub enum IrExpr {
         /// A coercion whose operand type is already a subtype of the target, as the checker
         /// proved: it reads the operand's value as it is.
         upcast: bool,
+        /// A declaration-result coercion whose value the checker consumes as another conversion
+        /// (a widening to the nullable type) or as a suspension point's result, so that no
+        /// `kotlin.Number` read applies to it: the checker selected none for the type the value
+        /// is consumed at.
+        leaves_number_read: bool,
         /// The parameter names the cast target's function types were written with, recorded by
         /// the checker for the `null cannot be cast` message. `None` when none was written.
         parameter_names: Option<Box<CastParameterNames>>,

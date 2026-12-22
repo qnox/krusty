@@ -1706,9 +1706,14 @@ impl BodyLowering<'_> {
             }
         }
         self.record_declared_property_read(call, declared);
-        let coercion = self
-            .ir
-            .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, call, result));
+        // A suspension point's result is resumed by the state machine, which peels its own result
+        // wrappers: no `Number` read applies to it.
+        let producer = self.operand_bound_calls.get(&call).copied().unwrap_or(call);
+        let suspends = self.ir.suspend_calls.contains_key(&producer);
+        let coercion = self.ir.add_expr(
+            IrExpr::type_op(IrTypeOp::ImplicitCoercion, call, result)
+                .with_leaves_number_read(suspends),
+        );
         self.ir.declaration_result_coercions.insert(coercion);
         coercion
     }
@@ -1884,11 +1889,23 @@ impl BodyLowering<'_> {
                 // already produce a value, which widens like any other reference.
                 self.unit_value_after_effect(expression, false)
             }
-            FirConversionKind::NullabilityWidening { to } => self.ir.add_expr(IrExpr::type_op(
-                IrTypeOp::ImplicitCoercion,
-                expression,
-                to.get(),
-            )),
+            FirConversionKind::NullabilityWidening { to } => {
+                // The reference widened to `P?` keeps a `null` that a read as `P` would reject, so
+                // the declaration-result coercion beneath it is no `Number` read.
+                if self.ir.declaration_result_coercions.contains(&expression) {
+                    if let IrExpr::TypeOp {
+                        leaves_number_read, ..
+                    } = &mut self.ir.exprs[expression as usize]
+                    {
+                        *leaves_number_read = true;
+                    }
+                }
+                self.ir.add_expr(IrExpr::type_op(
+                    IrTypeOp::ImplicitCoercion,
+                    expression,
+                    to.get(),
+                ))
+            }
             // The bound a member was selected through names the call's dispatch class; the value
             // itself is not converted.
             FirConversionKind::BoundView { .. } => expression,
