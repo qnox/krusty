@@ -181,6 +181,7 @@ impl Checker<'_> {
     /// callable reference is not a value here: its own adaptation owns its diagnostics.
     pub(super) fn function_value_rejected(
         &self,
+        scope: Option<&CheckerScope<'_>>,
         argument: ExprId,
         expected: Ty,
         actual: Ty,
@@ -188,7 +189,10 @@ impl Checker<'_> {
         !matches!(self.file.expr(argument), Expr::CallableRef { .. })
             && expected.non_null().is_fun()
             && actual.non_null().is_fun()
-            && self.member_argument_score(expected, actual).is_none()
+            && (self.member_argument_score(expected, actual).is_none()
+                || scope.is_some_and(|scope| {
+                    self.lexical_function_value_rejects(scope, expected, actual)
+                }))
     }
 
     /// The type a rejected function value is reported as: suspend conversion applies before the

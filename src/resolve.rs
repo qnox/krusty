@@ -531,7 +531,7 @@ mod when_flow;
 // sites read as they did when these lived here: what moved is the responsibility, not the spelling.
 use crate::integer_constant::IntegerConstant;
 use call_constraints::CallConstraints;
-use call_diagnostics::RejectedCallOwner;
+use call_diagnostics::{InapplicableTopLevelCall, RejectedCallOwner};
 use call_result_constraint::CallResultConstraint;
 pub use callable_reference_selection::AdaptedRefArgument;
 use callable_reference_selection::CallableRefSpecialization;
@@ -7511,6 +7511,7 @@ impl<'a> Checker<'a> {
                         }
                         if let Some(result) = self.report_inapplicable_candidates(
                             InapplicableTopLevelCall {
+                                scope,
                                 call,
                                 name: &name,
                                 args,
@@ -12363,6 +12364,7 @@ impl<'a> Checker<'a> {
                     if matches!(selection, CallableCandidateSelection::MissingContext(_))
                         && call_diagnostics::report_competing_missing_context(
                             InapplicableTopLevelCall {
+                                scope,
                                 call,
                                 name: &fname,
                                 args,
@@ -12634,6 +12636,7 @@ impl<'a> Checker<'a> {
                 let explicit_type_args = self.resolved_explicit_type_args(scope, call);
                 if let Some(result) = self.report_inapplicable_candidates(
                     InapplicableTopLevelCall {
+                        scope,
                         call,
                         name: &fname,
                         args,
@@ -24258,16 +24261,6 @@ pub(crate) fn check_signature_default_declarations_at_with_index(
             streamed_cache: None,
         })
     })
-}
-
-struct InapplicableTopLevelCall<'a> {
-    call: ExprId,
-    name: &'a str,
-    args: &'a [ExprId],
-    argument_names: Option<&'a [Option<String>]>,
-    trailing_lambda: bool,
-    mapping_error_reported: bool,
-    explicit_type_args: Vec<Ty>,
 }
 
 struct SelectedCallable {

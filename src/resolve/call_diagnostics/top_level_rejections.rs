@@ -21,6 +21,7 @@ fn report_inapplicable_callable_candidates(
     checker: &mut Checker<'_>,
 ) -> Option<Ty> {
     let InapplicableTopLevelCall {
+        scope,
         call,
         name,
         args,
@@ -289,7 +290,7 @@ fn report_inapplicable_callable_candidates(
                     if !candidate
                         .call_sig
                         .parameter_admits(parameter, expected, actual)
-                        || checker.function_value_rejected(argument, expected, actual)
+                        || checker.function_value_rejected(Some(scope), argument, expected, actual)
                     {
                         checker.report_assignability_error(
                             expected,
