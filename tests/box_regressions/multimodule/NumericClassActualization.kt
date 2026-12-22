@@ -1,6 +1,8 @@
 // KOTLINC_VERSION: [2.5.0,)
-// kotlinc-native and kotlinc-wasm 2.5.0 fail to widen Int-backed @NumericClass to Long.
 // TARGET_BACKEND: JVM_IR
+// PLATFORM-SPECIFIC: kotlinc-native and kotlinc-wasm 2.5.0 fail on implicit Int -> Long widening
+// of `@NumericClass(Int::class)` in common code; NumericClassPortableActualization.kt keeps
+// all target-agnostic @NumericClass actualization forms ungated across JVM, Wasm, and Native.
 // LANGUAGE: +MultiPlatformProjects
 // ALLOW_KOTLIN_PACKAGE
 // MODULE: common

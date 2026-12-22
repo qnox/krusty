@@ -109,3 +109,31 @@ impl Checker<'_> {
         MisfitReference::Reported
     }
 }
+
+impl Checker<'_> {
+    /// A bound reference no rung accepted under the expected function shape still resolves, to
+    /// the natural type of its nearest candidate, and the enclosing check reports the mismatch.
+    /// The rungs are the ones that just rejected the expectation, selected again without it.
+    /// `Some(Ty::Error)` is a reported failure.
+    pub(super) fn recover_bound_misfit_reference(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        expects_function: bool,
+        site: &BoundReferenceSite<'_>,
+    ) -> Option<Ty> {
+        if !expects_function {
+            return None;
+        }
+        if let Some(levels) = ReferenceCandidateLevels::of(site.extension_candidates) {
+            if let MisfitReference::Reported =
+                self.report_misfit_callable_reference(expression, site.name, &levels)
+            {
+                return Some(Ty::Error);
+            }
+        }
+        let ty = self.resolve_bound_reference_rungs(scope, expression, None, site)?;
+        self.misfit_callable_references.insert(expression);
+        Some(ty)
+    }
+}

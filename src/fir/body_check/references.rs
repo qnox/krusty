@@ -290,7 +290,11 @@ impl BodyFirChecker<'_> {
                 return Err(self.failure(span, BodyCheckFailureKind::UnsupportedCallShape));
             };
             let target = self
-                .local_callable_ref(stmt_id, origin)?
+                .local_callable_ref(
+                    stmt_id,
+                    origin,
+                    crate::resolve::capture_field_order::CaptureReadSite::Expr(expression),
+                )?
                 .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
             let adaptation = self.reference_adaptation(
                 expression,
@@ -326,7 +330,11 @@ impl BodyFirChecker<'_> {
         {
             let origin = self.expression_origin(expression)?;
             let target = self
-                .local_callable_ref(stmt_id, origin)?
+                .local_callable_ref(
+                    stmt_id,
+                    origin,
+                    crate::resolve::capture_field_order::CaptureReadSite::Expr(expression),
+                )?
                 .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
             return Ok(FirExprKind::LocalCallableReference {
                 target,
@@ -652,13 +660,31 @@ impl BodyFirChecker<'_> {
             } => {
                 let (binding, dispatch_receiver) =
                     self.reference_receiver(expression, receiver, binding)?;
-                // Only an unbound instance member written on a different classifier needs a
-                // reflection owner. A member extension's written receiver is not that identity,
-                // and a bound reference keeps the declaration owner.
-                let reflection_owner = if binding == FirCallableReferenceBinding::Unbound
-                    && !member.is_member_extension()
+                let member_extension = member.is_member_extension();
+                let effective_receiver_ty = if member_extension {
+                    receiver_ty
+                } else {
+                    self.bound_reference_receiver_type(binding, dispatch_receiver, receiver_ty)
+                };
+                let declared_owner = member
+                    .stable_declaration
+                    .and_then(|declaration| self.index.enclosing_classifier(declaration))
+                    .map(|classifier| classifier.classifier)
+                    .or(member.owner);
+                // An instance member referenced through a subtype classifier (unbound `Derived::foo`
+                // or bound `::foo` / `derived::foo` / `O::foo`) is reflected and dispatched on that
+                // subtype rather than its declaring supertype. Member extensions and private members
+                // keep the declaring owner.
+                let reflection_owner = if matches!(
+                    binding,
+                    FirCallableReferenceBinding::Unbound | FirCallableReferenceBinding::Bound
+                ) && !member_extension
+                    && member.visibility != crate::types::Visibility::Private
                 {
-                    match (receiver_ty.non_null().obj_internal(), member.owner) {
+                    match (
+                        effective_receiver_ty.non_null().obj_internal(),
+                        declared_owner,
+                    ) {
                         (Some(written), Some(declared)) if written != declared => Some(written),
                         _ => None,
                     }
@@ -687,7 +713,7 @@ impl BodyFirChecker<'_> {
                     self.reference_to_external(
                         expression,
                         ExternalReferenceDeclaration {
-                            receiver: Some(receiver_ty),
+                            receiver: Some(effective_receiver_ty),
                             ..ExternalReferenceDeclaration::member(&member)
                         },
                         ReferenceReceivers {
@@ -831,15 +857,23 @@ impl BodyFirChecker<'_> {
                     );
                 }
                 let (binding, receiver) = self.reference_receiver(expression, receiver, binding)?;
-                let (dispatch_receiver, extension_receiver) = if property.extension_facade.is_some()
-                {
+                let target_is_extension = property.extension_facade.is_some();
+                let (dispatch_receiver, extension_receiver) = if target_is_extension {
                     (None, receiver)
                 } else {
                     (receiver, None)
                 };
+                let effective_owner_ty = if target_is_extension {
+                    property.reflection_owner
+                } else {
+                    self.bound_reference_receiver_type(
+                        binding,
+                        dispatch_receiver,
+                        property.reflection_owner,
+                    )
+                };
                 if let Some(declaration) = property.stable_declaration {
-                    let target_is_extension = property.extension_facade.is_some();
-                    let receiver_type = Some(property.reflection_owner);
+                    let receiver_type = Some(effective_owner_ty);
                     let substitutions = self.selected_getter_substitutions(
                         expression,
                         declaration,
@@ -859,7 +893,7 @@ impl BodyFirChecker<'_> {
                             mutable: property.setter.is_some(),
                             receiver_type,
                             reflection_owner: (!target_is_extension)
-                                .then(|| property.reflection_owner.kotlin_class_internal())
+                                .then(|| effective_owner_ty.kotlin_class_internal())
                                 .flatten(),
                             extension_receiver: target_is_extension,
                             property_type: property.prop_ty,
@@ -878,8 +912,8 @@ impl BodyFirChecker<'_> {
                         binding,
                         dispatch_receiver,
                         extension_receiver,
-                        Some(property.reflection_owner),
-                        property.extension_facade.is_some(),
+                        Some(effective_owner_ty),
+                        target_is_extension,
                         &property.getter,
                         property.setter.as_ref(),
                         property.prop_ty,
@@ -993,6 +1027,42 @@ impl BodyFirChecker<'_> {
         arguments.remove(receiver);
         plan.arguments = arguments.into_boxed_slice();
         Ok(adaptation)
+    }
+
+    /// The checked receiver type for a bound reference when an unconverted implicit or
+    /// captured receiver refines the resolver's receiver type (such as an enum entry's subclass).
+    fn bound_reference_receiver_type(
+        &self,
+        binding: FirCallableReferenceBinding,
+        receiver: Option<FirReceiver>,
+        fallback: Ty,
+    ) -> Ty {
+        if binding != FirCallableReferenceBinding::Bound {
+            return fallback;
+        }
+        let Some(receiver) = receiver else {
+            return fallback;
+        };
+        let checked = match receiver.conversion.map(|conversion| conversion.kind) {
+            Some(FirConversionKind::SmartCast { to, .. } | FirConversionKind::BoundView { to }) => {
+                to.get()
+            }
+            _ => match self.body.expr(receiver.value) {
+                Some(expression) => expression.ty.get(),
+                None => return fallback,
+            },
+        };
+        if checked.non_null().obj_internal().is_some()
+            && fallback.non_null().obj_internal().is_some()
+        {
+            if fallback.is_nullable() {
+                checked
+            } else {
+                checked.non_null()
+            }
+        } else {
+            fallback
+        }
     }
 
     fn reference_receiver(
@@ -1541,6 +1611,7 @@ impl BodyFirChecker<'_> {
                 .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))
         };
         Ok(FirPropertyTarget::External {
+            dispatch_type: receiver.map(resolved).transpose()?,
             property,
             receiver: receiver.map(resolved).transpose()?,
             parameters: parameters
@@ -1579,6 +1650,7 @@ impl BodyFirChecker<'_> {
                     values,
                     whole_array,
                     mapped_whole,
+                    default_at_or_before,
                     array,
                 } => {
                     let array_type = ResolvedTy::new(array).map_err(|error| {
@@ -1596,6 +1668,7 @@ impl BodyFirChecker<'_> {
                             values: values.into_boxed_slice(),
                             whole_array,
                             mapped_whole,
+                            default_at_or_before,
                             array_type,
                         })
                 }

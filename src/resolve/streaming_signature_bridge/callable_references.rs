@@ -12,7 +12,48 @@ use super::super::reference_context_arguments::bound_reference_contexts;
 use super::*;
 use crate::types::TyKind;
 
+pub(super) type ValueReferenceCandidates = (
+    crate::fir::ResolvedTy,
+    bool,
+    Option<crate::symbol_resolver::ResolvedPropertyRef>,
+    Vec<crate::libraries::FunctionInfo>,
+    Vec<crate::libraries::FunctionInfo>,
+);
+
 impl ProductionSignatureSemantics<'_> {
+    /// Candidate sets for a value reference's lookup steps in shared classifier-reference order.
+    pub(super) fn value_reference_candidate_steps(
+        &self,
+        scope: crate::fir::SignatureScope,
+        receiver: crate::fir::ResolvedTy,
+        unbound: bool,
+        expects_function: bool,
+        spelling: &str,
+    ) -> Result<Vec<ValueReferenceCandidates>, crate::fir::DiagnosticId> {
+        self.with_resolver(scope, |resolver| {
+            let steps: Vec<_> = resolver
+                .value_reference_candidate_steps(
+                    receiver.get(),
+                    unbound,
+                    expects_function,
+                    spelling,
+                )?
+                .into_iter()
+                .filter_map(|step| {
+                    let step_receiver = crate::fir::ResolvedTy::new(step.receiver).ok()?;
+                    Some((
+                        step_receiver,
+                        step.unbound,
+                        step.property,
+                        step.overloads,
+                        step.inaccessible_extensions,
+                    ))
+                })
+                .collect();
+            (!steps.is_empty()).then_some(steps)
+        })
+    }
+
     /// Binding contexts does not erase a standalone reference's reflective type. Its published
     /// signature has only the unbound value parameters, the same as the checked expression.
     pub(super) fn inferred_function_reference_type(
@@ -59,7 +100,7 @@ impl ProductionSignatureSemantics<'_> {
         candidates.retain(|candidate| candidate.kind == crate::libraries::FnKind::Extension);
         for candidate in &mut candidates {
             if let Some(signature) =
-                self.demanded_source_signature(None, candidate.stable_declaration, demand)?
+                self.demanded_source_signature(candidate.stable_declaration, demand)?
             {
                 let result = signature.result.get();
                 match candidate.generic_sig.as_mut() {
@@ -130,14 +171,11 @@ impl ProductionSignatureSemantics<'_> {
     ) -> Result<Vec<Ty>, crate::fir::DiagnosticId> {
         let mut candidates_with_finalized_signatures = Vec::with_capacity(candidates.len());
         for mut candidate in candidates {
-            let signature = match self.demanded_source_signature(
-                Some(scope),
-                candidate.stable_declaration,
-                demand,
-            )? {
-                Some(signature) => Some(signature),
-                None => self.demanded_member_signature(candidate.stable_declaration, demand)?,
-            };
+            let signature =
+                match self.demanded_source_signature(candidate.stable_declaration, demand)? {
+                    Some(signature) => Some(signature),
+                    None => self.demanded_member_signature(candidate.stable_declaration, demand)?,
+                };
             if let Some(signature) = signature {
                 let parameters = signature
                     .parameters

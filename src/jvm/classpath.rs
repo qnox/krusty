@@ -65,6 +65,7 @@ pub use call_metadata::MetadataCallFacts;
 
 use self::ct_sym_index::cached_ct_sym_index;
 use self::jimage_catalog::{cached_jimage_index, JimageIndex};
+pub(in crate::jvm) use self::metadata_alignment::default_bridge_mask_count;
 use self::metadata_alignment::{aligned_meta_callable, aligned_meta_index};
 use self::metadata_indexes::{
     build_entry_ext, build_entry_package_types, build_entry_types, complete_entry_package_types,
@@ -1912,6 +1913,7 @@ impl Classpath {
                 jvm_name,
                 desc_params,
                 desc_ret,
+                metadata_alignment::DescriptorShape::Direct,
                 value_underlying,
                 &|name| {
                     self.find_name(name)
@@ -1921,49 +1923,6 @@ impl Classpath {
             .map(|(_, idx)| meta.fn_at(idx))
             .and_then(|f| f.generic_sig.clone())
         })
-    }
-
-    /// The descriptor-aligned source call facts for top-level/static `internal.fn_name`: kept source
-    /// arity, named/default call shape, receiver-lambda annotations, materialization flags, and return
-    /// metadata. Everything is projected from ONE `@Metadata` callable, so overloads cannot drift across
-    /// parallel lookups.
-    pub fn metadata_call_facts(
-        &self,
-        internal: &str,
-        fn_name: &str,
-        desc_params: &[Ty],
-        desc_ret: &Ty,
-        extension: bool,
-        value_underlying: &dyn Fn(TypeName) -> Option<Ty>,
-    ) -> MetadataCallFacts {
-        self.metadata_call_facts_name(
-            type_name(internal),
-            fn_name,
-            desc_params,
-            desc_ret,
-            extension,
-            value_underlying,
-        )
-    }
-
-    pub fn metadata_call_facts_name(
-        &self,
-        internal: TypeName,
-        fn_name: &str,
-        desc_params: &[Ty],
-        desc_ret: &Ty,
-        extension: bool,
-        value_underlying: &dyn Fn(TypeName) -> Option<Ty>,
-    ) -> MetadataCallFacts {
-        call_metadata::for_callable(
-            self,
-            internal,
-            fn_name,
-            desc_params,
-            desc_ret,
-            extension,
-            value_underlying,
-        )
     }
 
     /// A facade class's lambda-return-overload Kotlin names, cached (part-merged for a multifile facade).
@@ -5999,15 +5958,6 @@ mod fq_tests {
         assert!(cp.local_cache.borrow().contains_key(&warm_type));
         assert!(cp.cached_library_type_name(api, warm_type).is_some());
         assert!(cp.cached_library_type_name(api, affected_type).is_none());
-
-        cp.clear_stub_overlay();
-        assert!(Arc::ptr_eq(
-            &warm_symbols,
-            &cp.cached_symbols(api, kotlin, "run")
-                .expect("warm memo after overlay")
-        ));
-        assert!(cp.local_cache.borrow().contains_key(&warm_type));
-        assert!(cp.cached_library_type_name(api, warm_type).is_some());
     }
 
     #[test]
@@ -6031,11 +5981,14 @@ mod fq_tests {
         );
         let ci = cp.find("p/Widget").expect("resolved from overlay");
         assert_eq!(ci.this_class.render(), "p/Widget");
-        cp.clear_stub_overlay();
-        assert!(cp.find("p/Widget").is_none(), "gone after clear");
+        let other = Classpath::new(vec![]);
         assert!(
-            !cp.has_package(TypeName::ROOT, "p"),
-            "package gone after clear"
+            other.find("p/Widget").is_none(),
+            "absent from another classpath"
+        );
+        assert!(
+            !other.has_package(TypeName::ROOT, "p"),
+            "package absent from another classpath"
         );
     }
 }

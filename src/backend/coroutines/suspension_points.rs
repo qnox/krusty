@@ -79,10 +79,11 @@ pub fn value_class_suspension_result(
         .or_else(|| ir.value_class_suspend_calls.get(&e).copied())
 }
 
-pub(super) fn when_has_non_direct_suspending_branch(
+pub(super) fn when_initializer_needs_statement(
     ir: &IrFile,
     expression: ExprId,
     suspend_set: &HashSet<u32>,
+    keeps_direct: bool,
 ) -> bool {
     let Some(when) = value_when(ir, expression) else {
         return false;
@@ -92,11 +93,12 @@ pub(super) fn when_has_non_direct_suspending_branch(
     };
     branches.iter().any(|(_, branch)| {
         expr_calls_suspend(ir, *branch, suspend_set)
-            && !is_suspension_point(
-                ir,
-                unwrap_suspend_cast(ir, *branch, suspend_set, false).point,
-                suspend_set,
-            )
+            && (!keeps_direct
+                || !is_suspension_point(
+                    ir,
+                    unwrap_suspend_cast(ir, *branch, suspend_set, false).point,
+                    suspend_set,
+                ))
     })
 }
 

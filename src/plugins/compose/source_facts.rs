@@ -24,6 +24,7 @@ mod branches;
 mod call_values;
 mod callback_bindings;
 mod callback_parameters;
+mod composable_types;
 mod declarations;
 mod inline_library_calls;
 mod property_reads;
@@ -34,9 +35,12 @@ use branches::{Branched, GroupPlacement};
 use call_values::{argument_state, capture_kind, CallValues, CaptureKind};
 use callback_bindings::{CallbackBinding, LocalCallback};
 use callback_parameters::{
-    anonymous_signature, callback_result, composable_arity, composable_lambda_parameter,
-    declared_composable_callback, has_receiver, reject_composable_types,
+    anonymous_signature, callback_result, composable_lambda_parameter, has_receiver,
     reject_result_callback_arguments,
+};
+use composable_types::{
+    composable_arity, composable_return_arity, declared_composable_callback,
+    reject_composable_types,
 };
 use declarations::{
     composable_declarations, signature_string, simple_type_name, unsupported_group_annotation,
@@ -74,6 +78,9 @@ pub(super) struct Settings<'a> {
 pub(super) struct LambdaTaker {
     pub(super) function: FunId,
     pub(super) parameters: Vec<(usize, u32)>,
+    /// Whether the function returns a composable function value, which the transform types as the
+    /// function it is called as too.
+    pub(super) returns_lambda: bool,
     /// The `@ComposableInferredTarget` scheme kotlinc infers from the functions it passes them to.
     pub(super) inferred_target: Option<String>,
 }
@@ -325,6 +332,11 @@ pub(super) fn record(
         |function, index| {
             package_functions.contains(&function) && callback_arity(ir, function, index).is_some()
         },
+        |function| {
+            package_functions.contains(&function)
+                && !composable_functions.contains(&function)
+                && composable_return_arity(ir, function, composable).is_some()
+        },
         rejections,
     );
     property_reads::call_composable_getters(ir, source, composable, rejections);
@@ -344,8 +356,10 @@ pub(super) fn record(
     // A function that takes a composable lambda is retyped even in a file without a composable
     // call.
     let takes_lambdas = ir.package_functions.iter().any(|declaration| {
-        (0..declaration.params.len())
-            .any(|index| composable_arity(ir, declaration.function, index, composable).is_some())
+        composable_return_arity(ir, declaration.function, composable).is_some()
+            || (0..declaration.params.len()).any(|index| {
+                composable_arity(ir, declaration.function, index, composable).is_some()
+            })
     });
     if composable_functions.is_empty() && calls.is_empty() && !takes_lambdas {
         return;
@@ -622,9 +636,14 @@ refusal: true,
             include_lambda_calls(ir, &lambda_arguments, &calls, &mut direct_calls);
             continue;
         }
-        if let Some(what) =
-            unsupported_lambda_use(ir, source, body.block, &direct, &lambdas, composable)
-        {
+        if let Some(what) = unsupported_lambda_use(
+            ir,
+            source,
+            body.block,
+            &direct,
+            (&lambdas, None),
+            composable,
+        ) {
             rejections.push(PluginRejection {
                 refusal: true,
                 span,
@@ -892,6 +911,7 @@ refusal: true,
         let arities = (0..declaration.params.len())
             .map(|index| composable_arity(ir, declaration.function, index, composable))
             .collect::<Vec<_>>();
+        let returned = composable_return_arity(ir, declaration.function, composable);
         let direct = function_body(ir, declaration.function)
             .map(|body| body.statements)
             .unwrap_or_default()
@@ -907,7 +927,9 @@ refusal: true,
             .collect::<Vec<_>>();
         if let Some(what) = ir.functions[declaration.function as usize]
             .body
-            .and_then(|root| unsupported_lambda_use(ir, source, root, &direct, &frame, composable))
+            .and_then(|root| {
+                unsupported_lambda_use(ir, source, root, &direct, (&frame, returned), composable)
+            })
         {
             rejections.push(PluginRejection {
                 refusal: true,
@@ -986,9 +1008,13 @@ refusal: true,
                     appliers: Vec::new(),
                 },
             );
+        }
+        let returns_lambda = returned.is_some();
+        if !parameters.is_empty() || returns_lambda {
             lambda_takers.push(LambdaTaker {
                 function: declaration.function,
                 parameters,
+                returns_lambda,
                 inferred_target: None,
             });
         }
@@ -2522,14 +2548,16 @@ impl BodyScope<'_> {
     }
 }
 
-/// A callback parameter can be read by a planned invocation or passed to a checked composable
-/// parameter. Validate the use edge so permitting an invocation cannot permit a value escape.
+/// A use of a composable callback parameter the transform does not handle yet: anything but a
+/// planned invocation, passing it to a composable lambda parameter as a statement of the body, or
+/// returning it from a function whose return type is the composable function type of its own
+/// arity. Validate the use edge so permitting an invocation cannot permit a value escape.
 fn unsupported_lambda_use(
     ir: &IrFile,
     source: &PluginSourceView<'_>,
     block: ExprId,
     direct: &[ExprId],
-    lambdas: &[Option<u32>],
+    (lambdas, returned): (&[Option<u32>], Option<u32>),
     composable: TypeName,
 ) -> Option<&'static str> {
     let planned = direct
@@ -2543,6 +2571,10 @@ fn unsupported_lambda_use(
     let mut pending = vec![block];
     while let Some(expression) = pending.pop() {
         match &ir.exprs[expression as usize] {
+            IrExpr::Return(Some(result))
+                if returned.is_some()
+                    && matches!(ir.exprs[*result as usize], IrExpr::GetValue(index)
+                        if lambdas.get(index as usize) == Some(&returned)) => {}
             IrExpr::InvokeFunction { func, args, .. } if callback_read(*func) => {
                 if !planned.contains(&expression) {
                     return Some("a composable callback invocation outside a supported expression");

@@ -235,6 +235,30 @@ impl Checker<'_> {
         out: &mut Vec<(NarrowPath, Ty)>,
         declined: &mut Vec<DeclinedFlowNarrowing>,
     ) {
+        self.equality_holds_narrowings_impl(scope, lhs, rhs, out, declined, None);
+    }
+
+    pub(super) fn equality_holds_narrowings_at(
+        &self,
+        scope: &CheckerScope<'_>,
+        lhs: ExprId,
+        rhs: ExprId,
+        out: &mut Vec<(NarrowPath, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
+        site: crate::diag::Span,
+    ) {
+        self.equality_holds_narrowings_impl(scope, lhs, rhs, out, declined, Some(site));
+    }
+
+    fn equality_holds_narrowings_impl(
+        &self,
+        scope: &CheckerScope<'_>,
+        lhs: ExprId,
+        rhs: ExprId,
+        out: &mut Vec<(NarrowPath, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
+        site: Option<crate::diag::Span>,
+    ) {
         let never_null = |expression: ExprId| {
             self.expr_types
                 .get(expression.0 as usize)
@@ -243,10 +267,12 @@ impl Checker<'_> {
                 })
         };
         if never_null(rhs) {
-            self.null_check_narrowings(scope, lhs, out, declined);
+            let check_site = site.unwrap_or_else(|| self.span(lhs));
+            self.null_check_narrowings_at(scope, lhs, out, declined, check_site);
         }
         if never_null(lhs) {
-            self.null_check_narrowings(scope, rhs, out, declined);
+            let check_site = site.unwrap_or_else(|| self.span(rhs));
+            self.null_check_narrowings_at(scope, rhs, out, declined, check_site);
         }
         // When equality is known to hold, the compiler-known bound of the `equals` selected for
         // the left operand proves the right operand has that classifier. The right operand's own

@@ -51,7 +51,8 @@ pub use substitute::{
     declares_formal, ty_canonicalize_params, ty_map_symbols, ty_rename_params,
     ty_replace_formals_along, ty_subst_alias_expansion, ty_subst_formals, ty_subst_keep_unbound,
     ty_subst_keep_unbound_closed, ty_subst_supertype_template, ty_with_param_bounds,
-    ty_with_transitive_param_bounds, ty_without_type_use_annotations, TyParamBindings,
+    ty_with_transitive_param_bounds, ty_without_type_use_annotations, undeclared_type_parameters,
+    TyParamBindings,
 };
 pub use substitute::{ty_subst, ty_subst_all, ty_subst_applied_arguments, TyParamKey};
 
@@ -569,7 +570,7 @@ impl Ty {
                 formal_bound,
                 Ty::Nothing,
             ),
-            TyKind::OutProjection(upper) => (projection, upper, Ty::Nothing),
+            TyKind::OutProjection(up) => (projection, Ty::out_upper(up, formal_bound), Ty::Nothing),
             TyKind::InProjection(lower) => (projection, formal_bound, lower),
             _ => return projection,
         };
@@ -1462,21 +1463,34 @@ impl Ty {
                 platform_upper_bound,
             )
         };
+        // A builtin keeps its simple name unless the diagnostic also names a different classifier
+        // spelled the same (`java.lang.String` beside `kotlin.String`).
+        let builtin = |simple: &str| {
+            let identity = type_name(&format!("kotlin/{simple}"));
+            if context
+                .iter()
+                .any(|ty| ty.contains_distinct_classifier_with_segment(identity))
+            {
+                format!("kotlin.{simple}")
+            } else {
+                simple.to_string()
+            }
+        };
         match self.kind() {
-            TyKind::INT => "Int".to_string(),
-            TyKind::BYTE => "Byte".to_string(),
-            TyKind::SHORT => "Short".to_string(),
-            TyKind::LONG => "Long".to_string(),
-            TyKind::FLOAT => "Float".to_string(),
-            TyKind::DOUBLE => "Double".to_string(),
-            TyKind::BOOLEAN => "Boolean".to_string(),
-            TyKind::CHAR => "Char".to_string(),
-            TyKind::UBYTE => "UByte".to_string(),
-            TyKind::USHORT => "UShort".to_string(),
-            TyKind::UINT => "UInt".to_string(),
-            TyKind::ULONG => "ULong".to_string(),
-            TyKind::STRING => "String".to_string(),
-            TyKind::Unit => "Unit".to_string(),
+            TyKind::INT => builtin("Int"),
+            TyKind::BYTE => builtin("Byte"),
+            TyKind::SHORT => builtin("Short"),
+            TyKind::LONG => builtin("Long"),
+            TyKind::FLOAT => builtin("Float"),
+            TyKind::DOUBLE => builtin("Double"),
+            TyKind::BOOLEAN => builtin("Boolean"),
+            TyKind::CHAR => builtin("Char"),
+            TyKind::UBYTE => builtin("UByte"),
+            TyKind::USHORT => builtin("UShort"),
+            TyKind::UINT => builtin("UInt"),
+            TyKind::ULONG => builtin("ULong"),
+            TyKind::STRING => builtin("String"),
+            TyKind::Unit => builtin("Unit"),
             TyKind::Obj(n, args) => {
                 let base = classifier(n).unwrap_or_else(|| {
                     if context
@@ -1572,8 +1586,23 @@ impl Ty {
                 .collect::<Vec<_>>()
                 .join(" & "),
             // kotlinc words a capture by its projection alone; the identity stays in `name`.
-            TyKind::Captured(_, bounds) => {
-                format!("CapturedType({})", render(bounds.projection))
+            // Captures of one projection that a single diagnostic tells apart are numbered in
+            // order of appearance across `context`, as kotlinc numbers them.
+            TyKind::Captured(id, bounds) => {
+                let mut mentioned = Vec::new();
+                for ty in context {
+                    ty.captures_in_order(&mut mentioned);
+                }
+                let same = mentioned
+                    .iter()
+                    .filter(|(_, projection)| *projection == bounds.projection)
+                    .map(|(known, _)| *known)
+                    .collect::<Vec<_>>();
+                let name = format!("CapturedType({})", render(bounds.projection));
+                match same.iter().position(|known| *known == id) {
+                    Some(position) if same.len() > 1 => format!("{name}#{}", position + 1),
+                    _ => name,
+                }
             }
             // A call's variable is never published; a diagnostic about one is worded by the formal
             // it stands for.
@@ -1803,7 +1832,7 @@ impl Ty {
         let hi = hi.range_operand_bound();
         Some(match (lo, hi) {
             (Ty::Char, Ty::Char) => Ty::Char,
-            (Ty::UInt, Ty::UInt) => Ty::UInt,
+            (Ty::UByte, Ty::UByte) | (Ty::UShort, Ty::UShort) | (Ty::UInt, Ty::UInt) => Ty::UInt,
             (Ty::ULong, Ty::ULong) => Ty::ULong,
             (left, right) if left.is_int_range_operand() && right.is_int_range_operand() => Ty::Int,
             (left, right)
@@ -2536,6 +2565,19 @@ mod tests {
         );
         assert_eq!(Ty::array(Ty::Int).array_read_elem(), Some(Ty::Int));
         assert_eq!(Ty::array(Ty::String).array_read_elem(), Some(Ty::String));
+    }
+
+    #[test]
+    fn a_whole_array_for_a_vararg_is_read_through_its_element() {
+        let string = Ty::String;
+        let expected = Ty::spread_array(string);
+        assert_eq!(Ty::array(string).vararg_whole_array_expectation(), expected);
+        assert_eq!(expected.vararg_whole_array_expectation(), expected);
+        // A primitive array keeps its declared type: it has no projected form.
+        assert_eq!(
+            Ty::obj("kotlin/IntArray").vararg_whole_array_expectation(),
+            Ty::obj("kotlin/IntArray")
+        );
     }
 
     #[test]

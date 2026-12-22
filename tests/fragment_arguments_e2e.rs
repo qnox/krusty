@@ -250,6 +250,162 @@ fn common_and_jvm(first: &str, second: &str) -> Vec<String> {
 }
 
 #[test]
+fn a_common_class_checks_mixed_function_types_in_the_platform_hierarchy() {
+    let common = r#"expect interface Regular { fun invoke(value: Int): Int }
+expect interface Suspending { suspend fun invoke(): Int }
+interface CommonMix : Regular, Suspending
+interface CommonSuspend : Suspending
+interface CommonSuspendChild : CommonSuspend
+"#;
+    let platform = r#"interface PlatformRegular : (Int) -> Int { override fun invoke(value: Int): Int }
+interface PlatformSuspending : suspend () -> Int { override suspend fun invoke(): Int }
+actual typealias Regular = PlatformRegular
+actual typealias Suspending = PlatformSuspending
+interface PlatformSuspend : Suspending
+interface PlatformSuspendChild : PlatformSuspend
+"#;
+    let compiled = compile_sources(common, platform, |common, platform| {
+        let mut arguments = common_and_jvm(common, platform);
+        arguments.push("-Xrender-internal-diagnostic-names".into());
+        arguments
+    });
+    assert_eq!(compiled.kotlinc.0, 1, "{}", compiled.kotlinc.1);
+    assert!(compiled
+        .kotlinc
+        .1
+        .contains("[MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES]"));
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
+fn a_common_class_checks_same_arity_mixed_function_types_in_the_platform_hierarchy() {
+    let common = r#"expect interface Regular { fun invoke(): Int }
+expect interface Suspending { suspend fun invoke(): Int }
+interface CommonMix : Regular, Suspending
+interface CommonSuspend : Suspending
+interface CommonSuspendChild : CommonSuspend
+"#;
+    let platform = r#"interface PlatformRegular : () -> Int { override fun invoke(): Int }
+interface PlatformSuspending : suspend () -> Int { override suspend fun invoke(): Int }
+actual typealias Regular = PlatformRegular
+actual typealias Suspending = PlatformSuspending
+interface PlatformSuspend : Suspending
+interface PlatformSuspendChild : PlatformSuspend
+"#;
+    let compiled = compile_sources(common, platform, |common, platform| {
+        let mut arguments = common_and_jvm(common, platform);
+        arguments.push("-Xrender-internal-diagnostic-names".into());
+        arguments
+    });
+    assert_eq!(compiled.kotlinc.0, 1, "{}", compiled.kotlinc.1);
+    assert!(compiled.kotlinc.2.is_empty(), "{:?}", compiled.kotlinc.2);
+    assert_eq!(
+        common::compiler_errors(&compiled.kotlinc.1),
+        [
+            common::CompilerError {
+                file: "First.kt".to_string(),
+                line: 3,
+                column: 1,
+                message: "[CONFLICTING_INHERITED_MEMBERS] 'CommonMix' inherits conflicting \
+                          members: 'fun invoke(): Int' defined in 'PlatformRegular', \
+                          'suspend fun invoke(): Int' defined in 'PlatformSuspending'."
+                    .to_string(),
+            },
+            common::CompilerError {
+                file: "First.kt".to_string(),
+                line: 3,
+                column: 23,
+                message: "[MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES] Mixing suspend and \
+                          non-suspend supertypes is not allowed."
+                    .to_string(),
+            },
+        ],
+        "kotlinc: {}",
+        compiled.kotlinc.1
+    );
+    // CONFLICTING_INHERITED_MEMBERS is not emitted here yet and is tracked separately.
+    assert_eq!(compiled.krusty.0, 1, "{}", compiled.krusty.1);
+    assert!(compiled.krusty.2.is_empty(), "{:?}", compiled.krusty.2);
+    assert_eq!(
+        common::compiler_errors(&compiled.krusty.1),
+        [common::CompilerError {
+            file: "First.kt".to_string(),
+            line: 3,
+            column: 23,
+            message: "[MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES] Mixing suspend and \
+                      non-suspend supertypes is not allowed."
+                .to_string(),
+        }],
+        "krusty: {}",
+        compiled.krusty.1
+    );
+}
+
+#[test]
+fn a_common_class_checks_function_types_from_platform_only_dependencies() {
+    let dependency = common::kotlinc_lib_out(&[(
+        "Dependency.kt",
+        r#"package dependency
+interface RegularTarget : (Int) -> Int { override fun invoke(value: Int): Int }
+interface SuspendingTarget : suspend () -> Int { override suspend fun invoke(): Int }
+"#,
+    )])
+    .expect("the reference kotlinc is available");
+    let compiled = compile_sources(
+        "expect interface Regular\nexpect interface Suspending\ninterface CommonMix : Regular, Suspending\n",
+        "actual typealias Regular = dependency.RegularTarget\nactual typealias Suspending = dependency.SuspendingTarget\n",
+        |common, platform| {
+            let mut arguments = common_and_jvm(common, platform);
+            arguments.extend([
+                "-classpath".into(),
+                text(&dependency),
+                "-Xseparate-kmp-compilation".into(),
+                "-Xrender-internal-diagnostic-names".into(),
+            ]);
+            arguments
+        },
+    );
+    if common_session_lacks_the_standard_library() {
+        // kotlinc still reports the mixed supertypes, because the platform-only dependency is on
+        // its classpath; krusty refuses the session as it does for every common fragment there.
+        assert_eq!(
+            common::compiler_errors(&compiled.kotlinc.1),
+            [common::CompilerError {
+                file: "First.kt".to_string(),
+                line: 3,
+                column: 23,
+                message: "[MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES] Mixing suspend and \
+                          non-suspend supertypes is not allowed."
+                    .to_string(),
+            }],
+            "kotlinc: {}",
+            compiled.kotlinc.1
+        );
+        assert_eq!(compiled.kotlinc.0, 1);
+        assert_eq!(
+            compiled.krusty,
+            (
+                2,
+                format!(
+                    "krusty: error: kotlinc {} analyzes common fragment `common` without a \
+                     standard library unless a fragment dependency is its common KLIB; krusty \
+                     does not reproduce that session\n",
+                    krusty::kotlin_version::environment_release()
+                ),
+                Vec::new()
+            )
+        );
+        return;
+    }
+    assert_eq!(compiled.kotlinc.0, 1, "{}", compiled.kotlinc.1);
+    assert!(compiled
+        .kotlinc
+        .1
+        .contains("[MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES]"));
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
 fn a_common_subclass_of_a_typealias_actualized_sealed_class_is_a_sealed_subclass_of_the_actual() {
     let common_source = r#"expect sealed class Base()
 
@@ -707,6 +863,31 @@ typealias Visible = kotlin.Deprecated
         "{diagnostics}",
     );
     assert_eq!((compiled.krusty.0, compiled.krusty.1), (exit, diagnostics));
+}
+
+#[test]
+fn aliases_promote_to_errors_with_forbid_type_alias_to_compiler_required_annotation() {
+    let source = "package p\ntypealias Direct = kotlin.Deprecated\ntypealias Chain = Direct\ntypealias JvmOnly = kotlin.jvm.JvmName\n";
+    let compiled = compile_sources(source, "package other\n", |_, _| {
+        vec![
+            "-language-version".to_string(),
+            "2.3".to_string(),
+            "-XXLanguage:+ForbidTypeAliasToCompilerRequiredAnnotation".to_string(),
+            "-Xrender-internal-diagnostic-names".to_string(),
+        ]
+    });
+    assert_eq!(compiled.kotlinc.0, 1, "{}", compiled.kotlinc.1);
+    assert_eq!(
+        compiled
+            .kotlinc
+            .1
+            .matches("[TYPEALIAS_EXPANDS_TO_COMPILER_REQUIRED_ANNOTATION_ERROR]")
+            .count(),
+        3,
+        "{}",
+        compiled.kotlinc.1,
+    );
+    assert_eq!(compiled.krusty, compiled.kotlinc);
 }
 
 #[test]

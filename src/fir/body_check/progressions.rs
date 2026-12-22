@@ -14,11 +14,12 @@ impl BodyFirChecker<'_> {
     pub(super) fn progression_loop_header(
         &self,
         variable: LocalValueId,
+        element_ty: ResolvedTy,
         variable_ty: ResolvedTy,
         iterable_source: ExprId,
         iterable: FirExprId,
     ) -> Result<Option<FirLoopHeader>, BodyCheckFailure> {
-        let Some(counter) = FirRangeCounterKind::of(variable_ty.get()) else {
+        let Some(counter) = FirRangeCounterKind::of(element_ty.get()) else {
             return Ok(None);
         };
         let Some(source) = self.progression_source(iterable_source, iterable)? else {
@@ -45,6 +46,7 @@ impl BodyFirChecker<'_> {
         }
         Ok(Some(FirLoopHeader::Progression {
             variable,
+            variable_ty,
             counter,
             source,
             unsigned_compare: self.unsigned_loop_compare(class, counter, iterable_source)?,
@@ -271,8 +273,7 @@ impl BodyFirChecker<'_> {
                 .filter(FirProgressionSource::has_inclusive_last))
         };
         Ok(match (intrinsic, argument) {
-            // A `UByte`/`UShort` bound widens to its unsigned counter by zero extension, which a
-            // bound coercion does not express; such a builder is iterated instead.
+            // `UByte`/`UShort` bounds widen to `UInt` when realized as a counted loop.
             (CompilerIntrinsic::RangeDownTo | CompilerIntrinsic::RangeUntil, Some(end))
                 if self
                     .body
@@ -390,6 +391,7 @@ impl BodyFirChecker<'_> {
             span,
             None,
             Some(super::properties::ExternalPropertyTarget {
+                declaring_receiver: None,
                 property: plan.size.property,
                 receiver: Some(plan.view),
                 parameters: Vec::new(),
@@ -482,6 +484,7 @@ impl BodyFirChecker<'_> {
                 span,
                 None,
                 Some(super::properties::ExternalPropertyTarget {
+                    declaring_receiver: None,
                     property: member.property,
                     receiver: Some(class),
                     parameters: Vec::new(),

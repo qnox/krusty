@@ -90,9 +90,80 @@ pub(super) struct SelectedParameters<'p> {
     pub(super) applied: &'p [Ty],
     /// The parameters as declared, before the call's own type arguments apply.
     pub(super) declared: &'p [Ty],
+    /// Declaration before receiver application, with the selected source-to-declaration slots.
+    pub(super) callback_declarations: Option<(&'p [Ty], &'p [usize])>,
     /// `applied` over the call's own variables, when selection solved the call over them: a
     /// variable it left unsolved is still the call's, distinct from any declared formal in scope.
     pub(super) call_site: Option<&'p [Ty]>,
+    /// The declaration the call was selected against, which a mapping error quotes.
+    pub(super) callee: CalleeDeclaration<'p>,
+}
+
+/// The declaration a selected call's argument mapping failed against, rendered only when a
+/// mapping error needs to quote it.
+#[derive(Clone, Copy)]
+pub(super) enum CalleeDeclaration<'p> {
+    Function(&'p crate::libraries::FunctionInfo),
+    Member {
+        name: &'p str,
+        member: &'p crate::libraries::LibraryMember,
+    },
+    /// A constructor, whose display names its class through the generic signature's result.
+    Constructor(&'p crate::libraries::LibraryMember),
+    /// A callee known only by the signature its call was checked against.
+    Signature(CalleeSignature<'p>),
+}
+
+impl<'p> CalleeDeclaration<'p> {
+    pub(super) fn member(name: &'p str, member: &'p crate::libraries::LibraryMember) -> Self {
+        Self::Member { name, member }
+    }
+}
+
+/// The signature facts a [`CalleeDeclaration::Signature`] renders as `fun name(a: T): R`.
+#[derive(Clone, Copy)]
+pub(super) struct CalleeSignature<'p> {
+    pub(super) name: &'p str,
+    pub(super) params: &'p [Ty],
+    pub(super) call_sig: &'p CallSig,
+    pub(super) context_count: usize,
+    pub(super) ret: Ty,
+}
+
+impl<'p> SelectedParameters<'p> {
+    /// Parameters of a call whose callbacks are declared where the selection published them.
+    pub(super) fn new(
+        callee: CalleeDeclaration<'p>,
+        applied: &'p [Ty],
+        declared: &'p [Ty],
+        call_site: Option<&'p [Ty]>,
+    ) -> Self {
+        Self {
+            applied,
+            declared,
+            callback_declarations: None,
+            call_site,
+            callee,
+        }
+    }
+
+    /// A library member's own parameters, with no call-site instantiation.
+    pub(super) fn of_member(name: &'p str, member: &'p crate::libraries::LibraryMember) -> Self {
+        Self::new(
+            CalleeDeclaration::member(name, member),
+            &member.params,
+            &member.params,
+            None,
+        )
+    }
+
+    pub(super) fn with_callback_declarations(
+        mut self,
+        callback_declarations: Option<(&'p [Ty], &'p [usize])>,
+    ) -> Self {
+        self.callback_declarations = callback_declarations;
+        self
+    }
 }
 
 /// Source facts frozen together for one selected argument: the declaration-owned occurrence, its
@@ -104,6 +175,37 @@ struct SelectedArgumentSource {
 }
 
 impl Checker<'_> {
+    /// The declaration a mapping error quotes for `callee`.
+    pub(super) fn callee_declaration_display(
+        &self,
+        callee: CalleeDeclaration<'_>,
+    ) -> Option<String> {
+        match callee {
+            CalleeDeclaration::Function(function) => {
+                Some(self.mapping_candidate_display(&function.callable.name, function))
+            }
+            CalleeDeclaration::Member { name, member } => {
+                Some(Self::library_member_candidate_display(name, member))
+            }
+            CalleeDeclaration::Constructor(member) => member
+                .generic_sig
+                .as_ref()
+                .map(|signature| Self::generic_constructor_display(signature, member)),
+            CalleeDeclaration::Signature(signature) => DiagnosticFunction {
+                name: signature.name,
+                params: signature.params,
+                param_names: &signature.call_sig.param_names,
+                param_defaults: &signature.call_sig.param_defaults,
+                required: signature.call_sig.required,
+                vararg_index: signature.call_sig.vararg_index,
+                context_count: signature.context_count,
+                ret: signature.ret,
+                source_display: None,
+            }
+            .declaration(),
+        }
+    }
+
     /// Freeze one selected argument only after its contextual check has committed the nested
     /// winner. A pre-check snapshot can retain a discarded probe or miss an intersection that the
     /// selected expectation finalizes.
@@ -276,7 +378,9 @@ impl Checker<'_> {
         let SelectedParameters {
             applied: params,
             declared: declared_params,
+            callback_declarations,
             call_site: call_site_params,
+            callee,
         } = parameters;
         let arg_names = self.file.call_arg_names.get(&call.0).map(Vec::as_slice);
         let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
@@ -292,7 +396,8 @@ impl Checker<'_> {
         ) {
             Ok(slots) => slots,
             Err(error) => {
-                self.report_call_arg_mapping_error(call, args, error);
+                let declaration = self.callee_declaration_display(callee);
+                self.report_call_arg_mapping_error(call, args, error, declaration.as_deref());
                 return false;
             }
         };
@@ -475,6 +580,13 @@ impl Checker<'_> {
                 ));
                 continue;
             }
+            let callback_declaration = callback_declaration_at(
+                self.file,
+                callback_declarations,
+                argument,
+                parameter,
+                vararg_element,
+            );
             argument_bindings.push(self.commit_non_vararg_argument(NonVarargExpectation {
                 scope,
                 call_sig,
@@ -483,6 +595,7 @@ impl Checker<'_> {
                 vararg_element,
                 expected,
                 declared,
+                callback_declaration,
                 actual,
                 parameter_is_inferred,
                 has_receiver,
@@ -550,6 +663,13 @@ impl Checker<'_> {
                         vararg_element,
                         expected: resolved_expected,
                         declared,
+                        callback_declaration: callback_declaration_at(
+                            self.file,
+                            callback_declarations,
+                            argument,
+                            parameter,
+                            vararg_element,
+                        ),
                         actual,
                         parameter_is_inferred,
                         has_receiver,
@@ -584,6 +704,7 @@ impl Checker<'_> {
             vararg_element,
             expected,
             declared,
+            callback_declaration,
             actual,
             parameter_is_inferred,
             has_receiver,
@@ -602,6 +723,7 @@ impl Checker<'_> {
                         .get(parameter)
                         .copied()
                         .unwrap_or(false),
+                callback_declaration,
             },
             argument,
             self.captured_call_argument(
@@ -674,7 +796,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn report_inconsistent_parameter_defaults(&mut self, call: ExprId) {
-        self.diags.error(
+        self.diags.internal_error(
             self.span(call),
             "selected callable's default-value flags do not match its parameters".to_string(),
         );
@@ -703,6 +825,43 @@ impl Checker<'_> {
                 reopened_solutions: crate::symbol_resolver::GSigBinds::default(),
             },
         );
+        true
+    }
+
+    /// Publish every operand of a checked indexed write, including repeated vararg indices and
+    /// the trailing value. FIR can consume the winning declaration's mapping directly.
+    pub(super) fn commit_indexed_write_arguments(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: CallArgs<'_>,
+        params: &[Ty],
+        vararg: Option<usize>,
+        defaults: &[bool],
+    ) -> bool {
+        let Some(parameters) =
+            indexed_operator_argument_parameters(params, vararg, call.args.len(), true)
+        else {
+            return false;
+        };
+        let mut slots = vec![None; params.len()];
+        for (&argument, &parameter) in call.args.iter().zip(&parameters) {
+            slots[parameter].get_or_insert(argument);
+        }
+        let bindings = self.capture_prechecked_argument_bindings(
+            scope,
+            call.args,
+            call.arg_tys,
+            &parameters,
+            vararg,
+            None,
+        );
+        if !self.commit_selected_argument_slots(call.call, slots, defaults) {
+            return false;
+        }
+        self.resolved_call_arg_slots
+            .get_mut(&call.call)
+            .expect("indexed argument slots were committed")
+            .argument_bindings = bindings;
         true
     }
 
@@ -766,7 +925,7 @@ impl Checker<'_> {
                 }
                 None => return false,
             };
-            self.diags.error(
+            self.diags.internal_error(
                 span,
                 "selected callable's default-value flags do not match its parameters".to_string(),
             );
@@ -921,12 +1080,32 @@ struct NonVarargExpectation<'a, 'scope> {
     vararg_element: bool,
     expected: Ty,
     declared: Ty,
+    callback_declaration: Option<Ty>,
     actual: Ty,
     parameter_is_inferred: bool,
     has_receiver: bool,
     implicit_lambda_label: Option<&'a str>,
     source_declared_type: Option<Ty>,
     source_intersection: Option<super::intersection_inference::InferredIntersection>,
+}
+
+fn callback_declaration_at(
+    file: &crate::ast::File,
+    callback_declarations: Option<(&[Ty], &[usize])>,
+    argument: ExprId,
+    parameter: usize,
+    vararg_element: bool,
+) -> Option<Ty> {
+    callback_declarations
+        .filter(|_| matches!(file.expr(argument), Expr::Lambda { .. }))
+        .and_then(|(declarations, indices)| {
+            let ty = *declarations.get(*indices.get(parameter)?)?;
+            Some(if vararg_element {
+                ty.array_read_elem().unwrap_or(ty)
+            } else {
+                ty
+            })
+        })
 }
 
 /// Substitute only call `site`'s own inference variables using `solutions`, leaving outer

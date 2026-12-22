@@ -117,6 +117,7 @@ mod tests {
             point,
             IrIntrinsicSuspensionPoint {
                 result: Ty::nullable(Ty::obj("kotlin/Any")),
+                kept_call: None,
             },
         );
         ir.add_fun(IrFunction {

@@ -939,6 +939,8 @@ mod tests {
                 defining_class: "lib/HostKt".to_string(),
                 dependency_source_map: None,
                 bootstrap_methods: Vec::new(),
+                jumps_after_line: Vec::new(),
+                dead_lines: Vec::new(),
             })
         }
 

@@ -255,6 +255,105 @@ fn assert_java_source_type_use_qualifiers(retention: &str) {
 }
 
 #[test]
+fn concurrent_map_override_preserves_nullable_callback_result() {
+    const SOURCE: &str = r#"
+import java.util.concurrent.ConcurrentHashMap
+
+fun box(): String {
+    val concrete = ConcurrentHashMap<String, ArrayDeque<Int>>()
+    concrete["concrete"] = ArrayDeque(listOf(1))
+    concrete.computeIfPresent("concrete") { _, entries ->
+        entries.removeFirstOrNull()
+        entries.ifEmpty { null }
+    }
+
+    val viaInterface: MutableMap<String, ArrayDeque<Int>> = concrete
+    viaInterface["interface"] = ArrayDeque(listOf(2))
+    viaInterface.computeIfPresent("interface") { _, _ -> null }
+    return if (concrete.isEmpty()) "OK" else "unexpected entries"
+}
+"#;
+    let expected = common::kotlinc_box_result_with_classpath(SOURCE, &[]);
+    assert_eq!(expected, "OK");
+    let stdlib = common::stdlib_jar();
+    let jdk = common::jdk_modules();
+    assert_eq!(
+        common::expect_box_run(SOURCE, "OverrideNullableCallback", &[stdlib], Some(&jdk)),
+        expected,
+    );
+}
+
+#[test]
+fn java_receiver_type_argument_preserves_nullable_callback_result() {
+    let (library, _) = common::javac_compile(
+        &[(
+            "Callbacks.java".to_owned(),
+            r#"
+package sample;
+
+import java.util.function.Function;
+
+public class Callbacks<V> {
+    public V projected(Function<? super V, ? extends V> callback) {
+        return callback.apply(null);
+    }
+
+    public V invariant(Function<V, V> callback) {
+        return callback.apply(null);
+    }
+}
+"#
+            .to_owned(),
+        )],
+        &[],
+    )
+    .expect("javac compiles the generic callback fixture");
+    const SOURCE: &str = r#"
+import sample.Callbacks
+
+fun box(): String {
+    val callbacks = Callbacks<String>()
+    check(callbacks.projected { null } == null)
+    check(callbacks.invariant { null } == null)
+    return "OK"
+}
+"#;
+    let expected =
+        common::kotlinc_box_result_with_classpath(SOURCE, std::slice::from_ref(&library));
+    assert_eq!(expected, "OK");
+    let stdlib = common::stdlib_jar();
+    let jdk = common::jdk_modules();
+    assert_eq!(
+        common::expect_box_run(
+            SOURCE,
+            "ReceiverNullableCallback",
+            &[stdlib, library],
+            Some(&jdk)
+        ),
+        expected,
+    );
+}
+
+#[test]
+fn kotlin_declared_java_callback_keeps_rigid_result() {
+    const SOURCE: &str = "import java.util.function.Function\n\
+        fun rigid(callback: Function<String, String>) {}\n\
+        fun probe() = rigid { null }\n";
+    let result = common::compiler_diagnostics(&[("Rigid.kt", SOURCE)], &[]);
+    let expected = ["Rigid.kt:3:23: null cannot be a value of a non-null type 'String'."];
+    assert_eq!(result.krusty_code, 1, "{}", result.krusty_stderr);
+    assert_eq!(result.reference_code, 1, "{}", result.reference_stderr);
+    assert_eq!(
+        common::rendered_error_blocks(&result.krusty_stderr, true),
+        expected
+    );
+    assert_eq!(
+        common::rendered_error_blocks(&result.reference_stderr, true),
+        expected
+    );
+}
+
+#[test]
 fn visible_classfile_type_use_qualifiers_keep_their_paths() {
     assert_classfile_type_use_qualifiers("RUNTIME");
 }

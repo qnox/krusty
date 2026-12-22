@@ -21,6 +21,7 @@ mod dependency_facts;
 mod dependency_inline_bodies;
 mod dependency_metadata;
 pub mod fragment_actualization;
+pub mod kotlinc_crashes;
 pub(crate) use constructor_initializers::initializer_declarations;
 pub use constructor_initializers::ConstructorInitializerDeclaration;
 mod dependency_signature;
@@ -52,7 +53,7 @@ pub use dependency_facts::referenced_dependencies;
 pub use dependency_facts::{
     BackendCallableFact, BackendCompilerIntrinsic, BackendPropertyFact, BackendSemanticCallRole,
     CheckedBackendCallables, DependencyCallableSignature, DependencyClassifier,
-    DependencyFactError, DependencyGetterSignature,
+    DependencyFactError, DependencyGetterSignature, InheritedDefaultHolder,
 };
 pub(crate) use dependency_inline_bodies::{
     CheckedDependencyInlineBodies, CheckedDependencyInlineBody, PrepareDependencyInlineBodies,
@@ -136,13 +137,51 @@ pub struct CheckedIrFile<'a> {
     pub origins: &'a crate::fir::OriginStore,
 }
 
-impl CheckedIrFile<'_> {
+impl<'a> CheckedIrFile<'a> {
     /// The source file (by index into the module's sources) and span a checked node came from.
     pub fn origin_span(&self, origin: crate::fir::OriginId) -> Option<(u32, crate::diag::Span)> {
         self.origins
             .source_span(origin)
             .map(|(source, span)| (source.raw(), span))
     }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn dependency_support_for_test(
+        ir: IrFile,
+        kind: CheckedIrUnitKind,
+        classifiers: CheckedBackendClassifiers<'a>,
+        instance_entries: Vec<(instance_links::InstanceEntry, crate::ir::FunId)>,
+        meta: TestSupportUnit<'a>,
+    ) -> Self {
+        let mut dependency_exports = DependencyExportSignatures::default();
+        for (instance, entry) in instance_entries {
+            dependency_exports.record_instance_entry(instance, entry);
+        }
+        Self {
+            ir,
+            kind,
+            source: crate::fir::SourceFileId::from_raw(0),
+            classifiers,
+            callables: CheckedBackendCallables::default(),
+            klib_first_stage_inlining: false,
+            klib_dependency_inline_bodies: None,
+            dependency_exports,
+            native_plugins: meta.native_plugins,
+            module_name: meta.module_name,
+            program_module_name: meta.module_name,
+            stems: meta.stems,
+            origins: meta.origins,
+        }
+    }
+}
+
+/// Test-only borrowed unit metadata for constructing a [`CheckedIrFile`] directly.
+#[cfg(any(test, feature = "test-support"))]
+pub struct TestSupportUnit<'a> {
+    pub native_plugins: &'a crate::plugins::registry::NativePlugins,
+    pub module_name: &'a str,
+    pub stems: &'a [String],
+    pub origins: &'a crate::fir::OriginStore,
 }
 
 /// One emitted artifact: a target-relative path and its bytes (e.g. `Foo.class`, a `.wasm` module).
@@ -218,7 +257,7 @@ pub trait Backend: Sync {
                 crate::diag::Span::new(0, 0),
                 self.capability_decline(declined.construct()),
             ),
-            CommonIrPreparationError::Invariant(error) => diags.error(
+            CommonIrPreparationError::Invariant(error) => diags.internal_error(
                 crate::diag::Span::new(0, 0),
                 format!("internal error: {error}"),
             ),
@@ -266,6 +305,11 @@ pub trait Backend: Sync {
     /// Whether a dependency-support body may call a bodyless `@WasmImport` declaration, which the
     /// target imports from its host under the provider-authenticated names.
     fn imports_wasm_functions(&self) -> bool {
+        false
+    }
+
+    /// Whether this target can import JavaScript declarations used by an emitted KLIB body.
+    fn imports_js_externals(&self) -> bool {
         false
     }
 

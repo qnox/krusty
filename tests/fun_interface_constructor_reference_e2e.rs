@@ -298,3 +298,16 @@ fn fun_interface_constructor_references_compare_by_interface_class() {
         "FunIfaceEquality",
     );
 }
+
+#[test]
+fn fun_interface_constructor_reference_matches_kotlinc() {
+    let source = include_str!("box_regressions/funInterfaceConstructorReference.kt")
+        .replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
+    let classes = common::classes_against_kotlinc_module(&[(
+        "FunInterfaceConstructorReference.kt",
+        source.as_str(),
+    )]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    common::expect_box_ok_with_stdlib(&source, "FunInterfaceConstructorReference");
+}

@@ -18,18 +18,20 @@ pub struct FirCapture {
 
 /// Where a nested callable's capture is read from in the body that supplies it.
 ///
-/// Almost every capture names a value slot of the enclosing body. The exception is a capture
-/// reached while a CONSTRUCTOR PREFIX is in scope — a superclass or sibling-constructor argument,
-/// or a constructor default. There the instance does not exist yet, so the enclosing class's
-/// capture is only reachable through the constructor's synthetic prefix parameter; reading it off
-/// the storage would load it from a `this` the JVM verifier will not let you touch, and that a
-/// target without a verifier answers with a zero.
+/// A capture usually names a value slot of the enclosing body. A lambda created by a constructor
+/// can instead take one of that class's captured values from its synthetic constructor parameter.
+/// This covers constructor defaults and superclass or sibling-constructor arguments, where the
+/// instance is still uninitialized, as well as a lambda closed over a value in an initializer.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum FirCaptureSource {
     /// A value slot of the enclosing body.
     Value(LocalValueId),
     /// The enclosing constructor's synthetic prefix parameter for `owner`'s capture field.
     ConstructorPrefix { owner: DeclarationId, field: u32 },
+    /// A capture field of the local class whose member body encloses the capturing callable. The
+    /// member supplies it by reading its own `this`, so a lambda in the member carries the field's
+    /// value and never the instance.
+    ClassStorage { owner: DeclarationId, field: u32 },
 }
 
 /// Where a read of a constructor's synthetic prefix parameter finds its value.
@@ -44,8 +46,8 @@ pub enum FirCaptureSource {
 pub enum FirConstructorCaptureSite {
     /// The constructor body itself: the synthetic prefix parameter is in scope.
     Parameter,
-    /// A callable nested in the constructor prefix. The value is one of THIS body's captures,
-    /// keyed — like every other capture — by the depth of the body that supplies it.
+    /// A callable nested inside the constructor. The value is one of this body's captures, keyed
+    /// by the depth of the body that supplies it.
     Captured { enclosing_depth: u32 },
 }
 
@@ -54,7 +56,7 @@ impl FirCaptureSource {
     pub fn value(self) -> Option<LocalValueId> {
         match self {
             Self::Value(value) => Some(value),
-            Self::ConstructorPrefix { .. } => None,
+            Self::ConstructorPrefix { .. } | Self::ClassStorage { .. } => None,
         }
     }
 }

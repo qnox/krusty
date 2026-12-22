@@ -1192,6 +1192,11 @@ fn compose_remember_calls_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_state_concatenation_is_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("stateConcatenation");
+}
+
+#[test]
 fn compose_class_stability_is_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("classStability");
 }
@@ -1334,6 +1339,11 @@ fn compose_call_initializers_are_byte_identical_to_kotlinc() {
 #[test]
 fn compose_call_arguments_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("callArguments");
+}
+
+#[test]
+fn compose_stored_lambdas_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("storedLambdas");
 }
 
 #[test]
@@ -1873,7 +1883,15 @@ fn kotlin_codegen_box_conformance() {
                         .and_then(|stem| stem.to_str())
                         .unwrap_or("File")
                         .to_string();
-                    let owned_reference = owned.then(|| {
+                    // A program naming a key that fixes a JVM kotlinc defect has no `OK` from
+                    // kotlinc to require; the box lane checks that the program without its keys
+                    // fails as kotlinc does, and this lane that the fixed program answers `OK`.
+                    let jvm_defect = owned
+                        && krusty::kotlin_version::QuirkFixes::changes_answer_on(
+                            &src,
+                            krusty::kotlin_version::KotlincPlatform::Jvm,
+                        );
+                    let owned_reference = (owned && !jvm_defect).then(|| {
                         box_reference_classes::checked_prepared_box(&src, &stem)
                             .unwrap_or_else(|error| panic!("required JVM oracle: {error}"))
                     });
@@ -1905,6 +1923,33 @@ fn kotlin_codegen_box_conformance() {
                     let modern_jdk_home =
                         modern.and_then(|_| jdk.home().map(|(home, _)| home.to_path_buf()));
                     let jdk_modules = jdk.classpath_root();
+
+                    // A program naming a JVM quirk fix has no `OK` from kotlinc to require. It must
+                    // still be kotlinc that fails, and krusty must fail the same way without the
+                    // keys, so the fix is what makes the program answer `OK`.
+                    if jvm_defect {
+                        assert!(
+                            box_reference_classes::checked_prepared_box(&src, &stem).is_err(),
+                            "{stem} names a JVM quirk fix, but kotlinc answers OK"
+                        );
+                        let unfixed = compile_box_case(
+                            &krusty::kotlin_version::QuirkFixes::without_test_directives(&src),
+                            &stem,
+                            &compile_cp,
+                            jdk_modules,
+                            &|_| {},
+                        );
+                        if let Ok(unfixed) = unfixed {
+                            let entry = unfixed.box_class().unwrap_or_else(|| {
+                                panic!("{stem}: the unfixed program emitted no box()")
+                            });
+                            assert_ne!(
+                                common::run_box(&unfixed.flat, &entry, &compile_cp).as_deref(),
+                                Some("OK"),
+                                "{stem}: without its quirk keys krusty must fail as kotlinc does"
+                            );
+                        }
+                    }
 
                     // Box outcome and krusty's module-qualified classes (`None` when krusty emitted
                     // nothing). The reference compile and scoring run after, so a failed box still
@@ -2039,8 +2084,27 @@ fn kotlin_codegen_box_conformance() {
                             })
                             .map(|reference| box_byte_score::qualified_from_reference(&reference))
                     });
+                    // krusty reproduces kotlinc's bytes by default. A program that names a quirk fix
+                    // compares the classes krusty emits without its keys, since the fixed classes
+                    // are meant to differ from kotlinc's broken ones.
+                    let unfixed = (jvm_defect && (score_on || byte_diff_on)).then(|| {
+                        compile_box_case(
+                            &krusty::kotlin_version::QuirkFixes::without_test_directives(&src),
+                            &stem,
+                            &compile_cp,
+                            jdk_modules,
+                            &|_| {},
+                        )
+                        .ok()
+                    });
+                    let byte_classes = if jvm_defect { unfixed.flatten() } else { None };
+                    let byte_classes = if jvm_defect {
+                        byte_classes.as_ref()
+                    } else {
+                        compiled.as_ref()
+                    };
                     if let (true, Some(compiled), Some(reference)) =
-                        (byte_diff_on, compiled.as_ref(), reference.as_ref())
+                        (byte_diff_on, byte_classes, reference.as_ref())
                     {
                         let outcome = byte_diff_classes(
                             &src,
@@ -2053,8 +2117,7 @@ fn kotlin_codegen_box_conformance() {
                     let case_score = match reference.as_ref() {
                         Some(reference) if score_on => {
                             let box_passed = matches!(test_result, TestResult::Pass);
-                            let krusty = compiled
-                                .as_ref()
+                            let krusty = byte_classes
                                 .map(CompiledClasses::qualified)
                                 .unwrap_or_default();
                             box_byte_score::score_case(
