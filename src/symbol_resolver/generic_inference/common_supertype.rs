@@ -42,6 +42,17 @@ impl<'a> CommonSupertypeSolver<'a> {
         let result = self
             .common_at(bounds)
             .unwrap_or_else(|| Ty::obj_name(crate::types::wk::any()));
+        // A flexible bound makes the join flexible, as kotlinc's does: the lower bound is the
+        // common supertype of the lower faces and the upper bound that of the upper faces, which
+        // is nullable unless a bound is itself nullable. `StringBuilder!` and `Unit` join at
+        // `Any!`, so nothing committed to it is checked for `null` where it is produced.
+        let result = if matches!(result.kind(), TyKind::Obj(..))
+            && bounds.iter().any(|bound| bound.is_platform_nullable())
+        {
+            Ty::platform_nullable(result)
+        } else {
+            result
+        };
         if self.invalid_classifier_shape {
             Ty::Error
         } else {
@@ -808,6 +819,24 @@ mod tests {
         let t = Ty::ty_param("T", Ty::nullable(left));
         assert_eq!(common_super_type(&EmptySource, t, left), Ty::nullable(left));
         assert_eq!(common_super_type(&EmptySource, left, t), Ty::nullable(left));
+    }
+
+    #[test]
+    fn a_flexible_bound_makes_the_join_flexible_unless_another_is_nullable() {
+        let left = Ty::platform_nullable(Ty::obj("demo/Left"));
+        let any = Ty::obj("kotlin/Any");
+        assert_eq!(
+            common_super_type(&EmptySource, left, Ty::Unit),
+            Ty::platform_nullable(any)
+        );
+        assert_eq!(
+            common_super_type(&EmptySource, Ty::Unit, left),
+            Ty::platform_nullable(any)
+        );
+        assert_eq!(
+            common_super_type(&EmptySource, left, Ty::nullable(Ty::Unit)),
+            Ty::nullable(any)
+        );
     }
 
     #[test]
