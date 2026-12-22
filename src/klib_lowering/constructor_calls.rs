@@ -11,6 +11,7 @@ use crate::libraries::{
     ExternalCallableKind, KlibBodyCallable, KlibBodyClassParameters, KlibDependencyCallable,
     ParamFlags,
 };
+use crate::metadata::klib_ir::signature_type::KlibIrSignatureType;
 use crate::metadata::klib_ir::tree::{
     KlibIrArguments, KlibIrExprId, KlibIrFunction, KlibIrMemberAccess, KlibIrNullability,
     KlibIrType,
@@ -124,6 +125,14 @@ pub(super) fn authenticate(
         ));
     }
     let defaults = declaration.defaults;
+    let compiled_parameters = header
+        .contract
+        .compiled_constructor_parameters(selected.signature());
+    if compiled_parameters.is_some_and(|parameters| parameters.len() != selected.params().len()) {
+        return Err(mismatch(
+            "the provider's compiled constructor parameter count disagrees with its declaration",
+        ));
+    }
     let mut symbols = HashSet::default();
     let mut varargs = VarargParameters::default();
     // A call is checked against what the library's IR serializes, which a compiler plugin may have
@@ -131,11 +140,17 @@ pub(super) fn authenticate(
     let mut serialized = Vec::with_capacity(function.regular_parameters.len());
     for (index, parameter) in function.regular_parameters.iter().enumerate() {
         let ty = semantic_type(header.arena, &header.types, parameter.ty)?;
+        let expected_type = match compiled_parameters {
+            Some(parameters) => {
+                parameters[index] == KlibIrSignatureType::read(header.arena, parameter.ty)
+            }
+            None => parameter_agrees(selected.params()[index], ty),
+        };
         if parameter.base.symbol.kind != KlibIrSymbolKind::ValueParameter
             || !symbols.insert(&parameter.base.symbol)
             || selected.parameter_identities()[index]
                 != ResolvedParameterIdentity::Source(parameter.name.as_str().into())
-            || !parameter_agrees(selected.params()[index], ty)
+            || !expected_type
             || parameter.default_value.is_some() != defaults[index]
         {
             return Err(mismatch(
