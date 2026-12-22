@@ -895,7 +895,7 @@ fn plan_lambdas<'a>(
     if regeneration.lambdas.is_empty() {
         return Ok(PlannedLambdas::default());
     }
-    let mut names = FieldNames::of(regeneration.original);
+    let mut names = FieldNames::of(regeneration.original, regeneration.reference);
     let lambdas_capture_outer = regeneration.lambdas.iter().any(|passed| {
         passed
             .lambda

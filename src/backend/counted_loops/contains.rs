@@ -22,7 +22,7 @@ use crate::fir::FirRangeOperation;
 use crate::ir::{
     Callee, ExprId, IrBinOp, IrConst, IrExpr, IrIntrinsic, IrRuntimeFunction, IrTypeOp,
 };
-use crate::types::Ty;
+use crate::types::{Ty, TyKind};
 
 use super::header::Direction;
 use super::membership_calls::{ComparableMembership, IndicesBound, IndicesMembership};
@@ -401,10 +401,24 @@ impl Realizer<'_> {
 
     /// `canHaveSideEffects`: anything but a constant or a read of a value.
     fn has_side_effects(&self, expression: ExprId) -> bool {
-        !matches!(
-            self.ir.expr(expression),
-            IrExpr::Const(_) | IrExpr::GetValue(_)
-        )
+        match self.ir.expr(expression) {
+            IrExpr::Const(_) | IrExpr::GetValue(_) => false,
+            // A type parameter read at its class bound shares the bound's carrier, so kotlinc
+            // writes no cast there; the read has the side effects of the value it wraps. A smart
+            // cast is a real cast and keeps its temporary.
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } if self
+                .ir
+                .checked_type(*arg)
+                .is_some_and(|ty| matches!(ty.kind(), TyKind::TyParam(..))) =>
+            {
+                self.has_side_effects(*arg)
+            }
+            _ => true,
+        }
     }
 
     /// `createTemporaryVariableIfNecessary`: an operand that may have side effects is stored in a

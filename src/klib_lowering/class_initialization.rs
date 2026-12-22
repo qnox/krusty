@@ -281,6 +281,8 @@ fn admit<'a, 'b>(
                 // A member bound to a runtime entry is realized there, so it does not keep its
                 // class on the target's side of the boundary.
                 _ if crate::klib_libraries::is_runtime_entry_ir(header.arena, function) => {}
+                // A member the target realizes as a load or store is likewise the target's.
+                _ if crate::klib_libraries::is_native_memory_access_ir(header.arena, function) => {}
                 _ => return false,
             }
         } else if !function.overridden.is_empty() || (open && modality != KotlinModality::Final) {
@@ -377,17 +379,6 @@ fn admit<'a, 'b>(
     };
     // An enum class's constructor delegates to `kotlin.Enum`'s, which the target lays out.
     let (delegation, entries) = if kind == TypeKind::Enum {
-        // An entry leaves a defaulted parameter to its default, which is lowered in the call
-        // frame of a constructor call, not in the entry's initializer frame: such an enum keeps
-        // its target boundary.
-        if header
-            .function
-            .regular_parameters
-            .iter()
-            .any(|parameter| parameter.default_value.is_some())
-        {
-            return Ok(None);
-        }
         if !matches!(&header.arena.expr(*initialize).kind,
             KlibIrExprKind::InstanceInitializerCall(class) if class == &header.class.base.symbol)
         {
@@ -816,7 +807,7 @@ fn initialization_roots(plan: &ClassInitialization<'_, '_>) -> Vec<KlibIrExprId>
     roots.extend(
         plan.entries
             .iter()
-            .flat_map(|entry| entry.arguments.iter().copied()),
+            .flat_map(|entry| entry.arguments.iter().flatten().copied()),
     );
     if let Some(superclass) = &plan.superclass {
         roots.extend(superclass.arguments.iter().flatten().copied());

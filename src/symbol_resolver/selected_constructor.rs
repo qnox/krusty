@@ -3,10 +3,13 @@
 //! or symbol source.
 
 use super::generic_inference::constrain_constructor_result;
-use super::{GSigBinds, SelectedConstructorCall};
-use crate::libraries::{LibraryMember, LibraryType};
-use crate::types::TypeName;
-use crate::types::{Ty, TyKind};
+use super::{
+    infer_generic_call_bindings_from_symbols, seeded_gsig_binds, unify_inferred_ty, CallArgKind,
+    GSigBinds, SelectedConstructorCall,
+};
+use crate::libraries::{GenericSig, LibraryMember, LibraryType};
+use crate::symbol_source::SymbolSource;
+use crate::types::{Ty, TyKind, TyParamName, TypeName};
 
 /// The semantic declaration and classifier-owned generic facts selected as one resolver decision.
 #[derive(Clone, Debug)]
@@ -25,6 +28,150 @@ pub(super) fn select_constructor_call(
 ) -> Option<SelectedConstructorCall> {
     let classifier = src.classifier(internal)?;
     super::select_constructor_call_from_type(lib, src, internal, &classifier, args)
+}
+
+pub(super) fn constructor_solver_signature(
+    signature: &GenericSig,
+    classifier: &LibraryType,
+) -> GenericSig {
+    let mut signature = signature.clone();
+    // A constructor's JVM/Kotlin callable signature generally lists only constructor-owned
+    // formals; occurrences of the owning CLASS's parameters remain in its value-parameter types.
+    // Make those finalized classifier declarations explicit to the shared solver. Otherwise it
+    // correctly treats `T` as an enclosing, non-inferable variable and leaves `Box(1)` at `T`.
+    let mut formals = TyParamName::all(&classifier.type_parameters.type_params);
+    let mut formal_bounds = classifier.type_parameters.type_param_bounds.clone();
+    for (ordinal, formal) in signature.formals.iter().enumerate() {
+        if formals.contains(formal) {
+            continue;
+        }
+        formals.push(*formal);
+        formal_bounds.push(
+            signature
+                .formal_bounds
+                .get(ordinal)
+                .cloned()
+                .unwrap_or_default(),
+        );
+    }
+    signature.formals = formals;
+    signature.formal_bounds = formal_bounds;
+    signature
+}
+
+pub(super) fn specialized_constructor_params(
+    src: &dyn SymbolSource,
+    member: &LibraryMember,
+    classifier: &LibraryType,
+    args: &[CallArgKind],
+    type_args: &[Ty],
+) -> Vec<Ty> {
+    let Some(signature) = member
+        .generic_sig
+        .as_ref()
+        .filter(|signature| signature.params.len() == member.params.len())
+    else {
+        return member.params.clone();
+    };
+    let signature = constructor_solver_signature(signature, classifier);
+    let mut bindings = seeded_gsig_binds(&signature, type_args);
+    let inference_inputs = signature.params.iter().zip(args).enumerate().filter_map(
+        |(parameter_index, (&parameter, argument))| {
+            let mapped_whole_vararg_array = member.call_sig.vararg_index == Some(parameter_index)
+                && argument.ty().array_elem().is_some()
+                && parameter.array_elem().is_some()
+                && !argument.is_spread();
+            (argument.contributes_type_to_inference() && !mapped_whole_vararg_array).then(|| {
+                (
+                    parameter_index,
+                    argument.inference_type(src, parameter),
+                    argument.is_spread(),
+                )
+            })
+        },
+    );
+    let inferred = infer_generic_call_bindings_from_symbols(
+        src,
+        &signature,
+        inference_inputs,
+        member.call_sig.vararg_index,
+    );
+    // Signature-graph constructor calls and Pass-2 body calls consume the same lower/upper
+    // constraint solution. Explicit arguments remain fixed through the shared merge operation.
+    super::merge_generic_bindings_from(Some(src), &signature, type_args, &mut bindings, inferred);
+    // A mapped named argument at a vararg slot is a whole-array input even without `*`.
+    if member.call_sig.vararg_index.is_some() {
+        for (&parameter, argument) in signature.params.iter().zip(args) {
+            if argument.is_omitted_default() || argument.is_lambda_literal() {
+                continue;
+            }
+            if argument.ty().array_elem().is_some()
+                && parameter.array_elem().is_some()
+                && !argument.is_spread()
+            {
+                super::unify_inferred_ty_with_source(
+                    src,
+                    parameter,
+                    argument.type_for(parameter),
+                    &mut bindings,
+                );
+            }
+        }
+    }
+    signature
+        .params
+        .iter()
+        // Preserve any still-unbound formal in the contextual function shape until the checked
+        // call contributes its result constraint.
+        .map(|parameter| super::ty_subst_keep_unbound(*parameter, &bindings))
+        .collect()
+}
+
+pub(super) fn complete_constructor_result_bindings(
+    src: &dyn SymbolSource,
+    declaration: &LibraryMember,
+    signature: &GenericSig,
+    classifier: &LibraryType,
+    args: &[CallArgKind],
+    bindings: &mut GSigBinds,
+) {
+    // Recover classifier arguments already specialized by overload selection first.
+    for (declared, applied) in signature.params.iter().zip(&declaration.params) {
+        unify_inferred_ty(*declared, *applied, bindings);
+    }
+    // Collect any remaining bindings from the checked argument expressions. Keep already-selected
+    // and explicit bindings authoritative: this second channel fills only unresolved formals.
+    let solver_signature = constructor_solver_signature(signature, classifier);
+    let completed_argument_bindings = infer_generic_call_bindings_from_symbols(
+        src,
+        &solver_signature,
+        solver_signature
+            .params
+            .iter()
+            .zip(args)
+            .enumerate()
+            .filter_map(|(parameter_index, (declared, argument))| {
+                let whole_array = argument.is_spread()
+                    || (declaration.call_sig.vararg_index == Some(parameter_index)
+                        && argument.ty().array_elem().is_some()
+                        && declared.array_elem().is_some());
+                (!argument.is_omitted_default() && argument.ty() != Ty::Error).then(|| {
+                    (
+                        parameter_index,
+                        argument.inference_type(src, *declared),
+                        whole_array,
+                    )
+                })
+            }),
+        declaration.call_sig.vararg_index,
+    );
+    for formal in &classifier.type_parameters.type_params {
+        if !bindings.contains_key(formal.as_str()) {
+            if let Some(argument) = completed_argument_bindings.get(formal.as_str()).copied() {
+                bindings.insert(TyParamName::new(formal), argument);
+            }
+        }
+    }
 }
 
 pub(crate) fn capture(

@@ -2,7 +2,7 @@
 //! annotations each occurrence carries, walked beside the resolved `Ty` (see
 //! [`crate::spelling::Spelled`]).
 
-use super::{type_argument_of_ref, ClassNames, HashMap, TParams, Ty, TypeName, TypeRef};
+use super::{ty_of_ref_with, ClassNames, HashMap, TParams, Ty, TypeName, TypeRef};
 use crate::diag::DiagSink;
 use crate::spelling::Spelled;
 use crate::types::TyKind;
@@ -109,7 +109,7 @@ pub(crate) fn spelling_of_ref(
         expansions,
         &mut alias_expansion,
         spellings,
-        &mut |argument| type_argument_of_ref(argument, classes, tparams, &mut sink),
+        &mut |argument| ty_of_ref_with(argument, classes, tparams, &mut sink),
         &mut resolved_spelling,
     )
 }
@@ -123,6 +123,7 @@ pub(in crate::resolve) fn spelling_of_ref_with(
     expansions: &HashMap<TypeName, (Spelled, Vec<String>, Ty)>,
     alias_expansion: &mut dyn FnMut(TypeName) -> Option<crate::libraries::AliasExpansion>,
     spellings: crate::spelling::SourceSpellings<'_>,
+    // The type an argument names, without its use-site projection (applied once below).
     resolve_argument: &mut dyn FnMut(&TypeRef) -> Ty,
     resolved_spelling_of: &mut dyn FnMut(&TypeRef) -> ResolvedTypeSpelling,
 ) -> Spelled {
@@ -262,7 +263,16 @@ pub(in crate::resolve) fn spelling_of_ref_with(
         .targs
         .iter()
         .zip(argument_spellings)
-        .map(|(argument, spelling)| (resolve_argument(argument), spelling))
+        .map(|(argument, spelling)| {
+            // `resolve_argument` answers the argument's type; the written use-site projection
+            // is applied here, once, for every caller.
+            let projected = super::source_type_resolution::projected_typeref_argument(
+                argument,
+                resolve_argument(argument),
+                Ty::nullable(Ty::obj("kotlin/Any")),
+            );
+            (projected, spelling)
+        })
         .collect();
     let dependency_alias = alias_expansion(alias);
     let template = expansions

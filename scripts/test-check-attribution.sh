@@ -58,6 +58,9 @@ strips "requested-by of another link" \
   $'_Requested by **Someone** · [session](https://claude.ai/code/session_3)_\nSummary.\n' $'Summary.\n'
 strips "header, requested-by and footer" \
   "$header"$'\n'"$requested"$'\n\nSummary.\n\n---\n'"$footer"$'\n' $'Summary.\n'
+strips "requested-by without a link" $'_Requested by **Someone**_\n\nSummary.\n' $'Summary.\n'
+strips "requested-by with plain project thread" $'_Requested by **Someone** · project thread_\r\n\r\nSummary.\r\n' $'Summary.\r\n'
+strips "header and link-less requested-by" "$header"$'\n_Requested by **Someone**_\nSummary.\n' $'Summary.\n'
 strips "requested-by elsewhere kept" \
   $'_Requested by **Someone** · [issue](https://example.com/1)_\n' $'_Requested by **Someone** · [issue](https://example.com/1)_\n'
 

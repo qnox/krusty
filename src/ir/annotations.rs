@@ -10,7 +10,7 @@ pub type AnnoRetention = crate::types::AnnotationRetention;
 
 /// A resolved JVM annotation value (`element_value`, JVMS §4.7.16.1) — an annotation argument folded to
 /// the constant the class file encodes.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum AnnoValue {
     /// A primitive/`String` constant (encoded by tag `B`/`C`/`D`/`F`/`I`/`J`/`S`/`Z`/`s`).
     Const(IrConst),
@@ -51,7 +51,7 @@ pub struct FieldAnnotations {
 /// One retained annotation application on a declaration. The application payload stays independent
 /// of retention so nested annotation values can reuse [`AppliedAnnotation`] without inventing a
 /// declaration-retention fact for the nested value.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RetainedAnnotation {
     pub retention: AnnoRetention,
     pub annotation: AppliedAnnotation,
@@ -82,7 +82,7 @@ pub struct PackagePropertyAnnotations {
     pub field: DeclarationAnnotations,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeclarationAnnotations {
     retained: Vec<RetainedAnnotation>,
     /// The identities of checked SOURCE applications. They still belong to this declaration
@@ -153,6 +153,17 @@ impl DeclarationAnnotations {
         annotations
     }
 
+    /// Partition frontend-checked annotation applications into declaration retention buckets.
+    pub fn from_checked_applications<'a>(
+        applications: impl IntoIterator<Item = &'a crate::types::AppliedAnnotation>,
+    ) -> Self {
+        Self::from_checked(
+            applications
+                .into_iter()
+                .map(|checked| (checked, AppliedAnnotation::from(checked))),
+        )
+    }
+
     /// Folded module declaration applications, paired with the checker's retained policy proof.
     pub fn from_resolved<'a>(
         applications: impl IntoIterator<Item = (&'a crate::types::ResolvedAnnotation, AnnoRetention)>,
@@ -211,6 +222,11 @@ impl DeclarationAnnotations {
     /// Whether ordinary SOURCE presence survives independently of its dropped payload.
     pub fn has_source_application(&self) -> bool {
         !self.source_applications.is_empty()
+    }
+
+    /// Checked SOURCE-retained annotation classifiers on this declaration, in source order.
+    pub fn source_applications(&self) -> &[TypeName] {
+        &self.source_applications
     }
 
     /// Whether a checked application of `annotation`, of any retention, is written on the
@@ -372,6 +388,21 @@ impl From<&crate::types::AnnotationValue> for AnnoValue {
     }
 }
 
+/// A checked source annotation application, as the applied annotation the backends encode.
+impl From<&crate::types::AppliedAnnotation> for AppliedAnnotation {
+    fn from(annotation: &crate::types::AppliedAnnotation) -> Self {
+        Self {
+            internal: annotation.internal,
+            written_order: Some(annotation.written.order.clone()),
+            values: annotation
+                .values
+                .iter()
+                .map(|(name, value)| (name.clone(), AnnoValue::from(value)))
+                .collect(),
+        }
+    }
+}
+
 /// A provider-normalized annotation application (a checked source one, or one decoded from a
 /// dependency), as the applied annotation the backends encode.
 impl From<&crate::types::ResolvedAnnotation> for AppliedAnnotation {
@@ -392,7 +423,7 @@ impl From<&crate::types::ResolvedAnnotation> for AppliedAnnotation {
 }
 
 /// An applied annotation (`@Anno(...)`) to encode into a `RuntimeVisibleAnnotations` attribute.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AppliedAnnotation {
     /// The annotation type's internal name (`Anno`).
     pub internal: TypeName,

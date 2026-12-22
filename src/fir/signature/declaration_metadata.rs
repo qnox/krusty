@@ -260,14 +260,15 @@ impl ResolvedModuleIndex {
                 .all(|candidate| self.declaration_semantic_header_complete(candidate))
     }
 
-    /// Whether every stable semantic record required by a declaration header is published.
+    /// Whether every stable semantic record required by a declaration of `kind` is published.
     /// Source-spelling sidecars are independent metadata and deliberately do not participate in
     /// this lifecycle decision.
-    pub(crate) fn declaration_semantic_header_complete(&self, declaration: DeclarationId) -> bool {
-        let Some(anchor) = self.declaration_anchor(declaration) else {
-            return false;
-        };
-        match anchor.kind {
+    pub(crate) fn declaration_kind_semantic_header_complete(
+        &self,
+        declaration: DeclarationId,
+        kind: DeclarationKind,
+    ) -> bool {
+        match kind {
             DeclarationKind::Classifier => {
                 self.classifier_header(declaration).is_some()
                     && self.classifier_type_arguments(declaration).is_some()
@@ -290,6 +291,55 @@ impl ResolvedModuleIndex {
             | DeclarationKind::TypeAlias
             | DeclarationKind::Initializer => false,
         }
+    }
+
+    /// Whether a body-local declaration's semantic header is still deferred to active Pass 2.
+    ///
+    /// Both the Pass-1 deferred-spelling sweep and Pass 2's active-binding checks consume this
+    /// single predicate so the two phases never disagree on whether a declaration belongs to
+    /// Pass 2. Compiler-generated declarations and non-header kinds (enum entries, type aliases,
+    /// initializers) never enter Pass-2 deferred-header binding.
+    ///
+    /// `publish_stable_declaration_metadata` attaches `classifier_hierarchy` after the Pass-1
+    /// bridge returns for every classifier that published `classifier_header`, so a
+    /// Pass-1-published classifier is not deferred even before its hierarchy is attached.
+    pub(crate) fn declaration_has_deferred_local_header(
+        &self,
+        declaration: DeclarationId,
+        kind: DeclarationKind,
+        flags: DeclarationFlags,
+    ) -> bool {
+        if !flags.has(DeclarationFlags::LOCAL_CLASS)
+            || flags.has(DeclarationFlags::COMPILER_GENERATED)
+        {
+            return false;
+        }
+        match kind {
+            DeclarationKind::Classifier => {
+                !(self.classifier_header(declaration).is_some()
+                    && self.classifier_type_arguments(declaration).is_some()
+                    && self.declaration_type_parameters_complete(declaration))
+            }
+            DeclarationKind::Function
+            | DeclarationKind::Constructor
+            | DeclarationKind::Accessor
+            | DeclarationKind::Property => {
+                !self.declaration_kind_semantic_header_complete(declaration, kind)
+            }
+            DeclarationKind::EnumEntry
+            | DeclarationKind::TypeAlias
+            | DeclarationKind::Initializer => false,
+        }
+    }
+
+    /// Whether every stable semantic record required by a declaration header is published.
+    /// Source-spelling sidecars are independent metadata and deliberately do not participate in
+    /// this lifecycle decision.
+    pub(crate) fn declaration_semantic_header_complete(&self, declaration: DeclarationId) -> bool {
+        let Some(anchor) = self.declaration_anchor(declaration) else {
+            return false;
+        };
+        self.declaration_kind_semantic_header_complete(declaration, anchor.kind)
     }
 
     /// Complete the primary-constructor parameter role of an already-published classifier

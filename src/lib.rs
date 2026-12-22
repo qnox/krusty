@@ -80,6 +80,7 @@ pub mod trace;
 pub mod type_engine;
 pub use krusty_core::types;
 pub mod value_classes;
+pub mod weighted_lru;
 pub mod wide_stack;
 pub mod worker_cells;
 pub mod worker_pool;
