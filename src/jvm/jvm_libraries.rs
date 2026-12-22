@@ -2132,7 +2132,6 @@ impl JvmLibraries {
             let own_type_parameter_count = application_header.own_count;
             let type_parameters = application_header.parameters;
             Some(LibraryType {
-                c_struct_var_type: None,
                 klib_identity: None,
                 runtime_exception: None,
                 declaration_name: if ci.this_class == internal_name {

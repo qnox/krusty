@@ -20,7 +20,6 @@ pub(super) fn mapped_builtin_signature(internal: TypeName) -> Option<LibraryType
         })
         .collect();
     Some(LibraryType {
-        c_struct_var_type: None,
         klib_identity: None,
         runtime_exception: None,
         declaration_name: Some(crate::types::ClassifierDeclarationName::TopLevel {
@@ -187,7 +186,6 @@ pub(super) fn builtin_library_type(
         .collect::<Vec<_>>();
     let callable_signature = callable_signatures.first().copied();
     LibraryType {
-        c_struct_var_type: None,
         klib_identity: None,
         runtime_exception: None,
         declaration_name: None,

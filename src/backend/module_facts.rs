@@ -149,9 +149,6 @@ pub struct BackendClassifierFact {
     /// answer for itself — whether ANOTHER file of this module carries an annotation whose generated
     /// declarations this file's emission must name.
     pub annotations: Box<[crate::types::ResolvedAnnotation]>,
-    /// The size and alignment of an interop struct's generated companion, as its provider
-    /// authenticated them from `@CStruct.VarType`.
-    pub c_struct_var_type: Option<crate::libraries::CStructVarType>,
     /// Number of leading semantic type parameters declared by this classifier itself. Remaining
     /// parameters are lexical captures used by common checking, not parameters of its backend
     /// declaration.
@@ -279,7 +276,6 @@ impl BackendClassifierFact {
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
             annotations: shape.annotations.clone().into_boxed_slice(),
-            c_struct_var_type: shape.c_struct_var_type,
             own_type_parameter_count: shape.own_type_parameter_count,
             type_param_variances: shape.type_param_variances().to_vec().into_boxed_slice(),
             value_underlying: shape.value_underlying,
@@ -610,7 +606,6 @@ impl BackendModuleFacts {
             let creator_field_type = source_creator_field_type(index, declaration);
             let qualified_name = index.source_qualified_classifier_name(declaration);
             let fact = BackendClassifierFact {
-                c_struct_var_type: None,
                 klib_identity: None,
                 runtime_exception: None,
                 declaration_name: classifier.declaration_name.clone(),

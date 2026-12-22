@@ -17525,7 +17525,6 @@ fun box(): String {
                         )
                     };
                 return Some(Arc::new(crate::libraries::LibraryType {
-                    c_struct_var_type: None,
                     klib_identity: None,
                     runtime_exception: None,
                     declaration_name: None,
@@ -17670,7 +17669,6 @@ fun box(): String {
                     })
                     .collect();
                 Arc::new(crate::libraries::LibraryType {
-                    c_struct_var_type: None,
                     klib_identity: None,
                     runtime_exception: None,
                     declaration_name: None,

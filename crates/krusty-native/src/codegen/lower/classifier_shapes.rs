@@ -889,7 +889,6 @@ mod tests {
         role: Option<ClassifierRole>,
     ) -> Arc<krusty::backend::BackendClassifierFact> {
         Arc::new(krusty::backend::BackendClassifierFact {
-            c_struct_var_type: None,
             klib_identity: None,
             runtime_exception: None,
             declaration_name: None,
