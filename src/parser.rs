@@ -1784,8 +1784,7 @@ impl<'a> Parser<'a> {
         self.restore_lexical_type_parameter_scope(lexical_scope);
         let declaration = ClassDecl {
             name_span,
-            primary_ctor_visibility: Visibility::Public,
-            primary_ctor_visibility_span: None,
+            primary_ctor_modifiers: PrimaryConstructorModifiers::default(),
             name,
             visibility: visibility_of(modifiers),
             annotations,
@@ -1959,8 +1958,7 @@ impl<'a> Parser<'a> {
         let end = self.t[self.i.saturating_sub(1)].span;
         let has_primary_ctor = has_primary_ctor || secondary_ctors.is_empty();
         ClassDecl {
-            primary_ctor_visibility: primary_constructor_prefix.visibility,
-            primary_ctor_visibility_span: primary_constructor_prefix.visibility_span,
+            primary_ctor_modifiers: primary_constructor_prefix.modifiers,
             name,
             name_span,
             visibility: Visibility::Public,
@@ -2472,8 +2470,7 @@ impl<'a> Parser<'a> {
         let lexical_type_param_lens =
             self.push_lexical_type_params(&type_params, &type_param_bounds);
         let primary_constructor_prefix = self.parse_primary_constructor_prefix();
-        let primary_ctor_visibility = primary_constructor_prefix.visibility;
-        let primary_ctor_visibility_span = primary_constructor_prefix.visibility_span;
+        let primary_ctor_modifiers = primary_constructor_prefix.modifiers;
         let primary_constructor_annotations = primary_constructor_prefix.annotations;
         let primary_constructor_annotation_args = primary_constructor_prefix.annotation_args;
         let mut ctor_open_offset = primary_constructor_prefix.open_offset;
@@ -2597,8 +2594,7 @@ impl<'a> Parser<'a> {
         self.pop_lexical_type_params(lexical_type_param_lens);
         ClassDecl {
             name_span,
-            primary_ctor_visibility,
-            primary_ctor_visibility_span,
+            primary_ctor_modifiers,
             name,
             visibility: Visibility::Public,
             annotations,
@@ -2763,8 +2759,7 @@ impl<'a> Parser<'a> {
         self.pop_lexical_type_params(lexical_type_param_lens);
         ClassDecl {
             name_span,
-            primary_ctor_visibility: Visibility::Public,
-            primary_ctor_visibility_span: None,
+            primary_ctor_modifiers: PrimaryConstructorModifiers::default(),
             name,
             visibility: Visibility::Public,
             annotations,
@@ -2885,8 +2880,7 @@ impl<'a> Parser<'a> {
         let (methods, body_props, init_order, type_aliases) = self.parse_object_body(&name);
         let end = self.t[self.i.saturating_sub(1)].span;
         let synth = ClassDecl {
-            primary_ctor_visibility: Visibility::Public,
-            primary_ctor_visibility_span: None,
+            primary_ctor_modifiers: PrimaryConstructorModifiers::default(),
             name: name.clone(),
             name_span: span,
             visibility: Visibility::Public,
@@ -3021,8 +3015,7 @@ impl<'a> Parser<'a> {
         let end = self.t[self.i.saturating_sub(1)].span;
         ClassDecl {
             name_span,
-            primary_ctor_visibility: Visibility::Public,
-            primary_ctor_visibility_span: None,
+            primary_ctor_modifiers: PrimaryConstructorModifiers::default(),
             name,
             visibility: Visibility::Public,
             annotations,

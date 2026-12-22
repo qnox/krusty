@@ -308,12 +308,21 @@ impl BodyLowering<'_> {
                 "a constructor reference does not forward the selected constructor's parameters",
             ));
         }
-        let declaration = match (operands.external_target, operands.program) {
-            (Some(declaration), None) => {
+        let declaration = match (
+            operands.external_target,
+            operands.program,
+            operands.local_target,
+        ) {
+            (Some(declaration), None, None) => {
                 crate::ir::IrConstructorReferenceDeclaration::External(declaration)
             }
-            (None, Some(declaration)) => {
+            (None, Some(declaration), None) => {
                 crate::ir::IrConstructorReferenceDeclaration::Module(declaration)
+            }
+            // A class private to its library has no declaration a provider publishes; its
+            // constructor is the one the construction itself selects by place.
+            (None, None, Some(target)) => {
+                crate::ir::IrConstructorReferenceDeclaration::Local(target)
             }
             _ => {
                 return unsupported(

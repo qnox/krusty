@@ -26,11 +26,11 @@ impl Checker<'_> {
         if self.file.language.data_copy_respects_ctor_visibility
             || !class.is_data
             || class.singleton
-            || class.primary_ctor_visibility == Visibility::Public
+            || class.primary_ctor_modifiers.visibility == Visibility::Public
         {
             return;
         }
-        let Some(span) = class.primary_ctor_visibility_span else {
+        let Some(span) = class.primary_ctor_modifiers.visibility_span else {
             return;
         };
         let annotated = class.annotations.iter().any(|annotation| {
