@@ -78,7 +78,8 @@ pub(super) fn is_op(insn: &Insn, op: u8) -> bool {
 }
 
 /// A `goto` or `athrow`: nothing falls through it into the next instruction. A return does, as
-/// kotlinc writes it: `xreturn; nop`, the dead `nop` removed only by a later pass.
+/// kotlinc writes it: `xreturn; nop`, the dead `nop` removed by a later pass or by the constant-condition
+/// analysis of a method with an `int` jump and an `int` constant.
 pub(super) fn ends_flow(insn: &Insn) -> bool {
     matches!(insn, Insn::Jump { op: GOTO, .. }) || is_op(insn, ATHROW)
 }
@@ -99,7 +100,9 @@ pub(super) fn is_string_constant(insn: &Insn) -> bool {
     matches!(insn, Insn::Ldc(Constant::String(_)))
 }
 
-/// `Intrinsics.checkNotNullExpressionValue` or the older `checkExpressionValueIsNotNull`.
+/// `Intrinsics.checkNotNullExpressionValue`, the older `checkExpressionValueIsNotNull`, or the
+/// `checkNotNull(value, message)` a non-null `as` writes: each takes the checked value and its
+/// message.
 pub(super) fn is_expression_null_check(insn: &Insn) -> bool {
     matches!(
         insn,
@@ -108,7 +111,9 @@ pub(super) fn is_expression_null_check(insn: &Insn) -> bool {
                 && desc == "(Ljava/lang/Object;Ljava/lang/String;)V"
                 && matches!(
                     name.as_str(),
-                    "checkNotNullExpressionValue" | "checkExpressionValueIsNotNull"
+                    "checkNotNullExpressionValue"
+                        | "checkExpressionValueIsNotNull"
+                        | "checkNotNull"
                 )
     )
 }

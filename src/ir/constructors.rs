@@ -175,6 +175,9 @@ pub struct IrPrimaryCtorLines {
     /// Where a target lowering rebuilt the whole constructor body. Its delegation and trailing
     /// return both use this line; 0 keeps the checked body's distinct source positions.
     pub rebuilt_body_line: u32,
+    /// The primary supertype delegation's own line (`base_class_span`), where kotlinc maps an
+    /// inner class's implicit outer receiver passed to an inner superclass constructor.
+    pub super_call_line: u32,
 }
 
 impl super::IrClass {
@@ -307,6 +310,16 @@ impl IrFile {
                 .is_none(),
             "a generated secondary-constructor role has one exact declaration"
         );
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn record_generated_secondary_constructor_for_test(
+        &mut self,
+        class: ClassId,
+        role: IrSecondaryConstructorRole,
+        ordinal: u32,
+    ) {
+        self.record_generated_secondary_constructor(class, role, ordinal);
     }
 
     pub(crate) fn generated_secondary_constructor(

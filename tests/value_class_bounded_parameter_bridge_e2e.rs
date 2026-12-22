@@ -8,22 +8,7 @@
 
 use super::common;
 
-const SOURCE: &str = r#"@JvmInline value class Inlined(val value: Int)
-
-interface A<T : Inlined> {
-    fun foo(i: T?)
-}
-
-class B : A<Nothing> {
-    override fun foo(i: Nothing?) {}
-}
-
-fun box(): String {
-    val a: A<*> = B()
-    a.foo(null)
-    return "OK"
-}
-"#;
+const SOURCE: &str = include_str!("box_regressions/aCallThroughTheInterfaceReachesTheOverride.kt");
 
 /// The class disassembled verbosely without its constant pool, with pool indices masked.
 fn disassembled(bytes: &[u8]) -> String {
@@ -54,7 +39,10 @@ fn before_metadata(disassembly: &str) -> &str {
 
 #[test]
 fn the_override_declares_kotlincs_mangled_bridge() {
-    let pair = common::ModuleClassPair::compile(&[("Bounded.kt", SOURCE)], "B");
+    let pair = common::ModuleClassPair::compile(
+        &[("Bounded.kt", &common::portable_sources::for_jvm(SOURCE))],
+        "B",
+    );
     assert_eq!(
         before_metadata(&disassembled(&pair.krusty)),
         before_metadata(&disassembled(&pair.kotlinc))
@@ -63,14 +51,12 @@ fn the_override_declares_kotlincs_mangled_bridge() {
 
 #[test]
 fn the_interface_member_keeps_its_type_parameter_signature() {
-    let pair = common::ModuleClassPair::compile(&[("Bounded.kt", SOURCE)], "A");
+    let pair = common::ModuleClassPair::compile(
+        &[("Bounded.kt", &common::portable_sources::for_jvm(SOURCE))],
+        "A",
+    );
     assert_eq!(
         before_metadata(&disassembled(&pair.krusty)),
         before_metadata(&disassembled(&pair.kotlinc))
     );
-}
-
-#[test]
-fn a_call_through_the_interface_reaches_the_override() {
-    common::expect_box_ok_with_stdlib(SOURCE, "BoundedParameterBridge");
 }

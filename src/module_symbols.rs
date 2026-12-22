@@ -602,6 +602,7 @@ impl<'a> ModuleSymbols<'a> {
             annotation_targets: None,
             mapped_collection: None,
             mapped_builtin: false,
+            is_external: c.is_external(),
             annotation_element_defaults: Vec::new(),
             deprecation: None,
         };

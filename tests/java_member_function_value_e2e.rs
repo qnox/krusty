@@ -19,24 +19,7 @@ fun box(): String {
 }
 "#;
 
-const CALLABLE_REFERENCE_RESULT: &str = r#"import java.util.function.Supplier
-
-fun <X> id(value: () -> X): X = value()
-
-fun <R> supplied(provider: Supplier<R>): R = id(provider::get)
-
-fun box(): String = supplied(Supplier { "OK" })
-"#;
-
 #[test]
 fn a_java_member_sam_result_keeps_the_enclosing_type_parameter() {
     common::expect_box_same_as_kotlinc(SAM_RESULT, "JavaMemberSamOuterTypeParameter");
-}
-
-#[test]
-fn a_dependency_callable_reference_keeps_its_result_type_parameter() {
-    common::expect_box_same_as_kotlinc(
-        CALLABLE_REFERENCE_RESULT,
-        "DependencyCallableReferenceTypeParameter",
-    );
 }

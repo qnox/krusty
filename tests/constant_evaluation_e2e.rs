@@ -227,6 +227,48 @@ fun f() {}
 }
 
 #[test]
+fn bound_extension_names_fold_without_eliding_runtime_receiver_effects() {
+    common::expect_box_same_as_kotlinc_with_args(
+        include_str!("box_regressions/boundExtensionConstantNames.kt"),
+        "BoundExtensionConstantNames",
+        &["-XXLanguage:+IntrinsicConstEvaluation"],
+    );
+}
+
+#[test]
+fn a_bound_extension_name_folds_but_a_value_bound_member_name_does_not() {
+    let source = r#"class Holder {
+    fun member() = 1
+    val property get() = 1
+}
+fun Int.extension() = this
+val Int.extensionProperty get() = this
+fun receiver(): Int = 1
+fun holder() = Holder()
+
+const val extensionName = receiver()::extension.name
+const val extensionPropertyName = receiver()::extensionProperty.name
+const val memberName = holder()::member.name
+const val propertyName = holder()::property.name
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("BoundReferenceNames.kt", source)],
+        &[common::stdlib_jar()],
+        &[
+            "-XXLanguage:+IntrinsicConstEvaluation".to_owned(),
+            "-Xrender-internal-diagnostic-names".to_owned(),
+        ],
+    );
+    assert_eq!(
+        common::compiler_errors(&result.reference_stderr).len(),
+        2,
+        "{}",
+        result.reference_stderr
+    );
+    common::expect_identical_rejection(&result, "bound reference names");
+}
+
+#[test]
 fn nonconstant_property_reads_in_constant_initializers() {
     let source = r#"
 val code = 65

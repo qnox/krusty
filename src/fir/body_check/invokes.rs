@@ -290,6 +290,7 @@ impl BodyFirChecker<'_> {
                                 extension_receiver: None,
                                 context_arguments: Box::new([]),
                                 substitutions: Box::new([]),
+                                delegated_forwarder: None,
                             },
                         })
                     }
@@ -354,6 +355,7 @@ impl BodyFirChecker<'_> {
                 ret,
             )?,
             suspend,
+            owner: None,
         })
     }
 
@@ -496,6 +498,15 @@ impl BodyFirChecker<'_> {
                         )
                     })
                     .collect::<Result<Vec<_>, _>>()?;
+                let owner = match callee_ty.non_null().kind() {
+                    TyKind::Obj(classifier, _)
+                        if crate::libraries::function_classifiers::classifier(classifier)
+                            .is_none() =>
+                    {
+                        Some(classifier)
+                    }
+                    _ => None,
+                };
                 Ok(FirExprKind::FunctionInvoke {
                     callee,
                     context_arguments,
@@ -508,6 +519,7 @@ impl BodyFirChecker<'_> {
                         ret,
                     )?,
                     suspend,
+                    owner,
                 })
             }
             InvokeKind::Operator { target, .. } => {
@@ -835,6 +847,7 @@ impl BodyFirChecker<'_> {
                 extension_parameter,
             )?,
             substitutions,
+            delegated_forwarder: None,
         }))
     }
 }

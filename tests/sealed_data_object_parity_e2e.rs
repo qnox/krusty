@@ -77,6 +77,20 @@ fn a_data_object_hashes_its_qualified_name_and_discards_the_narrowed_value() {
 }
 
 #[test]
+fn a_rewritten_default_method_preserves_the_sealed_header_pool_order() {
+    let source = include_str!("box_regressions/sealedDefaultMethodWithRewrittenBody.kt");
+    common::byte_diff_against_kotlinc_cp_target(
+        "SealedDefaultMethod",
+        source,
+        "Ticket",
+        &[common::stdlib_jar()],
+        Some("17"),
+    )
+    .expect("reference kotlinc is provisioned")
+    .expect("Ticket is byte-identical to kotlinc");
+}
+
+#[test]
 fn data_objects_reject_overrides_of_any_equals_and_hash_code() {
     let source = r#"open class Parent {
     override fun equals(other: Any?) = super.equals(other)

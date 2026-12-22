@@ -208,7 +208,7 @@ impl Registry {
         match declarations.ty(ty) {
             Type::Void | Type::Vector { .. } => true,
             Type::Int { rank, .. } => *rank != IntRank::Int128,
-            Type::Float(kind) => *kind != FloatKind::LongDouble,
+            Type::Float(kind) => !matches!(kind, FloatKind::LongDouble | FloatKind::Float128),
             Type::Complex(_) | Type::Atomic(_) => false,
             Type::Pointer(pointee) => {
                 self.visit(declarations, *pointee);

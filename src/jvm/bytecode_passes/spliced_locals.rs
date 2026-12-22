@@ -11,7 +11,7 @@ use super::analysis::{analyze_liveness_with_graph, ControlFlowGraph, VariableLiv
 use super::insn_list::EditableMethod;
 use super::optimization_limits::fits_optimization;
 use crate::jvm::inliner::local_sorter::{instruction_slot, local_width, Sorter};
-use crate::jvm::method_node::{Insn, LabelId, MethodNode, Node};
+use crate::jvm::method_node::{InlineLocalRange, Insn, LabelId, MethodNode, Node};
 
 struct Positions {
     labels: Vec<usize>,
@@ -76,9 +76,14 @@ fn remap_range(
     nodes: Range<usize>,
     first_local: u16,
     liveness: &mut Option<BoundaryLiveness>,
+    preprocessed_order: Option<&[(u16, u16)]>,
 ) -> Option<Remap> {
     let body = positions.instructions(nodes.clone());
     let mut sorter = Sorter::new(first_local);
+    // The inliner's sorter first meets the body as `preprocessNodeBeforeInline` left it.
+    for &(slot, width) in preprocessed_order.unwrap_or_default() {
+        sorter.remap(slot, width)?;
+    }
     let mut moved = BTreeSet::new();
     let mut instructions = Vec::new();
     for (offset, node) in method.nodes[nodes.clone()].iter().enumerate() {
@@ -136,9 +141,40 @@ fn remap_range(
     })
 }
 
+/// The slots a spliced body accesses, in the order the inliner's sorter first meets them once
+/// `preprocessNodeBeforeInline` has removed dead code and the body's temporaries: instruction
+/// accesses in node order, then the debug locals that survive inside the body. The range's labels
+/// are never removed by either pass, so they always place in the preprocessed copy.
+fn preprocessed_slot_order(method: &MethodNode, scope: &InlineLocalRange) -> Vec<(u16, u16)> {
+    let mut copy = method.clone();
+    // `false` means the analysis does not model this body and kotlinc leaves it as is.
+    super::dead_code::eliminate(&mut copy);
+    super::temporaries::eliminate_before_inlining(&mut copy, &(0..scope.first_local));
+    let positions = Positions::new(&copy);
+    let nodes = positions.nodes(scope.start, scope.end);
+    let body = positions.instructions(nodes.clone());
+    let mut order = Vec::new();
+    for node in &copy.nodes[nodes] {
+        let Node::Insn(original) = node else {
+            continue;
+        };
+        let mut scratch = original.clone();
+        if let Some((slot, width)) = instruction_slot(&mut scratch) {
+            order.push((*slot, width));
+        }
+    }
+    for local in &copy.local_variables {
+        let range = positions.instructions(positions.nodes(local.start, local.end));
+        if body.start <= range.start && range.end <= body.end {
+            order.push((local.slot, local_width(local)));
+        }
+    }
+    order
+}
+
 /// Apply the ranges in close order. An inner lambda's laid-out slots become inputs to the outer
 /// lambda's sorter, as when the inliner inserts its node before visiting the enclosing body.
-fn sort_ranges(method: &mut MethodNode) -> (bool, BTreeSet<LabelId>) {
+fn sort_ranges(method: &mut MethodNode, preprocess: bool) -> (bool, BTreeSet<LabelId>) {
     let ranges = std::mem::take(&mut method.inline_local_ranges);
     if ranges.is_empty() {
         return (false, BTreeSet::new());
@@ -167,12 +203,14 @@ fn sort_ranges(method: &mut MethodNode) -> (bool, BTreeSet<LabelId>) {
         }) {
             continue;
         }
+        let order = preprocess.then(|| preprocessed_slot_order(method, &scope));
         let Some(remap) = remap_range(
             method,
             &positions,
             nodes.clone(),
             scope.first_local,
             &mut liveness,
+            order.as_deref(),
         ) else {
             continue;
         };
@@ -188,14 +226,24 @@ fn sort_ranges(method: &mut MethodNode) -> (bool, BTreeSet<LabelId>) {
     (!applied.is_empty(), boundaries)
 }
 
-pub(crate) fn sort_scoped_locals(method: &mut MethodNode) -> bool {
-    let (changed, boundaries) = sort_ranges(method);
+fn sort_scoped_locals_with_mode(method: &mut MethodNode, preprocess: bool) -> bool {
+    let (changed, boundaries) = sort_ranges(method, preprocess);
     if !boundaries.is_empty() {
         method
             .nodes
             .retain(|node| !matches!(node, Node::Label(label) if boundaries.contains(label)));
     }
     changed
+}
+
+pub(crate) fn sort_scoped_locals(method: &mut MethodNode) -> bool {
+    sort_scoped_locals_with_mode(method, false)
+}
+
+/// Lay out spliced inline-body locals as kotlinc's `LocalVariablesSorter` sees them after
+/// `preprocessNodeBeforeInline`, before `OptimizationMethodVisitor` transforms temporaries.
+pub(crate) fn sort_scoped_locals_before_optimization(method: &mut MethodNode) -> bool {
+    sort_scoped_locals_with_mode(method, true)
 }
 
 /// FixStack has materialized its reservations. Preserve the editable node identities, including
@@ -205,7 +253,7 @@ pub(super) fn sort_after_fix_stack(body: &mut EditableMethod) {
         return;
     }
     let mut method = body.snapshot();
-    let (changed, boundaries) = sort_ranges(&mut method);
+    let (changed, boundaries) = sort_ranges(&mut method, false);
     body.method.inline_local_ranges.clear();
     for (id, node) in body.insns.ids().into_iter().zip(method.nodes) {
         if matches!(&node, Node::Label(label) if boundaries.contains(label)) {

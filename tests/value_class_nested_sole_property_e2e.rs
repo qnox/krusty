@@ -5,20 +5,12 @@
 
 use super::common;
 
-const SRC: &str = "@JvmInline value class Inner(val x: Any)\n\
-    @JvmInline value class Outer(val inner: Inner)\n\
-    class Holder {\n\
-    \x20   fun <T> pass(value: T): T = value\n\
-    \x20   fun rewrap(outer: Outer): Outer = Outer(outer.inner)\n\
-    \x20   fun make(): Outer = pass(rewrap(Outer(Inner(\"OK\"))))\n\
-    \x20   fun read(): Any = make().inner.x\n\
-    }\n\
-    fun box(): String = Holder().read() as String\n";
+const SRC: &str = include_str!("box_regressions/aNestedValueClassPropertyRuns2.kt");
 
 fn compare(method: &str) {
     let built = common::compare_with_kotlinc_plugin(
         "NestedSoleProperty",
-        SRC,
+        &common::portable_sources::for_jvm(SRC),
         "Holder",
         &[common::stdlib_jar()],
         "25",
@@ -42,9 +34,4 @@ fn a_nested_value_class_property_is_the_shared_carrier() {
 #[test]
 fn a_member_returning_a_value_class_is_boxed_without_a_null_test() {
     compare("public final java.lang.Object make-");
-}
-
-#[test]
-fn a_nested_value_class_property_runs() {
-    common::expect_box_same_as_kotlinc(SRC, "ValueClassNestedSoleProperty");
 }

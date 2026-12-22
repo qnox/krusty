@@ -1,0 +1,4 @@
+headers = exclusions.h
+package = exclusions
+excludedFunctions = dropped_var dropped_function
+excludedMacros = DROPPED_MACRO

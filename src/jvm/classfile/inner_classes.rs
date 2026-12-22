@@ -37,6 +37,10 @@ pub(super) struct LocalDeclarations {
     /// The internal name of the class each is declared in, by its own: kotlinc's `ClassCodegen`
     /// lists every class it generates from its own code, whether or not that code names it.
     declaring: Rc<HashMap<String, String>>,
+    /// Declared classes (such as speculative `ContinuationImpl`s) that still participate in
+    /// declaring-class ordering and enclosing-row retention, but are retained only when actually
+    /// referenced by bytecode rather than unconditionally by their declaring class.
+    reference_only_declared: Rc<HashSet<String>>,
     /// Stable source visitation, available only for authenticated source declarations.
     source_orders: Rc<HashMap<String, u32>>,
     /// Specialized suspend lambdas regenerated into a caller. The caller references them without
@@ -174,6 +178,20 @@ impl ClassWriter {
         self.inner_class_candidates.push(Rc::new(spec));
     }
 
+    /// Register a row of a copied class's `InnerClasses` attribute the way ASM's class visitor does:
+    /// `visitInnerClass` interns the inner class, its outer class and its simple name as the row is
+    /// visited, then keeps the row.
+    pub fn add_visited_inner_class(&mut self, spec: InnerClassSpec) {
+        self.seed_class(&spec.inner);
+        if let Some(outer) = &spec.outer {
+            self.seed_class(outer);
+        }
+        if let Some(name) = &spec.name {
+            self.seed_utf8(name);
+        }
+        self.add_inner_class(spec);
+    }
+
     /// Register several candidates, in order, exactly as [`Self::add_inner_class`] would one at a
     /// time. A file's whole nest is registered on each of its class writers, so the duplicate check
     /// goes through one set instead of a scan of the candidates per entry.
@@ -207,6 +225,12 @@ impl ClassWriter {
     pub fn set_declaring_classes(&mut self, declaring: Rc<HashMap<String, String>>) {
         if let InnerClassTable::Referenced(own) = &mut self.inner_class_table {
             own.declaring = declaring;
+        }
+    }
+
+    pub fn set_reference_only_declared(&mut self, classes: Rc<HashSet<String>>) {
+        if let InnerClassTable::Referenced(own) = &mut self.inner_class_table {
+            own.reference_only_declared = classes;
         }
     }
 
@@ -315,7 +339,8 @@ impl ClassWriter {
     fn declares(&self, inner: &str) -> bool {
         match &self.inner_class_table {
             InnerClassTable::Referenced(local) => {
-                local.declaring.get(inner) == Some(&self.internal_name)
+                !local.reference_only_declared.contains(inner)
+                    && local.declaring.get(inner) == Some(&self.internal_name)
             }
             InnerClassTable::Visited => false,
         }
@@ -568,43 +593,52 @@ fn own_source_orders(local: &LocalDeclarations, owner: &str) -> HashMap<String, 
         .collect()
 }
 
-/// The rows of `ordered` sharing a qualified name with another, by name, leaving out each row
-/// declared in or declaring another row's class: the declaring class stays first.
+/// The rows of `ordered` sharing a qualified name with another, by name, leaving out any row
+/// whose declaring ancestor or descendant falls inside the group's index span so permuting
+/// tied rows can never reorder a child ahead of its declaring ancestor.
 fn tied_groups(
     ordered: &[(String, usize, Rc<InnerClassSpec>)],
     declaring: &HashMap<String, String>,
 ) -> Vec<Vec<String>> {
-    let rows: HashSet<&str> = ordered
+    let index_by_inner: HashMap<&str, usize> = ordered
         .iter()
-        .map(|(_, _, spec)| spec.inner.as_str())
+        .enumerate()
+        .map(|(index, (_, _, spec))| (spec.inner.as_str(), index))
         .collect();
-    let mut related = HashSet::default();
-    for (_, _, spec) in ordered {
+    let mut ancestors = vec![Vec::new(); ordered.len()];
+    let mut descendants = vec![Vec::new(); ordered.len()];
+    for (child, (_, _, spec)) in ordered.iter().enumerate() {
         let mut current = declaring.get(&spec.inner).map(String::as_str);
         let mut seen = HashSet::default();
         while let Some(parent) = current.filter(|parent| seen.insert(*parent)) {
-            if rows.contains(parent) {
-                related.insert(spec.inner.as_str());
-                related.insert(parent);
-                break;
+            if let Some(&parent_index) = index_by_inner.get(parent) {
+                ancestors[child].push(parent_index);
+                descendants[parent_index].push(child);
             }
             current = declaring.get(parent).map(String::as_str);
         }
     }
-    let mut groups: Vec<(&str, Vec<String>)> = Vec::new();
-    for (key, _, spec) in ordered {
-        if related.contains(spec.inner.as_str()) {
-            continue;
-        }
+    let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+    for (index, (key, _, _)) in ordered.iter().enumerate() {
         match groups.iter_mut().find(|(group, _)| *group == key.as_str()) {
-            Some((_, group)) => group.push(spec.inner.clone()),
-            None => groups.push((key, vec![spec.inner.clone()])),
+            Some((_, group)) => group.push(index),
+            None => groups.push((key, vec![index])),
         }
     }
     groups
         .into_iter()
-        .map(|(_, group)| group)
-        .filter(|group| group.len() > 1)
+        .filter_map(|(_, indices)| {
+            let (&first, &last) = (indices.first()?, indices.last()?);
+            let group: Vec<String> = indices
+                .into_iter()
+                .filter(|&index| {
+                    ancestors[index].iter().all(|&parent| parent < first)
+                        && descendants[index].iter().all(|&child| child > last)
+                })
+                .map(|index| ordered[index].2.inner.clone())
+                .collect();
+            (group.len() > 1).then_some(group)
+        })
         .collect()
 }
 
@@ -724,7 +758,9 @@ fn qualified_names(rows: &[Rc<InnerClassSpec>], paths: &HashMap<String, String>)
 
 #[cfg(test)]
 mod tests {
-    use super::{declaration_order, HashMap, HashSet, InnerClassSpec, Rc, TableOrders};
+    use super::{
+        declaration_order, tied_groups, HashMap, HashSet, InnerClassSpec, Rc, TableOrders,
+    };
     use crate::jvm::classfile::{
         ClassWriter, InnerClassDetails, InnerClassResolver, ACC_FINAL, ACC_PUBLIC, ACC_STATIC,
     };
@@ -993,5 +1029,167 @@ mod tests {
         let file = FileNest::default();
         assert_eq!(table_order(&nest, Some(&file)), table_order(&nest, None));
         assert!(file.orders.known.borrow().is_empty());
+    }
+
+    #[test]
+    fn reference_only_declared_rows_keep_order_without_unreferenced_retention() {
+        let mut writer = ClassWriter::new("app/FacadeKt", "java/lang/Object");
+        let cont = Rc::new(InnerClassSpec {
+            inner: "app/FacadeKt$elided$1".to_string(),
+            outer: None,
+            name: None,
+            access: 0x0018,
+        });
+        let box_carrier = Rc::new(InnerClassSpec {
+            inner: "app/FacadeKt$box$1$1".to_string(),
+            outer: None,
+            name: None,
+            access: 0x1018,
+        });
+        let nested_cont = Rc::new(InnerClassSpec {
+            inner: "app/FacadeKt$box$1$1$invoke$1".to_string(),
+            outer: None,
+            name: None,
+            access: 0x0018,
+        });
+        writer.add_inner_classes(&[nested_cont.clone(), cont.clone(), box_carrier.clone()]);
+        writer.set_declaration_paths(Rc::new(HashMap::from_iter([
+            (
+                "app/FacadeKt$elided$1".to_string(),
+                "app.FacadeKt.elided.<no name provided>".to_string(),
+            ),
+            (
+                "app/FacadeKt$box$1$1".to_string(),
+                "app.FacadeKt.box.<anonymous>".to_string(),
+            ),
+            (
+                "app/FacadeKt$box$1$1$invoke$1".to_string(),
+                "app.FacadeKt.box.<anonymous>.invoke.<no name provided>".to_string(),
+            ),
+        ])));
+        writer.set_declaring_classes(Rc::new(HashMap::from_iter([
+            (
+                "app/FacadeKt$elided$1".to_string(),
+                "app/FacadeKt".to_string(),
+            ),
+            (
+                "app/FacadeKt$box$1$1".to_string(),
+                "app/FacadeKt".to_string(),
+            ),
+            (
+                "app/FacadeKt$box$1$1$invoke$1".to_string(),
+                "app/FacadeKt$box$1$1".to_string(),
+            ),
+        ])));
+        writer.set_reference_only_declared(Rc::new(HashSet::from_iter([
+            "app/FacadeKt$elided$1".to_string(),
+            "app/FacadeKt$box$1$1$invoke$1".to_string(),
+        ])));
+        writer.resolve_inner_classes();
+
+        // Unreferenced `elided$1` is not retained on the declaring facade.
+        assert!(!writer.retains_inner_class(&cont));
+        // Once `nested_cont` is referenced in bytecode/pool, `retained_inner_rows` keeps both
+        // its declaring owner `box$1$1` and `nested_cont` in declaring-ancestor-first order.
+        writer.cp.class("app/FacadeKt$box$1$1$invoke$1");
+        let retained: Vec<String> = writer
+            .retained_inner_rows()
+            .into_iter()
+            .map(|spec| spec.inner.clone())
+            .collect();
+        assert_eq!(
+            retained,
+            ["app/FacadeKt$box$1$1", "app/FacadeKt$box$1$1$invoke$1"]
+        );
+    }
+
+    #[test]
+    fn tied_groups_keep_rows_whose_descendants_follow_the_group_span() {
+        let rows = vec![
+            row("app.Facade.runAll.<anonymous>", "app/Facade$runAll$1"),
+            row("app.Facade.runAll.<anonymous>", "app/Facade$runAll$2"),
+            row(
+                "app.Facade.runAll.<anonymous>.getResult.<anonymous>",
+                "app/Facade$runAll$2$getResult$1",
+            ),
+        ];
+        let declaring = HashMap::from_iter([(
+            "app/Facade$runAll$2$getResult$1".to_string(),
+            "app/Facade$runAll$2".to_string(),
+        )]);
+        assert_eq!(
+            tied_groups(&rows, &declaring),
+            vec![vec![
+                "app/Facade$runAll$1".to_string(),
+                "app/Facade$runAll$2".to_string(),
+            ]]
+        );
+
+        let same_key_rows = vec![
+            row("app.Facade.runAll.<anonymous>", "app/Facade$runAll$2"),
+            row("app.Facade.runAll.<anonymous>", "app/Facade$runAll$1"),
+            row("app.Facade.runAll.<anonymous>", "app/Facade$runAll$2$child"),
+        ];
+        let same_key_declaring = HashMap::from_iter([(
+            "app/Facade$runAll$2$child".to_string(),
+            "app/Facade$runAll$2".to_string(),
+        )]);
+        assert!(tied_groups(&same_key_rows, &same_key_declaring).is_empty());
+    }
+
+    #[test]
+    fn unmapped_marker_interfaces_and_signature_suffixes_omit_inner_class_rows_unless_mapped() {
+        let resolver: InnerClassResolver = std::sync::Arc::new(|internal| match internal {
+            "java/util/Map$Entry" => Some(InnerClassDetails {
+                outer: Some("java/util/Map".to_string()),
+                name: Some("Entry".to_string()),
+                access: 0x0609,
+            }),
+            "kotlin/jvm/internal/markers/KMutableMap$Entry" => Some(InnerClassDetails {
+                outer: Some("kotlin/jvm/internal/markers/KMutableMap".to_string()),
+                name: Some("Entry".to_string()),
+                access: 0x0609,
+            }),
+            _ => None,
+        });
+        let declared =
+            "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/Map$Entry<TK;TV;>;";
+        let full = format!("{declared}Lkotlin/jvm/internal/markers/KMutableMap$Entry;");
+
+        let mut implicit =
+            ClassWriter::new_generic("app/ImplicitEntry", Some(&full), "java/lang/Object");
+        implicit.set_inner_class_resolver(Some(resolver.clone()));
+        implicit.set_signature_with_mapped_prefix(&full, declared.len());
+        implicit.add_interface("java/util/Map$Entry");
+        implicit.add_unmapped_interface("kotlin/jvm/internal/markers/KMutableMap$Entry");
+        let implicit_info =
+            crate::jvm::classreader::parse_class(&implicit.finish()).expect("parse implicit class");
+        let implicit_inners: Vec<&str> = implicit_info
+            .inner_classes
+            .iter()
+            .map(|row| row.inner.as_str())
+            .collect();
+        assert_eq!(implicit_inners, ["java/util/Map$Entry"]);
+
+        let mut explicit =
+            ClassWriter::new_generic("app/ExplicitEntry", Some(&full), "java/lang/Object");
+        explicit.set_inner_class_resolver(Some(resolver));
+        explicit.set_signature_with_mapped_prefix(&full, declared.len());
+        explicit.add_interface("java/util/Map$Entry");
+        explicit.add_unmapped_interface("kotlin/jvm/internal/markers/KMutableMap$Entry");
+        explicit.add_abstract_method(
+            ACC_PUBLIC | 0x0400,
+            "marker",
+            "()Lkotlin/jvm/internal/markers/KMutableMap$Entry;",
+        );
+        let explicit_info =
+            crate::jvm::classreader::parse_class(&explicit.finish()).expect("parse explicit class");
+        let explicit_inners: Vec<&str> = explicit_info
+            .inner_classes
+            .iter()
+            .map(|row| row.inner.as_str())
+            .collect();
+        assert!(explicit_inners.contains(&"java/util/Map$Entry"));
+        assert!(explicit_inners.contains(&"kotlin/jvm/internal/markers/KMutableMap$Entry"));
     }
 }

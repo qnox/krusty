@@ -340,6 +340,28 @@ kt_int kt_count_leading_zero_bits_long(kt_long value) {
     return kt_count_leading_zero_bits_int((kt_int)(uint32_t)(bits >> 32));
 }
 
+/* `countTrailingZeroBits`: the zero bits below the lowest set one. The standard library answers
+ * the width for zero itself and asks the runtime only for a nonzero value. */
+kt_int Kotlin_Int_countTrailingZeroBits(kt_int value) {
+    uint32_t bits = (uint32_t)value;
+    if (bits == 0) return 32;
+    kt_int count = 0;
+    if ((bits & 0x0000FFFFu) == 0) { count += 16; bits >>= 16; }
+    if ((bits & 0x000000FFu) == 0) { count += 8; bits >>= 8; }
+    if ((bits & 0x0000000Fu) == 0) { count += 4; bits >>= 4; }
+    if ((bits & 0x00000003u) == 0) { count += 2; bits >>= 2; }
+    if ((bits & 0x00000001u) == 0) { count += 1; }
+    return count;
+}
+
+kt_int Kotlin_Long_countTrailingZeroBits(kt_long value) {
+    uint64_t bits = (uint64_t)value;
+    if ((uint32_t)bits == 0) {
+        return 32 + Kotlin_Int_countTrailingZeroBits((kt_int)(uint32_t)(bits >> 32));
+    }
+    return Kotlin_Int_countTrailingZeroBits((kt_int)(uint32_t)bits);
+}
+
 #define KT_COMPARE(suffix, type)                                                                   \
     kt_int kt_compare_##suffix(type a, type b) { return a < b ? -1 : (a > b ? 1 : 0); }
 
@@ -1209,6 +1231,42 @@ static kt_int kt_utf8_sequence_length(const unsigned char *bytes) {
         }
     }
     return length;
+}
+
+/* `kotlinx.cinterop.malloc` and `cfree`, which the standard library declares `external` with
+   `@GCUnsafeCall("Kotlin_interop_malloc")` and `@GCUnsafeCall("Kotlin_interop_free")`: native
+   memory outside the collector's heap, as `nativeHeap` and `memScoped` allocate it. Each block is its
+   own anonymous mapping, zero-filled. The mapping's base and length sit in the 16 bytes before the
+   address handed out, which is aligned to `align` (a power of two, at least 16). */
+typedef struct KInteropBlock {
+    void *base;
+    size_t length;
+} KInteropBlock;
+
+void *Kotlin_interop_malloc(long size, int align) {
+    if (size < 0) {
+        return NULL;
+    }
+    size_t alignment = align < 16 ? 16u : (size_t)align;
+    /* A request the address space cannot hold has no block; the caller raises OutOfMemoryError. */
+    if ((size_t)size > ((size_t)1 << 46)) {
+        return NULL;
+    }
+    size_t length = alignment + (size_t)size;
+    char *base = (char *)kt_map(length);
+    char *address = base + alignment;
+    KInteropBlock *block = (KInteropBlock *)(address - sizeof(KInteropBlock));
+    block->base = base;
+    block->length = length;
+    return address;
+}
+
+void Kotlin_interop_free(void *address) {
+    if (address == NULL) {
+        return;
+    }
+    KInteropBlock *block = (KInteropBlock *)((char *)address - sizeof(KInteropBlock));
+    kt_unmap(block->base, block->length);
 }
 
 /* `CPointer<ByteVar>.toKStringFromUtf8Impl()`, which the standard library declares `external` with

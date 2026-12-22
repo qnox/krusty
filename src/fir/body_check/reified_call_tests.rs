@@ -84,3 +84,66 @@ fn reified_intersection_argument_records_its_common_supertype() {
     );
     assert_eq!(substitution.reified_runtime.get(), Ty::obj("kotlin/Any"));
 }
+
+#[test]
+fn explicit_cast_argument_to_reified_parameter_has_no_duplicate_smart_cast() {
+    let argument_conversion = |source: &str, callee: &str| {
+        let (body, index) = checked_function_body(source, "test");
+        let call = (0..body.expression_count())
+            .find_map(|raw| {
+                let FirExprKind::Call(call) = &body.expr(FirExprId::from_raw(raw as u32))?.kind
+                else {
+                    return None;
+                };
+                let target = call.target.module()?;
+                (index.callable_name(target) == Some(callee)).then_some(call)
+            })
+            .unwrap_or_else(|| panic!("expected call to {callee}"));
+        let [FirCallArgument::Expression { conversion, .. }] = call.arguments.as_ref() else {
+            panic!("expected one expression argument for {callee}");
+        };
+        *conversion
+    };
+
+    assert_eq!(
+        argument_conversion(
+            "inline fun <reified T> take(value: T): T = value\n\
+             inline fun <reified T> test(x: Any): T = take(x as T)\n",
+            "take",
+        ),
+        None
+    );
+
+    let smart_cast = argument_conversion(
+        "inline fun <reified T> take(value: T): T = value\n\
+         inline fun <reified T> test(x: Any): T? = if (x is T) take<T>(x) else null\n",
+        "take",
+    );
+    assert!(
+        matches!(
+            smart_cast,
+            Some(FirConversion {
+                kind: FirConversionKind::SmartCast { to, .. },
+                ..
+            }) if to.get().is_ty_param()
+        ),
+        "expected smart cast to type parameter T, got {smart_cast:?}"
+    );
+
+    let (body, _) = checked_function_body(
+        "inline fun <reified T, R> test(x: Any, block: (T) -> R): R = block(x as T)\n",
+        "test",
+    );
+    let invoke = (0..body.expression_count())
+        .find_map(
+            |raw| match &body.expr(FirExprId::from_raw(raw as u32))?.kind {
+                FirExprKind::FunctionInvoke { arguments, .. } => Some(arguments),
+                _ => None,
+            },
+        )
+        .expect("expected function invoke in test");
+    let [FirCallArgument::Expression { conversion, .. }] = invoke.as_ref() else {
+        panic!("expected one expression argument for function invoke");
+    };
+    assert_eq!(*conversion, None);
+}
