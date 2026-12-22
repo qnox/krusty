@@ -1028,9 +1028,7 @@ impl BodyFirChecker<'_> {
         let Some(expression) = self.body.expr_mut(value) else {
             return;
         };
-        if expression.ty.get().is_platform_nullable()
-            && expression.ty.get().non_null() == target.get().non_null()
-        {
+        if expression.ty.get().is_platform_nullable() {
             expression.ty = target;
         }
     }
