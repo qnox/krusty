@@ -259,7 +259,11 @@ impl BodyLowering<'_> {
             return None;
         }
         let proven = non_null.canonical_semantic();
-        if !(super::is_value_of(proven, expected) || self.is_supertype_of(expected, proven)) {
+        let one_representation = Self::equal_modulo_out_projections(proven, expected);
+        if !(super::is_value_of(proven, expected)
+            || self.is_supertype_of(expected, proven)
+            || one_representation)
+        {
             return None;
         }
         let op = IrTypeOp::smart_cast(proven);
@@ -271,6 +275,10 @@ impl BodyLowering<'_> {
         let cast = self.typed(cast, proven);
         if super::is_value_of(proven, expected) {
             return Some(cast);
+        }
+        if one_representation && !self.is_supertype_of(expected, proven) {
+            let coerced = self.coercion(cast, expected);
+            return Some(self.typed(coerced, expected));
         }
         self.upcast(cast, proven, expected)
     }

@@ -1330,6 +1330,13 @@ impl<'a> BodyLowering<'a> {
         if site.is_some_and(|site| captures_star_projection(actual, expected, site)) {
             return Ok(lowered);
         }
+        // A value typed through `out` projections of the arguments the call binds exactly (a
+        // lambda of `(K) -> Box<out Any>?` where the call bound `T` to `Any` expects
+        // `(K) -> Box<Any>?`) has the representation of the expected type.
+        if actual != expected && Self::equal_modulo_out_projections(actual, expected) {
+            let coerced = self.coercion(lowered, expected);
+            return Ok(self.typed(coerced, expected));
+        }
         // A body a compiler plugin generates may use a value of a type parameter's declared bound
         // as a value of the parameter, as an atomicfu helper initializes a `T` from the `Any?` its
         // field intrinsic reads. kotlinc's backends represent both by the parameter's erasure; the

@@ -57,6 +57,9 @@ pub(super) fn checked_call_result(
 /// - an argument the declaration spells as a type parameter may be serialized projected out
 ///   (`getContextual<T>(KClass<T>)` answers `KSerializer<T>?`, which a star-captured `KClass<*>`
 ///   argument leaves as the `KSerializer<out Any>?` of the producer);
+/// - an argument the declaration spells as a nullable type parameter (`val <T : Any>
+///   KSerializer<T>.nullable: KSerializer<T?>`) may be serialized as `in Nothing?`, the
+///   approximation of the capture of an out-projected receiver (`KSerializer<out Any>`);
 /// - an argument the declaration itself spells as a star (the serialization plugin's
 ///   `serializer(vararg)` is declared `KSerializer<*>`) may be serialized as that star, whatever
 ///   argument the call applies.
@@ -94,6 +97,16 @@ fn writes_formal_arguments_as_one_representation(
             .all(|((&declared, &applied), &serialized)| {
                 same_type(applied, serialized)
                     || match (declared.kind(), serialized.kind()) {
+                        // The capture of an out-projected receiver argument, spelled `T?` by the
+                        // declaration, is approximated by `in Nothing?`: every nullable argument
+                        // is one of it.
+                        (TyKind::Nullable(inner), TyKind::InProjection(bound))
+                            if matches!(inner.kind(), TyKind::TyParam(..))
+                                && matches!(bound.kind(), TyKind::Nullable(nothing)
+                                    if matches!(nothing.kind(), TyKind::Nothing)) =>
+                        {
+                            applied.is_nullable()
+                        }
                         (TyKind::Nullable(inner), _)
                             if matches!(inner.kind(), TyKind::TyParam(..)) =>
                         {
@@ -438,6 +451,30 @@ mod tests {
         );
         assert_eq!(
             checked_call_result(declared, &[], declared, serializer(star), false, exact_type),
+            Err(KlibBodyDeclineReason::SignatureMismatch(
+                "a call is typed apart from its callee's result".to_owned(),
+            )),
+        );
+    }
+
+    #[test]
+    fn a_call_on_an_out_projected_receiver_may_be_typed_by_an_in_nothing_argument() {
+        let exact_type = |left, right| left == right;
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let serializer = |argument| Ty::obj_args("fixture/Serializer", &[argument]);
+        let formal = Ty::ty_param("T", any);
+        // `val <T : Any> Serializer<T>.nullable: Serializer<T?>` on a `Serializer<out Any>`.
+        let declared = serializer(Ty::nullable(formal));
+        let applied = serializer(any);
+        let approximated = serializer(Ty::in_projection(Ty::nullable(Ty::Nothing)));
+        assert_eq!(
+            checked_call_result(declared, &[], applied, approximated, false, exact_type),
+            Ok(approximated),
+        );
+        // Another declared argument keeps the exact result.
+        let plain = serializer(formal);
+        assert_eq!(
+            checked_call_result(plain, &[], applied, approximated, false, exact_type),
             Err(KlibBodyDeclineReason::SignatureMismatch(
                 "a call is typed apart from its callee's result".to_owned(),
             )),
