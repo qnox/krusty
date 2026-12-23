@@ -29,10 +29,8 @@ argumentOrder/singleSideEffect.kt
 arithmetic/basic_charCornerCases.kt
 arithmetic/github1856.kt
 arrays/arrayConstructorWithNonInlineLambda.kt
-arrays/arrayGetAssignMultiIndex.kt
 arrays/arraysAreCloneable.kt
 arrays/arraysOfInlineClass/arrayOfInlineClassOfArrayOfInlineClass.kt
-arrays/collectionAssignGetMultiIndex.kt
 arrays/forInReversed/reversedOriginalUpdatedInLoopBody.kt
 arrays/forInUnsignedArray/forInUnsignedArray.kt
 arrays/forInUnsignedArray/forInUnsignedArrayWithIndex.kt
@@ -562,8 +560,6 @@ extensionFunctions/kt4228.kt
 extensionProperties/extensionPropertyWithAnonymoesExtensionWithALabel.kt
 extensionProperties/extensionPropertyWithInline.kt
 extensionProperties/genericContextOverride.kt
-extensionProperties/kt9897.kt
-extensionProperties/kt9897_topLevel.kt
 finally/kt3867.kt
 finally/loopAndFinally.kt
 finally/notChainCatch.kt
@@ -982,7 +978,6 @@ primitiveTypes/equalsHashCodeToString.kt
 primitiveTypes/kt46864_double.kt
 primitiveTypes/kt46864_long.kt
 primitiveTypes/kt756.kt
-properties/augmentedAssignmentsAndIncrements.kt
 properties/backingField/backingFieldAndPropertyWithTheSameName.kt
 properties/backingField/genericSupertypeWithValueClassExplicitBackingField.kt
 properties/backingField/nullableAnySupertypeWithValueClassExplicitBackingField.kt
