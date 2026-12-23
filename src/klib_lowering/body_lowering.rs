@@ -190,6 +190,19 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// The static function that fills the arguments a call of the dependency member `callee`
+    /// leaves out and calls the member through its dispatch receiver, when the member is bodyless
+    /// (an interface function) and so exports no default-argument entry of its own. `linked` is
+    /// the call's link of `callee`.
+    fn default_forwarder(
+        &mut self,
+        _ir: &mut IrFile,
+        _callee: &KlibPublicIdSignature,
+        _linked: &LinkedCallee,
+    ) -> Lowered<Option<FunId>> {
+        Ok(None)
+    }
+
     /// The same authenticated primitive call shape that dependency planning treats as a leaf.
     /// Template linkers retain their ordinary checked external-call boundary by default.
     fn common_primitive(
@@ -523,6 +536,19 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// The read-only property private to its file that a property reference names through its
+    /// getter `getter` and its `property` symbol: the delegate handle of such a property's own
+    /// getter, which the unit emits as a function of its own. A getter that does not prove the
+    /// property declines with the reason it fails; a template linker emits no such function.
+    fn link_file_private_property(
+        &mut self,
+        _ir: &mut IrFile,
+        _getter: &crate::metadata::klib_ir::KlibIrSignature,
+        _property: &KlibIrSymbol,
+    ) -> Lowered<EmittedProperty> {
+        unsupported("a reference to a property private to its file")
+    }
+
     /// The static storage of the top-level property whose backing field is `field`, which a body
     /// of that property's own library reads or writes. `None` leaves the access to the body's
     /// instance storage frame. Template linkers materialize no storage.
@@ -652,9 +678,9 @@ pub(super) struct LinkedConstructor {
 pub(super) struct EmittedProperty {
     /// The property's declared spelling.
     pub(super) name: Box<str>,
-    /// The emitted getter, a member of `owner`.
+    /// The emitted getter: a member of `owner`, or a top-level function when there is none.
     pub(super) getter: crate::ir::FunId,
-    pub(super) owner: Ty,
+    pub(super) owner: Option<Ty>,
     pub(super) ret: Ty,
 }
 

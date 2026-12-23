@@ -892,7 +892,12 @@ impl Emitter<'_> {
     /// search for the line after a suspension point (`nextDefinitelyHitLineNumber`); the optimizer
     /// then removes it.
     fn return_from_copied_function(&mut self, value: Option<u32>, code: &mut CodeBuilder) {
-        if code.is_dead() {
+        // A body whose every path returns inside has no return at its end: kotlinc's inliner
+        // writes the `nop; goto` at those returns, so nothing follows the last path's end.
+        let returns_only = self
+            .inline_returns
+            .take_frame_exit_reached_by_returns_only();
+        if code.is_dead() || returns_only {
             return;
         }
         // A nested copied call returns its own value: this frame's return is that call's. An
@@ -1068,6 +1073,9 @@ impl Emitter<'_> {
             }
             if lambda_branch {
                 self.mark_default_lambda_branch_line(statement, code);
+            }
+            if is_defaulted_parameter(self.ir, statement) {
+                self.mark_callee_signature_line(statement, code);
             }
             // The stub's call of the function itself returns to the signature line, where the
             // function's own frame marker stands.
@@ -2251,6 +2259,21 @@ impl Emitter<'_> {
             .filter(|local| local.opens_inline_frame)
             .max_by_key(|local| local.start)
             .and_then(|local| local.inline_frame)
+    }
+
+    pub(super) fn with_parameter_default<T>(&mut self, emit: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = std::mem::replace(&mut self.in_default_argument, true);
+        let saved_depth = self.block_depth;
+        // A `$default` stub has no root `Block`, so its parameter defaults run inside an implicit
+        // callable body scope — just like `enter_class_initializer` — allowing nested blocks and
+        // inlined calls inside a default expression to close their own debug-local ranges.
+        if self.block_depth == 0 {
+            self.block_depth = 1;
+        }
+        let result = emit(self);
+        self.block_depth = saved_depth;
+        self.in_default_argument = saved;
+        result
     }
 }
 
