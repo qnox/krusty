@@ -64,7 +64,7 @@ class Other {
                 callee: call_callee,
                 ..
             } if let Callee::Virtual { name, target, .. } = &**call_callee => {
-                Some((name.clone(), *target))
+                Some((name.clone(), target.clone()))
             }
             _ => None,
         })

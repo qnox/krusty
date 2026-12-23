@@ -872,8 +872,7 @@ fn layout_class(
 mod tests {
     use super::*;
     use krusty::backend::class_tables::fixtures::{
-        add_method, class, field, function, record_override, record_semantic_override,
-        stored_property,
+        add_method, class, field, function, record_any_override, record_override, stored_property,
     };
     use krusty::backend::class_tables::ANY_SLOTS;
     /// The first table number a method of a class takes: right after `kotlin.Any`'s.
@@ -1039,28 +1038,23 @@ mod tests {
     }
 
     #[test]
-    fn kotlin_any_slots_follow_exact_semantic_roles() {
+    fn kotlin_any_slots_follow_the_declared_signature() {
         let mut ir = IrFile::default();
         let p = class(&mut ir, "P", "kotlin/Any", 0);
-        let display = add_method(
-            &mut ir,
-            p,
-            function("display", "P", vec![], Ty::String, false),
-        );
-        record_semantic_override(
-            &mut ir,
-            p,
-            display,
-            krusty::types::SemanticCallRole::KotlinAnyToString,
-        );
-        // A familiar spelling without the selected declaration role is an unrelated member.
-        let overload = add_method(
+        let to_string = add_method(
             &mut ir,
             p,
             function("toString", "P", vec![], Ty::String, false),
         );
+        record_any_override(&mut ir, p, to_string, vec![], Ty::String);
+        // A familiar spelling whose declared signature is not `kotlin.Any`'s is an unrelated member.
+        let overload = add_method(
+            &mut ir,
+            p,
+            function("toString", "P", vec![Ty::Int], Ty::String, false),
+        );
         let model = build(&ir).expect("layout");
-        assert_eq!(model.layout(p).vtable[2], Slot::Function(display));
+        assert_eq!(model.layout(p).vtable[2], Slot::Function(to_string));
         assert_eq!(
             model.layout(p).vtable[FIRST as usize],
             Slot::Function(overload)
@@ -1147,6 +1141,44 @@ mod tests {
             error.contains("superclass declared outside this file"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_final_member_added_to_a_class_of_an_earlier_unit_is_called_directly() {
+        // The unit that owns the class laid out its table, which holds none of the members a later
+        // unit adds: a call reaches the added member by its own symbol, never through a slot.
+        let mut ir = IrFile::default();
+        let owned = class(&mut ir, "Owned", "kotlin/Any", 0);
+        ir.classes[owned as usize].fields = vec![field("value", Ty::Int)];
+        ir.classes[owned as usize].ownership = krusty::ir::ClassOwnership::EarlierUnit;
+        ir.classes[owned as usize].is_open = false;
+        let added = add_method(
+            &mut ir,
+            owned,
+            function("added", "Owned", vec![Ty::Int], Ty::Unit, false),
+        );
+        let model = build(&ir).expect("an earlier unit's class is laid out");
+        assert!(model.is_direct(added));
+        assert_eq!(model.layout(owned).fields[0].offset, 8);
+        assert_eq!(model.layout(owned).instance_size, 16);
+    }
+
+    #[test]
+    fn a_member_added_to_an_open_class_of_an_earlier_unit_is_not_called_directly() {
+        // A subclass may override the added member, so a call through the class's type must keep
+        // reaching it through a slot: only the members of a final class skip the earlier unit's
+        // table.
+        let mut ir = IrFile::default();
+        let owned = class(&mut ir, "Owned", "kotlin/Any", 0);
+        ir.classes[owned as usize].ownership = krusty::ir::ClassOwnership::EarlierUnit;
+        ir.classes[owned as usize].is_open = true;
+        let added = add_method(
+            &mut ir,
+            owned,
+            function("added", "Owned", vec![Ty::Int], Ty::Unit, false),
+        );
+        let model = build(&ir).expect("an open earlier-unit class keeps its slot path");
+        assert!(!model.is_direct(added));
     }
 
     #[test]
@@ -1443,7 +1475,7 @@ mod tests {
     }
 
     #[test]
-    fn an_any_like_spelling_does_not_replace_a_slot_without_the_exact_role() {
+    fn an_any_like_spelling_does_not_replace_a_slot_without_the_declared_signature() {
         let mut ir = IrFile::default();
         let p = class(&mut ir, "P", "kotlin/Any", 0);
         add_method(
@@ -1462,18 +1494,19 @@ mod tests {
             &mut ir,
             q,
             function(
-                "same",
+                "equals",
                 "Q",
-                vec![Ty::nullable(Ty::obj("fixture/Value"))],
+                vec![Ty::nullable(Ty::obj_name(krusty::types::wk::any()))],
                 Ty::Boolean,
                 false,
             ),
         );
-        record_semantic_override(
+        record_any_override(
             &mut ir,
             q,
             equals,
-            krusty::types::SemanticCallRole::KotlinAnyEquals,
+            vec![Ty::nullable(Ty::obj_name(krusty::types::wk::any()))],
+            Ty::Boolean,
         );
         let model = build(&ir).expect("layout");
         assert_eq!(
