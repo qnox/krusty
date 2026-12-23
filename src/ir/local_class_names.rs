@@ -1684,6 +1684,14 @@ impl super::IrFile {
             function.receiver = function.receiver.map(|value| ty(value, names));
             package_type_parameters(&mut function.type_params, names);
             declared_spellings(&mut function.spellings, names);
+            if let Some(external) = &mut function.external {
+                for annotation in &mut external.annotations {
+                    name(&mut annotation.identity, names);
+                }
+                for annotation in &mut external.file_annotations {
+                    name(annotation, names);
+                }
+            }
         }
         for property in &mut self.package_properties {
             property.ty = ty(property.ty, names);
