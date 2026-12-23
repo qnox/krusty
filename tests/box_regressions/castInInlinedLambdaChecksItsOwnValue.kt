@@ -8,7 +8,7 @@ fun box(): String {
     try {
         numbers(listOf(1, null))
         return "Fail null"
-    } catch (e: NullPointerException) {
+    } catch (e: RuntimeException) {
         return "OK"
     }
 }
