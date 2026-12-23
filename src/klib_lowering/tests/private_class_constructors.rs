@@ -111,36 +111,26 @@ fn the_constructor_chain_of_a_file_private_class_reaches_the_public_superclass()
     // library: the chain walks from it through the public `Base` to `Any`.
     let path = |names: [&str; 2]| names.map(str::to_owned).to_vec();
     // The slot is numbered by the Kotlin compiler that built the fixture, so it differs between
-    // the supported compilers: the constructor is identified as the one file-local declaration.
-    let [(constructor, chain)] = chains.as_slice() else {
+    // the supported compilers: the expected identity is read from the fixture instead. It is the
+    // one constructor of `Mid`, found from the `Mid.describe` member the library body calls, which
+    // does not depend on the chain walk under test.
+    let [(_, chain)] = chains.as_slice() else {
         panic!("one constructor chain: {chains:?}")
     };
-    let [slot] = constructor.as_slice() else {
-        panic!("a file-local constructor has one segment: {constructor:?}")
-    };
-    assert!(
-        slot.starts_with("FileLocal { file: 0, slot: "),
-        "the private class's constructor is file-local: {slot}"
-    );
-    // Which declaration that slot is does not depend on the compiler's numbering: the library
-    // serializes it as `Mid`'s constructor, the private class that takes the one `tag` argument
-    // (`Leaf`'s takes none), and the chain below starts at `Base`, which only `Mid` extends.
-    let [start] = starts.as_slice() else {
-        panic!("one starting constructor: {starts:?}")
-    };
-    let crate::libraries::KlibDeclarationSignature::FileLocal { file, slot } = start.declaration
-    else {
-        panic!("the starting constructor is file-local: {start:?}")
-    };
-    let (_, declared) = bodies
-        .module_local_function(
-            &start.module,
-            &crate::metadata::klib_ir::KlibIrSignature::FileLocal { file, slot },
-        )
-        .expect("the library serializes the file-local constructor");
-    assert!(
-        declared.constructor && declared.regular_parameters.len() == 1,
-        "the file-local constructor takes `Mid`'s one `tag` parameter"
+    let mid_describe = leaf_description_callables(&libraries)
+        .into_iter()
+        .find(|callee| segments(&callee.declaration) == path(["Mid", "describe"]))
+        .expect("the body calls a member of the private class");
+    let [mid_constructor] = bodies
+        .declaring_class_constructors(&mid_describe)
+        .into_iter()
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("one constructor of the private class");
+    assert_eq!(
+        starts,
+        vec![mid_constructor],
+        "the chain starts at `Mid`'s constructor"
     );
     assert_eq!(
         chain,
