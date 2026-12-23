@@ -2885,6 +2885,7 @@ pub(crate) fn lower_plugin_binary(
             rhs_id,
             request.result,
             request.zero_divisor,
+            false,
         );
         lowering.ir.set_logical_type(expr, request.result);
         lowering.ir.builtin_calls.insert(

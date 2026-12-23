@@ -128,14 +128,13 @@ static void kt_thread_remove(KThread *thread) {
 #define KT_MAIN_THREAD UINT32_MAX
 static uint32_t kt_numbered_threads;
 
-/* End the process on the exception `thread` left in flight, if it left one, reported on the
-   thread's name as Kotlin reports an exception nothing caught. The caller holds the lock. */
-static void kt_end_on_uncaught(const KThread *thread) {
+/* Write `thread`'s name into `name`, which holds at least 20 bytes, and answer its length. */
+static size_t kt_thread_name(const KThread *thread, char *name) {
     if (thread->number == KT_MAIN_THREAD) {
-        kt_report_uncaught("main", 4);
-        return;
+        memcpy(name, "main", 4);
+        return 4;
     }
-    char name[20] = "Thread-";
+    memcpy(name, "Thread-", 7);
     size_t length = 7;
     char digits[10];
     size_t count = 0;
@@ -147,6 +146,16 @@ static void kt_end_on_uncaught(const KThread *thread) {
     while (count > 0) {
         name[length++] = digits[--count];
     }
+    return length;
+}
+
+size_t kt_current_thread_name(char *name) { return kt_thread_name(kt_running, name); }
+
+/* End the process on the exception `thread` left in flight, if it left one, reported on the
+   thread's name as Kotlin reports an exception nothing caught. The caller holds the lock. */
+static void kt_end_on_uncaught(const KThread *thread) {
+    char name[20];
+    size_t length = kt_thread_name(thread, name);
     kt_report_uncaught(name, length);
 }
 

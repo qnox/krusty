@@ -33,6 +33,8 @@ const INIT_BLOCK: &str =
     include_str!("box_regressions/multimodule/DependencyObjectLiteralWithInitBlock.kt");
 const NULLABLE_ASSERTION: &str =
     include_str!("box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt");
+const ANONYMOUS_SET: &str =
+    include_str!("box_regressions/multimodule/DependencyReturnsSetOfAnonymousObject.kt");
 const CONTINUATION_BOUND: &str =
     include_str!("box_regressions/multimodule/DependencyContinuationBoundOfAClassFormal.kt");
 const LATEINIT_INITIALIZATION: &str =
@@ -163,6 +165,11 @@ fn a_dependency_post_increments_a_captured_variable() {
 #[test]
 fn a_dependency_inline_member_bounded_by_a_private_nested_interface_runs() {
     atomicfu_consumer_runs(PRIVATE_BOUND, &[]);
+}
+
+#[test]
+fn a_dependency_returns_a_set_of_an_anonymous_object_as_its_supertype() {
+    atomicfu_consumer_runs(ANONYMOUS_SET, &[]);
 }
 
 #[test]

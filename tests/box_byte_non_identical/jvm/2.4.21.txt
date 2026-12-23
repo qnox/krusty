@@ -51,7 +51,6 @@ boxingOptimization/safeCallWithElvis.kt
 boxingOptimization/safeCallWithElvisMultipleFiles.kt
 boxingOptimization/unsignedArrayForEach.kt
 bridges/fakeOverride/abstractFakeOverride.kt
-bridges/fakeOverride/longTreeOfFakeOverrideBridgeInheritance.kt
 bridges/fakeOverrideWithSeveralSuperDeclarations.kt
 bridges/internalMethodOverrideInOtherModule.kt
 bridges/kt46389.kt
@@ -187,7 +186,6 @@ controlStructures/breakContinueInExpressions/inlinedBreakContinue/initializerBlo
 controlStructures/breakContinueInExpressions/inlinedBreakContinue/lambdaPassedToInlineFunction.kt
 controlStructures/forArrayList.kt
 controlStructures/forArrayListMultiDecl.kt
-controlStructures/forInArray/forInArraySpecializedToUntil.kt
 controlStructures/forInArray/forInDoubleArrayWithUpcast.kt
 controlStructures/forInArray/forInInlineClassArrayWithUpcast.kt
 controlStructures/kt2416.kt
@@ -517,7 +515,6 @@ inline/inline21.kt
 inline/inline26.kt
 inline/kt67024.kt
 inline/kt67866.kt
-inline/lambdaInDefaultValue.kt
 inline/lateinitProperty.kt
 inline/localObjectReturnedFromWhen.kt
 inline/multipleInheritanceClash.kt
@@ -719,7 +716,6 @@ properties/classFieldInsideNested.kt
 properties/classObjectProperties.kt
 properties/const/intermoduleInlineConst.kt
 properties/lateinit/accessorExceptionPublic.kt
-properties/primitiveOverrideDelegateAccessor.kt
 properties/privateAccessorOfOverriddenProperty.kt
 ranges/contains/evaluationOrderForNullableArgument.kt
 ranges/contains/inPrimitiveRange.kt
@@ -863,8 +859,6 @@ sam/constructors/suspendSamConstructorAdaptation.kt
 sam/kt64116.kt
 sam/samWithNullableUpperBound.kt
 sam/topLevelConversions.kt
-sealed/multipleFiles_enabled.kt
-sealed/sealedInSameFile.kt
 secondaryConstructors/enums.kt
 secondaryConstructors/localClasses.kt
 smartCasts/implicitMemberReceiver.kt
@@ -924,7 +918,6 @@ vararg/varargInTailrec.kt
 wasmStringSwitch/typeOperatorSafeCast.kt
 when/enumOptimization/nestedWhenInCondition.kt
 when/kt45081.kt
-when/kt47365.kt
 when/kt5448.kt
 when/noElseCoerceToUnit.kt
 when/nullableWhen.kt

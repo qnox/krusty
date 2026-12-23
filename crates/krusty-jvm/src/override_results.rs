@@ -169,15 +169,7 @@ impl OverrideResults {
         if ir.checked_properties.contains_key(&property) {
             return None;
         }
-        ir.referenced_module_properties
-            .get(&property)
-            .filter(|declaration| {
-                declaration
-                    .overridden_types
-                    .iter()
-                    .any(|&overridden| scalar_over_reference(declaration.ty, overridden))
-            })
-            .map(|declaration| declaration.ty)
+        boxed_other_file_property_result(ir, property)
     }
 
     /// Record that the value-class pass realized `call` as a static call of the `-impl` of a member
@@ -372,6 +364,64 @@ pub(super) fn box_scalar_override_results(
     Ok(results)
 }
 
+fn boxed_other_file_property_result(ir: &IrFile, property: PropertyId) -> Option<Ty> {
+    ir.referenced_module_properties
+        .get(&property)
+        .filter(|declaration| {
+            declaration
+                .overridden_types
+                .iter()
+                .any(|&overridden| scalar_over_reference(declaration.ty, overridden))
+        })
+        .map(|declaration| declaration.ty)
+}
+
+fn property_override_boxes_scalar(
+    callables: &krusty::backend::CheckedBackendCallables,
+    owner: TypeName,
+    edge: &krusty::ir::IrPropertyOverride,
+) -> Result<bool, SkipReason> {
+    Ok(edge.implementation_owner == owner
+        && scalar_result(edge.implementation_type)
+        && edge.implementation_receiver.is_none()
+        && (scalar_over_reference(edge.implementation_type, edge.declared_type)
+            || external_boxed_getter(callables, edge.overridden, edge.declared_type)?))
+}
+
+/// The scalar Kotlin type of `property`, in this file or another, when the JVM realizes its
+/// getter as that scalar's wrapper over a reference-returning overridden slot.
+pub(crate) fn boxed_property_override_result(
+    ir: &IrFile,
+    callables: &krusty::backend::CheckedBackendCallables,
+    property: PropertyId,
+) -> Result<Option<Ty>, SkipReason> {
+    let Some(declared) = ir.checked_properties.get(&property) else {
+        return Ok(boxed_other_file_property_result(ir, property));
+    };
+    let Some(krusty::ir::IrLocalPropertyLayout::Member { owner, .. }) =
+        ir.local_property_layouts.get(&property)
+    else {
+        return Ok(None);
+    };
+    if !ir
+        .classes
+        .iter()
+        .enumerate()
+        .any(|(class, declaration)| declaration.fq_name == *owner && realizes_overrides(ir, class))
+    {
+        return Ok(None);
+    }
+    for edge in ir.property_overrides.get(owner).into_iter().flatten() {
+        if edge.implementation_getter.is_none()
+            && edge.implementation == krusty::fir::ResolvedPropertyOverrideTarget::Module(property)
+            && property_override_boxes_scalar(callables, *owner, edge)?
+        {
+            return Ok(Some(declared.ty));
+        }
+    }
+    Ok(None)
+}
+
 /// The property analogue: a scalar property of `owner` overriding one whose JVM representation is
 /// a reference, or a dependency getter already returning the wrapper, returns the wrapper from its
 /// getter, its source-written getter or the delegation forwarder standing for it included.
@@ -385,12 +435,7 @@ fn box_scalar_property_overrides(
         return Ok(());
     };
     for edge in edges {
-        if edge.implementation_owner != owner
-            || !scalar_result(edge.implementation_type)
-            || edge.implementation_receiver.is_some()
-            || !(scalar_over_reference(edge.implementation_type, edge.declared_type)
-                || external_boxed_getter(callables, edge.overridden, edge.declared_type)?)
-        {
+        if !property_override_boxes_scalar(callables, owner, edge)? {
             continue;
         }
         if let Some(forwarder) = edge.implementation_getter {

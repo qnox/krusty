@@ -892,7 +892,12 @@ impl Emitter<'_> {
     /// search for the line after a suspension point (`nextDefinitelyHitLineNumber`); the optimizer
     /// then removes it.
     fn return_from_copied_function(&mut self, value: Option<u32>, code: &mut CodeBuilder) {
-        if code.is_dead() {
+        // A body whose every path returns inside has no return at its end: kotlinc's inliner
+        // writes the `nop; goto` at those returns, so nothing follows the last path's end.
+        let returns_only = self
+            .inline_returns
+            .take_frame_exit_reached_by_returns_only();
+        if code.is_dead() || returns_only {
             return;
         }
         // A nested copied call returns its own value: this frame's return is that call's. An
@@ -2586,6 +2591,9 @@ pub(super) struct OpenLocal {
     /// the marker stays after `$i$f$`, and operands still open are recorded after it.
     pub(super) precedes_recorded_locals: bool,
     pub(super) destructured_parameter_component: bool,
+    /// A row kotlinc lists ahead of the marker that opens its frame: a default lambda's parameter,
+    /// stored again inside the frame the marker names.
+    pub(super) precedes_marker: bool,
     pub(super) destructured_lambda: bool,
     /// Where the range ends when that is before its block does: a `do…while` body's local that the
     /// condition does not read ends where the condition starts.
@@ -2618,7 +2626,9 @@ impl OpenLocal {
                     entry,
                 );
             } else if let Some(frame) = self.inline_frame {
-                if self.destructured_parameter_component {
+                if self.precedes_marker {
+                    code.add_inline_frame_catch(frame, entry);
+                } else if self.destructured_parameter_component {
                     code.add_inline_frame_parameter_component(frame, entry);
                 } else if self.inline_operand {
                     code.add_inline_frame_operand(frame, entry);
