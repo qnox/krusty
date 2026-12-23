@@ -1214,3 +1214,9 @@ fn narrowing_a_nullable_intersection_publishes_its_common_supertype() {
     assert_eq!(krusty, expected);
     assert_eq!(errors(&result.reference_stderr), expected);
 }
+
+#[test]
+fn a_java_parameter_that_is_definitely_non_null_binds_its_variable_from_the_argument() {
+    let source = include_str!("box_regressions/javaOptionalOfInfersItsElement.kt");
+    common::expect_box_same_as_kotlinc(source, "java_optional_of_infers_its_element");
+}
