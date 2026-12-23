@@ -527,6 +527,14 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             // type parameter is not yet a concrete expectation.
             let thread_expected =
                 expected_result.get() != Ty::Unit && !expected_result.get().mentions_ty_param();
+            // A tail typed against an expectation that still names this builder frame's variables
+            // is evaluated without it first; the frame then solves those variables from the whole
+            // body (`add(null)` and the tail together), and the tail is completed once more
+            // against that solution, as kotlinc completes it with the variables fixed.
+            let memo_before = (!thread_expected
+                && expected_result.get() != Ty::Unit
+                && semantics.expects_scoped_solution(contextual_declaration, expected_result))
+            .then(|| memo.clone());
             let evaluated_result = if thread_expected {
                 let mut sub_evaluation = ExpressionEvaluation {
                     owner,
@@ -548,6 +556,45 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 }
             } else {
                 evaluate_expression(semantics, owner, result, graph, demand, memo, computing)
+            };
+            let evaluated_result = match (evaluated_result, memo_before) {
+                (Ok(first), Some(before)) => {
+                    let related = semantics.contextual_function_result(
+                        contextual_declaration,
+                        first,
+                        expected_result,
+                    );
+                    match (
+                        related,
+                        semantics
+                            .solved_scoped_expectation(contextual_declaration, expected_result),
+                    ) {
+                        (Ok(_), Some(solved)) if solved.get() != first.get() => {
+                            let after_first = std::mem::replace(memo, before);
+                            let mut sub_evaluation = ExpressionEvaluation {
+                                owner,
+                                graph,
+                                demand,
+                                memo,
+                                computing,
+                            };
+                            match evaluate_expression_with_expected(
+                                semantics,
+                                result,
+                                solved,
+                                &mut sub_evaluation,
+                            ) {
+                                Some(Ok(second)) => Ok(second),
+                                _ => {
+                                    *memo = after_first;
+                                    Ok(first)
+                                }
+                            }
+                        }
+                        _ => Ok(first),
+                    }
+                }
+                (evaluated, _) => evaluated,
             };
             // The result is related to the expected one while the lambda's constraint frame is
             // still active: a discarded tail typed by a postponed variable constrains it to `Unit`.

@@ -99,6 +99,15 @@ impl ProductionSignatureSemantics<'_> {
             return Ok(expected);
         }
         if expected.get().mentions_ty_param() {
+            // The tail is a lower bound of the variables the expectation names, so the builder
+            // frame solves them from the body and the tail together.
+            if let Some(anchor) = self.headers.declarations.anchor(declaration) {
+                let scope = crate::fir::SignatureScope {
+                    owner: declaration,
+                    source: anchor.source,
+                };
+                self.record_scoped_argument_constraints(scope, &[expected.get()], &[actual.get()]);
+            }
             return Ok(actual);
         }
         let source_file = self
