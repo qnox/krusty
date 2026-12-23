@@ -371,7 +371,7 @@ pub(in super::super) fn expand_calls_from(
         .map(|lambda| lambda.function)
         .chain(expansion.blocks)
     {
-        ir.functions[function as usize].body = None;
+        ir.consume_lambda_body(function);
     }
     Ok(())
 }
@@ -902,6 +902,11 @@ impl Expansion {
         let Some((impl_fn, captures, args)) = suspension_lambda(ir, site) else {
             return Ok(());
         };
+        // The block's implementation belongs to the shared inline template this site was copied
+        // from. An earlier expansion of the template consumed it, which cleared the function's
+        // body; the copy of the lambda here holds a body that expansion rewrote, so the body the
+        // implementation had is the one that runs.
+        ir.restore_consumed_lambda_body(impl_fn);
         let mut operands = Vec::with_capacity(captures.len() + args.len());
         for (ordinal, capture) in captures.iter().copied().enumerate() {
             let operand = match shared_capture_slot(ir, impl_fn, ordinal, capture)? {

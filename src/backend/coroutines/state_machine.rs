@@ -47,6 +47,8 @@ pub(super) fn realize(
     let pre_values = super::value_namespace::function_value_types(ir, function, body);
     let mut type_parameters = machine_type_parameters(ir, function);
     adopt_value_type_parameters(
+        ir,
+        function,
         &mut type_parameters,
         &source_parameters,
         function_result,
@@ -62,6 +64,8 @@ pub(super) fn realize(
     );
     let source_values = super::value_namespace::function_value_types(ir, function, body);
     adopt_value_type_parameters(
+        ir,
+        function,
         &mut type_parameters,
         &source_parameters,
         function_result,
@@ -536,41 +540,59 @@ fn body_contains_unplanned_shared_cell(
     })
 }
 
+/// The type parameters the frame of `function` is declared under: its dispatch class's, its own
+/// signature's, the ones its lambda declares, and the ones its lambda's closure captured from the
+/// callables around it. The captured parameters' declarations are published with the lambda.
+fn frame_declared_type_parameters(ir: &IrFile, function: u32) -> Vec<&IrTypeParameter> {
+    let mut declared = Vec::new();
+    if let Some(owner) = ir
+        .functions
+        .get(function as usize)
+        .and_then(|function| function.dispatch_receiver)
+    {
+        if let Some(signature) = ir.class_signature_name(owner) {
+            declared.extend(signature.type_params.iter());
+        }
+    }
+    if let Some(signature) = ir.signatures.get(&function) {
+        declared.extend(signature.type_params.iter());
+    }
+    declared.extend(
+        ir.recorded_lambda_type_parameters(function)
+            .into_iter()
+            .flatten(),
+    );
+    // A parameter only the lambda's captured values name is still the frame's to declare.
+    declared.extend(
+        ir.recorded_lambda_closure_type_parameters(function)
+            .into_iter()
+            .flatten(),
+    );
+    // A local or anonymous class declared in a generic callable keeps naming that callable's type
+    // parameters, and so does the callable around the callable it is declared in.
+    if let Some(owner) = ir
+        .functions
+        .get(function as usize)
+        .and_then(|function| function.dispatch_receiver)
+    {
+        declared.extend(ir.enclosing_callable_type_parameters(owner));
+    }
+    declared
+}
+
 /// Type parameters a generated machine must carry to keep its spilled fields exact. A local
 /// continuation class is its own generic declaration, so parameters captured from the source
 /// callable or enclosing class become parameters of this generated class while keeping their
 /// original semantic names and bounds.
 pub(super) fn machine_type_parameters(ir: &IrFile, function: u32) -> Vec<IrTypeParameter> {
-    let mut candidates = Vec::new();
-    if let Some(owner) = ir.functions[function as usize].dispatch_receiver {
-        if let Some(signature) = ir.class_signature_name(owner) {
-            candidates.extend(signature.type_params.iter().cloned());
-        }
-    }
-    if let Some(signature) = ir.signatures.get(&function) {
-        candidates.extend(signature.type_params.iter().cloned());
-    }
-    candidates.extend(
-        ir.recorded_lambda_type_parameters(function)
-            .into_iter()
-            .flatten()
-            .cloned(),
-    );
-    // A parameter only the lambda's captured values name is still the frame's to declare.
-    candidates.extend(
-        ir.recorded_lambda_closure_type_parameters(function)
-            .into_iter()
-            .flatten()
-            .cloned(),
-    );
-
     let mut names = HashSet::default();
-    candidates
+    frame_declared_type_parameters(ir, function)
         .into_iter()
-        .filter_map(|mut parameter| {
+        .filter_map(|parameter| {
             if !names.insert(parameter.semantic_name.clone()) {
                 return None;
             }
+            let mut parameter = parameter.clone();
             parameter.captured_from_enclosing = false;
             Some(parameter)
         })
@@ -578,6 +600,8 @@ pub(super) fn machine_type_parameters(ir: &IrFile, function: u32) -> Vec<IrTypeP
 }
 
 fn adopt_value_type_parameters(
+    ir: &IrFile,
+    function: u32,
     type_parameters: &mut Vec<IrTypeParameter>,
     source_parameters: &[Ty],
     function_result: Ty,
@@ -589,6 +613,8 @@ fn adopt_value_type_parameters(
         .collect();
     slots.sort_by_key(|&(slot, _)| slot);
     adopt_captured_type_parameters(
+        ir,
+        function,
         type_parameters,
         source_parameters
             .iter()
@@ -601,8 +627,11 @@ fn adopt_value_type_parameters(
 /// A lambda implementation names the type parameters of the callable around it in its frame values
 /// (`var listener: Listener<E>?` in a lambda of a generic inline function) without declaring them.
 /// The machine is a generic class of its own, so each such parameter becomes one of its parameters,
-/// keeping its identity and bound. A bound that names yet another parameter brings that one in too.
+/// keeping its identity and bounds. A bound that names yet another parameter brings that one in
+/// too.
 fn adopt_captured_type_parameters(
+    ir: &IrFile,
+    function: u32,
     type_parameters: &mut Vec<IrTypeParameter>,
     values: impl Iterator<Item = Ty>,
 ) {
@@ -617,25 +646,27 @@ fn adopt_captured_type_parameters(
     let mut cursor = 0;
     while let Some(&parameter) = captured.get(cursor) {
         cursor += 1;
-        let (Some(name), Some(bound)) = (parameter.ty_param_name(), parameter.ty_param_bound())
-        else {
+        let Some(name) = parameter.ty_param_name() else {
             continue;
         };
         if crate::types::declares_formal(&declared, name) {
             continue;
         }
         declared.push(name.to_string());
-        crate::types::undeclared_type_parameters(bound, &declared, &mut captured);
-        let bounds = vec![(bound, false)];
-        type_parameters.push(IrTypeParameter {
-            name: crate::types::type_parameter_source_name(name).to_string(),
-            semantic_name: name.to_string(),
-            erased_upper_bound: crate::ir::erased_upper_bound(&bounds),
-            bounds,
-            variance: crate::types::TypeVariance::Invariant,
-            reified: false,
-            captured_from_enclosing: false,
-        });
+        let mut authoritative = frame_declared_type_parameters(ir, function)
+            .into_iter()
+            .find(|parameter| parameter.semantic_name == name)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "a type parameter `{name}` captured by function {function} is published by none of its declarations"
+                )
+            });
+        authoritative.captured_from_enclosing = false;
+        for &(bound, _) in &authoritative.bounds {
+            crate::types::undeclared_type_parameters(bound, &declared, &mut captured);
+        }
+        type_parameters.push(authoritative);
     }
 }
 
