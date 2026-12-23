@@ -769,6 +769,9 @@ pub struct FirCastPlan {
     /// The parameter names the target's function types were written with, interned in the body
     /// ([`FirBody::cast_parameter_names`]); `None` when the target spells none.
     pub parameter_names: Option<FirCastParameterNamesId>,
+    /// The type flow narrowed the operand read to, when it differs from the stored type the cast
+    /// takes the operand at.
+    pub narrowed_operand: Option<Ty>,
 }
 
 /// Resolver-finalized facts used only by runtime type tests. Casts and null assertions carry no

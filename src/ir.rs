@@ -537,6 +537,10 @@ pub enum IrExpr {
         /// A coercion whose operand type is already a subtype of the target, as the checker
         /// proved: it reads the operand's value as it is.
         upcast: bool,
+        /// The type flow narrowed a written cast's operand read to, when the checker proved one:
+        /// kotlinc keeps that implicit cast as the operand, and a backend whose representation
+        /// changes with it snapshots the operand for the null check instead of reading it again.
+        narrowed_operand: Option<Ty>,
         /// The parameter names the cast target's function types were written with, recorded by
         /// the checker for the `null cannot be cast` message. `None` when none was written.
         parameter_names: Option<Box<CastParameterNames>>,

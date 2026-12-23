@@ -631,6 +631,7 @@ impl BodyLowering<'_> {
                             )
                             .with_erased(plan.erased)
                             .with_same_erased_upper_bound(plan.same_erased_upper_bound)
+                            .with_narrowed_operand(plan.narrowed_operand)
                             .with_parameter_names(
                                 plan.parameter_names
                                     .and_then(|id| self.body.cast_parameter_names(id))
