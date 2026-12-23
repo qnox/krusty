@@ -1018,6 +1018,94 @@ fn native_a_worker_termination_without_processing_scheduled_jobs_drops_the_queue
     );
 }
 
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle. `Worker.start` is `external`, bound to the runtime by
+/// `@GCUnsafeCall("Kotlin_Worker_startInternal")`: the worker it makes runs the jobs sent to it on a
+/// thread of its own, in order, and wakes a thread parked on its own worker when it answers.
+#[test]
+fn native_a_started_worker_runs_jobs_on_its_own_thread() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.concurrent.Worker
+
+fun box(): String {
+    val main = Worker.current
+    val worker = Worker.start()
+    if (worker.id == main.id) return "same worker"
+    var log = ""
+    var onWorker = -1
+    worker.executeAfter(0) { log += "a"; onWorker = Worker.current.id }
+    worker.executeAfter(0) { log += "b"; main.executeAfter(0) {} }
+    if (!main.park(5_000_000, true)) return "no answer, log=" + log
+    if (log != "ab") return "log=" + log
+    if (onWorker != worker.id) return "ran on " + onWorker
+    worker.requestTermination(true)
+    return "OK"
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeStartedWorker",
+        &[("nativeStartedWorker.kt".to_string(), SOURCE.to_string())],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeStartedWorker");
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle; the expected log is kotlinc-native's (2.4.21). A started worker keeps its name and ends
+/// when its termination job has run, even though it sat idle until then; the termination future
+/// is consumed once the worker is over, and a worker whose `errorReporting` is off discards the
+/// exception of a job.
+#[test]
+fn native_a_started_worker_keeps_its_name_ends_when_idle_and_honours_error_reporting() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.Worker
+
+fun box(): String {
+    val log = StringBuilder()
+    val counter = AtomicInt(0)
+    val worker = Worker.start(name = "runner")
+    log.append(worker.name)
+    worker.executeAfter(0L) { counter.incrementAndGet() }
+    val future = worker.requestTermination(true)
+    future.result
+    log.append(";" + counter.value + ";" + future.state)
+    try {
+        worker.executeAfter(0L) { }
+        log.append(";accepted")
+    } catch (e: Throwable) {
+        log.append(";" + e.message)
+    }
+    val quiet = Worker.start(errorReporting = false)
+    quiet.executeAfter(0L) { throw RuntimeException("dropped") }
+    log.append(";" + (quiet.name == "worker " + quiet.id))
+    quiet.requestTermination(true).result
+    return if (log.toString() == "runner;1;INVALID;Worker is already terminated;true") "OK" else log.toString()
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let stem = "native_a_started_worker_keeps_its_name_ends_when_idle_and_honours_error_reporting";
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        stem,
+        &[(format!("{stem}.kt"), SOURCE.to_string())],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "{stem}");
+}
+
 /// A class inherits a stdlib interface's defaults through abstract classes, one of which also
 /// implements another interface: the interface table of the concrete class carries the record of
 /// the stdlib interface, so a call through it reaches the default and not another interface's slot.
@@ -1168,6 +1256,65 @@ fun box(): String {
         "nativeThrowingUnhandledExceptionHook",
         134,
         "Uncaught Kotlin exception: kotlin.RuntimeException: hook throws\n",
+    );
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle; the expected answer is kotlinc-native's (2.4.21). An exception a started worker's job
+/// leaves uncaught goes through the program's unhandled exception hook, which runs on the worker
+/// and lets the program carry on.
+#[test]
+fn native_a_worker_job_that_throws_runs_the_installed_unhandled_exception_hook() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.Worker
+import kotlin.native.setUnhandledExceptionHook
+
+fun box(): String {
+    val seen = AtomicInt(0)
+    setUnhandledExceptionHook { seen.incrementAndGet() }
+    val worker = Worker.start()
+    worker.executeAfter(0L) { throw RuntimeException("boom") }
+    worker.requestTermination(true).result
+    return if (seen.value == 1) "OK" else "seen=" + seen.value
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeWorkerJobHook",
+        &[("nativeWorkerJobHook.kt".to_string(), SOURCE.to_string())],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeWorkerJobHook");
+}
+
+/// PLATFORM-SPECIFIC: as above. With no hook installed, an exception a started worker's job leaves
+/// uncaught is reported in full and ends the program with status 134, as kotlinc-native does.
+#[test]
+fn native_a_worker_job_that_throws_without_a_hook_is_reported_and_terminates() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+
+import kotlin.native.concurrent.Worker
+
+fun box(): String {
+    val worker = Worker.start()
+    worker.executeAfter(0L) { throw IllegalStateException("outer", RuntimeException("inner")) }
+    worker.requestTermination(true).result
+    return "returned"
+}
+"#;
+    expect_native_exit_report(
+        SOURCE,
+        "nativeWorkerJobWithoutHook",
+        134,
+        "Uncaught Kotlin exception: kotlin.IllegalStateException: outer\nCaused by: kotlin.RuntimeException: inner\n",
     );
 }
 
