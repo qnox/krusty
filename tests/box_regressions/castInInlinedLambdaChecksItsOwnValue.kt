@@ -8,7 +8,8 @@ fun box(): String {
     try {
         numbers(listOf(1, null))
         return "Fail null"
-    } catch (e: RuntimeException) {
-        return "OK"
+    } catch (e: Exception) {
+        // The failed cast is NullPointerException on the JVM and ClassCastException on Wasm and Native.
+        return if (e is NullPointerException || e is ClassCastException) "OK" else "Fail type " + e
     }
 }
