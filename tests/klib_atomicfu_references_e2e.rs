@@ -594,3 +594,13 @@ fn an_uninlined_dependency_calls_a_generic_member_inherited_through_a_private_cl
         &["-Xklib-ir-inliner=disabled"],
     );
 }
+
+const LITERAL_OBJECT: &str =
+    include_str!("box_regressions/multimodule/DependencyConstructorLiteralReadsObject.kt");
+
+/// A library constructor initializes a property with an object literal whose member reads a
+/// library object, the library built by kotlinc-native like ktor's pipeline.
+#[test]
+fn a_dependency_constructor_literal_reads_a_library_object() {
+    atomicfu_consumer_runs(LITERAL_OBJECT, &[]);
+}

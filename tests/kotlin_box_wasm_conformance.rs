@@ -3586,3 +3586,24 @@ fn wasm_js_reference_round_trip_preserves_kotlin_values() {
     assert_eq!(outcome, Outcome::Pass);
     std::fs::remove_dir_all(work).expect("remove the Wasm reference fixture directory");
 }
+
+#[test]
+fn wasm_library_constructor_literal_reads_a_library_object_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyConstructorLiteralReadsObject.kt");
+    let stem = "DependencyConstructorLiteralReadsObject";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the constructor literal module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a constructor's object literal reading a library object on {}",
+            target.name()
+        );
+    }
+}

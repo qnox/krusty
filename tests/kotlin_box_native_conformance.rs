@@ -3626,3 +3626,13 @@ fn native_official_dependency_calls_a_generic_member_inherited_through_a_private
         "DependencyCallsAGenericMemberInheritedThroughAPrivateClass",
     );
 }
+
+/// A library constructor initializes a property with an object literal whose member reads a
+/// library object.
+#[test]
+fn native_official_dependency_constructor_literal_reads_a_library_object_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyConstructorLiteralReadsObject.kt"),
+        "DependencyConstructorLiteralReadsObject",
+    );
+}
