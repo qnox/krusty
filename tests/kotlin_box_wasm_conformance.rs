@@ -3500,3 +3500,39 @@ fn wasm_library_references_a_private_nested_class_constructor_runs() {
         );
     }
 }
+
+#[test]
+fn wasm_js_reference_round_trip_preserves_kotlin_values() {
+    let source = include_str!("wasm_regressions/jsReferenceRoundTrip.kt");
+    let stem = "wasmJsReferenceRoundTrip";
+    let lane = WasmLane {
+        target: WasmTarget::Js,
+    };
+    if !focused_wasm_lane_available(&lane, stem) {
+        return;
+    }
+    let work = crate::common::scratch_dir().expect("allocate the Wasm reference fixture directory");
+    let path = work.join(format!("{stem}.kt"));
+    std::fs::write(
+        &path,
+        format!("{source}\nfun main() {{ println(box()) }}\n"),
+    )
+    .expect("write the reference source");
+    let reference = crate::reference_wasm_program::run_wasm_reference_program(
+        krusty::compilation_target::CompilationTarget::WasmJs,
+        &work,
+        &[path],
+    )
+    .expect("the Kotlin/Wasm reference compiler is provisioned")
+    .expect("run the Kotlin/Wasm reference program");
+    assert_eq!(reference, "OK\n");
+
+    let outcome = lane.compile_and_run(
+        &work,
+        stem,
+        &[(format!("{stem}.kt"), source.to_owned())],
+        source,
+    );
+    assert_eq!(outcome, Outcome::Pass);
+    std::fs::remove_dir_all(work).expect("remove the Wasm reference fixture directory");
+}
