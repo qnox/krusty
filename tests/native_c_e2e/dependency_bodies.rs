@@ -59,6 +59,47 @@ import platform.posix.getpid
 fun process(): Int = getpid()
 ";
 
+const ERRNO_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import platform.posix.close
+import platform.posix.errno
+import platform.posix.kill
+
+fun failedClose(): Int {
+    close(-1)
+    return errno
+}
+
+fun failedCalls(): String {
+    close(-1)
+    val first = errno
+    kill(2147483647, 0)
+    val second = errno
+    val kept = errno
+    return \"$first/$second/$kept\"
+}
+";
+
+const ERRNO_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+
+import lib.failedCalls
+import lib.failedClose
+import platform.posix.close
+import platform.posix.errno
+
+fun box(): String {
+    close(-1)
+    if (errno != 9) return \"source EBADF expected, got $errno\"
+    val own = failedClose()
+    if (own != 9) return \"EBADF expected, got $own\"
+    val calls = failedCalls()
+    return if (calls == \"9/3/3\") \"OK\" else \"errno across calls: $calls\"
+}
+";
+
 const PROCESS_CONSUMER: &str = "\
 import lib.process
 
@@ -131,10 +172,30 @@ fn compile_consumer(
     libraries: &[KlibLibraryInput],
     consumer: &str,
 ) -> Result<Vec<Vec<u8>>, String> {
-    let (libraries, imports) =
-        krusty_native::NativeKlibInputs::open(libraries, target, KlibSignatureLink::default())
-            .map(krusty_native::NativeKlibInputs::into_parts)
-            .expect("open the consumer's KLIBs");
+    compile_consumer_with_platform(
+        target,
+        libraries,
+        consumer,
+        &krusty_native::PlatformLibraries::none(),
+    )
+}
+
+/// As [`compile_consumer`], with krusty's own `platform` libraries standing in for the stock
+/// ones among `libraries`.
+fn compile_consumer_with_platform(
+    target: NativeTarget,
+    libraries: &[KlibLibraryInput],
+    consumer: &str,
+    platform: &krusty_native::PlatformLibraries,
+) -> Result<Vec<Vec<u8>>, String> {
+    let (libraries, imports) = krusty_native::NativeKlibInputs::open_with_platform(
+        libraries,
+        target,
+        KlibSignatureLink::default(),
+        platform,
+    )
+    .map(krusty_native::NativeKlibInputs::into_parts)
+    .expect("open the consumer's KLIBs");
     assert!(imports.is_empty(), "the consumer links no shared library");
     let inputs = [SourceInput::kotlin(consumer).with_file_stem("main")];
     let stems = ["main".to_owned()];
@@ -862,5 +923,95 @@ fn an_official_library_body_passes_the_ptr_of_a_pointed_to_a_values_ref_paramete
         run_static(target, &scratch.0, &objects),
         format!("{}OK", krusty_native::BOX_RESULT_FRAME),
         "the generic `ptr` getter's CPointer crosses the CValuesRef parameter as its address"
+    );
+}
+
+#[test]
+fn an_official_library_body_reads_errno_through_the_carried_posix_library() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let Some(root) = crate::reference_recording_support::kotlin_native_root() else {
+        return require("the Kotlin/Native distribution");
+    };
+    let scratch = Scratch::new();
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, ERRNO_PRODUCER, ERRNO_CONSUMER),
+        "OK\n"
+    );
+    let producer = scratch.0.join("producer");
+    std::fs::create_dir_all(&producer).expect("create the producer directory");
+    let library = official_library(&producer, ERRNO_PRODUCER, &[])
+        .expect("the Kotlin/Native distribution built the oracle");
+    let stock_posix = root
+        .join("klib/platform")
+        .join("linux_x64")
+        .join("org.jetbrains.kotlin.native.platform.posix");
+    let platform = krusty_native::PlatformLibraries::prebuilt(
+        krusty::kotlin_version::environment_release(),
+        target,
+    )
+    .expect("the carried platform libraries");
+    let objects = compile_consumer_with_platform(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(stock_posix),
+            KlibLibraryInput::dependency(library),
+        ],
+        ERRNO_CONSUMER,
+        &platform,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "the library body reads errno through krusty's own posix library"
+    );
+}
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop` exists only in the Kotlin/Native stdlib.
+const SIZE_OF_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.IntVar
+import kotlinx.cinterop.LongVar
+import kotlinx.cinterop.alignOf
+import kotlinx.cinterop.sizeOf
+
+fun box(): String {
+    if (sizeOf<IntVar>() != 4L) return \"sizeOf<IntVar> is ${sizeOf<IntVar>()}\"
+    if (sizeOf<LongVar>() != 8L) return \"sizeOf<LongVar> is ${sizeOf<LongVar>()}\"
+    if (alignOf<LongVar>() != 8) return \"alignOf<LongVar> is ${alignOf<LongVar>()}\"
+    return \"OK\"
+}
+";
+
+#[test]
+fn a_source_call_of_size_of_reads_the_companion_of_its_type_argument() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", SIZE_OF_CONSUMER),
+        "OK\n",
+        "kotlinc-native answers the sizes this regression expects"
+    );
+    let objects = compile_consumer(target, &[stdlib], SIZE_OF_CONSUMER)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`sizeOf<T>()` and `alignOf<T>()` read `T`'s companion `CVariable.Type`, as kotlinc's \
+         interop lowering resolves `typeOf<T>()`"
     );
 }

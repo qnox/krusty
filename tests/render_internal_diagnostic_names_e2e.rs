@@ -757,6 +757,23 @@ fun h(a: A) {}
                 "WrongTypeArgs.kt:7:10: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'typealias A<T> = List<T>'.",
             ],
         },
+        // A delegation call with an unknown named argument leaves its required parameters unfilled:
+        // kotlinc reports each at the `super` keyword, then the unknown name.
+        Case {
+            file: "DelegationMissing.kt",
+            source: "\
+open class A(val x: Int, val y: Int)
+class B : A {
+    constructor() : super(z = 1)
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "DelegationMissing.kt:3:21: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'x'.",
+                "DelegationMissing.kt:3:21: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'y'.",
+                "DelegationMissing.kt:3:27: error: [NAMED_PARAMETER_NOT_FOUND] No parameter with name 'z' found.",
+            ],
+        },
         // A block body that can reach its end where a value is required: kotlinc reports it at the
         // body's closing brace, for functions, accessors and local functions alike.
         Case {
