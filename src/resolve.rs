@@ -10171,9 +10171,8 @@ impl<'a> Checker<'a> {
                     let parameters = known_argument_parameters.as_deref();
                     self.record_call_reference_type_variable_inputs(args, signature, parameters);
                 }
-                // EXPLICIT type arguments (`build<C> { … }`): they bind the callee's formals ahead
-                // of any argument unification, so the lambda shape's receiver/params substitute to
-                // the written types instead of the formals' bounds.
+                // EXPLICIT type arguments (`build<C> { … }`) bind the callee's formals ahead of any
+                // argument unification: the lambda shape substitutes the written types, not bounds.
                 let explicit_type_args = self.resolved_explicit_type_args(scope, call);
                 let untyped_lambda_call = |partial| UntypedLambdaCall {
                     args,
@@ -10226,6 +10225,7 @@ impl<'a> Checker<'a> {
                     .map(|partial| {
                         self.receiverless_lambda_shape(
                             scope,
+                            call,
                             lambda_shape_family,
                             &fname,
                             untyped_lambda_call(partial),
@@ -37869,7 +37869,7 @@ impl<'a> Checker<'a> {
         if let Some(miss) = self.unresolved_type_segments.get(&(r.span.lo, r.span.hi)) {
             match miss {
                 crate::symbol_resolver::ClassifierMiss::Unresolved(segment) => {
-                    let report = unresolved_reference(segment);
+                    let report = crate::diagnostic_wording::unresolved_type_reference(segment);
                     self.diags.report_error(r.span, report);
                 }
                 crate::symbol_resolver::ClassifierMiss::Ambiguous(candidates) => {

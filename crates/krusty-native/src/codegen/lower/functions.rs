@@ -155,7 +155,10 @@ fn declaration_reference_identity(
                 declaration.marker(reference.bound_receiver.is_some()),
             ));
         }
-        Target::Constructor { declaration, .. } => {
+        Target::Constructor {
+            classifier,
+            declaration,
+        } => {
             let declaration = match declaration {
                 Constructor::Module(declaration) => {
                     ReferenceDeclaration::constructor(file.module_name, *declaration)
@@ -164,6 +167,15 @@ fn declaration_reference_identity(
                     dependency_reference_declaration(file, *declaration)?.ok_or(
                         "a constructor reference without its module-qualified dependency identity",
                     )?
+                }
+                // A constructor of a class private to its library is named by the interned class identity, never
+                // its sanitized spelling, and the constructor it selects by place.
+                Constructor::Local(target) => {
+                    return Ok(ReferenceIdentity::Local(format!(
+                        "kt_refid_{bound}_constructor_{}_{}",
+                        classifier.name_id().index(),
+                        target.ordinal,
+                    )));
                 }
             };
             return Ok(ReferenceIdentity::Program(
