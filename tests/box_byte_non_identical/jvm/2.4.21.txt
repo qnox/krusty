@@ -190,8 +190,6 @@ controlStructures/kt2416.kt
 controlStructures/kt42455.kt
 controlStructures/tryCatchInExpressions/nonLocalReturnInTryFinally.kt
 controlStructures/tryCatchInExpressions/splitTry.kt
-controlflow/for_loops_array_nullable.kt
-controlflow/for_loops_let_with_nullable.kt
 coroutines/32defaultParametersInSuspend.kt
 coroutines/await.kt
 coroutines/beginWithException.kt
