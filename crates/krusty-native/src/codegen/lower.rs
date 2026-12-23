@@ -1522,8 +1522,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             IrExpr::Variable {
                 index, ty, init, ..
             } => {
-                let ty = match init {
-                    Some(init) if self.file.ir.shared_cell_element(init).is_some() => any(),
+                let ty = match init
+                    .and_then(|init| self.file.ir.shared_cell_initializer_element(init))
+                {
+                    Some(_) => any(),
                     _ => self
                         .file
                         .ir

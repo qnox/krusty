@@ -51,7 +51,6 @@ mod constructors;
 mod default_arguments;
 mod endless_loops;
 mod enum_switch_whens;
-mod shared_cell_aliases;
 pub mod version_overloads;
 pub use enum_switch_whens::EnumSwitchWhen;
 mod declared_hierarchy;

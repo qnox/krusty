@@ -108,19 +108,20 @@ impl Body<'_> {
         }
     }
 
-    /// Declare value `index` as the cell `init` yields: one an [`IrExpr::RefNew`] creates, or the
-    /// one a shared class capture field stores.
+    /// Declare value `index` as the cell `init` creates or reads from a capture field.
     pub(super) fn shared_cell_variable(
         &mut self,
         index: u32,
         init: u32,
     ) -> Result<(), Unsupported> {
-        let Some(elem) = self.ir.shared_cell_element(init) else {
-            return Err("a shared cell declared without its cell".to_string());
-        };
-        let cell = match self.ir.expr(init) {
-            IrExpr::RefNew { .. } => self.new_cell(init)?,
-            _ => self.cell_holder(init, elem)?,
+        let elem = self
+            .ir
+            .shared_cell_initializer_element(init)
+            .ok_or("a shared cell declared without its cell")?;
+        let cell = if matches!(self.ir.expr(init), IrExpr::RefNew { .. }) {
+            self.new_cell(init)?
+        } else {
+            self.cell_holder(init, elem)?
         };
         let local = self.local(ValType::nullable(cell));
         self.code.local_set(local);
