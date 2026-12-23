@@ -12,7 +12,7 @@ const STEM: &str = "DependencyBodyCachesProjectedSerializers";
 
 #[test]
 fn wasm_library_initializers_cache_projected_serializers() {
-    super::box_reference_classes::checked_box(SOURCE, STEM)
+    crate::box_reference_classes::checked_box(SOURCE, STEM)
         .expect("pinned kotlinc must run the exact module graph");
     let modules = krusty::conformance::split_modules(SOURCE).expect("valid module fixture");
     let units = krusty::conformance::module_units(&modules);
