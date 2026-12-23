@@ -28103,16 +28103,13 @@ impl<'a> Checker<'a> {
             if !Self::null_only_type(self.expr_types[argument.0 as usize]) {
                 return None;
             }
-            let formal = Self::dnn_inference_formal_for_parameter(
-                signature,
-                parameter,
-                |formal_index| formal_index < explicit_type_argument_count,
-            )?;
+            let formal =
+                Self::dnn_inference_formal_for_parameter(signature, parameter, |formal_index| {
+                    formal_index < explicit_type_argument_count
+                })?;
             // Another argument's type is evidence for the formal, so inference is not left open:
             // the null is then only an argument that does not fit the solved parameter.
-            let (TyKind::DefinitelyNotNull(inner) | TyKind::Nullable(inner)) =
-                signature.params.get(parameter)?.kind()
-            else {
+            let TyKind::DefinitelyNotNull(inner) = signature.params.get(parameter)?.kind() else {
                 return None;
             };
             let (TyKind::TyParam(declared, _) | TyKind::Var(declared, _)) = inner.kind() else {

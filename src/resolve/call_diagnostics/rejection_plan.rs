@@ -143,6 +143,54 @@ impl Checker<'_> {
                     trailing_lambda,
                     &shape.call_sig,
                 )?;
+                // A formal no explicit argument, receiver or expected type fixes is solved by the
+                // arguments themselves, so a rejected argument is reported against the parameter as
+                // kotlinc solved it (`A.bar(null, "")` expects `String`, not the erased bound).
+                if let Some(own) = candidate.generic_sig.as_ref() {
+                    let inferred = crate::symbol_resolver::infer_generic_call_bindings(
+                        own,
+                        parameters.iter().enumerate().map(|(source, &parameter)| {
+                            let argument = args[source];
+                            let actual = self
+                                .callable_reference_types
+                                .get(&argument)
+                                .copied()
+                                .unwrap_or(self.expr_types[argument.0 as usize]);
+                            (shape.parameter_indices[parameter], actual, false)
+                        }),
+                        candidate.call_sig.vararg_index,
+                    );
+                    // A type parameter an enclosing declaration fixes is a real type here, never a
+                    // variable the arguments solve.
+                    let fixed = scope.lexical_tparam_identities();
+                    let mut solved = false;
+                    for (formal, binding) in inferred {
+                        if !bindings.contains_key(formal.as_str())
+                            && !fixed.iter().any(|identity| identity == formal.as_str())
+                        {
+                            bindings.insert(formal, binding);
+                            solved = true;
+                        }
+                    }
+                    if solved {
+                        let params = signature
+                            .params
+                            .iter()
+                            .map(|&parameter| {
+                                crate::types::ty_subst_formals(
+                                    parameter,
+                                    &signature.formals,
+                                    &bindings,
+                                )
+                            })
+                            .collect::<Vec<_>>();
+                        shape.params = shape
+                            .parameter_indices
+                            .iter()
+                            .map(|&parameter| params[parameter])
+                            .collect();
+                    }
+                }
                 let omitted_defaults = map_call_sig_args_with_trailing(
                     args,
                     argument_names,
