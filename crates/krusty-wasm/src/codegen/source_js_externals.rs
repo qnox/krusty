@@ -7,11 +7,16 @@ use krusty::ir::{
 use krusty::types::{type_name, Ty, TyKind, TypeName};
 
 pub(super) fn realize(ir: &mut IrFile) -> Result<(), String> {
+    let package: Vec<String> = ir
+        .package
+        .as_deref()
+        .map(|package| package.split('.').map(str::to_owned).collect())
+        .unwrap_or_default();
     for declaration in &ir.package_functions {
         let Some(external) = &declaration.external else {
             continue;
         };
-        if let Some(recipe) = recipe(declaration, external) {
+        if let Some(recipe) = recipe(declaration, external, &package) {
             if ir
                 .js_externals
                 .insert(declaration.function, recipe)
@@ -31,6 +36,7 @@ pub(super) fn realize(ir: &mut IrFile) -> Result<(), String> {
 fn recipe(
     declaration: &IrPackageFunction,
     external: &IrExternalDeclaration,
+    package: &[String],
 ) -> Option<IrJsExternal> {
     if declaration.context_count != 0
         || declaration.receiver.is_some()
@@ -82,6 +88,7 @@ fn recipe(
         parameters,
         result,
         callbacks,
+        package: package.to_vec(),
     })
 }
 
