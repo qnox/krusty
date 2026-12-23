@@ -115,8 +115,18 @@ impl Emitter<'_> {
                 // `nop`, even though the value itself is not materialized.
                 IrExpr::UnitInstance => {
                     if self.has_retained_mapped_inline_unit_line(expression) {
-                        self.mark_expression_start(expression, code);
-                        code.nop();
+                        if self.transformer_owns_method() {
+                            let on_jump = self
+                                .expression_start_line(expression, code)
+                                .is_some_and(|line| code.mark_line_on_trailing_jump(line));
+                            if !on_jump {
+                                self.mark_expression_start(expression, code);
+                            }
+                            self.owe_closing_nop(code);
+                        } else {
+                            self.mark_expression_start(expression, code);
+                            code.nop();
+                        }
                     }
                     return;
                 }

@@ -50,6 +50,9 @@ pub(super) struct TransformedSuspensions {
     /// The first invoke of an inline lambda parameter in a body kept for inlining: kotlinc marks
     /// the start of every later `Unit`-returning invoke as a suspension point.
     first_inlined_invoke: Option<ExprId>,
+    /// The `nop` of a copied body's closing line, owed to the fall-through return that follows:
+    /// kotlinc writes the function's own closing line before it.
+    owed_closing_nop: Option<usize>,
 }
 
 /// What a local declaration's initializer is, as far as the suspension points kotlinc's coroutine
@@ -75,6 +78,29 @@ pub(super) enum SuspensionResult {
 }
 
 impl Emitter<'_> {
+    /// Owe the `nop` of a copied body's closing line to the return that follows it. The debt
+    /// holds only while no other line is marked in between.
+    pub(super) fn owe_closing_nop(&mut self, code: &CodeBuilder) {
+        self.transformed_suspensions.owed_closing_nop = Some(code.line_marks().len());
+    }
+
+    /// Whether the code still ends on the closing line whose `nop` is owed.
+    pub(super) fn owes_closing_nop(&self, code: &CodeBuilder) -> bool {
+        self.transformed_suspensions.owed_closing_nop == Some(code.line_marks().len())
+    }
+
+    /// Pay the owed closing `nop`, when there is one.
+    pub(super) fn pay_closing_nop(&mut self, code: &mut CodeBuilder) {
+        if self
+            .transformed_suspensions
+            .owed_closing_nop
+            .take()
+            .is_some()
+        {
+            code.nop();
+        }
+    }
+
     /// The declared result of `e` when it is a suspension point the transformer takes.
     /// Whether kotlinc's coroutine transformer builds this method's machine: its suspension
     /// markers are then the transformer's stand-in instructions.
@@ -572,6 +598,7 @@ impl Emitter<'_> {
             inline_lambda_frames: None,
             kept_for_inlining: false,
             first_inlined_invoke: None,
+            owed_closing_nop: None,
         };
         self.suspend_lambda_parameter_reads = machine
             .lambda

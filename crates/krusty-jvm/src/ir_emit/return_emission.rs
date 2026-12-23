@@ -185,12 +185,15 @@ impl Emitter<'_> {
         // transformer took it, so the expansion ends on the `nop` alone.
         let after_frame_nop = code.ends_on_discarded_unit_after_anchor_nop()
             || (self.transformer_owns_method()
-                && value.is_some_and(|value| matches!(self.ir.expr(value), IrExpr::UnitInstance))
-                && code.ends_on_closing_jump_and_nop());
+                && self.owes_closing_nop(code)
+                && value.is_some_and(|value| matches!(self.ir.expr(value), IrExpr::UnitInstance)));
         let fallthrough_line = self.ir.fallthrough_return_line(returned);
         let deferred_line = fallthrough_line
             .or_else(|| value.and_then(|value| self.ir.source_line(value)))
             .filter(|_| after_frame_nop);
+        // The closing line's `nop` follows its mark ahead of the value, which then carries the
+        // return's own line at the physical return.
+        self.pay_closing_nop(code);
         if let Some(line) = fallthrough_line.filter(|_| !after_frame_nop) {
             code.mark_line(line);
             code.nop();

@@ -202,6 +202,33 @@ impl CodeBuilder {
         }
     }
 
+    /// Mark `line` on the jump the code ends on, which an inlined frame's return leaves behind
+    /// its body (it targets the next instruction; its operand is written when the method
+    /// finishes): kotlinc writes the frame's closing line before that return. Returns whether
+    /// the code ended on such a jump; otherwise nothing is marked.
+    pub fn mark_line_on_trailing_jump(&mut self, line: u32) -> bool {
+        const GOTO: u8 = 0xa7;
+        const NOP: u8 = 0x00;
+        let mut end = self.bytes.len();
+        // The `nop` the inliner writes behind the jump belongs to the closing line too.
+        if self.bytes.last() == Some(&NOP) && end > 3 && self.bytes[end - 4] == GOTO {
+            end -= 1;
+        }
+        if end < 3 || self.bytes[end - 3] != GOTO {
+            return false;
+        }
+        let jump = (end - 3) as u16;
+        if self.line_marks.last().is_some_and(|&(pc, _)| pc > jump) {
+            return false;
+        }
+        let line = line.min(u32::from(u16::MAX)) as u16;
+        if self.lines.mark(line) {
+            self.line_marks.push((jump, line));
+            self.line_binds.entry(jump).or_insert(self.next_bind);
+        }
+        true
+    }
+
     /// An entry for `line` at the current offset without consulting the mapper: a line the
     /// inliner copies with an inline body, or the caller's line kotlinc registers again after an
     /// inlined call inside a condition (`markLineNumberAfterInlineIfNeeded`). The line the mapper
@@ -445,17 +472,6 @@ impl CodeBuilder {
 
     pub(crate) fn keeps_dead_lines(&self) -> bool {
         self.dead_line.kept
-    }
-
-    /// Whether the code ends on the jump to the next instruction a spliced lambda's return leaves
-    /// behind its line, and the `nop` that follows it: the closing of an inlined expansion whose
-    /// discarded `Unit` the method's own transformer removed.
-    pub fn ends_on_closing_jump_and_nop(&self) -> bool {
-        const GOTO: u8 = 0xa7;
-        self.line_marks.last().is_some_and(|&(pc, _)| {
-            let pc = usize::from(pc);
-            pc + 4 == self.bytes.len() && self.bytes[pc] == GOTO && self.bytes.last() == Some(&0x00)
-        })
     }
 
     /// Whether the last entry numbers `line` on a `nop` written just behind the cursor, the
