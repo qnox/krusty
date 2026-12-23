@@ -1691,13 +1691,16 @@ impl<'s> CallLinker for Linker<'_, 's> {
         property: bool,
     ) -> Result<Vec<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
         super::same_library_class::declared_override_closure(
-            &self.active_module,
             symbols,
-            self.sources.declarations,
-            self.sources.bodies,
             supertypes,
             property,
-            &|sub, owner| self.applied_supertype(sub, owner),
+            &super::same_library_class::OverrideLookup {
+                module: &self.active_module,
+                declarations: self.sources.declarations,
+                bodies: self.sources.bodies,
+                applied_supertype: &|sub, owner| self.applied_supertype(sub, owner),
+                prepared_origin: &|_| Ok(None),
+            },
         )
     }
 

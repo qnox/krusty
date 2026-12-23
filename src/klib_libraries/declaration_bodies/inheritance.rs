@@ -122,6 +122,21 @@ impl KlibDeclarationBodies {
         body_module: &str,
         declaration: &KlibDeclarationSignature,
     ) -> Result<Vec<KlibDependencyCallable>, &'static str> {
+        let found = self.serialized_overridden_declarations(body_module, declaration)?;
+        if found.is_empty() {
+            return Err("an overridden declaration reaches no serialized declaration");
+        }
+        Ok(found)
+    }
+
+    /// [`Self::overridden_declarations`], answering no declaration when the edge reaches none that
+    /// a library serializes (`Continuation.resumeWith`, declared by a platform stdlib the producer
+    /// graph does not carry bodies for).
+    fn serialized_overridden_declarations(
+        &self,
+        body_module: &str,
+        declaration: &KlibDeclarationSignature,
+    ) -> Result<Vec<KlibDependencyCallable>, &'static str> {
         match self.callee_origin(body_module, declaration) {
             KlibCalleeOrigin::Exact(identity) => return Ok(vec![identity]),
             KlibCalleeOrigin::Ambiguous => {
@@ -129,12 +144,19 @@ impl KlibDeclarationBodies {
             }
             KlibCalleeOrigin::Missing => {}
         }
-        let found = self
-            .inherited(body_module, declaration)
-            .map_err(|()| "an overridden declaration's class is not unique")?;
-        if found.is_empty() {
-            return Err("an overridden declaration reaches no serialized declaration");
-        }
+        self.inherited(body_module, declaration)
+            .map_err(|()| "an overridden declaration's class is not unique")
+    }
+
+    /// [`Self::overridden_closure`] for an edge that may reach no serialized declaration: that is
+    /// no declaration to publish, not a mismatch.
+    pub(crate) fn serialized_overridden_closure(
+        &self,
+        body_module: &str,
+        declaration: &KlibDeclarationSignature,
+    ) -> Result<Vec<KlibDependencyCallable>, &'static str> {
+        let mut found = self.serialized_overridden_declarations(body_module, declaration)?;
+        self.extend_overridden_closure(&mut found)?;
         Ok(found)
     }
 
@@ -147,6 +169,16 @@ impl KlibDeclarationBodies {
         declaration: &KlibDeclarationSignature,
     ) -> Result<Vec<KlibDependencyCallable>, &'static str> {
         let mut found = self.overridden_declarations(body_module, declaration)?;
+        self.extend_overridden_closure(&mut found)?;
+        Ok(found)
+    }
+
+    /// `declaration` and every declaration it overrides, directly or in turn.
+    pub(crate) fn overridden_closure_of(
+        &self,
+        declaration: KlibDependencyCallable,
+    ) -> Result<Vec<KlibDependencyCallable>, &'static str> {
+        let mut found = vec![declaration];
         self.extend_overridden_closure(&mut found)?;
         Ok(found)
     }

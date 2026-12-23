@@ -874,13 +874,33 @@ impl CallLinker for TemplateCalls<'_, '_> {
         property: bool,
     ) -> Result<Vec<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
         super::same_library_class::declared_override_closure(
-            self.module,
             symbols,
-            self.callees.source,
-            self.bodies,
             supertypes,
             property,
-            &|sub, owner| self.applied_supertype(sub, owner),
+            &super::same_library_class::OverrideLookup {
+                module: self.module,
+                declarations: self.callees.source,
+                bodies: self.callees.declarations,
+                applied_supertype: &|sub, owner| self.applied_supertype(sub, owner),
+                prepared_origin: &|signature| match self
+                    .callees
+                    .references
+                    .get(self.module, signature)
+                {
+                    KlibReferenceOrigin::Exact(binding) => Ok(Some(binding.declaration)),
+                    KlibReferenceOrigin::Missing => Ok(None),
+                    KlibReferenceOrigin::Ambiguous => {
+                        let KlibDeclarationSignature::Public(callee) = signature else {
+                            return Err(KlibBodyDeclineReason::SignatureMismatch(
+                                "an object literal overrides an ambiguous accessor".to_owned(),
+                            ));
+                        };
+                        Err(KlibBodyDeclineReason::AmbiguousCalleeOrigin(Box::new(
+                            callee.clone(),
+                        )))
+                    }
+                },
+            },
         )
     }
 

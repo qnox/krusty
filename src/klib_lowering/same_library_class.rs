@@ -231,16 +231,35 @@ pub(super) fn substitute_applied_signature(
     ))
 }
 
+/// What an override edge is resolved against: the body's module and producer graph, the provider's
+/// declarations, and how the body's own bindings answer.
+#[derive(Clone, Copy)]
+pub(super) struct OverrideLookup<'a> {
+    pub(super) module: &'a str,
+    pub(super) declarations: &'a dyn crate::symbol_source::SymbolSource,
+    pub(super) bodies: &'a KlibDeclarationBodies,
+    pub(super) applied_supertype: &'a dyn Fn(Ty, TypeName) -> Option<Ty>,
+    /// The declaration a prepared reference of the body binds the edge's signature to.
+    pub(super) prepared_origin:
+        &'a dyn Fn(
+            &crate::libraries::KlibDeclarationSignature,
+        ) -> Result<Option<KlibDependencyCallable>, KlibBodyDeclineReason>,
+}
+
 /// The exact declarations a lexical class member overrides through its serialized symbols.
 pub(super) fn declared_override_closure(
-    module: &str,
     symbols: &[KlibIrSymbol],
-    declarations: &dyn crate::symbol_source::SymbolSource,
-    bodies: &KlibDeclarationBodies,
     supertypes: &[Ty],
     property: bool,
-    applied_supertype: &dyn Fn(Ty, TypeName) -> Option<Ty>,
+    lookup: &OverrideLookup<'_>,
 ) -> Result<Vec<MemberOverride>, KlibBodyDeclineReason> {
+    let OverrideLookup {
+        module,
+        declarations,
+        bodies,
+        applied_supertype,
+        prepared_origin,
+    } = *lookup;
     let mut seen = crate::fx_hash::HashSet::default();
     let mut records = Vec::new();
     for symbol in symbols {
@@ -252,7 +271,14 @@ pub(super) fn declared_override_closure(
         }
         let edge = crate::klib_libraries::member_signature(&symbol.signature)
             .expect("a public member or accessor has a declaration signature");
-        for identity in bodies.overridden_closure(module, &edge).map_err(mismatch)? {
+        // A body that holds a prepared reference to the declaration binds it there; any other
+        // edge is the declaration the producer published under that signature.
+        let closure = match prepared_origin(&edge)? {
+            Some(identity) => bodies.overridden_closure_of(identity),
+            None => bodies.serialized_overridden_closure(module, &edge),
+        }
+        .map_err(mismatch)?;
+        for identity in closure {
             if seen.insert(identity.clone()) {
                 records.extend(declared_override(
                     identity,
