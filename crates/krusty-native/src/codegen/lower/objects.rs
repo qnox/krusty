@@ -226,6 +226,14 @@ impl<'a> FileLowering<'a> {
             .dispatch(self.ir, self.model.numbers(), class, key)
     }
 
+    /// Whether this unit lays `internal` out itself. A class an earlier support unit laid out is
+    /// in the file only to receive members, so its constructors and instance are that unit's.
+    pub(super) fn lays_out_class(&self, internal: TypeName) -> bool {
+        self.ir.class_id_by_name(internal).is_some_and(|class| {
+            self.ir.classes[class as usize].ownership != krusty::ir::ClassOwnership::EarlierUnit
+        })
+    }
+
     pub(super) fn class_of(&self, internal: TypeName, what: &str) -> Result<ClassId, Unsupported> {
         self.ir.class_id_by_name(internal).ok_or_else(|| {
             declined!(
@@ -280,6 +288,20 @@ impl<'a> FileLowering<'a> {
     /// vtables synthesize — everything a body may reference, before any body is compiled.
     pub(super) fn declare_classes(&mut self) -> Result<(), Unsupported> {
         for class in 0..self.ir.classes.len() as ClassId {
+            if self.ir.classes[class as usize].ownership == krusty::ir::ClassOwnership::EarlierUnit
+            {
+                // An earlier unit owns the class's descriptor, constructors and tables: this unit
+                // adds final members over its layout and reads the descriptor it published.
+                let descriptor = self.earlier_unit_descriptor(class)?;
+                self.classes.push(ClassItems {
+                    descriptor,
+                    published_descriptor: None,
+                    constructor: None,
+                    singleton: None,
+                    secondaries: Vec::new(),
+                });
+                continue;
+            }
             let base = self.class_base(class).to_string();
             let (descriptor, linkable_symbol) = self.declare_descriptor(class, &base)?;
             let published_descriptor =
@@ -549,9 +571,39 @@ impl<'a> FileLowering<'a> {
         Ok(())
     }
 
+    /// The descriptor of `class`, which an earlier support unit defined and published under the
+    /// class's KLIB identity.
+    fn earlier_unit_descriptor(&mut self, class: ClassId) -> Result<DataId, Unsupported> {
+        let name = self.ir.classes[class as usize].fq_name;
+        let identity = self
+            .classifiers
+            .classifier(name)
+            .and_then(|fact| fact.klib_identity.clone())
+            .ok_or_else(|| {
+                declined!(
+                    "a class of an earlier unit with no KLIB identity (`{}`)",
+                    name.render()
+                )
+            })?;
+        let symbol = self
+            .laid_out
+            .published_descriptor(&identity)?
+            .ok_or_else(|| {
+                declined!(
+                    "a class of an earlier unit with no published descriptor (`{}`)",
+                    name.render()
+                )
+            })?;
+        self.import_data(symbol)
+    }
+
     /// Define what `declare_classes` declared.
     pub(super) fn define_classes(&mut self) -> Result<(), Unsupported> {
         for &class in &self.model.order.clone() {
+            if self.ir.classes[class as usize].ownership == krusty::ir::ClassOwnership::EarlierUnit
+            {
+                continue;
+            }
             self.define_descriptor(class)?;
         }
         let accessors: Vec<(Slot, FuncId)> = self
@@ -950,6 +1002,11 @@ impl<'a> FileLowering<'a> {
                 if super::super::super::classes::is_enum(&self.ir.classes[class as usize]) =>
             {
                 self.import_data("kt_type_enum")?
+            }
+            (None, None)
+                if super::classifier_shapes::is_number(self.ir.classes[class as usize].fq_name) =>
+            {
+                self.import_data("kt_type_number")?
             }
             (None, None) => {
                 let parent = self.ir.classes[class as usize].superclass;
@@ -2842,7 +2899,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return self.runtime_call(symbol, &[], any(), &[]);
         }
         // Another module's object is read through the entry its module exports.
-        if self.file.ir.class_id_by_name(classifier).is_none() {
+        if !self.file.lays_out_class(classifier) {
             let instance = krusty::backend::instance_links::InstanceEntry::Object(classifier);
             if let Some(symbol) = self.file.dependency_instances.get(&instance) {
                 let id = self.file.import(symbol, &[], Ty::obj_name(classifier))?;

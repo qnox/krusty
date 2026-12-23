@@ -235,19 +235,6 @@ const THROWABLE_REFERENCE_OFFSETS: &[u32] = &[
 /// [`crate::intrinsics::throwable_descriptor`]'s to know — this adds only the LAYOUT, which
 /// is a fact about emitting a subclass rather than about naming the base.
 pub(super) fn external_base(superclass: TypeName) -> Option<ExternalBase> {
-    // `kotlin.Number` carries NO state — every member it declares is an abstract conversion — so a
-    // subclass of it is laid out exactly as a subclass of `kotlin.Any` is, and it contributes
-    // `Any`'s own three slots. A caller reaching one of those conversions through a `Number`
-    // receiver is a separate question, answered where every runtime-known member is: the file knows
-    // the classes of its own that could stand behind the type, and a conversion takes no arguments.
-    if super::intrinsics::is_number_base(superclass) {
-        return Some(ExternalBase {
-            descriptor: "kt_type_number",
-            fields_end: HEADER_SIZE,
-            reference_offsets: &[],
-            any_slots: KOTLIN_ANY_SLOTS,
-        });
-    }
     // Each of these wears `KThrowable`'s layout and `Throwable`'s own `toString`; only the
     // descriptor — and so the position in the `catch`-matching chain — differs.
     let descriptor = super::intrinsics::throwable_descriptor(superclass)?;
@@ -1160,6 +1147,44 @@ mod tests {
             error.contains("superclass declared outside this file"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_final_member_added_to_a_class_of_an_earlier_unit_is_called_directly() {
+        // The unit that owns the class laid out its table, which holds none of the members a later
+        // unit adds: a call reaches the added member by its own symbol, never through a slot.
+        let mut ir = IrFile::default();
+        let owned = class(&mut ir, "Owned", "kotlin/Any", 0);
+        ir.classes[owned as usize].fields = vec![field("value", Ty::Int)];
+        ir.classes[owned as usize].ownership = krusty::ir::ClassOwnership::EarlierUnit;
+        ir.classes[owned as usize].is_open = false;
+        let added = add_method(
+            &mut ir,
+            owned,
+            function("added", "Owned", vec![Ty::Int], Ty::Unit, false),
+        );
+        let model = build(&ir).expect("an earlier unit's class is laid out");
+        assert!(model.is_direct(added));
+        assert_eq!(model.layout(owned).fields[0].offset, 8);
+        assert_eq!(model.layout(owned).instance_size, 16);
+    }
+
+    #[test]
+    fn a_member_added_to_an_open_class_of_an_earlier_unit_is_not_called_directly() {
+        // A subclass may override the added member, so a call through the class's type must keep
+        // reaching it through a slot: only the members of a final class skip the earlier unit's
+        // table.
+        let mut ir = IrFile::default();
+        let owned = class(&mut ir, "Owned", "kotlin/Any", 0);
+        ir.classes[owned as usize].ownership = krusty::ir::ClassOwnership::EarlierUnit;
+        ir.classes[owned as usize].is_open = true;
+        let added = add_method(
+            &mut ir,
+            owned,
+            function("added", "Owned", vec![Ty::Int], Ty::Unit, false),
+        );
+        let model = build(&ir).expect("an open earlier-unit class keeps its slot path");
+        assert!(!model.is_direct(added));
     }
 
     #[test]
