@@ -69,6 +69,8 @@ impl Emitter<'_> {
         node: &IrExpr,
         code: &mut CodeBuilder,
     ) -> bool {
+        // A discarded chain keeps its own line rows.
+        self.safe_call_chain_members.insert(expression);
         if let IrExpr::Block {
             value: Some(value), ..
         } = node
@@ -246,12 +248,101 @@ impl Emitter<'_> {
                 label
             }
         };
+        self.safe_call_chain_null_results
+            .insert(label, *null_result);
         self.safe_call_null_exits.insert(inner, (label, false));
         // This block's temporary is stored after the inner guard's jump.
         self.safe_call_exit_temporaries
             .entry(label)
             .or_default()
             .push(temporary);
+    }
+}
+
+impl Emitter<'_> {
+    /// kotlinc writes the line of a folded safe-call chain's innermost selector before the chain's
+    /// own marks, and again at the chain's shared null exit (the `null` of that innermost guard).
+    /// This marks the first on entry to the outermost block of a chain of two or more safe calls.
+    pub(super) fn mark_safe_call_chain_start(&mut self, block: u32, code: &mut CodeBuilder) {
+        if !self.ir.safe_calls.contains(&block) || self.safe_call_chain_members.contains(&block) {
+            return;
+        }
+        if self.safe_call_chain_is_elvis_operand(block) {
+            return;
+        }
+        let mut members = Vec::new();
+        let mut current = block;
+        let mut innermost = None;
+        while let Some((null_result, next)) = self.safe_call_chain_link(current) {
+            innermost = Some(null_result);
+            let Some(next) = next else { break };
+            members.push(next);
+            current = next;
+        }
+        if members.is_empty() {
+            return;
+        }
+        self.safe_call_chain_members.extend(members);
+        if let Some(line) = innermost.and_then(|null| self.expression_start_line(null, code)) {
+            code.mark_line(line);
+        }
+    }
+
+    /// An elvis folded into the chain has its own line rows.
+    fn safe_call_chain_is_elvis_operand(&self, block: u32) -> bool {
+        crate::line_numbers::is_elvis_operand(self.ir, block)
+    }
+
+    /// The `null` of the innermost guard when `block` is the outermost block of a chain of two or
+    /// more safe calls: the line kotlinc gives the chain's start.
+    pub(super) fn safe_call_chain_start_anchor(&self, block: u32) -> Option<u32> {
+        if !self.ir.safe_calls.contains(&block)
+            || self.safe_call_chain_members.contains(&block)
+            || self.safe_call_chain_is_elvis_operand(block)
+        {
+            return None;
+        }
+        let mut current = block;
+        let mut innermost = None;
+        let mut depth = 0;
+        while let Some((null_result, next)) = self.safe_call_chain_link(current) {
+            innermost = Some(null_result);
+            depth += 1;
+            let Some(next) = next else { break };
+            current = next;
+        }
+        innermost.filter(|_| depth >= 2)
+    }
+
+    /// The `null` result of the guard of safe-call `block` and the safe-call block that
+    /// initializes its receiver temporary, when there is one.
+    fn safe_call_chain_link(&self, block: u32) -> Option<(u32, Option<u32>)> {
+        let IrExpr::Block {
+            stmts,
+            value: Some(guard),
+        } = self.ir.expr(block)
+        else {
+            return None;
+        };
+        if !self.ir.null_guards.contains(guard) {
+            return None;
+        }
+        let IrExpr::When { branches, .. } = self.ir.expr(*guard) else {
+            return None;
+        };
+        let [(Some(_), null_result), (None, _)] = branches.as_slice() else {
+            return None;
+        };
+        let next = match stmts.as_slice() {
+            [variable] => match self.ir.expr(*variable) {
+                IrExpr::Variable {
+                    init: Some(init), ..
+                } if self.ir.safe_calls.contains(init) => Some(*init),
+                _ => None,
+            },
+            _ => None,
+        };
+        Some((*null_result, next))
     }
 }
 

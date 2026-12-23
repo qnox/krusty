@@ -187,6 +187,7 @@ impl Emitter<'_> {
     /// its kind marks there, then a suspend callee's call line (see
     /// [`Self::mark_suspend_call_line`]).
     pub(super) fn mark_value_entry_lines(&mut self, expression: ExprId, code: &mut CodeBuilder) {
+        self.mark_safe_call_chain_start(expression, code);
         self.mark_value_expression_start(expression, code);
         self.mark_suspend_call_line(expression, code);
     }

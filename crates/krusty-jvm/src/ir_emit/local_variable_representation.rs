@@ -791,7 +791,12 @@ impl Emitter<'_> {
             {
                 self.mark_expression_line(initializer, line, code);
             } else {
-                self.mark_expression_start(initializer, code);
+                // The store re-marks the chain's start, which kotlinc puts on the innermost
+                // selector of a safe-call chain.
+                let start = self
+                    .safe_call_chain_start_anchor(initializer)
+                    .unwrap_or(initializer);
+                self.mark_expression_start(start, code);
             }
         }
         self.adapt_physical_operand(source, semantic, Some(semantic_ty), slot_ty, code);

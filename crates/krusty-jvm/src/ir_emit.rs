@@ -4106,6 +4106,10 @@ struct Emitter<'a> {
     /// A chain's receiver temporaries declared after its first guard already jumped to the shared
     /// null exit, by that exit: none of them is assigned on every path into it.
     safe_call_exit_temporaries: HashMap<Label, Vec<u32>>,
+    /// The `null` of the innermost guard linked into each folded chain's shared null exit.
+    safe_call_chain_null_results: HashMap<Label, u32>,
+    /// The safe-call blocks nested inside a chain whose outermost block already marked the chain.
+    safe_call_chain_members: HashSet<u32>,
     /// Every `Variable` index → the JVM type of the slot it owns (file-wide); a `value_ty(GetValue)`
     /// fallback for a slot not registered in `slots` (queried before its declaration emits, or after
     /// its block's scope closed — e.g. an inline result temporary a discarded block reads).
@@ -4314,6 +4318,8 @@ impl<'a> Emitter<'a> {
             stack_resident_value: None,
             active_safe_call_selector: None,
             safe_call_exit_temporaries: HashMap::default(),
+            safe_call_chain_null_results: HashMap::default(),
+            safe_call_chain_members: HashSet::default(),
             var_types: collect_body_var_types(ir, roots.iter().copied()),
             value_stores: non_null_operands::ValueStores::collect(ir, &roots),
             checked_parameters: HashSet::default(),
