@@ -87,11 +87,20 @@ fn companion_of(
         })
 }
 
-/// The companion objects the bound `typeOf` calls of `ir` read.
-pub fn companions(ir: &IrFile, facts: &TargetCallFacts<'_>) -> Vec<TypeName> {
+/// The companion objects of the classes a `typeOf` call is bound to; a class without one is
+/// reported where the call is realized.
+pub fn companions(
+    classifiers: &dyn krusty::backend::BackendClassifierSource,
+    classes: &[TypeName],
+) -> Vec<TypeName> {
     let mut companions = Vec::new();
-    for call in type_of_calls(ir, facts) {
-        if let Ok(companion) = companion_of(facts, call.argument) {
+    for class in classes {
+        let companion = classifiers.classifier(*class).and_then(|fact| {
+            fact.companion
+                .as_ref()
+                .map(|(_field, companion)| *companion)
+        });
+        if let Some(companion) = companion {
             if !companions.contains(&companion) {
                 companions.push(companion);
             }

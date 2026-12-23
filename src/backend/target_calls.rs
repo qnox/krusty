@@ -22,9 +22,9 @@ pub struct TargetCallFacts<'a> {
 /// diagnostic of the program, not a compiler invariant.
 pub type TargetCallRealization = fn(&mut IrFile, &TargetCallFacts<'_>) -> Result<(), String>;
 
-/// The objects a target's rewritten calls read, which a dependency unit closes over before it is
-/// cut.
-pub type TargetBoundObjects = fn(&IrFile, &TargetCallFacts<'_>) -> Vec<TypeName>;
+/// The objects a target's rewritten calls read once their type arguments are the classes given:
+/// what the dependency closure roots for them.
+pub type TargetBoundObjects = fn(&dyn BackendClassifierSource, &[TypeName]) -> Vec<TypeName>;
 
 /// What a target does with the calls it realizes itself: the rewrite of an emitted file's IR, and
 /// the objects its rewritten calls read.
@@ -32,6 +32,21 @@ pub type TargetBoundObjects = fn(&IrFile, &TargetCallFacts<'_>) -> Vec<TypeName>
 pub struct TargetCalls {
     pub realize: TargetCallRealization,
     pub bound_objects: TargetBoundObjects,
+}
+
+/// Whether `realization` is exactly `kotlinx.cinterop.typeOf`.
+pub fn is_type_of(realization: &crate::libraries::ExternalCallableRealization) -> bool {
+    realization.declaration_owner.is_some_and(|owner| {
+        DependencyCallableSignature {
+            owner,
+            name: &realization.callable.name,
+            kind: realization.kind,
+            parameters: &realization.callable.params,
+            result: realization.callable.ret,
+            declaration: realization.declaration_signature.as_ref(),
+        }
+        .is_cvariable_type_of()
+    })
 }
 
 /// The external callees `ir` calls that are exactly `kotlinx.cinterop.typeOf`.
@@ -50,19 +65,7 @@ pub fn type_of_targets(ir: &IrFile, provider: &dyn SemanticPlatform) -> Vec<Exte
         }
         if provider
             .external_callable(*target)
-            .is_some_and(|realization| {
-                realization.declaration_owner.is_some_and(|owner| {
-                    DependencyCallableSignature {
-                        owner,
-                        name: &realization.callable.name,
-                        kind: realization.kind,
-                        parameters: &realization.callable.params,
-                        result: realization.callable.ret,
-                        declaration: realization.declaration_signature.as_ref(),
-                    }
-                    .is_cvariable_type_of()
-                })
-            })
+            .is_some_and(|realization| is_type_of(&realization))
         {
             targets.push(*target);
         }
