@@ -359,6 +359,22 @@ pub(super) fn record(
     let singletons = singletons_class(ir, source.file_name);
     // The class's source name, which a lambda's trace string spells.
     let singletons_name = singletons.render().replace('/', ".");
+    let initialized_locals = ir
+        .exprs
+        .iter()
+        .enumerate()
+        .filter_map(|(declaration, node)| match node {
+            IrExpr::Variable {
+                init: Some(init),
+                named: true,
+                ..
+            } => ir
+                .value_names
+                .get(&(declaration as u32))
+                .map(|name| (*init, name.clone())),
+            _ => None,
+        })
+        .collect::<HashMap<_, _>>();
     let scope = BodyScope {
         calls: &calls,
         positions: &positions,
@@ -369,6 +385,7 @@ pub(super) fn record(
         singletons: &singletons_name,
         singleton_creation,
         runtime: &*runtime,
+        initialized_locals: &initialized_locals,
     };
     let mut functions = Vec::new();
     let mut composable_lambdas = Vec::new();
@@ -711,14 +728,15 @@ refusal: true,
                     });
                     continue;
                 }
-                // A remembered lambda's `rememberComposableLambda` call is a group of its own,
-                // which the function's source information lists before the call it is passed to.
+                // A remembered lambda's `rememberComposableLambda` call is a group of its own
+                // (a result lambda is a plain function value, not remembered), which the function's source information lists before the call it is passed to.
                 bucketed[bucket].extend(
                     lambda_arguments
                         .iter()
                         .filter(|argument| {
                             argument.call == call
                                 && argument.captures
+                                && argument.result == Ty::Unit
                                 && !scope.places_lambda(ir, argument.call, argument.lambda)
                         })
                         .filter_map(|argument| source.expression_span(ir, argument.lambda))
@@ -1820,6 +1838,9 @@ struct LambdaIdentity<'a> {
     path: &'a KeyPath<'a>,
     callee: Option<&'a str>,
     sibling: u32,
+    /// The local the call initializes, which the durable key path enters between the call and the
+    /// scope that holds it.
+    variable: Option<&'a str>,
 }
 
 /// The function whose body passes composable lambdas: its durable key path, qualified name and id.
@@ -1851,6 +1872,8 @@ struct BodyScope<'a> {
     singleton_creation: SingletonCreation,
     /// The runtime, which decides the stability of the types a lambda is called with.
     runtime: &'a dyn PluginRuntime,
+    /// The source name of the local each call initializes.
+    initialized_locals: &'a HashMap<ExprId, String>,
 }
 
 impl BodyScope<'_> {
@@ -1866,17 +1889,32 @@ impl BodyScope<'_> {
     ) {
         for argument in owner.arguments {
             let callee = callee_name(ir, self.source, argument.call);
-            let sibling = owner
-                .direct
-                .iter()
-                .take_while(|&&call| call != argument.call)
-                .filter(|&&call| callee.is_some() && callee_name(ir, self.source, call) == callee)
-                .count() as u32;
+            let variable = self
+                .initialized_locals
+                .get(&argument.call)
+                .map(String::as_str);
+            // A call under a local is the only child of that scope; the others count the earlier
+            // calls of their callee among the body's own statements.
+            let sibling = if variable.is_some() {
+                0
+            } else {
+                owner
+                    .direct
+                    .iter()
+                    .take_while(|&&call| call != argument.call)
+                    .filter(|&&call| {
+                        callee.is_some()
+                            && !self.initialized_locals.contains_key(&call)
+                            && callee_name(ir, self.source, call) == callee
+                    })
+                    .count() as u32
+            };
             let key = owner.path.lambda_key(
                 &argument.signature,
                 callee.unwrap_or_default(),
                 sibling,
                 argument.parameter,
+                variable,
             );
             let memoization = match (
                 self.places_lambda(ir, argument.call, argument.lambda),
@@ -1907,6 +1945,7 @@ impl BodyScope<'_> {
                     path: owner.path,
                     callee,
                     sibling,
+                    variable,
                 },
                 direct_calls,
                 rejections,
@@ -2175,6 +2214,7 @@ impl BodyScope<'_> {
             path,
             callee,
             sibling,
+            variable,
         } = identity;
         if matches!(memoization, Memoization::Inline { .. }) {
             if argument.result != Ty::Unit {
@@ -2201,6 +2241,7 @@ impl BodyScope<'_> {
                     path,
                     callee,
                     sibling,
+                    variable,
                 },
                 direct_calls,
                 rejections,
@@ -2315,6 +2356,7 @@ impl BodyScope<'_> {
             identity.callee.unwrap_or_default(),
             identity.sibling,
             argument.parameter,
+            identity.variable,
         );
         let inner_owner = match memoization {
             Memoization::Singleton => format!("{}.lambda${key}", self.singletons),
@@ -2378,6 +2420,7 @@ impl BodyScope<'_> {
                         .filter(|inner| {
                             inner.call == call
                                 && inner.captures
+                                && inner.result == Ty::Unit
                                 && !self.places_lambda(ir, inner.call, inner.lambda)
                         })
                         .filter_map(|inner| self.source.expression_span(ir, inner.lambda))

@@ -755,6 +755,8 @@ fn result_lambda_group(
     let receiver = ir.add_expr(IrExpr::GetValue(slots.composer));
     let key = ir.add_expr(IrExpr::Const(IrConst::Int(lambda.key)));
     let start = runtime::call(ir, &runtime.start_replace_group, Some(receiver), vec![key]);
+    // kotlinc opens the group at the lambda's own line, which starts the line table.
+    mark_line(ir, start, lambda.opening_line);
     let mut statements = vec![start];
     if let Some(information) = lambda
         .source_information
@@ -770,15 +772,34 @@ fn result_lambda_group(
             vec![composer, text],
         ));
     }
-    let slot = next_value_slot(ir, function);
-    let computed = ir.add_expr(IrExpr::Variable {
-        index: slot,
-        ty: result,
-        init: Some(value),
-        named: false,
-    });
+    // kotlinc keeps a constant result in the `return` after the group ends; any other value is
+    // computed before the group closes and held in a local across the trace and group exit.
+    let constant = {
+        let mut tail = value;
+        while let IrExpr::Block {
+            stmts,
+            value: Some(inner),
+        } = &ir.exprs[tail as usize]
+        {
+            if !stmts.is_empty() {
+                break;
+            }
+            tail = *inner;
+        }
+        matches!(ir.exprs[tail as usize], IrExpr::Const(_))
+    };
     let mut body_statements = leading.to_vec();
-    body_statements.push(computed);
+    let slot = (!constant).then(|| {
+        let slot = next_value_slot(ir, function);
+        let computed = ir.add_expr(IrExpr::Variable {
+            index: slot,
+            ty: result,
+            init: Some(value),
+            named: false,
+        });
+        body_statements.push(computed);
+        slot
+    });
     statements = traced_statements(
         ir,
         runtime,
@@ -795,13 +816,17 @@ fn result_lambda_group(
         Some(receiver),
         Vec::new(),
     ));
-    let value = ir.add_expr(IrExpr::GetValue(slot));
-    ir.exprs[returned as usize] = IrExpr::Return(Some(value));
+    if let Some(slot) = slot {
+        let value = ir.add_expr(IrExpr::GetValue(slot));
+        ir.exprs[returned as usize] = IrExpr::Return(Some(value));
+    }
     statements.push(returned);
     ir.exprs[body.block as usize] = IrExpr::Block {
         stmts: statements,
         value: None,
     };
+    // kotlinc builds the group without offsets: the first line is its first statement's.
+    ir.take_statement_line(body.block);
     ir.set_logical_type(
         lambda.lambda,
         runtime::composable_callback(&lambda.parameter_types(), result),
