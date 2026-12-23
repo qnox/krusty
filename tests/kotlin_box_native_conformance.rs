@@ -1072,6 +1072,33 @@ fn expect_worker_termination(stem: &str, process_scheduled: bool, expected: &str
     assert_eq!(outcome, Outcome::Pass, "{stem}");
 }
 
+/// PLATFORM-SPECIFIC: `kotlin.native.runtime.GC` exists only on Native, so there is no JVM oracle.
+/// `GC.lastGCInfo` is read by the standard library's own bodies, which call members of classes
+/// private to the library, some of them `external` and bound to the runtime by their symbol: a call
+/// edge to one has no provider to resolve to, so it is no callee of the lowered body.
+#[test]
+fn native_reading_the_last_collection_reaches_external_members_of_private_library_classes() {
+    let source = "@file:OptIn(kotlin.native.runtime.NativeRuntimeApi::class, kotlin.ExperimentalStdlibApi::class)\n\
+         import kotlin.native.runtime.GC\n\
+         fun box(): String {\n\
+         \x20   GC.collect()\n\
+         \x20   val info = GC.lastGCInfo ?: return \"FAIL: no collection recorded\"\n\
+         \x20   val after = info.memoryUsageAfter.values.sumOf { it.totalObjectsSizeBytes }\n\
+         \x20   return if (after >= 0) \"OK\" else \"after=\" + after\n\
+         }\n";
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeGcLastInfo",
+        &[("nativeGcLastInfo.kt".to_string(), source.to_string())],
+        source,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeGcLastInfo");
+}
+
 /// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
 /// oracle; the expected log is kotlinc-native's. `requestTermination` is `external`, bound to the
 /// runtime by `@GCUnsafeCall("Kotlin_Worker_requestTerminationWorkerInternal")`. With
