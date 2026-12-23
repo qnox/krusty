@@ -5,6 +5,8 @@
 //! for compiled bodies ([`SameModuleInlining::CompiledBodies`]) receives the calls whose shape it
 //! inlines that way; every other call is expanded in IR, for a named reason.
 
+mod parameter_uses;
+
 use super::super::BodyLowering;
 use crate::fir::{
     CallableId, DeclarationFlags, FirBody, FirCapture, FirCaptureSource, LocalValueId,
@@ -37,15 +39,17 @@ pub(in super::super) enum ExpansionReason {
     /// expands the function's template splices its own literal for that parameter, which reaches
     /// the literal only through an expanded body.
     InlineParameterInNestedLiteral,
-    /// The callee is a suspend function, or the call is written in a suspend inline function.
-    /// Such a function's template is expanded in IR at its call sites, and the calls it holds are
-    /// expanded with it.
+    /// The callee is a suspend function that is not private, or the call is written in a suspend
+    /// inline function. Such a function's template is expanded in IR at its call sites, and the
+    /// calls it holds are expanded with it.
     SuspendCallee,
     /// The call omits an argument that has a default.
     DefaultArguments,
     /// A parameter (or the receiver) of the callee that is itself inlined has a suspend function
-    /// type, whose lambdas suspend inside the caller's state machine. A `noinline` one is only
-    /// passed on as a value, so its call keeps to the compiled body.
+    /// type, whose lambdas suspend inside the caller's state machine, and the callee's compiled
+    /// body does not place them: it is not a private suspend function that only invokes the
+    /// parameter. A `noinline` one is only passed on as a value, so its call keeps to the compiled
+    /// body.
     SuspendFunctionParameter,
     /// The callee has no body of its own in this file's IR.
     NoTemplate,
@@ -149,7 +153,12 @@ impl BodyLowering<'_> {
         let Some(header) = self.index.declaration_header(declaration) else {
             return Some(ExpansionReason::NoTemplate);
         };
-        if header.flags.has(DeclarationFlags::SUSPEND) {
+        // A private `suspend inline` function is only ever inlined: kotlinc writes no state
+        // machine for it, so its compiled body is the one method, with the suspension markers
+        // kotlinc's inliner places. Every other suspend callee stays an expansion until its
+        // compiled body reaches parity.
+        let suspend_callee = header.flags.has(DeclarationFlags::SUSPEND);
+        if suspend_callee && !self.ir.method_visibility(function).is_private() {
             return Some(ExpansionReason::SuspendCallee);
         }
         let suspend_function =
@@ -158,18 +167,32 @@ impl BodyLowering<'_> {
             return Some(ExpansionReason::NoTemplate);
         };
         let modifiers = self.ir.declared_inline_modifiers(function);
-        if signature
+        let inlined_suspend_parameters: Vec<usize> = signature
             .parameters
             .iter()
             .enumerate()
-            .any(|(index, parameter)| {
+            .filter(|&(index, parameter)| {
                 suspend_function(parameter.get())
                     && modifiers.get(index) != Some(&InlineParameterModifier::Noinline)
             })
-            || callable
-                .shape
-                .extension_receiver
-                .is_some_and(|receiver| suspend_function(receiver.get()))
+            .map(|(index, _)| index)
+            .collect();
+        let suspend_receiver = callable
+            .shape
+            .extension_receiver
+            .is_some_and(|receiver| suspend_function(receiver.get()));
+        // A suspend lambda a non-suspend callee inlines suspends inside the caller's machine, which
+        // the expansion builds. A suspend callee's compiled body places the lambda at the invokes
+        // it holds, as kotlinc's inliner does, when it does nothing else with it.
+        let places_in_compiled_body = suspend_callee
+            && !suspend_receiver
+            && parameter_uses::places_each_in_compiled_body(
+                self.ir,
+                function,
+                callable.shape.extension_receiver.is_some(),
+                &inlined_suspend_parameters,
+            );
+        if !places_in_compiled_body && (suspend_receiver || !inlined_suspend_parameters.is_empty())
         {
             return Some(ExpansionReason::SuspendFunctionParameter);
         }
