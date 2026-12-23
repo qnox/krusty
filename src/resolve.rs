@@ -8644,12 +8644,11 @@ impl<'a> Checker<'a> {
                                         .flatten()
                                     {
                                         if let TyKind::Fun(signature) = expected.non_null().kind() {
-                                            return c.check_lambda_with_fixed_function_type_and_params_labeled(
+                                            return c.check_shaped_lambda_literal(
                                                 scope,
                                                 a,
-                                                signature,
-                                                &pts[i],
-                                                signature.has_receiver,
+                                                (signature, &pts[i]),
+                                                (argument_lambda_shape, i),
                                                 call_fn_name.as_deref(),
                                             );
                                         }
