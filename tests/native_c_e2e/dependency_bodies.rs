@@ -295,6 +295,7 @@ fn an_official_library_body_calls_platform_posix_served_by_the_runtime() {
 // PLATFORM-SPECIFIC: `platform.posix` is the Kotlin/Native platform library.
 const STRUCT_SIZE_PRODUCER: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+@file:Suppress(\"DEPRECATION_ERROR\")
 package lib
 
 import kotlinx.cinterop.alignOf
@@ -310,6 +311,7 @@ fun mutexAlign(): Int = alignOf<pthread_mutex_t>()
 ";
 
 const STRUCT_SIZE_CONSUMER: &str = "\
+@file:Suppress(\"DEPRECATION_ERROR\")
 import kotlinx.cinterop.typeOf
 import lib.mutexAlign
 import lib.mutexSize
