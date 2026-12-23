@@ -20,37 +20,7 @@ fn portable_reified_kclass_and_static_setter_line_numbers_match_kotlinc() {
 
 #[test]
 fn jvm_reified_kclass_and_static_field_writes_match_kotlinc() {
-    let source = r#"
-import kotlin.reflect.KClass
-
-var topVar: KClass<*>? = null
-@JvmField var fieldTop: KClass<*>? = null
-var sinkK: KClass<*>? = null
-private var privSink: KClass<*>? = null
-var sinkJ: Class<*>? = null
-
-inline fun <reified T> asKClass(): KClass<*> = T::class
-
-inline fun <reified T> assignKClass() {
-    sinkK = T::class
-}
-
-private inline fun <reified T> assignPrivateKClass() {
-    privSink = T::class
-}
-
-fun caller(): String {
-    assignKClass<String>()
-    assignPrivateKClass<String>()
-    topVar =
-        String::class
-    fieldTop =
-        String::class
-    sinkJ =
-        String::class.java
-    return "${asKClass<String>().simpleName}:${privSink?.simpleName}:${sinkJ?.simpleName}"
-}
-"#;
+    let source = include_str!("box_regressions/jvmReifiedKClassLines.kt");
     let classes = common::classes_against_kotlinc_module(&[("JvmReifiedLines.kt", source)]);
     let differences = classes.differences();
     assert!(
