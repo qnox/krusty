@@ -159,6 +159,7 @@ impl Backend for WasmBackend {
             target_calls: Some(krusty::backend::target_calls::TargetCalls {
                 realize: krusty::backend::ktype_objects::realize,
                 bound_objects: None,
+                added_constructors: None,
             }),
         })
     }

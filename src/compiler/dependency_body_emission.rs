@@ -523,6 +523,33 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             }
         }
     }
+    // The constructors the target's rewrites build for the calls the library bodies make are rooted
+    // like the array classes' above, so a unit is cut once with each one's superclasses.
+    let added_constructors = backend
+        .common_ir_preparation()
+        .and_then(|preparation| preparation.target_calls)
+        .and_then(|calls| calls.added_constructors)
+        .map(|added| {
+            let reachable: Vec<_> = runtime
+                .iter()
+                .filter_map(|root| root.klib_body_callable())
+                .chain(ordinary.iter().cloned())
+                .collect();
+            emitted_roots::rewrite_added_constructors(platform, bodies, &reachable, &|callee| {
+                added(platform, callee)
+            })
+        })
+        .unwrap_or_default();
+    for realization in &added_constructors {
+        if let Some(root) = realization.klib_body_callable() {
+            if !ordinary
+                .iter()
+                .any(|known| known.identity() == root.identity())
+            {
+                ordinary.push(root);
+            }
+        }
+    }
     let mut dispatched_calls = HashSet::default();
     for use_ in uses {
         match emitted_roots::dispatched_source_calls(use_.file) {
