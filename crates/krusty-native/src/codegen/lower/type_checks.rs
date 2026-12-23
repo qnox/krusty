@@ -136,6 +136,21 @@ impl<'a> FileLowering<'a> {
         Some(self.classes[class as usize].descriptor)
     }
 
+    /// Whether `ty` is a library object that no unit of the program materialized, so that
+    /// [`Self::type_descriptor`] found no descriptor published for it. Its one instance is made
+    /// where its class is emitted, so with no class emitted there is no instance to test, and a
+    /// type test of it answers `false`.
+    pub(super) fn is_unmaterialized_library_object(&self, ty: Ty) -> bool {
+        ty.non_null()
+            .obj_internal()
+            .and_then(|name| self.classifiers.classifier(name))
+            .is_some_and(|fact| {
+                fact.kind == krusty::libraries::TypeKind::Object
+                    && !fact.source
+                    && fact.klib_identity.is_some()
+            })
+    }
+
     /// The runtime descriptor for a represented type: a class of this file or of another file of
     /// the module, or a built-in.
     pub(super) fn type_descriptor(&mut self, ty: Ty) -> Result<Option<DataId>, Unsupported> {
@@ -147,6 +162,16 @@ impl<'a> FileLowering<'a> {
             .and_then(|name| super::representation::runtime_value_box(self.classifiers, name))
         {
             return self.import_data(runtime.descriptor).map(Some);
+        }
+        // `kotlin.Number` is laid out from the stdlib KLIB for subclass vtables, while its runtime
+        // marker `kt_type_number` is the shared ancestor of both laid-out `Number` subclasses and
+        // boxed primitives. Type checks and `Number::class` must therefore name `kt_type_number`
+        // even when `kotlin.Number` has a published layout.
+        if target
+            .obj_internal()
+            .is_some_and(super::classifier_shapes::is_number)
+        {
+            return self.import_data("kt_type_number").map(Some);
         }
         if let Some(descriptor) = self.declared_class_descriptor(target) {
             return Ok(Some(descriptor));
@@ -213,15 +238,6 @@ impl<'a> FileLowering<'a> {
             Ty::UShort => "kt_type_ushort",
             Ty::UInt => "kt_type_uint",
             Ty::ULong => "kt_type_ulong",
-            // Kotlin's two built-in supertypes of the value types. Neither has instances of its
-            // own, so each is a descriptor the boxes point at — which is why naming one here is
-            // enough for `is` and needs nothing at the site.
-            _ if target
-                .obj_internal()
-                .is_some_and(super::classifier_shapes::is_number) =>
-            {
-                "kt_type_number"
-            }
             // `Unit` reaches a type check spelled as the object it is rather than as the carrier
             // `Ty::Unit` names, and it is one type either way.
             _ if target

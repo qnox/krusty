@@ -686,6 +686,7 @@ pub(crate) fn remap_direct_children(
             exprs.iter_mut().for_each(|value| *value = map(*value));
         }
         IrExpr::KClassLiteral { value, .. } => map_option(value, &mut map),
+        IrExpr::EnumEntry { self_receiver, .. } => map_option(self_receiver, &mut map),
         IrExpr::LocalDelegateAccess(access) => {
             access.delegate = map(access.delegate);
             map_option(&mut access.dispatch_receiver, &mut map);
@@ -700,7 +701,6 @@ pub(crate) fn remap_direct_children(
         | IrExpr::GetStatic(_)
         | IrExpr::Break { .. }
         | IrExpr::Continue { .. }
-        | IrExpr::EnumEntry { .. }
         | IrExpr::ExternalStaticField { .. }
         | IrExpr::ExternalStaticInstance { .. }
         | IrExpr::StaticInstance { .. }
@@ -1065,6 +1065,7 @@ mod tests {
         let mut ir = IrFile::default();
         let receiver = ir.add_expr(super::super::IrExpr::UnitInstance);
         let callee = super::super::Callee::External {
+            delegated_forwarder: None,
             target: crate::fir::ExternalCallableId::from_raw(7),
             default_provider: None,
             params: Vec::new(),

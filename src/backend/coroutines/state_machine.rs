@@ -978,6 +978,7 @@ fn failure_result(
 ) -> ExprId {
     let failure = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
+            delegated_forwarder: None,
             target: runtime.create_failure,
             default_provider: None,
             params: vec![Ty::obj_name(type_name("kotlin/Throwable"))],
@@ -1039,6 +1040,7 @@ fn notify_completion(
     ir.set_logical_type(completion, completion_ty);
     let call = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
+            delegated_forwarder: None,
             target: resume_with,
             default_provider: None,
             params: vec![result_ty],

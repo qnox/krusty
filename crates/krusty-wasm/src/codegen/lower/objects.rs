@@ -44,7 +44,7 @@ mod override_bridges;
 mod root_any;
 mod unrealized_members;
 
-pub(super) use unrealized_members::holds_unprinted_values;
+pub(super) use unrealized_members::UnprintedValues;
 
 #[cfg(test)]
 mod tests;
@@ -248,17 +248,7 @@ impl Body<'_> {
         self.allocate(class)?;
         self.code.local_tee(object);
         for (index, (arg, param)) in args.iter().zip(params).enumerate() {
-            let element = self.ir.classes[class as usize]
-                .ctor_args
-                .get(index)
-                .and_then(|argument| argument.field_index)
-                .and_then(|field| {
-                    self.ir
-                        .shared_class_capture_fields
-                        .get(&(class, field))
-                        .copied()
-                });
-            if let Some(element) = element {
+            if let Some(element) = self.ir.constructor_shared_cell_element(class, index) {
                 self.pass_shared_capture(*arg, element)?;
             } else {
                 self.argument(*arg, param)?;
@@ -437,7 +427,12 @@ impl Body<'_> {
             return self.direct_method_call(class, function, receiver, args);
         }
         let tables = &self.file_classes()?.tables;
-        if tables.table(class).direct_methods.contains(&function) {
+        // A private interface member reaches no implementor's table: it is the member itself
+        // that runs.
+        if tables.table(class).direct_methods.contains(&function)
+            || (self.ir.classes[class as usize].is_interface
+                && self.ir.method_visibility(function) == krusty::types::Visibility::Private)
+        {
             return self.direct_method_call(class, function, receiver, args);
         }
         let key = function_key(self.ir, class, function);
@@ -714,28 +709,6 @@ impl Body<'_> {
             .map(Some)
     }
 
-    fn interface_property_signature(
-        &self,
-        property: PropertyId,
-    ) -> Result<(&[Ty], Ty), Unsupported> {
-        match self.ir.local_property_layouts.get(&property) {
-            Some(IrLocalPropertyLayout::Member {
-                ty,
-                context_parameters,
-                ..
-            }) => Ok((context_parameters.as_slice(), *ty)),
-            Some(_) => Err("an interface property with an unrecognized layout".to_string()),
-            None => {
-                let reference = self
-                    .ir
-                    .referenced_module_properties
-                    .get(&property)
-                    .ok_or("an interface property of another file with no module record")?;
-                Ok((reference.context_parameters.as_slice(), reference.ty))
-            }
-        }
-    }
-
     /// The call through the getter, or with `setter` the setter, of `property`, when it is a
     /// property of this module's interfaces.
     fn interface_accessor(
@@ -751,21 +724,11 @@ impl Body<'_> {
         let Some(number) = self.numbers.number(key) else {
             return Ok(None);
         };
-        match self.ir.local_property_layouts.get(&property) {
-            Some(IrLocalPropertyLayout::MemberExtension { .. }) => return Ok(None),
-            Some(_) => {}
-            None if self
-                .ir
-                .referenced_module_properties
-                .get(&property)
-                .is_some_and(|reference| reference.extension_receiver.is_some()) =>
-            {
-                return Ok(None);
-            }
-            None => {}
-        }
-        let (context, ty) = self.interface_property_signature(property)?;
-        let (params, result) = operand_accessor_types(context.iter().copied(), ty, setter);
+        let (operands, ty) = self
+            .numbers
+            .property_carriers(key)
+            .ok_or("an interface property with no carriers")?;
+        let (params, result) = operand_accessor_types(operands.iter().copied(), ty, setter);
         self.numbered_member(number, params, result).map(Some)
     }
 
@@ -991,22 +954,38 @@ impl Body<'_> {
                 ..
             } => {
                 let call = match target {
-                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable)) => {
+                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable))
+                    | IrVirtualTarget::DelegatedFunction {
+                        overridden: ResolvedFunctionOverrideTarget::Module(callable),
+                        ..
+                    } => {
                         if let Some(slot) = self.numbers.fixed_slot(*callable) {
                             return self.any_member_call(slot, *callable, receiver, args);
                         }
                         self.interface_function(*callable)?
                     }
-                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::External(target)) => {
+                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::External(target))
+                    | IrVirtualTarget::DelegatedFunction {
+                        overridden: ResolvedFunctionOverrideTarget::External(target),
+                        ..
+                    } => {
                         let params = params.as_ref().map(|(params, _)| &params[..]);
                         self.dependency_interface_function(*target, params)?
                     }
                     IrVirtualTarget::PropertyGetter(ResolvedPropertyOverrideTarget::Module(
                         property,
-                    )) => self.interface_accessor(*property, false)?,
+                    ))
+                    | IrVirtualTarget::DelegatedPropertyGetter {
+                        overridden: ResolvedPropertyOverrideTarget::Module(property),
+                        ..
+                    } => self.interface_accessor(*property, false)?,
                     IrVirtualTarget::PropertySetter(ResolvedPropertyOverrideTarget::Module(
                         property,
-                    )) => self.interface_accessor(*property, true)?,
+                    ))
+                    | IrVirtualTarget::DelegatedPropertySetter {
+                        overridden: ResolvedPropertyOverrideTarget::Module(property),
+                        ..
+                    } => self.interface_accessor(*property, true)?,
                     _ => None,
                 };
                 if let Some(call) = call {
@@ -1014,7 +993,11 @@ impl Body<'_> {
                 }
                 if let (
                     None,
-                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable)),
+                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable))
+                    | IrVirtualTarget::DelegatedFunction {
+                        overridden: ResolvedFunctionOverrideTarget::Module(callable),
+                        ..
+                    },
                     Some((params, _)),
                 ) = (self.ir.class_id_by_name(*owner), target, params)
                 {
@@ -1027,7 +1010,11 @@ impl Body<'_> {
                     .and(self.ir.class_id_by_name(*owner))
                     .ok_or("a call to a library member")?;
                 match target {
-                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable)) => {
+                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable))
+                    | IrVirtualTarget::DelegatedFunction {
+                        overridden: ResolvedFunctionOverrideTarget::Module(callable),
+                        ..
+                    } => {
                         let function = *self
                             .ir
                             .checked_callable_functions
@@ -1037,7 +1024,11 @@ impl Body<'_> {
                     }
                     IrVirtualTarget::PropertyGetter(ResolvedPropertyOverrideTarget::Module(
                         property,
-                    )) => match self.ir.local_property_layouts.get(property) {
+                    ))
+                    | IrVirtualTarget::DelegatedPropertyGetter {
+                        overridden: ResolvedPropertyOverrideTarget::Module(property),
+                        ..
+                    } => match self.ir.local_property_layouts.get(property) {
                         Some(IrLocalPropertyLayout::MemberExtension { .. }) => self
                             .dispatch_member_extension_property(
                                 class, *property, false, receiver, args,
@@ -1053,7 +1044,11 @@ impl Body<'_> {
                     },
                     IrVirtualTarget::PropertySetter(ResolvedPropertyOverrideTarget::Module(
                         property,
-                    )) => match self.ir.local_property_layouts.get(property) {
+                    ))
+                    | IrVirtualTarget::DelegatedPropertySetter {
+                        overridden: ResolvedPropertyOverrideTarget::Module(property),
+                        ..
+                    } => match self.ir.local_property_layouts.get(property) {
                         Some(IrLocalPropertyLayout::MemberExtension { .. }) => self
                             .dispatch_member_extension_property(
                                 class, *property, true, receiver, args,
@@ -1367,7 +1362,10 @@ impl Body<'_> {
             .transpose()?
             .and_then(|(receiver_id, call)| call.map(|call| (receiver_id, call)))
         {
-            let (_, ty) = self.interface_property_signature(target)?;
+            let (_, ty) = self
+                .numbers
+                .property_carriers(PlanKey::Getter(target))
+                .ok_or("an interface property with no carriers")?;
             self.interface_call(call, receiver_id, &[])?;
             ty
         } else if let Some(entry) = (!self.ir.local_property_layouts.contains_key(&target))
@@ -1759,7 +1757,10 @@ impl Body<'_> {
         matches!(carrier(tested), Ok(Some(ValType::Ref { .. })))
             && tested != Ty::Unit
             && self.classifiers.classifier(name).is_none_or(|fact| {
-                fact.value_declaration.is_none() && fact.value_underlying.is_none()
+                fact.value_declaration.is_none()
+                    && fact.value_underlying.is_none()
+                    // The host owns an external interface's values: `as` leaves them unchecked.
+                    && fact.role != Some(krusty::types::ClassifierRole::ExternalInterface)
             })
     }
 
@@ -2058,6 +2059,7 @@ pub(super) fn define_class_functions(
                 ordinal: 0,
             };
             body.enter_constructor(id)?;
+            body.shared_cell_constructor_parameters(id, class.ctor_args.len())?;
             body.primary_constructor(id)?;
             let lowered = body.finish();
             let carriers = constructor_carriers(module, ir, id, &parameters)?;
@@ -2083,6 +2085,7 @@ pub(super) fn define_class_functions(
                 ordinal: ordinal as u32 + 1,
             };
             body.enter_constructor(id)?;
+            body.shared_cell_constructor_parameters(id, secondary.prefix_params.len())?;
             body.secondary_constructor(id, ordinal)?;
             let lowered = body.finish();
             let carriers = constructor_carriers(module, ir, id, &parameters)?;

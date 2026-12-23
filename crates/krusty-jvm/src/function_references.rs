@@ -106,6 +106,7 @@ fn external_reflection(
     callables: &krusty::backend::CheckedBackendCallables,
     declaration: ExternalCallableId,
     receiver: Option<Ty>,
+    suspend: bool,
 ) -> Result<
     (
         Option<krusty::types::TypeName>,
@@ -178,6 +179,13 @@ fn external_reflection(
         ),
         // A selected function reference names a function, never a constructor or a field.
         _ => return Err(FunctionReferenceRealizationTarget::External(declaration)),
+    };
+    // A suspend declaration is published by its logical signature; the method it reflects takes
+    // the continuation and returns `Object`.
+    let descriptor = if suspend {
+        crate::suspend::cps_descriptor(&descriptor)
+    } else {
+        descriptor
     };
     let signature = format!("{physical_name}{descriptor}");
     Ok((owner_class, name, top_level, Some(signature)))
@@ -568,7 +576,12 @@ fn realize_adapter_reference(
         krusty::ir::IrCallableReferenceTarget::External {
             declaration,
             receiver,
-        } => external_reflection(callables, declaration, receiver)?,
+        } => external_reflection(
+            callables,
+            declaration,
+            receiver,
+            reference.declaration_suspend,
+        )?,
         // kotlinc reflects every function-value conversion, suspend or `Unit`, as a synthesized
         // `suspendConversion<N>` compiler builtin on `Intrinsics.Kotlin`.
         krusty::ir::IrCallableReferenceTarget::FunctionValueConversion { ordinal } => (
@@ -707,7 +720,6 @@ fn realize_adapter_reference(
                 class,
                 reference.adapter,
                 function_type,
-                adapter_owner,
                 parameters,
             );
         }
@@ -964,7 +976,6 @@ fn realize_own_invoke(
     class: krusty::ir::ClassId,
     adapter: krusty::ir::FunId,
     function_type: &krusty::types::FnSig,
-    adapter_owner: Option<krusty::types::TypeName>,
     parameters: OwnInvokeParameters,
 ) {
     let OwnInvokeParameters {
@@ -1221,12 +1232,14 @@ fn realize_own_invoke(
                 IrExpr::GetField { .. } => captured_reads.contains(&current),
                 IrExpr::New { .. } => true,
                 // A call with no parameter among its operands has no read to enter the line at:
-                // kotlinc marks it where the call itself starts, after its bound receiver.
+                // kotlinc marks it where the call itself starts, after its bound receiver. A
+                // suspension point enters the line at its dispatch like any other member call.
                 IrExpr::Call {
                     callee,
                     dispatch_receiver,
                     args,
                 } if matches!(**callee, krusty::ir::Callee::External { .. })
+                    && !function_type.suspend
                     && !dispatch_receiver
                         .iter()
                         .chain(args)
@@ -1345,15 +1358,7 @@ fn realize_own_invoke(
     ir.facts_mut(adapter).debug_locals = true;
     // kotlinc writes no nullability annotations on a reference carrier's `invoke`.
     ir.jvm_nullability_unannotated_methods.insert(adapter);
-    if let Some(owner) = adapter_owner {
-        if let Some(owner) = ir
-            .classes
-            .iter_mut()
-            .find(|candidate| candidate.fq_name == owner)
-        {
-            owner.methods.retain(|&method| method != adapter);
-        }
-    }
+    ir.detach_class_method(adapter);
     let carrier = &mut ir.classes[class as usize];
     carrier.methods.push(adapter);
     let reference = carrier

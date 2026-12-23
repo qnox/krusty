@@ -169,6 +169,7 @@ impl BodyFirChecker<'_> {
                 .chain(self.outer_receiver_frames.iter().cloned())
                 .collect(),
             constructor_prefix_capture_access: false,
+            property_reference_delegate: false,
             hoist_anonymous_super_argument: false,
             construction_site_receiver_frames: self.construction_site_receiver_frames.clone(),
             operator_selection: None,
@@ -562,13 +563,7 @@ impl BodyFirChecker<'_> {
                 // enclosing class field already is that holder, so suppress the ordinary semantic
                 // dereference while publishing this physical closure operand.
                 let kind = if binding.shared_cell {
-                    self.class_storage_read_kind(
-                        ClassCaptureBinding {
-                            shared_cell: false,
-                            ..binding
-                        },
-                        origin,
-                    )?
+                    self.class_storage_holder_read_kind(binding, origin)?
                 } else {
                     use crate::resolve::capture_field_order::{CaptureReadSite, ConstructionRead};
                     let span = match site {

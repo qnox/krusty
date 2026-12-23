@@ -94,9 +94,6 @@ fn value_defaulted_parameters(
 pub(crate) fn publish_external_inline_calls(ir: &mut IrFile, callables: &CheckedBackendCallables) {
     for raw in 0..ir.exprs.len() {
         let call = raw as ExprId;
-        if ir.call_inline_modifiers.contains_key(&call) {
-            continue;
-        }
         let Some(IrExpr::Call { callee, args, .. }) = ir.exprs.get(raw) else {
             continue;
         };
@@ -495,6 +492,7 @@ mod tests {
     ) -> ExprId {
         ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target,
                 default_provider: None,
                 params: vec![Ty::Unit; args.len()],

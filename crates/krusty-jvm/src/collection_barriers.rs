@@ -27,7 +27,10 @@ fn valid_result(outcome: BarrierOutcome, erased: Ty, concrete: Ty) -> bool {
     match outcome {
         BarrierOutcome::False => erased == Ty::Boolean && concrete == Ty::Boolean,
         BarrierOutcome::NotFound => erased == Ty::Int && concrete == Ty::Int,
-        BarrierOutcome::Null => erased.is_reference() && concrete.is_reference(),
+        BarrierOutcome::Null => {
+            krusty::jvm::method_descriptors::jvm_declared_ty(&erased).is_reference()
+                && krusty::jvm::method_descriptors::jvm_declared_ty(&concrete).is_reference()
+        }
     }
 }
 
@@ -45,38 +48,48 @@ fn semantic_parameters(ir: &IrFile, function: FunId) -> Vec<Ty> {
     )
 }
 
+/// Whether `bridge` requires a type-safe collection parameter check before delegating (at least
+/// one checked parameter narrows an erased `Object` slot). A covariant return override whose checked
+/// parameters stay erased to `Object` is an ordinary bridge without a barrier.
+pub(crate) fn bridge_has_type_safe_barrier(bridge: &Bridge) -> bool {
+    if bridge.kind != BridgeKind::Function {
+        return false;
+    }
+    let Some(CollectionBarrier {
+        checked_parameters,
+        outcome,
+    }) = bridge.collection_barrier
+    else {
+        return false;
+    };
+    if !valid_result(outcome, bridge.erased_ret, bridge.concrete_ret)
+        || bridge.erased_params.len() != bridge.concrete_params.len()
+    {
+        return false;
+    }
+    !checked_parameters.iter().any(|&index| {
+        let index = usize::from(index);
+        index >= bridge.erased_params.len() || !bridge.erased_params[index].is_erased_top()
+    }) && checked_parameters
+        .iter()
+        .any(|&index| narrow_parameter(bridge.concrete_params[usize::from(index)]))
+}
+
 /// kotlinc's special bridge tests every checked parameter (`p is T`) once any of them is narrower
 /// than its erased `Object` slot: `instanceof` for a narrower one, a presence test for one that
 /// erases to `Object`.
 fn bridge_semantics(bridge: &Bridge, semantic: &[Ty]) -> Option<CollectionBarrierPlan> {
-    if bridge.kind != BridgeKind::Function {
+    if !bridge_has_type_safe_barrier(bridge) || semantic.len() != bridge.concrete_params.len() {
         return None;
     }
     let CollectionBarrier {
         checked_parameters,
         outcome,
     } = bridge.collection_barrier?;
-    if !valid_result(outcome, bridge.erased_ret, bridge.concrete_ret)
-        || bridge.erased_params.len() != bridge.concrete_params.len()
-        || semantic.len() != bridge.concrete_params.len()
-    {
-        return None;
-    }
-    let checked: Vec<usize> = checked_parameters
+    let parameters = checked_parameters
         .iter()
-        .map(|&index| usize::from(index))
-        .collect();
-    if checked.iter().any(|&index| {
-        index >= bridge.erased_params.len() || !bridge.erased_params[index].is_erased_top()
-    }) || !checked
-        .iter()
-        .any(|&index| narrow_parameter(bridge.concrete_params[index]))
-    {
-        return None;
-    }
-    let parameters = checked
-        .into_iter()
-        .map(|parameter| {
+        .map(|&index| {
+            let parameter = usize::from(index);
             let admits_null = admits_null(semantic[parameter]);
             let check = if narrow_parameter(bridge.concrete_params[parameter]) {
                 CollectionBarrierCheck::Instance { admits_null }
@@ -330,5 +343,88 @@ mod tests {
                 }])
             );
         }
+    }
+
+    #[test]
+    fn type_safe_barrier_predicate_distinguishes_erased_top_and_nothing_returns() {
+        use super::{bridge_has_type_safe_barrier, method_entry_semantics};
+        let any = Ty::obj("kotlin/Any");
+        let string = Ty::obj("kotlin/String");
+        let int_boxed = Ty::nullable(Ty::Int);
+
+        // Covariant `Map<Any, Int>` / `Map<Any, Nothing>` keeps erased `Object` key slots.
+        assert!(!bridge_has_type_safe_barrier(&bridge(
+            Some(BarrierOutcome::Null),
+            &[any],
+            any,
+            int_boxed,
+        )));
+        assert!(!bridge_has_type_safe_barrier(&bridge(
+            Some(BarrierOutcome::Null),
+            &[any],
+            Ty::nullable(any),
+            Ty::nullable(Ty::Nothing),
+        )));
+
+        // Narrow key (`String`) with `Nothing?` or non-null `Nothing` result keeps its Void reference return.
+        assert!(bridge_has_type_safe_barrier(&bridge(
+            Some(BarrierOutcome::Null),
+            &[string],
+            Ty::nullable(any),
+            Ty::nullable(Ty::Nothing),
+        )));
+        assert!(bridge_has_type_safe_barrier(&bridge(
+            Some(BarrierOutcome::Null),
+            &[string],
+            Ty::nullable(any),
+            Ty::Nothing,
+        )));
+
+        // Two-parameter `MutableMap<Any, String>.remove(key, value)` has a narrow second parameter.
+        assert!(bridge_has_type_safe_barrier(&bridge(
+            Some(BarrierOutcome::False),
+            &[any, string],
+            Ty::Boolean,
+            Ty::Boolean,
+        )));
+
+        // `method_entry_semantics` accepts non-null `Ty::Nothing` returns as `Void` references.
+        const KEY: [u16; 1] = [0];
+        let edge = krusty::ir::IrFunctionOverride {
+            implementation: krusty::fir::ResolvedFunctionOverrideTarget::Module(
+                krusty::fir::CallableId::from_raw(0),
+            ),
+            implementation_function: None,
+            implementation_owner: krusty::types::type_name("example/Map"),
+            overridden: krusty::fir::ResolvedFunctionOverrideTarget::Module(
+                krusty::fir::CallableId::from_raw(1),
+            ),
+            overridden_owner: krusty::types::type_name("kotlin/collections/Map"),
+            overridden_semantic_role: None,
+            collection_barrier: Some(CollectionBarrier {
+                checked_parameters: &KEY,
+                outcome: BarrierOutcome::Null,
+            }),
+            overridden_is_interface: true,
+            name: "get".to_string(),
+            declared_parameters: vec![any],
+            declared_result: Ty::nullable(any),
+            applied_parameters: vec![any],
+            applied_result: Ty::Nothing,
+            implementation_parameters: vec![any],
+            implementation_parameter_identities: Vec::new(),
+            overridden_parameter_identities: Vec::new(),
+            implementation_result: Ty::Nothing,
+            suspend: false,
+            has_kotlin_superclass_override: false,
+            depth: 1,
+        };
+        assert_eq!(
+            method_entry_semantics(&edge, &[any], &[any], Ty::Nothing).map(|plan| plan.parameters),
+            Some(vec![CollectionBarrierParameter {
+                parameter: 0,
+                check: CollectionBarrierCheck::Presence { admits_null: false },
+            }])
+        );
     }
 }
