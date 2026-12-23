@@ -1,3 +1,7 @@
+interface Task {
+    fun run()
+}
+
 fun first(values: List<Int>): Int? {
     var found: Int? = null
     val remember = { found = values[0] }
@@ -20,7 +24,7 @@ fun inlined(result: Result<Int>): Int? {
 
 fun inObject(result: Result<Int>): Int? {
     var found: Int? = null
-    val holder = object : Runnable {
+    val holder = object : Task {
         override fun run() {
             found = result.getOrThrow()
         }
