@@ -780,7 +780,7 @@ fn conflicting_overload_diagnostics_sort_candidate_displays_stably() {
             "Conflicting overloads:\n\
                  fun namedPair(left: Int, right: String): Int\n\
                  fun namedPair(left: Int, right: String): String",
-            "no parameter with name 'unknown' found.",
+            "No parameter with name 'unknown' found.",
             "none of the following candidates is applicable:\n\n\
                  fun namedPair(left: Int, right: String): Int\n\
                  fun namedPair(left: Int, right: String): String\n\
@@ -947,7 +947,7 @@ fn exhausted_conflict_display_budget_preserves_qualified_call_diagnostics() {
         .filter(|diagnostic| diagnostic.file == 0)
         .map(|diagnostic| diagnostic.msg.as_str())
         .collect::<Vec<_>>();
-    assert!(target_messages.contains(&"no parameter with name 'unknown' found."));
+    assert!(target_messages.contains(&"No parameter with name 'unknown' found."));
     assert!(!target_messages.contains(&"none of the following candidates is applicable:"));
     assert!(!target_messages
         .iter()
@@ -973,7 +973,7 @@ fn unrelated_inferred_return_arity_diagnostic_keeps_return_type() {
     assert!(diagnostics
         .diags
         .iter()
-        .any(|diagnostic| { diagnostic.msg == "too many arguments for 'fun inferred(): Int'." }));
+        .any(|diagnostic| { diagnostic.msg == "Too many arguments for 'fun inferred(): Int'." }));
 }
 
 #[test]

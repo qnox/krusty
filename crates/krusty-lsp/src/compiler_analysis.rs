@@ -640,13 +640,13 @@ mod tests {
                 (at(5, 5), mismatch),
                 (
                     at(2, 12),
-                    "too many arguments for 'fun hostAction(): Unit'."
+                    "Too many arguments for 'fun hostAction(): Unit'."
                 ),
                 (at(3, 23), mismatch),
                 (at(3, 1), "Unresolved reference 'hostNamed'."),
                 (
                     at(4, 13),
-                    "too many arguments for 'fun localAction(): Unit'."
+                    "Too many arguments for 'fun localAction(): Unit'."
                 ),
             ]
         );
@@ -990,7 +990,7 @@ mod tests {
         let diagnostic = analysis.files[0]
             .diagnostics
             .iter()
-            .find(|diagnostic| diagnostic.msg == "no parameter with name 'unknown' found.")
+            .find(|diagnostic| diagnostic.msg == "No parameter with name 'unknown' found.")
             .expect("unknown named-argument diagnostic");
         assert_eq!(
             &source[diagnostic.span.lo as usize..diagnostic.span.hi as usize],
@@ -1006,7 +1006,7 @@ mod tests {
         let diagnostic = analysis.files[0]
             .diagnostics
             .iter()
-            .find(|diagnostic| diagnostic.msg == "argument already passed for this parameter.")
+            .find(|diagnostic| diagnostic.msg == "Argument already passed for this parameter.")
             .expect("duplicate named-argument diagnostic");
         let duplicate = source.rfind("a = 2").expect("duplicate named argument") as u32;
         assert_eq!(

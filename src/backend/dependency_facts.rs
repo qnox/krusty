@@ -139,6 +139,8 @@ pub struct BackendCallableFact {
     /// The JVM resolves a call to this declaration against the call site's descriptor
     /// (`MethodHandle.invoke`), as the provider recorded from the declaration.
     pub signature_polymorphic: bool,
+    /// The declaration's contract, as its provider decoded it.
+    pub contract: Option<std::sync::Arc<crate::libraries::Contract>>,
 }
 
 impl BackendCallableFact {
@@ -359,6 +361,7 @@ impl BackendCallableFact {
                 declaration_modifiers: self.klib_body_declaration_modifiers,
                 class_contract,
                 accessor: self.klib_body_accessor.as_ref(),
+                contract: self.contract.as_deref(),
             },
             singleton_dispatch,
             self.klib_body_companion_receiver.as_ref(),
@@ -434,6 +437,7 @@ mod tests {
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
+            contract: None,
         }
     }
 
@@ -902,6 +906,7 @@ mod tests {
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
+            contract: None,
         };
         assert!(fact.matches_dependency_body_call(&[Ty::Int], None, true));
         assert!(!fact.matches_dependency_body_call(&[Ty::Int], None, false));
@@ -1803,6 +1808,7 @@ impl CheckedBackendCallables {
                 let target_scheme = realization.target_scheme;
                 let callable = realization.callable;
                 let signature_polymorphic = callable.signature_polymorphic;
+                let contract = callable.contract.clone();
                 let annotations = callable.annotations.into_boxed_slice();
                 slot.insert(BackendCallableFact {
                     name: callable.name,
@@ -1855,6 +1861,7 @@ impl CheckedBackendCallables {
                     target_scheme,
                     annotations,
                     signature_polymorphic,
+                    contract,
                 })
             }
         };
