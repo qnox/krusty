@@ -9,7 +9,6 @@ annotations/instances/AnnotationInstantiationWithArray.kt
 annotations/instances/annotationInstancesEmptyDefaultLowered.kt
 annotations/instances/annotationWithTypeParameters.kt
 annotations/instances/inInlineFunction.kt
-annotations/instances/instanceEquality.kt
 annotations/instances/multimoduleTypeParams.kt
 annotations/instances/repeatableInstantiation.kt
 annotations/instances/varargInAnnotationParameterInstantiation.kt
@@ -170,8 +169,6 @@ contextParameters/callableReferences/contextual/boundContextArguments.kt
 contextParameters/callableReferences/contextual/equality.kt
 contextParameters/callableReferences/contextual/fakeOverride.kt
 contextParameters/callableReferences/contextual/jvmStaticObjectFunction.kt
-contextParameters/callableReferences/contextual/nullableContextArg.kt
-contextParameters/callableReferences/contextual/propertyEquality.kt
 contextParameters/callableReferences/contextual/shapes.kt
 contextParameters/callableReferences/contextual/throughInline.kt
 contextParameters/contextualAnonymousFunAsAnExpression.kt

@@ -504,7 +504,7 @@ impl Emitter<'_> {
                     {
                         self.emit_erased_suspension(value, code);
                     } else {
-                        self.emit_value(value, code);
+                        self.emit_spliced_lambda_value(block, stmts, value, code);
                     }
                 }
             }
@@ -1886,7 +1886,7 @@ impl Emitter<'_> {
                     // kotlinc leaves an inlined lambda's result on the stack until the inline
                     // call has returned to its own line; the statement discards it there.
                     let before = code.stack_height();
-                    self.emit_value(value, code);
+                    self.emit_spliced_lambda_value(block, &stmts, value, code);
                     self.mark_lambda_result_return(value, code);
                     let words = code.stack_height() - before;
                     discard_after_frame =
@@ -2347,13 +2347,19 @@ pub(super) fn spliced_lambda_result_owner(
     }
 }
 
+pub(super) fn spliced_lambda_implementation(ir: &krusty::ir::IrFile, stmts: &[u32]) -> Option<u32> {
+    stmts
+        .iter()
+        .find_map(|&statement| match ir.debug_local_provenance(statement) {
+            Some(IrDebugLocalProvenance::LambdaFrameMarker { implementation, .. }) => {
+                Some(implementation)
+            }
+            _ => None,
+        })
+}
+
 pub(super) fn opens_spliced_lambda_frame(ir: &krusty::ir::IrFile, stmts: &[u32]) -> bool {
-    stmts.iter().any(|&statement| {
-        matches!(
-            ir.debug_local_provenance(statement),
-            Some(IrDebugLocalProvenance::LambdaFrameMarker { .. })
-        )
-    })
+    spliced_lambda_implementation(ir, stmts).is_some()
 }
 
 #[cfg(test)]

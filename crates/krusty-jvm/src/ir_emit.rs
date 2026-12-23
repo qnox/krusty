@@ -5465,11 +5465,8 @@ impl<'a> Emitter<'a> {
                 IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf => Ty::Boolean,
                 _ => Ty::obj_name(*erased),
             },
-            IrExpr::Block { value, .. } => {
-                let Some(value) = *value else {
-                    return Ty::Unit;
-                };
-                self.value_ty(value)
+            IrExpr::Block { stmts, value } => {
+                value.map_or(Ty::Unit, |value| self.block_value_ty(e, stmts, value))
             }
             IrExpr::TypeOp {
                 op, type_operand, ..
