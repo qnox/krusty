@@ -67,6 +67,58 @@ impl Emitter<'_> {
         })
     }
 
+    /// Flatten a chained `if ... else if ... else ...` into sequential `(condition, body)`
+    /// branches, matching kotlinc's `SwitchGenerator` (`if` chains without intervening blocks or
+    /// `when` expressions).
+    fn flattened_if_branches(
+        &self,
+        expression: u32,
+        branches: &[(Option<u32>, u32)],
+    ) -> Option<Vec<(Option<u32>, u32)>> {
+        if !matches!(
+            self.ir.expr(expression),
+            IrExpr::When {
+                origin: krusty::ir::IrWhenOrigin::If,
+                ..
+            }
+        ) {
+            return None;
+        }
+        let mut flat = Vec::new();
+        let mut current = branches;
+        let mut chained = false;
+        loop {
+            let Some((None, last_body)) = current.last().copied() else {
+                flat.extend_from_slice(current);
+                break;
+            };
+            flat.extend_from_slice(&current[..current.len() - 1]);
+            let mut next = last_body;
+            while let IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } = self.ir.expr(next)
+            {
+                next = *arg;
+            }
+            if !self.machine_suspensions.contains_key(&next) {
+                if let IrExpr::When {
+                    branches: inner,
+                    origin: krusty::ir::IrWhenOrigin::If,
+                } = self.ir.expr(next)
+                {
+                    current = inner;
+                    chained = true;
+                    continue;
+                }
+            }
+            flat.push((None, last_body));
+            break;
+        }
+        chained.then_some(flat)
+    }
+
     /// Every clause compares the same subject against a constant. Duplicate keys and branches
     /// with no remaining keys are unreachable. Local strings switch with at least three hash
     /// buckets, while literal strings switch with any non-empty bucket set.
@@ -75,6 +127,8 @@ impl Emitter<'_> {
         expression: u32,
         branches: &[(Option<u32>, u32)],
     ) -> Option<SwitchPlan> {
+        let flattened = self.flattened_if_branches(expression, branches);
+        let branches = flattened.as_deref().unwrap_or(branches);
         let mut subject = None;
         let mut cases: Vec<(Key, u32, usize)> = Vec::new();
         let mut bodies = Vec::new();
@@ -387,6 +441,35 @@ impl Emitter<'_> {
             let unit = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
             code.getstatic(unit, 1);
             true
+        } else if let Some(operand) = coerces_to_unit
+            .then(|| {
+                emission
+                    .discarded_join
+                    .then(|| self.unit_coercion_operand(body))
+                    .flatten()
+            })
+            .flatten()
+        {
+            if self.ir.calls_default_stub(operand) {
+                // The stub's erased result is narrowed to `Unit` in front of the join's `pop`.
+                self.emit_value(operand, code);
+                let completes = !self.diverges(operand);
+                if completes {
+                    let unit = self.cw.class_ref("kotlin/Unit");
+                    code.checkcast(unit);
+                }
+                return completes;
+            }
+            // A joined `Unit` that is only popped is not read, so the coercion of an erased generic
+            // result to `Unit` casts nothing: kotlinc discards the result where an inlined body
+            // produces it and materializes the join's `Unit`.
+            self.emit(operand, code);
+            let completes = !self.discarding_diverges(operand);
+            if completes {
+                let unit = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
+                code.getstatic(unit, 1);
+            }
+            completes
         } else if coerces_to_unit && !self.yields_unit(body) {
             // A `when` ending in an open `else -> if` is `Unit` without changing its other arms'
             // types: kotlinc discards such an arm's value and materializes the join's `Unit`.
@@ -405,6 +488,19 @@ impl Emitter<'_> {
             self.emit_value(body, code);
             self.adapt_physical_operand_for(body, self.value_ty(body), emission.result_ty, code);
             !self.diverges(body)
+        }
+    }
+
+    /// The operand an `ImplicitCoercion` to `Unit` wraps.
+    fn unit_coercion_operand(&self, body: u32) -> Option<u32> {
+        match self.ir.expr(body) {
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand: Ty::Unit,
+                ..
+            } if self.ir.compiled_inline_call(*arg).is_some() => Some(*arg),
+            _ => None,
         }
     }
 

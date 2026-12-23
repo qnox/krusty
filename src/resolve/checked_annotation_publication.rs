@@ -118,7 +118,7 @@ pub(crate) fn publish_checked_declaration_annotations(
             if fully_checked {
                 checked.push((internal, stable, applications));
             } else if !diags.has_errors() {
-                diags.error(
+                diags.internal_error(
                     class.span,
                     "internal error: checked classifier annotations were not fully published",
                 );

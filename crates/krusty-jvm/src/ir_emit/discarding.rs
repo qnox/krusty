@@ -178,6 +178,22 @@ impl Emitter<'_> {
                     self.emit_statement_block(*arg, stmts, value, code);
                     return;
                 }
+                // A block coerced to a wider type, discarded: its own trailing value is discarded
+                // inside the block, before its locals end, as kotlinc coerces the value where the
+                // block produces it.
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } if matches!(self.ir.expr(*arg), IrExpr::Block { .. })
+                    && !self.is_transformed_block(*arg)
+                    && !self.ir.safe_calls.contains(arg)
+                    && !self.ir.is_inline_result_boundary(*arg)
+                    && !self.diverges(*arg) =>
+                {
+                    self.emit_discarding(*arg, code);
+                    return;
+                }
                 // A property assignment is `Unit` even when the Java setter returns the receiver
                 // or another value. That coercion is also a declaration-result coercion, and it
                 // carries no physical type: `value_ty` names the language result (`kotlin/Long`

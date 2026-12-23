@@ -457,6 +457,7 @@ fn an_enum_another_file_declares_keeps_its_use_nodes() {
     let elsewhere = ir.add_expr(IrExpr::EnumEntry {
         classifier: type_name("other/Elsewhere"),
         name: "ONE".into(),
+        self_receiver: None,
     });
     let root = body(&ir, function(&ir, "box"));
     let IrExpr::Block { stmts, .. } = &mut ir.exprs[root as usize] else {

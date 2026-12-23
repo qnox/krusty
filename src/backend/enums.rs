@@ -61,7 +61,7 @@ mod initializer;
 mod tests;
 mod uses;
 
-pub(super) use uses::emitted_use_roots;
+pub use uses::emitted_use_roots;
 
 use crate::fx_hash::HashMap;
 use crate::ir::{Callee, ClassId, FunId, IrClass, IrExpr, IrFile};
@@ -134,6 +134,7 @@ pub fn publish_constants(ir: &mut IrFile, exports: &mut super::DependencyExportS
             let value = ir.add_expr(crate::ir::IrExpr::EnumEntry {
                 classifier,
                 name: name.clone(),
+                self_receiver: None,
             });
             ir.set_logical_type(value, result);
             let entry = ir.add_generated_entry(

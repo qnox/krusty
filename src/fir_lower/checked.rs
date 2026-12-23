@@ -1099,12 +1099,21 @@ impl BodyLowering<'_> {
                     (
                         crate::fir::FirClassifierCallable::ArrayConstructor { element },
                         [size, initializer],
-                    ) => self.array_construction_from_values(
-                        *result,
-                        *element,
-                        *size,
-                        Some((*initializer, parameters[1].get())),
-                    ),
+                    ) => {
+                        let direct_inlined =
+                            super::shared_cells::array_constructor_direct_lambda(self.body, call)
+                                .is_some();
+                        self.array_construction_from_values(
+                            *result,
+                            *element,
+                            *size,
+                            Some(super::arrays::ArrayInitializerInput {
+                                value: *initializer,
+                                ty: parameters[1].get(),
+                                direct_inlined,
+                            }),
+                        )
+                    }
                     _ => Err(FirLoweringFailure::UnsupportedIntrinsicCall),
                 }
             }

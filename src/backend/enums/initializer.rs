@@ -140,6 +140,7 @@ fn factory_call(
     let entries_ty = entries_type(classifier);
     let callee = match factory {
         super::EntriesFactory::Selected(factory) => Callee::External {
+            delegated_forwarder: None,
             target: factory.function,
             default_provider: None,
             params: vec![array_type(classifier)],
