@@ -121,7 +121,6 @@ casts/kt53677.kt
 casts/mutableCollections/reifiedAsWithMutable.kt
 casts/mutableCollections/weirdMutableCasts.kt
 classes/comanionObjectFieldVsClassField.kt
-classes/inheritSetAndHashSet.kt
 classes/kt1247.kt
 classes/kt2224.kt
 classes/kt471.kt
