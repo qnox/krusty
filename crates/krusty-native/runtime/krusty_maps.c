@@ -350,7 +350,7 @@ static KMap *kt_map_behind(KRef value) {
 /* The members a class of the PROGRAM implementing `Map` answers through its descriptor, or NULL
    for a map this runtime made and for anything else. */
 static const KMapMembers *kt_program_map(KRef value) {
-    return value == NULL ? NULL : value->header.type->map_members;
+    return value == NULL ? NULL : KT_WALK(value->header.type, map_members);
 }
 
 /* `checkIsMutable`: false, with `UnsupportedOperationException`, once `build()` has made the map

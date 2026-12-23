@@ -11,7 +11,9 @@ use crate::libraries::{Callables, FunctionInfo, FunctionSet};
 use crate::symbol_resolver::{
     CallArgKind, CandidateSelection, FamilyArguments, GSigBinds, SymbolResolver,
 };
-use crate::types::{collect_type_parameters, TyKind};
+use crate::types::collect_type_parameters;
+
+pub(super) type MappedParameters = (Vec<Ty>, Vec<Option<usize>>, Vec<bool>);
 
 pub(super) struct PostponedCallableFamily {
     callables: Callables,
@@ -84,25 +86,6 @@ fn merge_active_constraints(
                 .or_insert(actual);
         }
     }
-}
-
-/// Whether argument probing still needs candidate parameters to materialize a postponed value.
-/// Ordinary typed arguments are complete and final selection owns their applicability; a typed
-/// contextual call is provisional and must receive the selected parameter before re-evaluation.
-pub(super) fn call_expectation_lookup_required(
-    arguments: &[SigCallArgumentProbe<'_>],
-    refresh_typed_postponed: bool,
-    allow_direct_contextual_call: bool,
-) -> bool {
-    refresh_typed_postponed
-        || arguments.iter().any(|argument| match argument {
-            SigCallArgumentProbe::Typed(argument) => {
-                argument.wrapped_contextual_call
-                    || (allow_direct_contextual_call && argument.contextual_call)
-            }
-            SigCallArgumentProbe::PostponedLambda { .. }
-            | SigCallArgumentProbe::PostponedCallableReference { .. } => true,
-        })
 }
 
 impl ProductionSignatureSemantics<'_> {
@@ -183,7 +166,7 @@ impl ProductionSignatureSemantics<'_> {
         resolver: &SymbolResolver<'_>,
         callables: Callables,
         call: PostponedReceiverCall<'_, '_>,
-    ) -> Option<(Vec<Ty>, Vec<Option<usize>>)> {
+    ) -> Option<MappedParameters> {
         let PostponedReceiverCall {
             arguments,
             trailing_lambda,
@@ -203,9 +186,10 @@ impl ProductionSignatureSemantics<'_> {
             );
             Callables::from_parts(functions, properties)
         };
-        let (parameters, slots) = if let Some((kinds, slots)) =
+        let (parameters, slots, inlined) = if let Some((kinds, slots)) =
             Self::probe_call_arguments(callables.functions(), arguments, trailing_lambda)
         {
+            let overloads = callables.functions().to_vec();
             let (selection, shapes) =
                 self.projected_call_expectations(resolver, call, callables, &kinds, &slots);
             let parameters = match selection {
@@ -218,12 +202,21 @@ impl ProductionSignatureSemantics<'_> {
                 }
                 _ => self.common_postponed_parameters(resolver, arguments, shapes)?,
             };
-            (parameters, slots)
+            let inlined = (0..parameters.len())
+                .map(|slot| {
+                    !overloads.is_empty() && overloads.iter().all(|candidate| {
+                        crate::resolve::signature_call_expectations::candidate_parameter_inlined(
+                            candidate, slot,
+                        )
+                    })
+                })
+                .collect();
+            (parameters, slots, inlined)
         } else {
-            let parameters =
+            let (parameters, inlined) =
                 self.common_candidate_mapped_parameters(resolver, callables.functions(), call)?;
             let slots = (0..arguments.len()).map(Some).collect();
-            (parameters, slots)
+            (parameters, slots, inlined)
         };
         let parameters = parameters
             .into_iter()
@@ -233,7 +226,7 @@ impl ProductionSignatureSemantics<'_> {
                     .unwrap_or(parameter)
             })
             .collect();
-        Some((parameters, slots))
+        Some((parameters, slots, inlined))
     }
 
     fn common_candidate_mapped_parameters(
@@ -241,7 +234,7 @@ impl ProductionSignatureSemantics<'_> {
         resolver: &SymbolResolver<'_>,
         candidates: &[FunctionInfo],
         call: PostponedReceiverCall<'_, '_>,
-    ) -> Option<Vec<Ty>> {
+    ) -> Option<(Vec<Ty>, Vec<bool>)> {
         let PostponedReceiverCall {
             receiver,
             spelling,
@@ -278,7 +271,7 @@ impl ProductionSignatureSemantics<'_> {
         if mapped.is_empty() {
             return None;
         }
-        let shapes = mapped
+        let (shapes, inlined_per_candidate): (Vec<_>, Vec<_>) = mapped
             .into_iter()
             .map(|(candidate, slots)| {
                 crate::trace_compiler!(
@@ -310,19 +303,29 @@ impl ProductionSignatureSemantics<'_> {
                     },
                 };
                 let mut source_parameters = vec![Ty::obj("kotlin/Any"); arguments.len()];
+                let mut source_inlined = vec![false; arguments.len()];
                 let mut assigned = vec![false; arguments.len()];
                 for (parameter, source) in slots.iter().enumerate() {
                     let Some(source) = *source else {
                         continue;
                     };
                     source_parameters[source] = *parameters.get(parameter)?;
+                    source_inlined[source] =
+                        crate::resolve::signature_call_expectations::candidate_parameter_inlined(
+                            candidate, parameter,
+                        );
                     assigned[source] = true;
                 }
                 if let Some(vararg) = candidate.call_sig.vararg_index {
                     let parameter = *parameters.get(vararg)?;
+                    let vararg_inlined =
+                        crate::resolve::signature_call_expectations::candidate_parameter_inlined(
+                            candidate, vararg,
+                        );
                     for (source, assigned) in assigned.iter_mut().enumerate() {
                         if !*assigned {
                             source_parameters[source] = parameter;
+                            source_inlined[source] = vararg_inlined;
                             *assigned = true;
                         }
                     }
@@ -334,18 +337,27 @@ impl ProductionSignatureSemantics<'_> {
                 assigned
                     .iter()
                     .all(|assigned| *assigned)
-                    .then_some(Some(source_parameters))
+                    .then_some(Some((source_parameters, source_inlined)))
             })
             .collect::<Option<Vec<_>>>()?
             .into_iter()
             .flatten()
-            .collect::<Vec<_>>();
+            .unzip();
         crate::trace_compiler!(
             "signature",
             "candidate-mapped expectation {spelling} common-shape candidates={}",
             shapes.len(),
         );
-        self.common_postponed_parameters(resolver, arguments, shapes)
+        let parameters = self.common_postponed_parameters(resolver, arguments, shapes)?;
+        let inlined = (0..arguments.len())
+            .map(|source| {
+                !inlined_per_candidate.is_empty()
+                    && inlined_per_candidate
+                        .iter()
+                        .all(|candidate| candidate[source])
+            })
+            .collect();
+        Some((parameters, inlined))
     }
 
     pub(super) fn project_postponed_callables(
@@ -514,93 +526,6 @@ impl ProductionSignatureSemantics<'_> {
         }
     }
 
-    /// Project the selected callable's parameter types back onto postponed source arguments. An
-    /// explicit fixed-point refresh also projects callable shapes onto materialized arguments; the
-    /// evaluator retains which of those arguments were originally postponed. The shared argument
-    /// mapper owns named/default/trailing-lambda placement; this inversion only preserves the
-    /// many-source-arguments-to-one-vararg relationship which a parameter-slot vector cannot
-    /// represent. Positional vararg arguments expect the element type, while named/spread arguments
-    /// expect the declared array type.
-    pub(super) fn postponed_expectations(
-        arguments: &[crate::fir::SigCallArgumentProbe<'_>],
-        slots: &[Option<usize>],
-        parameters: &[Ty],
-        refresh_typed_postponed: bool,
-    ) -> Box<[Option<crate::fir::ResolvedTy>]> {
-        let mut expectations = vec![None; arguments.len()];
-        for (slot, source) in slots.iter().enumerate() {
-            let Some(source) = *source else {
-                continue;
-            };
-            let contextual_call = matches!(
-                arguments.get(source),
-                Some(crate::fir::SigCallArgumentProbe::Typed(argument))
-                    if argument.contextual_call
-            );
-            let postponed_callable = matches!(
-                arguments.get(source),
-                Some(
-                    crate::fir::SigCallArgumentProbe::PostponedLambda { .. }
-                        | crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. },
-                )
-            );
-            let typed_refresh = refresh_typed_postponed
-                && arguments
-                    .get(source)
-                    .is_some_and(crate::fir::SigCallArgumentProbe::is_typed);
-            if contextual_call || postponed_callable || typed_refresh {
-                expectations[source] = parameters.get(slot).copied().and_then(|parameter| {
-                    (contextual_call || parameter.non_null().is_fun())
-                        .then(|| crate::fir::ResolvedTy::new(parameter).ok())
-                        .flatten()
-                });
-            }
-        }
-        expectations.into_boxed_slice()
-    }
-
-    /// Normalize selected declaration parameters into the callable shapes used to materialize
-    /// postponed lambdas and references. Package, top-level, classifier, and receiver expectation
-    /// paths all consume this operation; none may independently reinterpret SAMs or lambda receiver
-    /// metadata.
-    pub(super) fn functional_parameter_shapes(
-        resolver: &crate::symbol_resolver::SymbolResolver<'_>,
-        selected: &crate::libraries::FunctionInfo,
-        parameters: impl IntoIterator<Item = Ty>,
-    ) -> Vec<Ty> {
-        parameters
-            .into_iter()
-            .enumerate()
-            .map(|(parameter_index, parameter)| {
-                let expectation = resolver
-                    .functional_expectation(parameter)
-                    .unwrap_or(parameter);
-                let TyKind::Fun(signature) = expectation.non_null().kind() else {
-                    return expectation;
-                };
-                let has_receiver = selected
-                    .call_sig
-                    .lambda_receiver_params
-                    .get(parameter_index)
-                    .copied()
-                    .unwrap_or(false);
-                let context_count = selected
-                    .call_sig
-                    .lambda_context_counts
-                    .get(parameter_index)
-                    .copied()
-                    .unwrap_or(signature.context_count);
-                Ty::fun_with_shape(
-                    signature.params.clone(),
-                    signature.ret,
-                    context_count,
-                    has_receiver || signature.has_receiver,
-                    signature.suspend,
-                )
-            })
-            .collect()
-    }
-
     /// Commit the constraint `actual <: expected` puts on the active postponed variables `actual`
     /// mentions: a selected extension property's declared receiver read on `Buildee<FT>`, or the
     /// `Unit` result a lambda's discarded tail relates to.
@@ -730,65 +655,4 @@ fn postponed_reference_slots<'a>(
         )
         .then_some(slot)
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::call_expectation_lookup_required;
-    use crate::fir::{OriginId, ResolvedSigCallArgument, ResolvedTy, SigCallArgumentProbe};
-    use crate::types::Ty;
-
-    fn typed(
-        contextual_call: bool,
-        wrapped_contextual_call: bool,
-    ) -> SigCallArgumentProbe<'static> {
-        SigCallArgumentProbe::Typed(ResolvedSigCallArgument {
-            ty: ResolvedTy::new(Ty::Int).expect("Int is publishable"),
-            origin: OriginId::from_raw(1),
-            name: None,
-            spread: false,
-            integer_literal: None,
-            lambda: false,
-            trailing_lambda: false,
-            contextual_call,
-            wrapped_contextual_call,
-        })
-    }
-
-    #[test]
-    fn ordinary_typed_arguments_keep_expectation_lookup_one_shot() {
-        assert!(!call_expectation_lookup_required(
-            &[typed(false, false)],
-            false,
-            false,
-        ));
-        assert!(call_expectation_lookup_required(
-            &[typed(false, false)],
-            true,
-            false,
-        ));
-    }
-
-    #[test]
-    fn direct_contextual_calls_retain_the_enclosing_call_shape_boundary() {
-        assert!(!call_expectation_lookup_required(
-            &[typed(true, false)],
-            false,
-            false,
-        ));
-        assert!(call_expectation_lookup_required(
-            &[typed(true, false)],
-            false,
-            true,
-        ));
-    }
-
-    #[test]
-    fn a_wrapped_contextual_call_requests_an_unqualified_selected_parameter() {
-        assert!(call_expectation_lookup_required(
-            &[typed(true, true)],
-            false,
-            false,
-        ));
-    }
 }

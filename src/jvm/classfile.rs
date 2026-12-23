@@ -57,6 +57,7 @@ pub use inner_classes::{InnerClassDetails, InnerClassResolver, InnerClassSpec};
 pub use {
     copied_class::CopyError,
     inner_classes::{DeclarationPaths, TableOrders},
+    local_variables::InlineLocalScope,
     stack_widths::StackSnapshot,
 };
 
@@ -521,6 +522,9 @@ pub struct ClassWriter {
     class_attributes: Vec<(u16, Vec<u8>)>, // (name_index, raw bytes)
     /// Constant-pool index of the class's generic `Signature` VALUE, when it has one.
     class_signature: Option<u16>,
+    /// Prefix length (in bytes) of `class_signature` produced by mapped source/declared supertypes
+    /// rather than synthetic marker interfaces appended without type mapping.
+    class_signature_mapped_len: usize,
     /// Encoded `annotation` structures (type_index + element_value_pairs, WITHOUT the outer count) for the
     /// class's single `RuntimeVisibleAnnotations` attribute — `@Metadata` and user annotations both append
     /// here so `finish` writes ONE attribute (two would be invalid per JVMS §4.7.16).
@@ -609,6 +613,7 @@ impl ClassWriter {
             methods: Vec::new(),
             class_attributes: Vec::new(),
             class_signature: None,
+            class_signature_mapped_len: 0,
             runtime_annotations: Vec::new(),
             metadata_package_name: None,
             invisible_annotations: Vec::new(),
@@ -754,21 +759,6 @@ impl ClassWriter {
     /// Override the class access flags (e.g. `ACC_PUBLIC | ACC_INTERFACE | ACC_ABSTRACT`).
     pub fn set_access(&mut self, access: u16) {
         self.access = access;
-    }
-
-    /// Attach a class-level generic `Signature` attribute (e.g. `<T:Ljava/lang/Object;>Ljava/lang/Object;`).
-    /// Record the class's generic `Signature`. The VALUE is interned here (it dedups onto the slot
-    /// [`ClassWriter::new_generic`] reserved between the class and superclass names); the attribute
-    /// NAME is interned late, with the other attribute names, matching kotlinc.
-    pub fn set_signature(&mut self, signature: &str) {
-        let sig = self.cp.utf8(signature);
-        self.class_signature = Some(sig);
-    }
-
-    /// Add an implemented interface / extended interface by internal name.
-    pub fn add_interface(&mut self, internal: &str) {
-        let c = self.class_ref(internal);
-        self.interfaces.push(c);
     }
 
     /// Declare an abstract method (no `Code` attribute) — for interfaces.
@@ -2067,6 +2057,11 @@ pub struct CodeBuilder {
     /// of the code that follows, so the line never describes an instruction a rewrite inserts
     /// right after the label.
     marker_ends: Vec<usize>,
+    /// The offsets of labels kotlinc's code generator and inliner place that no jump, line number,
+    /// local variable or protected range names: the one `visitVariable` marks after a local's
+    /// initializing store (a temporary's too), and the ones of an inlined body. Only the first sweep
+    /// of the temporaries pass sees them, before it removes the unused labels.
+    unnamed_labels: Vec<usize>,
     /// Whether each open `beforeInlineCall`/`beforeInlineCallWithReservedLocals` was emitted while
     /// live, so a diverging body still emits its balancing closing `afterInlineCall`.
     inline_bracket_live: Vec<bool>,
@@ -2105,6 +2100,7 @@ impl CodeBuilder {
             dead_line: Default::default(),
             inlined_bytecode: false,
             marker_ends: Vec::new(),
+            unnamed_labels: Vec::new(),
             inline_bracket_live: Vec::new(),
         }
     }
@@ -2113,6 +2109,13 @@ impl CodeBuilder {
     pub fn mark_marker_end(&mut self) {
         if !self.dead {
             self.marker_ends.push(self.bytes.len());
+        }
+    }
+
+    /// A label nothing names stands here (see [`Self::unnamed_labels`]).
+    pub fn mark_unnamed_label(&mut self) {
+        if !self.dead {
+            self.unnamed_labels.push(self.bytes.len());
         }
     }
 

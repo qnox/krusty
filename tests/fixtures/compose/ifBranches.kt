@@ -64,6 +64,26 @@ fun Silent(flag: Boolean) {
     }
 }
 
+@Composable
+fun Chain(first: Boolean, second: Boolean) {
+    if (first) {
+        Leaf()
+    } else if (second) {
+        Leaf()
+    }
+}
+
+@Composable
+fun Ladder(first: Boolean, second: Boolean) {
+    if (first) {
+        Leaf()
+    } else if (second) {
+        println("plain")
+    } else {
+        Leaf()
+    }
+}
+
 // FILE: box.kt
 package screens
 

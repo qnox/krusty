@@ -241,51 +241,26 @@ fn a_cross_file_inline_call_with_a_capturing_lambda_is_inlined_from_the_compiled
     assert_like_kotlinc(&[("lib.kt", LAMBDA_LIBRARY), ("main.kt", LAMBDA_MAIN)]);
 }
 
-const FUNCTION_VALUE_LIBRARY: &str = r#"inline fun run(func: () -> Int): Int {
-    return func()
-}
+const FUNCTION_VALUE_LIBRARY: &str =
+    include_str!("box_regressions/functionValuesReachACompiledInlineBodyAndRun.kt");
 
-inline fun <T> String.app(f: (String) -> T): T = f(this)
-
-inline fun new(init: (Int) -> Unit): Int = 42
-"#;
-
-const FUNCTION_VALUE_MAIN: &str = r#"fun fff(s: String, n: Int = 42) = s
-
-fun reassigned(): Int {
-    var f = { -> 0 }
-    val get0 = f
-    f = { -> 1 }
-    return run(get0) + run(f)
-}
-
-fun box(): String {
-    if (reassigned() != 1) return "reassigned"
-    if (new(fun(z: Int) {}) != 42) return "unread"
-    if (new { } != 42) return "unread lambda"
-    return "OK".app(::fff)
-}
-"#;
+const FUNCTION_VALUE_MAIN: &str =
+    include_str!("box_regressions/functionValuesReachACompiledInlineBodyAndRun.kt");
 
 // A function value held in a local is read from that local by the body's invokes; a callable
 // reference is placed like a literal lambda; a literal the body never reads leaves nothing behind.
 #[test]
 fn function_values_reach_a_compiled_inline_body_as_kotlinc_places_them() {
     assert_like_kotlinc(&[
-        ("lib.kt", FUNCTION_VALUE_LIBRARY),
-        ("main.kt", FUNCTION_VALUE_MAIN),
+        (
+            "lib.kt",
+            &common::program_file(FUNCTION_VALUE_LIBRARY, "lib.kt"),
+        ),
+        (
+            "main.kt",
+            &common::program_file(FUNCTION_VALUE_MAIN, "main.kt"),
+        ),
     ]);
-}
-
-#[test]
-fn function_values_reach_a_compiled_inline_body_and_run() {
-    common::expect_box_ok_files_with_stdlib(
-        &[
-            ("lib.kt", FUNCTION_VALUE_LIBRARY),
-            ("main.kt", FUNCTION_VALUE_MAIN),
-        ],
-        "FunctionValues",
-    );
 }
 
 // A callee with a try/catch inlined beside operands already on the stack saves them around its
@@ -608,22 +583,7 @@ fn calls_in_suspend_lambdas_and_their_nested_lambdas_run() {
 // An inline function's own same-module inline calls are inlined from their compiled bodies into
 // its compiled body, which its callers inline in turn: the nested callee's lines reach the caller
 // through the callee class's source map, numbered past that class's own file.
-const NESTED_LIBRARY: &str = r#"inline fun plusThree(x: Int): Int {
-    return x + 3
-}
-
-inline fun plusTwo(x: Int): Int {
-    return x + 2
-}
-
-inline fun plusTwoAgain(x: Int): Int {
-    return plusTwo(x)
-}
-
-inline fun chained(x: Int): Int {
-    return plusTwoAgain(x) * plusThree(x)
-}
-"#;
+const NESTED_LIBRARY: &str = include_str!("box_regressions/anInlineBodyInliningItsOwnCallsRuns.kt");
 
 const NESTED_MAIN: &str = r#"fun compute(x: Int): Int {
     return plusTwoAgain(x) + plusThree(x)
@@ -634,24 +594,12 @@ fun box(): String = if (compute(2) == 9) "OK" else "fail ${compute(2)}"
 
 // Not yet kotlinc's bytes: a nested line the class map already holds in a range other than its
 // first or last is mapped anew by kotlinc's `SourceMapper`, where krusty reuses that range.
-const NESTED_CHAIN_MAIN: &str = r#"fun compute(x: Int): Int {
-    return plusTwoAgain(x) + plusThree(x) + chained(x)
-}
-
-fun box(): String = if (compute(2) == 29) "OK" else "fail ${compute(2)}"
-"#;
-
 #[test]
 fn an_inline_body_inlines_its_own_calls_from_compiled_bodies() {
-    assert_like_kotlinc(&[("lib.kt", NESTED_LIBRARY), ("main.kt", NESTED_MAIN)]);
-}
-
-#[test]
-fn an_inline_body_inlining_its_own_calls_runs() {
-    common::expect_box_ok_files_with_stdlib(
-        &[("lib.kt", NESTED_LIBRARY), ("main.kt", NESTED_CHAIN_MAIN)],
-        "Nested",
-    );
+    assert_like_kotlinc(&[
+        ("lib.kt", &common::program_file(NESTED_LIBRARY, "lib.kt")),
+        ("main.kt", NESTED_MAIN),
+    ]);
 }
 
 // A body with a `try` inlined over a caller operand is bracketed for FixStack, and inside the
@@ -744,22 +692,13 @@ fn a_reified_body_expanding_another_reified_call_runs() {
 
 /// `a + b` selects the same generic operator as `a.plus(b)` and forwards the caller's reified `T`
 /// to it, so `viaOperator`'s compiled body inlines `plus` with `T` still to be substituted.
-const REIFIED_OPERATOR_SOURCE: &str = r#"inline operator fun <reified T : Number> T.plus(other: Any): Boolean = other is T
-
-inline fun <reified T : Number> viaOperator(x: T, y: Any): Boolean = x + y
-
-fun box(): String = if (viaOperator(2, 3) && !viaOperator(2, 3L)) "OK" else "fail"
-"#;
+const REIFIED_OPERATOR_SOURCE: &str =
+    include_str!("box_regressions/aReifiedOperatorCallForwardingItsTypeArgumentRuns.kt");
 
 #[test]
 fn a_reified_operator_call_forwards_its_type_argument_like_kotlinc() {
-    assert_like_kotlinc(&[("main.kt", REIFIED_OPERATOR_SOURCE)]);
-}
-
-#[test]
-fn a_reified_operator_call_forwarding_its_type_argument_runs() {
-    common::expect_box_ok_files_with_stdlib(
-        &[("main.kt", REIFIED_OPERATOR_SOURCE)],
-        "ReifiedOperatorForwarding",
-    );
+    assert_like_kotlinc(&[(
+        "main.kt",
+        &common::program_file(REIFIED_OPERATOR_SOURCE, "main.kt"),
+    )]);
 }

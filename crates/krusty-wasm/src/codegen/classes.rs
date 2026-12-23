@@ -686,35 +686,63 @@ pub(super) fn module_plan(
 
 /// The table of `record`, a class an earlier file laid out, as a class of `ir` extending it reads
 /// it. A dependency member is numbered by its declaration, which `ir` names by callable identities
-/// of its own module: each one an override edge of `ir` names finds its slot through the member's
-/// declaration identity, not through the identity another module's file gave it.
+/// of its own module: each external target in an override edge of `ir` (overridden or inherited
+/// implementation) finds its slot through the member's declaration identity, not through the
+/// identity another module's file gave it.
 fn inherited_table(
     record: &LaidOutClass,
     ir: &IrFile,
     callables: &krusty::backend::CheckedBackendCallables,
 ) -> LaidOutSuperclass {
     use krusty::backend::class_tables::module_slots::PlanKey;
+    use krusty::backend::interface_identity::{member_identity, property_member_identity};
+    use krusty::fir::{ResolvedFunctionOverrideTarget, ResolvedPropertyOverrideTarget};
     let mut table = record.table.clone();
-    table
-        .members
-        .retain(|member, _| !matches!(member, PlanKey::DependencyCallable(_)));
-    let overridden =
-        ir.function_overrides
-            .values()
-            .flatten()
-            .filter_map(|edge| match edge.overridden {
-                krusty::fir::ResolvedFunctionOverrideTarget::External(target) => Some(target),
-                krusty::fir::ResolvedFunctionOverrideTarget::Module(_) => None,
-            });
-    for target in overridden {
-        let Some(declaration) = callables.declaration_identity(target) else {
-            continue;
-        };
-        let identity = krusty::backend::interface_identity::member_identity(declaration);
-        if let Some(&slot) = record.declaration_slots.get(&identity) {
-            table
-                .members
-                .insert(PlanKey::DependencyCallable(target), slot);
+    table.members.retain(|member, _| {
+        !matches!(
+            member,
+            PlanKey::DependencyCallable(_)
+                | PlanKey::DependencyGetter(_)
+                | PlanKey::DependencySetter(_)
+        )
+    });
+    for edge in ir.function_overrides.values().flatten() {
+        for target in [edge.overridden, edge.implementation] {
+            let ResolvedFunctionOverrideTarget::External(target) = target else {
+                continue;
+            };
+            let Some(declaration) = callables.declaration_identity(target) else {
+                continue;
+            };
+            let identity = member_identity(declaration);
+            if let Some(&slot) = record.declaration_slots.get(&identity) {
+                table
+                    .members
+                    .insert(PlanKey::DependencyCallable(target), slot);
+            }
+        }
+    }
+    for edge in ir.property_overrides.values().flatten() {
+        for target in [edge.overridden, edge.implementation] {
+            let ResolvedPropertyOverrideTarget::External(target) = target else {
+                continue;
+            };
+            let Some(declaration) = callables.declaration_identity(target) else {
+                continue;
+            };
+            for setter in [false, true] {
+                let Some(identity) = property_member_identity(declaration, setter) else {
+                    continue;
+                };
+                if let Some(&slot) = record.declaration_slots.get(&identity) {
+                    let key = if setter {
+                        PlanKey::DependencySetter(target)
+                    } else {
+                        PlanKey::DependencyGetter(target)
+                    };
+                    table.members.insert(key, slot);
+                }
+            }
         }
     }
     table
@@ -1539,8 +1567,8 @@ fn slot_types<'r>(
                 }
                 Slot::Function(function) => Some(method_type(module, ir, *function)?),
                 Slot::FieldGetter { class, field } => {
-                    let value = field_carrier(module, ir, *class, *field)?;
-                    Some(module.func_type(vec![REFERENCE], vec![value]))
+                    let results = field_getter_results(module, ir, *class, *field)?;
+                    Some(module.func_type(vec![REFERENCE], results))
                 }
                 Slot::FieldSetter { class, field } => {
                     let value = field_carrier(module, ir, *class, *field)?;
@@ -1700,24 +1728,35 @@ pub(super) fn constructor_argument_carrier(
     index: usize,
     declared: Ty,
 ) -> Result<ValType, Unsupported> {
-    let field = ir.classes[class as usize]
-        .ctor_args
-        .get(index)
-        .and_then(|argument| argument.field_index);
-    match field {
-        Some(field) if ir.shared_class_capture_fields.contains_key(&(class, field)) => {
-            field_storage(module, ir, class, field, declared)?.ok_or_else(|| {
-                format!(
-                    "a `Unit` shared capture (`{}`)",
-                    ir.classes[class as usize].fq_name()
-                )
-            })
-        }
-        _ => carrier(declared)?.ok_or_else(|| "a `Unit` constructor parameter".to_string()),
+    match ir.constructor_shared_cell_element(class, index) {
+        Some(element) => cell_reference(module, element),
+        None => carrier(declared)?.ok_or_else(|| "a `Unit` constructor parameter".to_string()),
     }
 }
 
-/// A shared capture field stores the cell. Every other field stores its declared carrier.
+/// Whether `field` of `class` stores Kotlin `Unit` as the singleton reference directly (not a
+/// shared capture cell).
+pub(super) fn is_unit_field(ir: &IrFile, class: ClassId, field: u32) -> bool {
+    !ir.shared_class_capture_fields.contains_key(&(class, field))
+        && ir.classes[class as usize].fields[field as usize].ty == Ty::Unit
+}
+
+/// Wasm result types of a synthesized getter for `field` of `class`: empty when the field holds
+/// Kotlin `Unit`, otherwise the single field carrier.
+pub(super) fn field_getter_results(
+    module: &mut Module,
+    ir: &IrFile,
+    class: ClassId,
+    field: u32,
+) -> Result<Vec<ValType>, Unsupported> {
+    if is_unit_field(ir, class, field) {
+        return Ok(Vec::new());
+    }
+    Ok(vec![field_carrier(module, ir, class, field)?])
+}
+
+/// A shared capture field stores the cell. Every other field stores its declared carrier, except
+/// `Unit`, which is carried as the runtime `Unit` singleton reference (`REFERENCE`).
 fn field_storage(
     module: &mut Module,
     ir: &IrFile,
@@ -1727,6 +1766,206 @@ fn field_storage(
 ) -> Result<Option<ValType>, Unsupported> {
     match ir.shared_class_capture_fields.get(&(class, field)) {
         Some(&element) => cell_reference(module, element).map(Some),
+        None if declared == Ty::Unit => Ok(Some(REFERENCE)),
         None => carrier(declared),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use krusty::backend::class_tables::module_slots::PlanKey;
+    use krusty::backend::interface_identity::member_identity;
+    use krusty::backend::CheckedBackendCallables;
+    use krusty::fir::{CallableId, ExternalCallableId, ResolvedFunctionOverrideTarget};
+    use krusty::ir::IrFunctionOverride;
+    use krusty::libraries::{
+        ExternalCallableKind, ExternalCallableRealization, KlibDeclarationSignature,
+        KlibDependencyCallable, LibraryCallable,
+    };
+    use krusty::metadata::id_signature::{
+        callable_signature, CallableShape, ClassScope, DeclarationContainer, Placement,
+    };
+    use krusty::types::{type_name, SemanticCallableOwner};
+
+    struct SingleCallableProvider {
+        identity: ExternalCallableId,
+        realization: ExternalCallableRealization,
+    }
+
+    impl krusty::symbol_source::SymbolSource for SingleCallableProvider {
+        fn external_callable(
+            &self,
+            identity: ExternalCallableId,
+        ) -> Option<ExternalCallableRealization> {
+            (identity == self.identity).then(|| self.realization.clone())
+        }
+    }
+
+    #[test]
+    fn inherited_table_rebinds_external_implementation_of_module_interface_member() {
+        let package = ["fixture".to_string()];
+        let base_owner = type_name("fixture/OpenBase");
+        let iface_owner = type_name("fixture/LocalIface");
+        let derived_owner = type_name("fixture/Derived");
+        let signature = callable_signature(
+            DeclarationContainer::<krusty::metadata::semantic::KotlinType> {
+                package: &package,
+                classes: &[ClassScope {
+                    name: "OpenBase",
+                    type_parameters: Vec::new(),
+                    expect: false,
+                }],
+                native_interop_library: false,
+            },
+            &CallableShape {
+                name: "produce",
+                contexts: Vec::new(),
+                receiver: None,
+                params: Vec::new(),
+                vararg: None,
+                type_parameters: Vec::new(),
+                expect: false,
+                placement: Placement::Ordinary,
+            },
+        )
+        .expect("declaration signature");
+        let declaration = KlibDependencyCallable {
+            module: "library".into(),
+            declaration: KlibDeclarationSignature::Public(signature),
+        };
+        let identity_bytes = member_identity(&declaration);
+        let producer_slot = 5;
+        let stale_id = ExternalCallableId::from_raw(1);
+        let consumer_id = ExternalCallableId::from_raw(7);
+
+        let mut producer_table = LaidOutSuperclass::default();
+        producer_table
+            .members
+            .insert(PlanKey::DependencyCallable(stale_id), producer_slot);
+        let mut declaration_slots = HashMap::default();
+        declaration_slots.insert(identity_bytes, producer_slot);
+        let record = LaidOutClass {
+            class_identity: None,
+            structure: 0,
+            table_type: 0,
+            declaration_slots,
+            fields: Vec::new(),
+            base: OwnedBase::None,
+            slot_types: Vec::new(),
+            entries: Vec::new(),
+            ancestors: Vec::new(),
+            constructors: Vec::new(),
+            constructor_entries: Vec::new(),
+            constructor_identities: Vec::new(),
+            methods: HashMap::default(),
+            activation: Vec::new(),
+            table: producer_table,
+            interface_bodies: HashMap::default(),
+            dependency_implementations: Vec::new(),
+            function_arities: Vec::new(),
+            suspend_function_arities: Vec::new(),
+            refusal: None,
+        };
+
+        let mut ir = IrFile::default();
+        ir.function_overrides.insert(
+            derived_owner,
+            vec![IrFunctionOverride {
+                implementation: ResolvedFunctionOverrideTarget::External(consumer_id),
+                implementation_function: None,
+                implementation_owner: base_owner,
+                overridden: ResolvedFunctionOverrideTarget::Module(CallableId::from_raw(0)),
+                overridden_owner: iface_owner,
+                overridden_semantic_role: None,
+                collection_barrier: None,
+                overridden_is_interface: true,
+                name: "produce".into(),
+                declared_parameters: Vec::new(),
+                declared_result: Ty::String,
+                applied_parameters: Vec::new(),
+                applied_result: Ty::String,
+                implementation_parameters: Vec::new(),
+                implementation_parameter_identities: Vec::new(),
+                overridden_parameter_identities: Vec::new(),
+                implementation_result: Ty::String,
+                suspend: true,
+                has_kotlin_superclass_override: false,
+                depth: 1,
+            }],
+        );
+
+        let mut callable = LibraryCallable::library(
+            "fixture/OpenBase",
+            "produce",
+            vec![],
+            Ty::String,
+            Ty::String,
+            "",
+        );
+        callable.external_identity = Some(consumer_id);
+        let provider = SingleCallableProvider {
+            identity: consumer_id,
+            realization: ExternalCallableRealization {
+                callable,
+                kind: ExternalCallableKind::Member,
+                declaration_owner: Some(SemanticCallableOwner::Classifier(base_owner)),
+                parameter_identities: Box::new([]),
+                declaration_signature: Some(declaration.declaration.clone()),
+                dependency_callable: Some(declaration),
+                direct_c_function: None,
+                struct_member: None,
+                klib_body_companion_receiver: None,
+                klib_body_type_parameters: Box::new([]),
+                klib_body_declaration_modifiers: None,
+                klib_body_class_contract: None,
+                klib_body_accessor: None,
+                klib_body_vararg_index: None,
+                klib_body_parameter_defaults: None,
+                declares_parameter_defaults: false,
+                default_parameters: Default::default(),
+                composable_parameters: Default::default(),
+                synthetic_parameters: Default::default(),
+                target_scheme: None,
+            },
+        };
+        let callables = CheckedBackendCallables::freeze(&ir, &provider).expect("freeze override");
+        let rebound = inherited_table(&record, &ir, &callables);
+        assert_eq!(
+            rebound
+                .members
+                .get(&PlanKey::DependencyCallable(consumer_id)),
+            Some(&producer_slot),
+        );
+        assert!(!rebound
+            .members
+            .contains_key(&PlanKey::DependencyCallable(stale_id)));
+    }
+
+    use krusty::ir::{IrClass, IrField};
+
+    #[test]
+    fn unit_typed_field_lays_out_as_reference_carrier_and_void_getter() {
+        let mut ir = IrFile::default();
+        let mut holder = IrClass::synthetic(krusty::types::type_name("app/ByUnit"));
+        holder
+            .fields
+            .push(IrField::new("s$delegate".to_owned(), Ty::Unit));
+        let class = ir.add_class(holder);
+        let mut module = Module::default();
+
+        assert_eq!(field_carrier(&mut module, &ir, class, 0), Ok(REFERENCE));
+        assert_eq!(
+            field_getter_results(&mut module, &ir, class, 0),
+            Ok(Vec::new())
+        );
+        let fields = own_fields(&mut module, &ir, class).expect("Unit field layout");
+        assert_eq!(
+            fields,
+            vec![FieldType {
+                storage: StorageType::Val(REFERENCE),
+                mutable: true,
+            }]
+        );
     }
 }
