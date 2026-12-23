@@ -619,7 +619,8 @@ pub(crate) fn scope_within(
     scope: krusty::ir::IrEnclosure,
     declares: &dyn Fn(krusty::ir::FunId) -> bool,
 ) -> bool {
-    enclosing_function_in(ir, scope, declares, true).is_some()
+    crate::ir_emit::enclosure::enclosing_functions_with_literal_code(ir, Some(scope))
+        .any(|(function, _)| declares(function))
 }
 
 /// The function `declares` selects whose code `scope` is, or is nested in.
@@ -628,64 +629,9 @@ fn enclosing_function(
     scope: krusty::ir::IrEnclosure,
     declares: &dyn Fn(krusty::ir::FunId) -> bool,
 ) -> Option<krusty::ir::FunId> {
-    enclosing_function_in(ir, scope, declares, false)
-}
-
-/// [`enclosing_function`], optionally continuing from a lambda's implementation function to the
-/// scope its literal is written in.
-fn enclosing_function_in(
-    ir: &IrFile,
-    scope: krusty::ir::IrEnclosure,
-    declares: &dyn Fn(krusty::ir::FunId) -> bool,
-    through_lambdas: bool,
-) -> Option<krusty::ir::FunId> {
-    use krusty::ir::IrEnclosure;
-    let function = match scope {
-        IrEnclosure::Function(function) | IrEnclosure::DefaultFunction(function)
-            if !declares(function) =>
-        {
-            // A method of a local, anonymous or lambda class is code of the scope its class is
-            // declared in.
-            let Some(class) = ir
-                .classes
-                .iter()
-                .find(|class| class.methods.contains(&function))
-            else {
-                let written_in = through_lambdas
-                    .then(|| ir.lambda_enclosures.get(&function))
-                    .flatten()?;
-                return enclosing_function_in(ir, *written_in, declares, through_lambdas);
-            };
-            return enclosing_function_in(ir, class.enclosure?, declares, through_lambdas);
-        }
-        IrEnclosure::Function(function)
-        | IrEnclosure::DefaultFunction(function)
-        | IrEnclosure::VersionWrapper { function, .. } => function,
-        IrEnclosure::Lambda(function) => {
-            return enclosing_function_in(
-                ir,
-                *ir.lambda_enclosures.get(&function)?,
-                declares,
-                through_lambdas,
-            );
-        }
-        IrEnclosure::ClassInitializer(class)
-        | IrEnclosure::Classifier(class)
-        | IrEnclosure::Constructor { class, .. }
-        | IrEnclosure::DefaultConstructor { class, .. } => {
-            return enclosing_function_in(
-                ir,
-                ir.classes[class as usize].enclosure?,
-                declares,
-                through_lambdas,
-            );
-        }
-        IrEnclosure::PropertyAccessor { property, setter } => {
-            crate::ir_emit::property_accessor_function(ir, property, setter)
-        }
-        IrEnclosure::File => return None,
-    };
-    declares(function).then_some(function)
+    crate::ir_emit::enclosure::enclosing_functions(ir, Some(scope))
+        .map(|(function, _)| function)
+        .find(|&function| declares(function))
 }
 
 /// The source name of a named local class: the last segment of its checked naming provenance.
@@ -848,8 +794,8 @@ fn enclosure_reaches_inline(ir: &IrFile, start: Option<krusty::ir::IrEnclosure>)
                 {
                     return true;
                 }
-                if let Some(outer) = ir.lambda_enclosures.get(&function) {
-                    pending.push(Some(*outer));
+                if let Some(outer) = ir.lambda_written_in(function) {
+                    pending.push(Some(outer));
                 }
                 if let Some(owners) = ir.class_method_owners.get(&function) {
                     for &owner in owners {
@@ -1300,10 +1246,11 @@ mod tests {
     #[test]
     fn code_of_a_lambda_implementation_is_within_the_scope_its_literal_is_written_in() {
         let mut ir = IrFile::default();
+        ir.functions = (0..8).map(|index| function(&format!("f{index}"))).collect();
         // Function 6 implements a lambda written in function 4; function 7 implements one written
         // in that lambda.
-        ir.lambda_enclosures.insert(6, IrEnclosure::Function(4));
-        ir.lambda_enclosures.insert(7, IrEnclosure::Function(6));
+        ir.facts_mut(6).written_in = Some(IrEnclosure::Function(4));
+        ir.facts_mut(7).written_in = Some(IrEnclosure::Function(6));
         let declared_in_four = |function| function == 4;
 
         assert!(scope_within(

@@ -642,7 +642,7 @@ fn enclose_in_invoke_suspend(ir: &mut IrFile, fid: u32) {
     for enclosure in enclosures.filter(|enclosure| **enclosure == lambda) {
         *enclosure = invoke_suspend;
     }
-    ir.lambda_enclosures.remove(&fid);
+    ir.facts_mut(fid).written_in = None;
 }
 
 /// Whether `body`, or a body an inline call splices into it, builds the value of a suspend lambda
