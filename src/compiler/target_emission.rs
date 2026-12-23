@@ -416,7 +416,9 @@ pub(super) fn emit_program<B: Backend>(
             is_source: true,
         })
         .collect::<Vec<_>>();
-    dependency_body_emission::emit_dependencies(
+    // Published after the sources, so a declined program still emits nothing: the unit the
+    // runtime exports share with the program's roots is no object of its own.
+    let dependency_artifacts = dependency_body_emission::emit_dependencies(
         &uses,
         &runtime_exports.iter().collect::<Vec<_>>(),
         &last.symbols,
@@ -424,9 +426,7 @@ pub(super) fn emit_program<B: Backend>(
         target.state,
         target.dependency_support,
         diags,
-    )
-    .into_iter()
-    .for_each(|artifact| artifacts(ArtifactOrigin::DependencySupport, artifact));
+    );
     drop(uses);
     for (raw_source, _, file) in checked {
         if diags.has_errors() {
@@ -451,6 +451,11 @@ pub(super) fn emit_program<B: Backend>(
         outputs
             .into_iter()
             .for_each(|artifact| artifacts(ArtifactOrigin::Source(raw_source), artifact));
+    }
+    if !diags.has_errors() {
+        dependency_artifacts
+            .into_iter()
+            .for_each(|artifact| artifacts(ArtifactOrigin::DependencySupport, artifact));
     }
     if let Some(anchor) = floating_text_anchor
         .filter(|_| !diags.has_errors() && backend.needs_library_floating_point_text(target.state))
