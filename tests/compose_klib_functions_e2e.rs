@@ -204,9 +204,7 @@ fn assert_kotlinc_declarations(source: &str, name: &str) {
         .join(name);
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).expect("create the dump directory");
-    let Some(krusty) = krusty_library(&work, source) else {
-        return;
-    };
+    let krusty = krusty_library(&work, source);
     let kotlinc = kotlinc_library(&work, source);
     let krusty = dump_ir(&krusty);
     let kotlinc = dump_ir(&kotlinc);
@@ -271,9 +269,7 @@ fn a_composable_member_of_a_class_named_with_a_dollar_keeps_the_class_name() {
         .join("compose-klib-dollar-member");
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).expect("create the dump directory");
-    let Some(krusty) = krusty_library(&work, LITERAL_DOLLAR_MEMBER) else {
-        return;
-    };
+    let krusty = krusty_library(&work, LITERAL_DOLLAR_MEMBER);
     let headers = declaration_headers(&dump_ir(&krusty))
         .into_iter()
         .filter(|line| !line.trim_start().starts_with("VALUE_PARAMETER "))
