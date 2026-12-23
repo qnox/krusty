@@ -252,7 +252,6 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         function_overrides: _,
         checked_classifier_classes: _,
         local_class_name_provenance: _,
-        lambda_enclosures: _,
         lifting_sequences: _,
         lifting_sequence_source_order: _,
         lifted_functions: _,

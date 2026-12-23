@@ -784,6 +784,9 @@ fn own_delegation_from<'a, 'b>(
         ));
     }
     let admitted = match target_selected {
+        Some(selected) if target == primary && contract.is_value => {
+            arguments.iter().all(Option::is_some) && value_box_primary(selected, bodies, callees)?
+        }
         Some(selected) if target == primary => plan(selected, bodies, callees)?.is_some(),
         Some(selected) => own_delegation_from(selected, bodies, callees, visited)?.is_some(),
         None => true,
@@ -798,6 +801,87 @@ fn own_delegation_from<'a, 'b>(
         arguments,
         statements,
     }))
+}
+
+/// A delegated primary that can be the existing storage-only value box.
+fn value_box_primary(
+    selected: KlibBodyCallable<'_>,
+    bodies: &KlibDeclarationBodies,
+    callees: &super::KlibCalleeFacts<'_>,
+) -> Result<bool, KlibBodyDeclineReason> {
+    use crate::metadata::klib_ir::tree::KlibIrValueClassRepresentation;
+
+    let header = class_headers::authenticate(selected, bodies)?;
+    super::constructor_calls::require_constructor_kind(header.function)?;
+    if !header.contract.has_unit_box() || header.outer.is_some() {
+        return Ok(false);
+    }
+    let Some(KlibIrValueClassRepresentation::Inline {
+        underlying_type, ..
+    }) = &header.class.value_class_representation
+    else {
+        return Ok(false);
+    };
+    let [parameter] = header.function.regular_parameters.as_slice() else {
+        return Ok(false);
+    };
+    let Some(KlibIrBody::Block(statements)) = &header.function.body else {
+        return Ok(false);
+    };
+    let [KlibIrStatement::Expression(delegate), KlibIrStatement::Expression(initialize)] =
+        statements.as_slice()
+    else {
+        return Ok(false);
+    };
+    if header
+        .class
+        .members
+        .iter()
+        .any(|member| matches!(member, KlibIrMember::AnonymousInitializer { .. }))
+    {
+        return Ok(false);
+    }
+    let mut fields = header
+        .class
+        .members
+        .iter()
+        .filter_map(super::class_storage::member_field);
+    let (Some(field), None) = (fields.next(), fields.next()) else {
+        return Ok(false);
+    };
+    let Some(initializer) = field.initializer else {
+        return Ok(false);
+    };
+    let initializer = header.arena.expr(initializer);
+    if !matches!(
+        &initializer.kind,
+        KlibIrExprKind::GetValue { symbol, .. } if symbol == &parameter.base.symbol
+    ) {
+        return Ok(false);
+    }
+    let stored = super::class_storage::declared_field(&header, field, &mut HashSet::default())?;
+    if !stored.final_ {
+        return Ok(false);
+    }
+    let parameter_type = semantic_type(header.arena, &header.types, parameter.ty)?;
+    if !callees.same_type(stored.ty, parameter_type)
+        || !callees.same_type(
+            stored.ty,
+            semantic_type(header.arena, &header.types, *underlying_type)?,
+        )
+    {
+        return Ok(false);
+    }
+    if let Some(recorded_type) = initializer.ty {
+        let recorded_type = semantic_type(header.arena, &header.types, recorded_type)?;
+        if !callees.same_type(parameter_type, recorded_type) {
+            return Ok(false);
+        }
+    }
+    Ok(
+        superclass_delegation(&header, bodies, callees, delegate, initialize)?
+            .is_some_and(|delegation| delegation.root),
+    )
 }
 
 /// The library objects and enum classes the admitted initialization of `class`, an object or an
@@ -1003,20 +1087,14 @@ fn own_delegation_callees(
     };
     let arena = delegation.header.arena;
     let roots = own_delegation_roots(&delegation);
-    Ok(Some(
-        arena
-            .emitted_callable_symbols_from(roots, super::EMITTED_CALL_FORMS)
-            .into_iter()
-            .filter_map(|symbol| crate::klib_libraries::member_signature(&symbol.signature))
-            .filter_map(|signature| {
-                match bodies.linked_origin(&delegation.header.contract.module, &signature) {
-                    KlibCalleeOrigin::Exact(identity) => Some(identity),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                }
-            })
-            .chain(delegation.target_selected.map(|_| delegation.target))
-            .collect(),
-    ))
+    let mut reached = bodies.emitted_roots_callables(
+        &delegation.header.contract.module,
+        arena,
+        roots,
+        super::EMITTED_CALL_FORMS,
+    );
+    reached.extend(delegation.target_selected.map(|_| delegation.target));
+    Ok(Some(reached))
 }
 
 /// A constructor that delegates to another constructor of its own class and then runs statements

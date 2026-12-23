@@ -37,6 +37,7 @@ mod safe_calls;
 mod sam_conversions;
 mod sam_dispatch;
 mod same_library_class;
+mod serialized_classes;
 mod stable_property_null_proofs;
 mod static_properties;
 mod super_call_roots;

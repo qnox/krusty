@@ -29,21 +29,37 @@ impl<'a> CheckedClassifiers<'a> {
         }) {
             let identity = class.fq_name_id();
             let mut supertypes = Vec::new();
-            let mut publish = |supertype: TypeName| {
-                if supertype != identity && !supertypes.contains(&supertype) {
+            let mut publish_interface = |supertype: TypeName| {
+                if supertype != identity
+                    && supertype != class.superclass
+                    && !supertypes.contains(&supertype)
+                {
                     supertypes.push(supertype);
                 }
             };
-            publish(class.superclass);
             for supertype in class
                 .supertypes
                 .iter()
                 .filter_map(|ty| ty.non_null().obj_internal())
             {
-                publish(supertype);
+                publish_interface(supertype);
             }
             for interface in class.interfaces.iter_ids() {
-                publish(interface);
+                publish_interface(interface);
+            }
+            if class.superclass != identity {
+                let explicit_superclass =
+                    !krusty::jvm::jvm_class_map::is_jvm_erased_top(class.superclass)
+                        || class
+                            .supertypes
+                            .iter()
+                            .any(|ty| ty.non_null().obj_internal() == Some(class.superclass));
+                if explicit_superclass {
+                    let slot = (class.interfaces_before_superclass as usize).min(supertypes.len());
+                    supertypes.insert(slot, class.superclass);
+                } else {
+                    supertypes.push(class.superclass);
+                }
             }
             let fact = ClassifierFact {
                 nameable: !matches!(

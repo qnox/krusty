@@ -350,7 +350,7 @@ impl Fixture {
         operation: Operation,
     ) -> (IrFile, Lowered<ExprId>) {
         let purpose = if matches!(access, Access::ValueReadOnly) {
-            HeaderPurpose::PrivateClassMember(self.owner)
+            HeaderPurpose::PrivateClassMember(self.owner, crate::types::Visibility::Public)
         } else {
             HeaderPurpose::Body(None)
         };
@@ -400,6 +400,7 @@ impl Fixture {
                 &[&self.fields[0]],
                 Vec::new(),
                 true,
+                None,
             );
             if no_declared_receiver {
                 lowering.instance_storage.as_mut().unwrap().receiver = None;
