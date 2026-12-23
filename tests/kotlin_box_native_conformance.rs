@@ -1498,6 +1498,18 @@ fn native_official_dependency_builds_an_object_literal_through_a_private_setup_r
     );
 }
 
+/// A library member constructs a class private to its enclosing class whose constructor takes
+/// another such class.
+#[test]
+fn native_official_dependency_constructs_a_private_class_taking_a_private_class_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyConstructsPrivateClassTakingPrivateClass.kt"
+        ),
+        "DependencyConstructsPrivateClassTakingPrivateClass",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //
@@ -3009,6 +3021,15 @@ fn native_links_a_library_s_value_classes_from_its_klib() {
     );
 }
 
+/// A library body calls an override and leaves out arguments an interface member declares.
+#[test]
+fn native_official_dependency_override_of_an_interface_member_takes_its_defaults() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults.kt"),
+        "DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults",
+    );
+}
+
 #[test]
 fn native_calls_a_member_a_library_class_inherits_by_interface_delegation() {
     let portable = include_str!("box_regressions/multimodule/libraryInterfaceDelegation.kt");
@@ -3063,6 +3084,17 @@ fn native_official_dependency_references_a_suspend_function_runs() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyReferencesASuspendFunction.kt"),
         "DependencyReferencesASuspendFunction",
+    );
+}
+
+/// A library body reads a file-private property that is delegated.
+#[test]
+fn native_official_dependency_reads_a_file_private_delegated_property() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyReadsAFilePrivateDelegatedProperty.kt"
+        ),
+        "DependencyBodyReadsAFilePrivateDelegatedProperty",
     );
 }
 

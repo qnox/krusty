@@ -46,7 +46,7 @@ pub(crate) mod actualization;
 pub(crate) use actualization::AnnotationConstructorDefaults;
 pub use actualization::{
     actualization, actualized_declaration_pairs, matched_expect_declarations, Actualization,
-    ActualizationTypeBindings, ActualizedDeclarationPair, ExpectActualMismatches,
+    ActualizationTypeBindings, ActualizedDeclarationPair, AmbiguousExpect, ExpectActualMismatches,
     UnactualizedMembers,
 };
 

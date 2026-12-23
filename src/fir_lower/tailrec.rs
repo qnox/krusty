@@ -1362,12 +1362,13 @@ fn step_assignments(
     /// expression that is repeated wherever it is read.
     #[derive(Clone, Copy)]
     enum NewValue {
-        Slot(u32),
+        Slot(u32, Ty),
         Constant(ExprId),
     }
     let parameter_types = ir.functions[frame.function as usize].params.clone();
     let mut declare = |ir: &mut IrFile, position: usize, init: ExprId| {
-        NewValue::Slot(held.declare(ir, parameter_types[position], init, statements))
+        let (init, ty) = step_temporary_initializer(ir, init, parameter_types[position]);
+        NewValue::Slot(held.declare(ir, ty, init, statements), ty)
     };
     let mut new_values: Vec<(usize, NewValue)> = Vec::new();
     for (position, argument) in args
@@ -1386,7 +1387,9 @@ fn step_assignments(
                         || ir.binding_read_stability.get(&argument)
                             == Some(&crate::ir::IrBindingStability::Stable)) =>
             {
-                NewValue::Slot(*slot)
+                let slot_ty =
+                    step_temporary_type(ir, argument).unwrap_or(parameter_types[position]);
+                NewValue::Slot(*slot, slot_ty)
             }
             _ => declare(ir, position, argument),
         };
@@ -1415,7 +1418,7 @@ fn step_assignments(
         )
         .expect("value slots stay within packed ids");
         frame.next_slot.set(frame.next_slot.get() + locals);
-        substitute_parameter_reads(ir, copy, frame, &new_values);
+        substitute_parameter_reads(ir, copy, frame, &parameter_types, &new_values, origin);
         let value = if is_constant(ir, copy) {
             // kotlinc reads the constant where its temporary was read, at the call's position.
             forget_lines(ir, copy);
@@ -1430,7 +1433,9 @@ fn step_assignments(
         ir: &mut IrFile,
         root: ExprId,
         frame: &Frame,
+        parameter_types: &[Ty],
         new_values: &[(usize, NewValue)],
+        origin: OriginId,
     ) {
         let mut pending = vec![root];
         let mut seen = crate::fx_hash::HashSet::default();
@@ -1443,8 +1448,21 @@ fn step_assignments(
                     .iter()
                     .find(|(position, _)| frame.parameter_slot(*position) == slot);
                 match replacement {
-                    Some((_, NewValue::Slot(new))) => {
-                        ir.exprs[expression as usize] = IrExpr::GetValue(*new);
+                    Some(&(position, NewValue::Slot(new, new_ty))) => {
+                        let parameter_ty = parameter_types[position];
+                        if new_ty != parameter_ty {
+                            let read = generated(ir, IrExpr::GetValue(new), origin);
+                            if let Some(line) = ir.take_source_line(expression) {
+                                ir.set_source_line(read, line);
+                            }
+                            ir.exprs[expression as usize] = IrExpr::type_op(
+                                crate::ir::IrTypeOp::ImplicitCoercion,
+                                read,
+                                parameter_ty,
+                            );
+                        } else {
+                            ir.exprs[expression as usize] = IrExpr::GetValue(new);
+                        }
                     }
                     Some((_, NewValue::Constant(constant))) => {
                         let (copy, _) = crate::ir::clone_expression_dag(ir, *constant);
@@ -1462,12 +1480,58 @@ fn step_assignments(
         .into_iter()
         .map(|(position, value)| {
             let read = match value {
-                NewValue::Slot(slot) => generated(ir, IrExpr::GetValue(slot), origin),
+                NewValue::Slot(slot, _) => generated(ir, IrExpr::GetValue(slot), origin),
                 NewValue::Constant(constant) => constant,
             };
             (position, read)
         })
         .collect()
+}
+
+fn step_temporary_initializer(ir: &IrFile, init: ExprId, parameter_ty: Ty) -> (ExprId, Ty) {
+    let init = match ir.expr(init) {
+        IrExpr::TypeOp {
+            op: crate::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } if unwraps_step_coercion(ir, *arg, *type_operand) => *arg,
+        _ => init,
+    };
+    let ty = step_temporary_type(ir, init).unwrap_or(parameter_ty);
+    (init, ty)
+}
+
+fn unwraps_step_coercion(ir: &IrFile, arg: ExprId, type_operand: Ty) -> bool {
+    let Some(arg_ty) = step_temporary_type(ir, arg) else {
+        return false;
+    };
+    if !arg_ty.is_reference() && type_operand.is_reference() {
+        return true;
+    }
+    let is_non_null_value_class = !arg_ty.is_nullable()
+        && (arg_ty.is_unsigned_array()
+            || arg_ty
+                .obj_internal()
+                .is_some_and(|name| ir.is_value_class_name(name)));
+    if is_non_null_value_class
+        && (type_operand.is_nullable()
+            || type_operand.non_null().obj_internal() != arg_ty.obj_internal())
+    {
+        return true;
+    }
+    matches!(ir.expr(arg), IrExpr::New { .. }) && type_operand.is_reference()
+}
+
+fn step_temporary_type(ir: &IrFile, init: ExprId) -> Option<Ty> {
+    let ty = match ir.expr(init) {
+        IrExpr::New { internal, .. } => match ir.logical_type(init) {
+            Some(logical) if logical.non_null().obj_internal() == Some(*internal) => logical,
+            _ => Ty::obj_name(*internal),
+        },
+        _ => ir.checked_type(init)?,
+    };
+    (!matches!(ty, Ty::Null | Ty::Nothing | Ty::Error)).then_some(ty)
 }
 
 fn forget_lines(ir: &mut IrFile, root: ExprId) {
