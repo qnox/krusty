@@ -21,10 +21,7 @@ argumentOrder/extension.kt
 argumentOrder/extensionInClass.kt
 arithmetic/github1856.kt
 arrays/arrayConstructorWithNonInlineLambda.kt
-arrays/arrayGetAssignMultiIndex.kt
-arrays/arraysAreCloneable.kt
 arrays/arraysOfInlineClass/arrayOfInlineClassOfArrayOfInlineClass.kt
-arrays/collectionAssignGetMultiIndex.kt
 arrays/forInReversed/reversedOriginalUpdatedInLoopBody.kt
 arrays/genericArrayInObjectLiteralConstructor.kt
 arrays/inlineInitializer.kt
@@ -110,7 +107,6 @@ callableReference/property/extensionPropertyInDelegatedSam.kt
 callableReference/property/extensionPropertyInSamInterface.kt
 callableReference/property/extensionPropertyPassedToDelegatedSam.kt
 callableReference/property/extensionPropertyWithExtensionType.kt
-callableReference/property/inEnum.kt
 callableReference/property/kt12044.kt
 callableReference/property/privateSetOuterClass.kt
 callableReference/property/privateSetterInsideClass.kt
@@ -125,7 +121,6 @@ casts/kt53677.kt
 casts/mutableCollections/reifiedAsWithMutable.kt
 casts/mutableCollections/weirdMutableCasts.kt
 classes/comanionObjectFieldVsClassField.kt
-classes/inheritSetAndHashSet.kt
 classes/kt1247.kt
 classes/kt2224.kt
 classes/kt471.kt
@@ -194,7 +189,6 @@ contextParameters/kt53551.kt
 contextParameters/kt58476.kt
 contextParameters/kt65953.kt
 contextParameters/kt66368.kt
-contextParameters/propertyCompoundAssignment.kt
 contextParameters/suspendContextParemetersWithExtension.kt
 contextParameters/suspendContextualWithExtension.kt
 contracts/kt45236.kt
@@ -371,7 +365,6 @@ coroutines/varSpilling/kt85203_2.kt
 coroutines/varSpilling/refinedIntTypesAnalysis.kt
 coroutines/varargCallFromSuspend.kt
 cycles/cycle_for.kt
-dataClasses/components/kt49812.kt
 dataClasses/dnnInPropertyType.kt
 dataClasses/propertyOfDnnType.kt
 dataClasses/toString/arrayParams.kt
@@ -379,7 +372,6 @@ dataClasses/toString/unitComponent.kt
 dataClasses/unitComponent.kt
 deadCodeElimination/intersectingVariableRange.kt
 defaultArguments/captureInTailrec.kt
-defaultArguments/kt36853.kt
 defaultArguments/kt36853_nestedObject.kt
 defaultArguments/kt36853a.kt
 defaultArguments/kt46189.kt
@@ -430,7 +422,6 @@ elvis/kt87816.kt
 elvis/ofNonNullableResultType.kt
 elvis/withNothingConstraintAndExpectedType.kt
 enum/kt20651_inlineLambda.kt
-enum/kt20651b.kt
 enum/kt46605.kt
 enum/kt7257.kt
 enum/kt7257_anonObjectInit.kt
@@ -463,8 +454,6 @@ extensionFunctions/kt23675.kt
 extensionProperties/extensionPropertyWithAnonymoesExtensionWithALabel.kt
 extensionProperties/extensionPropertyWithInline.kt
 extensionProperties/genericContextOverride.kt
-extensionProperties/kt9897.kt
-extensionProperties/kt9897_topLevel.kt
 finally/returnNullFromInlined.kt
 finally/someStuff.kt
 fir/contextSensitiveResolution/otherExpressionKindsPosition.kt
@@ -682,8 +671,6 @@ innerNested/superConstructorCall/objectOuterDiffersFromInnerOuter.kt
 intrinsics/kt12125_inc_2.kt
 intrinsics/kt8666.kt
 ir/kt52677.kt
-ir/privateSignatures/enumEntryArguments.kt
-ir/privateSignatures/privateLeakThroughInline.kt
 ir/serializationRegressions/anonFakeOverride.kt
 javaInterop/objectMethods/cloneableClassWithoutClone.kt
 jdk/kt1397.kt
@@ -701,7 +688,6 @@ lambda/lambda_kt80285.kt
 lateinit/innerIsInitialized.kt
 lateinit/isInitialized.kt
 lateinit/localNotInitialized.kt
-lazyCodegen/safeAssignComplex.kt
 localClass/localFunctionInLocalClass.kt
 localClasses/capturingInDefaultConstructorParameter.kt
 localClasses/closureWithSelfInstantiation.kt
@@ -750,7 +736,6 @@ platformTypes/primitives/inc.kt
 primitiveTypes/equalityWithObject/intEqualsNullableIntWithSmartCasts.kt
 primitiveTypes/equalityWithObject/whenNullableBoxed.kt
 primitiveTypes/kt756.kt
-properties/augmentedAssignmentsAndIncrements.kt
 properties/backingField/backingFieldAndPropertyWithTheSameName.kt
 properties/backingField/genericSupertypeWithValueClassExplicitBackingField.kt
 properties/backingField/nullableAnySupertypeWithValueClassExplicitBackingField.kt
@@ -971,7 +956,6 @@ typealias/localTypeAliases.kt
 typealias/nestedTypeAliasesAndTypeArguments.kt
 typealias/typeAliasInAnonymousObjectType.kt
 unit/kt4265.kt
-unit/kt56723.kt
 unitConversion/unitConversionWithKotlinSam.kt
 unitConversion/unitConversionWithSamSubtype.kt
 unsignedTypes/forEachIndexedInListOfUInts.kt
@@ -989,7 +973,6 @@ versionOverloads/crossinlineNoinlineDefaults.kt
 versionOverloads/genericReturnCombinations.kt
 versionOverloads/generics.kt
 versionOverloads/memberTrailingLambdas.kt
-versionOverloads/multiFileDefaults.kt
 versionOverloads/valueClassSecondaryConstructor.kt
 wasmStringSwitch/typeOperatorSafeCast.kt
 when/enumOptimization/nestedWhenInCondition.kt

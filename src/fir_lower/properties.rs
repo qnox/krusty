@@ -2458,11 +2458,24 @@ pub(super) fn accept_inline_accessor_template(
         .declaration_anchor(declaration)
         .filter(|anchor| anchor.kind == DeclarationKind::Accessor)
         .ok_or(FirFileLoweringFailure::MissingProperty(declaration))?;
+    let property_declaration = anchor
+        .owner
+        .ok_or(FirFileLoweringFailure::MissingProperty(declaration))?;
+    let property_visibility = index
+        .declaration_header(property_declaration)
+        .ok_or(FirFileLoweringFailure::MissingProperty(declaration))?
+        .visibility;
     let returns_value = match anchor.sibling {
         0 => true,
         1 => false,
         _ => return Err(FirFileLoweringFailure::MissingProperty(declaration)),
     };
+    let visibility = if returns_value {
+        property_visibility
+    } else {
+        setter_visibility(index, property_declaration, property_visibility)
+    };
+    ir.set_method_visibility(function, visibility);
     if ir.functions[function as usize].body.is_some() {
         let callable = index
             .callable_for_declaration(declaration)

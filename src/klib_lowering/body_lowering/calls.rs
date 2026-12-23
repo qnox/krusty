@@ -986,8 +986,31 @@ impl BodyLowering<'_> {
                         linked.callee = Callee::local(provider);
                         linked.parameter_defaults = supplied.parameter_defaults;
                     }
+                    // A supplier of another library exports no entry of its own: the forwarder
+                    // the unit declares for it fills the defaults and dispatches through its
+                    // slot, which the local override implements.
+                    (Callee::Local { .. }, Callee::External { .. }) => {
+                        if let Some(function) = self
+                            .linker
+                            .default_forwarder(self.ir, &supplier, &supplied)?
+                        {
+                            linked.callee = Callee::local(function);
+                            linked.parameter_defaults = supplied.parameter_defaults;
+                        }
+                    }
                     _ => {}
                 }
+            }
+        }
+        // A call that leaves a bodyless member's argument to its default runs the forwarder that
+        // fills it: such a member exports no default-argument entry of its own.
+        if arguments(access)
+            .iter()
+            .skip(usize::from(linked.receiver.is_some()))
+            .any(Option::is_none)
+        {
+            if let Some(function) = self.linker.default_forwarder(self.ir, callee, &linked)? {
+                linked.callee = Callee::local(function);
             }
         }
         self.linked_call(linked, access, ty)
@@ -1114,15 +1137,23 @@ impl BodyLowering<'_> {
         };
         // A linked local function or a published dependency can fill omitted arguments at its
         // default entry. Preserve the omitted parameter indices for the target to realize.
+        // A member of a class the target realizes, linked as the static forwarder that takes its
+        // receiver first, passes the receiver as the leading argument, ahead of every ordinal.
+        let forwards_receiver = matches!(&callee, Callee::Local { function, .. } if self.ir.facts(*function).forwards_receiver);
         if !operands.omitted.is_empty() {
             match &mut callee {
                 Callee::Local {
                     function,
                     type_arguments,
                 } => {
+                    let shift = u32::from(forwards_receiver);
                     callee = Callee::LocalWithDefaults {
                         function: *function,
-                        defaults: operands.omitted.into_boxed_slice(),
+                        defaults: operands
+                            .omitted
+                            .iter()
+                            .map(|ordinal| ordinal + shift)
+                            .collect(),
                         type_arguments: std::mem::take(type_arguments),
                     };
                 }
@@ -1131,6 +1162,11 @@ impl BodyLowering<'_> {
             }
         }
         let (mut dispatch_receiver, mut args) = (operands.receiver, operands.args);
+        if forwards_receiver {
+            if let Some(receiver) = dispatch_receiver.take() {
+                args.insert(0, receiver);
+            }
+        }
         if matches!(
             &callee,
             Callee::Local { function, .. } if self.ir.js_externals.contains_key(function)
