@@ -10,29 +10,7 @@
 use super::common;
 use super::common::expect_native_box;
 
-const ENUMS: &str = "class Cell<T>(val value: T)\n\
-enum class Level(val base: Int, val step: Int = 7) {\n\
-    LOW(1) { override fun total(): Int = base + step },\n\
-    HIGH(2, 3);\n\
-    open fun total(): Int = base * step\n\
-}\n\
-enum class Origin(val size: Int) {\n\
-    NEAR(\"ab\") { override fun span(): Int = size + 1 },\n\
-    FAR(5);\n\
-    constructor(text: String) : this(text.length)\n\
-    open fun span(): Int = size\n\
-}\n\
-enum class Slot(val cell: Cell<String>) {\n\
-    FIRST(Cell(\"O\")) { override fun read(): String = cell.value },\n\
-    SECOND(Cell(\"K\"));\n\
-    open fun read(): String = cell.value\n\
-}\n\
-fun box(): String {\n\
-    val levels = Level.LOW.total() * 10 + Level.HIGH.total()\n\
-    val origins = Origin.NEAR.span() * 10 + Origin.FAR.span()\n\
-    val slots = Slot.FIRST.read() + Slot.SECOND.read()\n\
-    return if (levels == 86 && origins == 35) slots else \"fail\"\n\
-}\n";
+const ENUMS: &str = include_str!("box_regressions/enumEntryConstructorsRun.kt");
 
 const CLASSES: [&str; 6] = [
     "Level",
@@ -113,11 +91,6 @@ fn a_constant_evaluates_its_arguments_once_in_source_order() {
         common::expect_box_run_with_stdlib(SELECTED, "Selected"),
         "OK"
     );
-}
-
-#[test]
-fn enum_entry_constructors_run() {
-    common::expect_box_ok_with_stdlib(ENUMS, "EnumEntryConstructors");
 }
 
 #[test]

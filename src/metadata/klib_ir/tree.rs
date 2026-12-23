@@ -124,6 +124,14 @@ impl KlibIrArena {
         &self.functions[index]
     }
 
+    /// The calls, constructions and callable references of every function this arena holds: the
+    /// declaration the tree is rooted at and the closures, local functions and members nested in it.
+    pub(crate) fn callable_symbols_of_every_function(&self) -> impl Iterator<Item = &KlibIrSymbol> {
+        self.functions
+            .iter()
+            .flat_map(|function| self.callable_symbols(function))
+    }
+
     /// Serialized call identities reachable from exactly `function`'s body. Nested declarations
     /// share their top-level declaration's arena but are not part of the enclosing function's
     /// expression graph, so their bodies are deliberately not traversed.
@@ -970,6 +978,15 @@ pub struct KlibIrFunction {
 }
 
 impl KlibIrFunction {
+    /// Whether a value parameter of this function serializes a default a call may leave it to.
+    pub fn declares_default(&self) -> bool {
+        self.context_parameters
+            .iter()
+            .chain(&self.extension_receiver)
+            .chain(&self.regular_parameters)
+            .any(|parameter| parameter.default_value.is_some())
+    }
+
     /// The synthetic body of an enum's compiler-generated member (`values`, `valueOf` or the
     /// `entries` getter): the producer's own record that the backend provides the implementation.
     pub fn enum_special_member(&self) -> Option<KlibIrSyntheticBody> {

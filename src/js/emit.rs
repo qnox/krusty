@@ -809,6 +809,9 @@ fn emit_expr_node(ir: &IrFile, node: &IrExpr, inst: bool) -> String {
             Callee::ModuleConstructorDefaultEntry { .. } => {
                 unsupported_expression("ModuleConstructorDefaultEntry")
             }
+            Callee::DependencySupportEntry { .. } => {
+                unsupported_expression("DependencySupportEntry")
+            }
             Callee::External { target, .. } => format!(
                 "__krusty_external_{}({})",
                 target.raw(),
@@ -1342,6 +1345,7 @@ mod tests {
             type_params: Vec::new(),
             captured_type_params: Vec::new(),
             supertypes: Vec::new(),
+            interfaces_before_superclass: 0,
             properties: Vec::new(),
             fields: Vec::new(),
             field_annotations: Vec::new(),

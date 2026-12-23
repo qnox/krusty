@@ -74,7 +74,7 @@ impl BodyLowering<'_> {
         if target.suspend {
             return unsupported("a suspend closure");
         }
-        let value = self.closure(invoke, sam_function_type(&target, false), source_form)?;
+        let value = self.closure(invoke, sam_function_type(&target, false), source_form, &[])?;
         self.converted(value, target, ty)
     }
 

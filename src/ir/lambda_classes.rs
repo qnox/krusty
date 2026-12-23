@@ -33,9 +33,6 @@ pub struct IrLambdaClass {
     /// implementation's lambda-origin record. `None` means kotlinc's unlabeled `<this>` spelling;
     /// a backend formats a present label at the local-variable boundary.
     pub extension_receiver_label: Option<String>,
-    /// The function whose `$default` stub builds this lambda as a default argument value, inline
-    /// or not: the class's `EnclosingMethod` is that stub.
-    pub default_stub_owner: Option<FunId>,
     pub invoke: FunId,
     /// The lambda's function type: the class's `FunctionN` and its generic supertype.
     pub function_type: Ty,

@@ -11,7 +11,7 @@ use crate::fir::ExternalCallableId;
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::inline_expansion::{InlineBodySplice, InlineOperand, SplicedResult};
-use crate::ir::{Callee, ExprId, FunId, IrExpr, IrFile};
+use crate::ir::{Callee, ExprId, FunId, IrExpr, IrFile, IrTypeOp};
 use crate::libraries::{KlibBodyCallable, KlibDependencyCallable};
 use crate::metadata::id_signature::KlibDeclarationSignature;
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrFunction};
@@ -219,7 +219,14 @@ pub(super) fn declare(
     info.inline_modifiers = modifiers_with_receiver(&modifiers, receiver);
     info.expansion_modes = modes;
     if !declaration.type_parameters.is_empty() {
-        sign_type_parameters(ir, function, declaration, header, selected, is_interface)?;
+        sign_type_parameters(
+            ir,
+            function,
+            declaration,
+            header.type_parameters(),
+            selected,
+            is_interface,
+        )?;
     }
     ir.inline_fns.insert(function);
     ir.inline_only_fns.insert(function);
@@ -228,11 +235,11 @@ pub(super) fn declare(
 
 /// Record the type parameters of the generic inline `function`, as checked FIR records a source
 /// declaration's: the identities a call binds and the reified ones a target patches.
-fn sign_type_parameters(
+pub(super) fn sign_type_parameters(
     ir: &mut IrFile,
     function: FunId,
     declaration: &KlibIrFunction,
-    header: &FunctionHeader,
+    types: &super::super::klib_types::KlibTypeParameters,
     selected: Option<KlibBodyCallable<'_>>,
     is_interface: &mut dyn FnMut(TypeName) -> Result<bool, KlibBodyDeclineReason>,
 ) -> Result<(), KlibBodyDeclineReason> {
@@ -246,17 +253,12 @@ fn sign_type_parameters(
         None => {
             let mut formals = Vec::with_capacity(declaration.type_parameters.len());
             for serialized in &declaration.type_parameters {
-                formals.push(
-                    header
-                        .type_parameters()
-                        .bound(&serialized.base.symbol)
-                        .ok_or_else(|| {
-                            KlibBodyDeclineReason::SignatureMismatch(
-                                "the inline function's header binds no formal for a type parameter"
-                                    .to_owned(),
-                            )
-                        })?,
-                );
+                formals.push(types.bound(&serialized.base.symbol).ok_or_else(|| {
+                    KlibBodyDeclineReason::SignatureMismatch(
+                        "the inline function's header binds no formal for a type parameter"
+                            .to_owned(),
+                    )
+                })?);
             }
             let reified = (0..)
                 .zip(&declaration.type_parameters)
@@ -287,11 +289,7 @@ fn sign_type_parameters(
             )));
         };
         let mut bounds = Vec::new();
-        for &bound in header
-            .type_parameters()
-            .declared_bounds(semantic.as_str())
-            .unwrap_or_default()
-        {
+        for &bound in types.declared_bounds(semantic.as_str()).unwrap_or_default() {
             // The implicit `Any?` bound is no declared constraint.
             if bound == Ty::nullable(Ty::obj("kotlin/Any")) {
                 continue;
@@ -581,6 +579,21 @@ impl Expansion {
         argument: ExprId,
         statements: &mut Vec<ExprId>,
     ) -> Result<Option<u32>, KlibBodyDeclineReason> {
+        // A lambda coerced to another function type, as binding a generic callee's type arguments
+        // coerces it, is the same lambda: function types share one representation.
+        let mut argument = argument;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = ir.expr(argument)
+        {
+            if !matches!(type_operand.kind(), TyKind::Fun(_)) {
+                break;
+            }
+            argument = *arg;
+        }
         let lambda = match ir.expr(argument).clone() {
             // A parameter of an enclosing expansion passed on keeps standing in its lambda.
             IrExpr::GetValue(slot)
@@ -934,6 +947,27 @@ fn used_as_value(ir: &IrFile, body: ExprId, slot: u32) -> bool {
                 pending.extend(args.iter().copied());
                 continue;
             }
+            // A parameter passed on to another inline function's inlined parameter stays in
+            // place: that call expands it, and declines when the callee needs it as a value.
+            IrExpr::Call {
+                dispatch_receiver,
+                args,
+                ..
+            } if matches!(inline_callee(ir, expression), Ok(Some(_))) => {
+                let Ok(Some(callee)) = inline_callee(ir, expression) else {
+                    unreachable!("the callee was just proved inline")
+                };
+                let modes = ir.inline_expansion_modes(callee).unwrap_or_default();
+                pending.extend(dispatch_receiver.iter().copied());
+                for (position, argument) in args.iter().enumerate() {
+                    let passed_on = modes.get(position) == Some(&InlineExpansionMode::Splice)
+                        && expected(*argument);
+                    if !passed_on {
+                        pending.push(*argument);
+                    }
+                }
+                continue;
+            }
             IrExpr::Lambda { captures, .. } => {
                 pending.extend(captures.iter().copied().filter(|c| !expected(*c)));
                 continue;
@@ -970,8 +1004,13 @@ pub(super) fn is_interface(
     linker: &super::Linker<'_, '_>,
     name: TypeName,
 ) -> Result<bool, KlibBodyDeclineReason> {
-    let record = linker.sources.declarations.classifier(name);
-    record.map(|record| record.is_interface()).ok_or_else(|| {
+    let declared = super::super::same_library_class::classifier_is_interface(
+        linker.sources.declarations,
+        linker.sources.bodies,
+        &linker.active_module,
+        name,
+    );
+    declared.ok_or_else(|| {
         KlibBodyDeclineReason::SignatureMismatch(format!(
             "an object literal's supertype {name:?} is not a selected classifier"
         ))

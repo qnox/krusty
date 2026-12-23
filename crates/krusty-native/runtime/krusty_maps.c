@@ -161,6 +161,8 @@ static const KType *const kt_collection_interfaces[] = {
 static const KType *const kt_entry_interfaces[] = {&kt_type_mutable_map_entry,
                                                    &kt_type_map_entry};
 static const KType *const kt_iterator_interfaces[] = {&kt_type_iterator_interface};
+static const KType *const kt_mutable_iterator_interfaces[] = {&kt_type_mutable_iterator_interface,
+                                                              &kt_type_iterator_interface};
 
 /* The abstract classes a set and the views extend, which a program sees only as a superclass. */
 #define KT_ABSTRACT(identifier, package, simple, parent)                                           \
@@ -201,7 +203,7 @@ KT_MAP_CLASS(, kt_type_hash_map, "kotlin.collections.", "HashMap", KMap, kt_map_
              &kt_type_any, kt_map_vtable, kt_map_interfaces, kt_map_walk)
 KT_MAP_CLASS(, kt_type_hash_set, "kotlin.collections.", "HashSet", KMap, kt_map_offsets,
              &kt_type_abstract_mutable_set, kt_set_vtable, kt_set_interfaces, kt_map_walk)
-KT_MAP_CLASS(static, kt_type_map_entry_ref, "kotlin.collections.HashMap.", "EntryRef", KMapEntry,
+KT_MAP_CLASS(, kt_type_map_entry_ref, "kotlin.collections.HashMap.", "EntryRef", KMapEntry,
              kt_map_entry_offsets, &kt_type_any, kt_entry_vtable, kt_entry_interfaces, NULL)
 KT_MAP_CLASS(static, kt_type_keys_view, "kotlin.collections.", "HashMapKeys", KMapView,
              kt_map_view_offsets, &kt_type_abstract_mutable_set, kt_set_vtable,
@@ -227,8 +229,8 @@ KT_MAP_CLASS(static, kt_type_entries_view, "kotlin.collections.", "HashMapEntryS
         .super = &kt_type_hash_map_itr,                                                            \
         .vtable = kt_any_vtable,                                                                   \
         .vtable_length = 3,                                                                        \
-        .interfaces = kt_iterator_interfaces,                                                      \
-        .interface_count = 1,                                                                      \
+        .interfaces = kt_mutable_iterator_interfaces,                                              \
+        .interface_count = 2,                                                                      \
         .walk_has_next = kt_map_iterator_has_next,                                                 \
         .walk_next = kt_map_iterator_next};
 KT_MAP_ITERATOR(kt_type_keys_iterator, "KeysItr")
@@ -348,7 +350,7 @@ static KMap *kt_map_behind(KRef value) {
 /* The members a class of the PROGRAM implementing `Map` answers through its descriptor, or NULL
    for a map this runtime made and for anything else. */
 static const KMapMembers *kt_program_map(KRef value) {
-    return value == NULL ? NULL : value->header.type->map_members;
+    return value == NULL ? NULL : KT_WALK(value->header.type, map_members);
 }
 
 /* `checkIsMutable`: false, with `UnsupportedOperationException`, once `build()` has made the map

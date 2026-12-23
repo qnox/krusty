@@ -68,6 +68,7 @@ pub(super) fn realize(
             {
                 ir.exprs[expression] = IrExpr::Call {
                     callee: Box::new(Callee::External {
+                        delegated_forwarder: None,
                         target,
                         default_provider: None,
                         params: vec![end_type],

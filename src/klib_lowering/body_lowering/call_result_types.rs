@@ -17,16 +17,12 @@ use crate::types::{Ty, TyKind};
 
 /// A serialized result must agree with the applied result. A legacy atomic read erases the
 /// receiver's class arguments, so it can also carry a written formal at its bound when the
-/// callee itself declares the result as one of those class formals. A body a compiler plugin
-/// generated types a call by the result its enclosing declaration returns, a supertype of the
-/// callee's (`typed_by_plugin_as_supertype`): the serialization plugin's generated
-/// `serializer(vararg)` returns its object's `serializer()` as the `KSerializer<*>` it declares.
+/// callee itself declares the result as one of those class formals.
 pub(super) fn checked_call_result(
     declared: Ty,
     erased_receiver_formals: &[String],
     applied: Ty,
     serialized: Ty,
-    typed_by_plugin_as_supertype: bool,
     same_type: impl Fn(Ty, Ty) -> bool,
 ) -> Lowered<Ty> {
     let erased_class_formal = match declared.kind() {
@@ -39,7 +35,6 @@ pub(super) fn checked_call_result(
         && matches!(serialized.kind(), TyKind::TyParam(_, bound) if bound == applied))
         || same_type(applied, serialized)
         || writes_formal_arguments_as_one_representation(declared, applied, serialized, &same_type)
-        || typed_by_plugin_as_supertype
     {
         Ok(serialized)
     } else {
@@ -126,16 +121,6 @@ fn names_formal_of(arena: &KlibIrArena, ty: KlibIrTypeId, callee: &KlibPublicIdS
 }
 
 impl BodyLowering<'_> {
-    /// Whether a compiler plugin generated the declaration whose body this lowers: the
-    /// serializer records such an origin as `GENERATED[<plugin key>]`.
-    pub(super) fn generated_by_plugin(&self) -> bool {
-        (0..self.arena.function_count())
-            .map(|index| &self.arena.function_at(index).base)
-            .any(|base| {
-                &base.symbol == self.function.symbol && base.origin.starts_with("GENERATED[")
-            })
-    }
-
     /// The semantic type of a call of `access` serialized with the type `ty`. Each type parameter
     /// of the callee that `ty` names, and that the body does not declare itself, is read as the
     /// argument the call applies to it, as the substituted type is; every other type is read as
@@ -196,7 +181,6 @@ mod tests {
                 &class_formals,
                 Ty::String,
                 caller_formal,
-                false,
                 exact_type,
             ),
             Ok(caller_formal),
@@ -211,21 +195,13 @@ mod tests {
                     &class_formals,
                     Ty::String,
                     caller_formal,
-                    false,
                     exact_type,
                 ),
                 disagreement,
             );
         }
         assert_eq!(
-            checked_call_result(
-                class_formal,
-                &[],
-                Ty::String,
-                caller_formal,
-                false,
-                exact_type,
-            ),
+            checked_call_result(class_formal, &[], Ty::String, caller_formal, exact_type),
             disagreement,
         );
         assert_eq!(
@@ -234,7 +210,6 @@ mod tests {
                 &class_formals,
                 Ty::Int,
                 caller_formal,
-                false,
                 exact_type,
             ),
             disagreement,
@@ -245,7 +220,6 @@ mod tests {
                 &class_formals,
                 Ty::String,
                 Ty::String,
-                false,
                 exact_type
             ),
             Ok(Ty::String),
@@ -256,7 +230,7 @@ mod tests {
     fn a_call_may_write_its_formal_arguments_as_the_same_representation() {
         let exact_type = |left, right| left == right;
         let result = |declared: Ty, applied: Ty, serialized: Ty| {
-            checked_call_result(declared, &[], applied, serialized, false, exact_type)
+            checked_call_result(declared, &[], applied, serialized, exact_type)
         };
         let disagreement = Err(KlibBodyDeclineReason::SignatureMismatch(
             "a call is typed apart from its callee's result".to_owned(),
@@ -350,7 +324,7 @@ mod tests {
     fn a_call_declared_starred_may_be_serialized_starred_argument_by_argument() {
         let exact_type = |left, right| left == right;
         let result = |declared: Ty, applied: Ty, serialized: Ty| {
-            checked_call_result(declared, &[], applied, serialized, false, exact_type)
+            checked_call_result(declared, &[], applied, serialized, exact_type)
         };
         let disagreement = Err(KlibBodyDeclineReason::SignatureMismatch(
             "a call is typed apart from its callee's result".to_owned(),
@@ -420,27 +394,6 @@ mod tests {
             ),
             disagreement,
             "the second argument is applied as an Int"
-        );
-    }
-
-    #[test]
-    fn a_plugin_generated_call_may_be_typed_by_a_supertype_of_the_callee_result() {
-        let exact_type = |left, right| left == right;
-        let any = Ty::nullable(Ty::obj("kotlin/Any"));
-        let star = Ty::star_projection(any);
-        let serializer = |argument| Ty::obj_args("fixture/Serializer", &[argument]);
-        let declared = serializer(Ty::obj("fixture/Null"));
-        // The generated `serializer(vararg)` returns the object's `serializer()` as its own
-        // `Serializer<*>`; any other body keeps the callee's exact result.
-        assert_eq!(
-            checked_call_result(declared, &[], declared, serializer(star), true, exact_type),
-            Ok(serializer(star)),
-        );
-        assert_eq!(
-            checked_call_result(declared, &[], declared, serializer(star), false, exact_type),
-            Err(KlibBodyDeclineReason::SignatureMismatch(
-                "a call is typed apart from its callee's result".to_owned(),
-            )),
         );
     }
 }

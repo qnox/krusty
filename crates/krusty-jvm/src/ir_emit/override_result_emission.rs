@@ -12,7 +12,7 @@ use super::scalar_coercion::{box_prim_free, unbox_prim_from};
 use super::signature_formatter::{JvmSignatureFormatter, MethodSignatureParts};
 use super::{
     discard, ir_method_desc, ir_ty_to_jvm, jvm_declared_ty, jvm_is_erased_top, method_descriptor,
-    method_signature, type_descriptor, CodeBuilder, EmitEnv, Emitter,
+    method_signature, ty_from_descriptor_ret, type_descriptor, CodeBuilder, EmitEnv, Emitter,
 };
 use crate::collection_override_signatures::OverrideSignature;
 use crate::override_results::OverrideResults;
@@ -23,6 +23,33 @@ use krusty::types::Ty;
 
 const NOT_NULL: &str = "Lorg/jetbrains/annotations/NotNull;";
 const NULLABLE: &str = "Lorg/jetbrains/annotations/Nullable;";
+
+/// The physical JVM parameter types of a placed method (a `-jvm-default=disable` holder for a
+/// boxed `MutableCollection.remove` override unboxes parameter 0 back to `int`).
+pub(super) fn placed_method_params(
+    ir: &IrFile,
+    env: &EmitEnv<'_>,
+    function: u32,
+    is_holder: bool,
+) -> Vec<Ty> {
+    let mut params = super::declaration_types::jvm_function_params(ir, function);
+    if is_holder
+        && env
+            .override_results
+            .collection_boxed_parameters
+            .is_disabled_interface_holder(function)
+        && !params.is_empty()
+    {
+        if let Some(semantic) = env
+            .override_results
+            .collection_boxed_parameters
+            .semantic_parameter(function)
+        {
+            params[0] = crate::collection_boxed_parameters::unboxed_jvm_carrier(ir, semantic);
+        }
+    }
+    params
+}
 
 /// The declaration annotation for a result after the boxed-override representation is selected.
 ///
@@ -37,6 +64,15 @@ pub(super) fn declared_nullability(
     env: &EmitEnv<'_>,
     function: u32,
 ) -> super::declared_nullability::DeclaredNullability {
+    placed_declared_nullability(ir, env, function, false)
+}
+
+pub(super) fn placed_declared_nullability(
+    ir: &IrFile,
+    env: &EmitEnv<'_>,
+    function: u32,
+    is_holder: bool,
+) -> super::declared_nullability::DeclaredNullability {
     let mut declared = super::declared_nullability::declared_nullability(ir, function);
     if env.override_results.boxes(function) {
         declared.result = Some(NOT_NULL);
@@ -48,12 +84,56 @@ pub(super) fn declared_nullability(
             }
         }
     }
+    if let Some(parameter) = env
+        .override_results
+        .collection_boxed_parameters
+        .physical_parameter_index(ir, function)
+    {
+        if let Some(annotation) = declared.parameters.get_mut(parameter) {
+            *annotation = (!(is_holder
+                && env
+                    .override_results
+                    .collection_boxed_parameters
+                    .is_disabled_interface_holder(function)))
+            .then_some(NULLABLE);
+        }
+    }
     declared
 }
 
 impl Emitter<'_> {
+    /// Allocate parameter slots for `fid` and mark any `Int`/`UInt` parameter boxed for
+    /// `MutableCollection.remove` so scalar uses unbox while reference consumers forward the box.
+    pub(super) fn enter_function_parameters(
+        &mut self,
+        fid: u32,
+        param_tys: &[Ty],
+        receiver_value: bool,
+        is_holder: bool,
+    ) {
+        for (i, t) in param_tys.iter().enumerate() {
+            let vi = i as u32 + u32::from(receiver_value);
+            let slot = self.frame.enter(super::frame_map::FrameKey::Value(vi), *t);
+            self.slots.insert(vi, (slot, *t));
+        }
+        if is_holder
+            && self
+                .override_results
+                .collection_boxed_parameters
+                .is_disabled_interface_holder(fid)
+        {
+            return;
+        }
+        if let Some((vi, scalar)) = self
+            .override_results
+            .collection_boxed_parameters
+            .boxed_scalar_parameter(self.ir, fid, receiver_value)
+        {
+            self.boxed_scalar_values.insert(vi, scalar);
+        }
+    }
     /// The primitive Kotlin result of call `e`, when its callee's JVM result is the wrapper.
-    fn boxed_call_result(&self, e: ExprId) -> Option<Ty> {
+    pub(super) fn boxed_call_result(&self, e: ExprId) -> Option<Ty> {
         self.override_results.boxed_call_result(self.ir, e)
     }
 
@@ -90,10 +170,23 @@ impl Emitter<'_> {
             self.coerce_reference_on_stack(Ty::Unit, Ty::obj("kotlin/Unit"), code);
             return;
         }
-        self.emit_physical_value_node(e, node, code);
         if let Some(primitive) = self.boxed_call_result(e) {
+            let inserted = self.erased_results.insert(e);
+            self.emit_physical_value_node(e, node, code);
+            if inserted {
+                self.erased_results.remove(&e);
+            }
             let wrapper = jvm_declared_ty(&Ty::nullable(primitive));
-            unbox_prim_from(self.cw, code, wrapper, primitive);
+            let on_stack = self
+                .ir
+                .jvm_overridden_call_realizations
+                .get(&e)
+                .map(|realization| ty_from_descriptor_ret(&realization.descriptor))
+                .filter(|ty| ty.is_reference())
+                .unwrap_or(wrapper);
+            unbox_prim_from(self.cw, code, on_stack, primitive);
+        } else {
+            self.emit_physical_value_node(e, node, code);
         }
     }
 
@@ -109,7 +202,11 @@ impl Emitter<'_> {
         let Some(primitive) = self.boxed_call_result(e) else {
             return false;
         };
+        let inserted = self.erased_results.insert(e);
         self.emit_physical_value_node(e, node, code);
+        if inserted {
+            self.erased_results.remove(&e);
+        }
         discard(jvm_declared_ty(&Ty::nullable(primitive)), code);
         true
     }
@@ -122,6 +219,16 @@ impl Emitter<'_> {
         if matches!(self.ir.expr(value), IrExpr::NoResult) {
             self.emit_value(value, code);
             return;
+        }
+        // A suspend function returns its callee's `Object` as it is: the copied frame of a
+        // suspend inline call that is the returned value narrows nothing.
+        if ret == Ty::obj("java/lang/Object") {
+            if let Some(body) = self.erased_copied_body(value) {
+                self.erased_results.insert(body);
+                self.emit_value(value, code);
+                self.erased_results.remove(&body);
+                return;
+            }
         }
         let returned = self.value_ty(value);
         if returned.is_jvm_scalar()
@@ -302,6 +409,66 @@ pub(super) fn declared_method_signature(
     override_results: &OverrideResults,
     function: u32,
 ) -> Option<String> {
+    placed_declared_method_signature(formatter, ir, override_results, function, false)
+}
+
+pub(super) fn placed_method_signature(
+    formatter: &JvmSignatureFormatter<'_>,
+    ir: &IrFile,
+    env: &EmitEnv<'_>,
+    fid: u32,
+    holder_receiver: Option<krusty::types::TypeName>,
+    descriptor: &str,
+    ret: Ty,
+) -> Option<String> {
+    let synthesized = crate::lambda_classes::erases_adapter_signature(ir, fid);
+    let method_sig = (!ir.serialization_cache_methods.contains(&fid)
+        && !ir.is_lambda_literal(fid)
+        && !synthesized)
+        .then(|| {
+            placed_declared_method_signature(
+                formatter,
+                ir,
+                env.override_results,
+                fid,
+                holder_receiver.is_some(),
+            )
+        })
+        .flatten();
+    match holder_receiver {
+        Some(receiver) => super::default_impls::holder_method_signature(
+            formatter,
+            ir,
+            receiver,
+            method_sig.as_deref(),
+            descriptor,
+        ),
+        None => match ir.jvm_suspend_impl_bodies.get(&fid).copied() {
+            Some((receiver, _)) => super::default_impls::holder_method_signature(
+                formatter,
+                ir,
+                receiver,
+                method_sig.as_deref(),
+                &method_descriptor(
+                    ir.functions[fid as usize]
+                        .params
+                        .get(1..)
+                        .unwrap_or_default(),
+                    ret,
+                ),
+            ),
+            None => method_sig,
+        },
+    }
+}
+
+pub(super) fn placed_declared_method_signature(
+    formatter: &JvmSignatureFormatter<'_>,
+    ir: &IrFile,
+    override_results: &OverrideResults,
+    function: u32,
+    is_holder: bool,
+) -> Option<String> {
     let declaration = &ir.functions[function as usize];
     // A value class's static replacement (`addAll-impl`) overrides nothing: kotlinc signs it as
     // any member, its moved receiver first, and the policy shapes only the override it backs.
@@ -315,8 +482,11 @@ pub(super) fn declared_method_signature(
     // The unboxed shape decides whether a signature is needed at all; boxing a primitive result
     // never adds generic structure.
     method_signature(formatter, ir, function, declaration)?;
-    declared_method_signature_parts(formatter, ir, override_results, function)
+    declared_method_signature_parts_for_slot(formatter, ir, override_results, function, is_holder)
         .map(|parts| parts.render())
+        .filter(|signature| {
+            is_holder || *signature != declared_method_desc(ir, override_results, function)
+        })
 }
 
 /// [`declared_method_signature`]'s shape in its grammar's parts, before any comparison with a
@@ -326,6 +496,16 @@ pub(super) fn declared_method_signature_parts(
     ir: &IrFile,
     override_results: &OverrideResults,
     function: u32,
+) -> Option<MethodSignatureParts> {
+    declared_method_signature_parts_for_slot(formatter, ir, override_results, function, false)
+}
+
+fn declared_method_signature_parts_for_slot(
+    formatter: &JvmSignatureFormatter<'_>,
+    ir: &IrFile,
+    override_results: &OverrideResults,
+    function: u32,
+    is_holder: bool,
 ) -> Option<MethodSignatureParts> {
     let declaration = &ir.functions[function as usize];
     let mut parts =
@@ -337,6 +517,27 @@ pub(super) fn declared_method_signature_parts(
             "a boxed override result is signed as its primitive"
         );
         parts.result = type_descriptor(jvm_declared_ty(&Ty::nullable(declaration.ret)));
+    }
+    if let Some(index) = override_results
+        .collection_boxed_parameters
+        .physical_parameter_index(ir, function)
+    {
+        if is_holder
+            && override_results
+                .collection_boxed_parameters
+                .is_disabled_interface_holder(function)
+        {
+            if let Some(parameter) = parts.parameters.get_mut(index) {
+                *parameter = "I".to_string();
+            }
+        } else if let Some(semantic) = override_results
+            .collection_boxed_parameters
+            .semantic_parameter(function)
+        {
+            if let Some(parameter) = parts.parameters.get_mut(index) {
+                *parameter = type_descriptor(jvm_declared_ty(&Ty::nullable(semantic)));
+            }
+        }
     }
     Some(parts)
 }

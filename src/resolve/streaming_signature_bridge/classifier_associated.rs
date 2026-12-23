@@ -86,29 +86,46 @@ impl ProductionSignatureSemantics<'_> {
                         }
                         crate::symbol_resolver::CandidateSelection::None
                         | crate::symbol_resolver::CandidateSelection::Ambiguous => {
-                            Self::uniquely_mapped_candidate(&candidates, arguments, trailing_lambda)?
+                            Self::uniquely_mapped_candidate(
+                                &candidates,
+                                arguments,
+                                trailing_lambda,
+                            )?
                         }
                     };
                     let beside_reference = arguments.iter().any(|arg| {
-                        matches!(arg, crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. })
+                        matches!(
+                            arg,
+                            crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. }
+                        )
                     });
-                    let parameters = crate::symbol_resolver::contextual_call_parameters::contextual_call_parameters(
-                        &selected,
-                        &kinds,
-                        &resolved_type_arguments,
-                        beside_reference,
-                    )
-                    .unwrap_or_else(|| selected.applied_params().to_vec());
+                    let parameters = resolver
+                        .contextual_call_parameters(
+                            &selected,
+                            &kinds,
+                            &resolved_type_arguments,
+                            beside_reference,
+                        )
+                        .unwrap_or_else(|| selected.applied_params().to_vec());
                     let parameters = parameters
                         .get(selected.context_count.min(parameters.len())..)
                         .unwrap_or_default()
                         .iter()
                         .copied();
-                    let shapes = Self::functional_parameter_shapes(resolver, &selected, parameters);
-                    Self::postponed_call_expectations(
+                    let shapes =
+                        crate::resolve::signature_call_expectations::functional_parameter_shapes(
+                            resolver, &selected, parameters,
+                        );
+                    let inlined =
+                        crate::resolve::signature_call_expectations::candidate_inlined_parameters(
+                            &selected,
+                            shapes.len(),
+                        );
+                    crate::resolve::signature_call_expectations::postponed_call_expectations(
                         arguments,
                         &shapes,
                         &selected.call_sig,
+                        &inlined,
                         trailing_lambda,
                         refresh_typed_postponed,
                     )
@@ -358,7 +375,7 @@ impl ProductionSignatureSemantics<'_> {
             };
             if let Some(source) = selected.source_key {
                 if let Some(signature) =
-                    self.demanded_source_signature(None, selected.stable_declaration, demand)?
+                    self.demanded_source_signature(selected.stable_declaration, demand)?
                 {
                     let context_count = selected.context_count.min(signature.parameters.len());
                     let parameters = signature.parameters[context_count..]
@@ -494,7 +511,7 @@ impl ProductionSignatureSemantics<'_> {
                 return Err(Self::failure());
             };
             let (params, ret) =
-                match self.demanded_source_signature(None, function.stable_declaration, demand)? {
+                match self.demanded_source_signature(function.stable_declaration, demand)? {
                     Some(signature) => (
                         signature
                             .parameters
@@ -611,11 +628,10 @@ impl ProductionSignatureSemantics<'_> {
                 classifier: property.owner,
                 name: property.name.clone(),
             });
-        let selected =
-            match self.demanded_source_signature(None, property.stable_declaration, demand)? {
-                Some(signature) => SelectedValue::declared(signature),
-                None => SelectedValue::property(&property)?,
-            };
+        let selected = match self.demanded_source_signature(property.stable_declaration, demand)? {
+            Some(signature) => SelectedValue::declared(signature),
+            None => SelectedValue::property(&property)?,
+        };
         Ok(Some(SelectedValue {
             enum_entry,
             ..selected
