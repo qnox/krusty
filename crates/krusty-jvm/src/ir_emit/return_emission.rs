@@ -192,6 +192,11 @@ impl Emitter<'_> {
         let line_removed = code.just_joined_after_never_returning_call();
         if let Some(line) = fallthrough_line.filter(|_| !after_frame_nop) {
             if !line_removed {
+                // A join behind a branch that cannot fall through starts the line afresh, even
+                // when the branch's own resumed code was on it.
+                if code.just_joined_after_dead_code() {
+                    code.forget_line();
+                }
                 code.mark_line(line);
             }
             code.nop();

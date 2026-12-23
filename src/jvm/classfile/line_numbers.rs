@@ -299,6 +299,12 @@ impl CodeBuilder {
         self.dead_line.never_returning_run = true;
     }
 
+    /// Whether reachable code resumes right here after dead code and nothing was emitted since:
+    /// the join behind a branch that can no longer fall through.
+    pub fn just_joined_after_dead_code(&self) -> bool {
+        self.dead_line.joined_at == Some(self.bytes.len())
+    }
+
     /// Whether reachable code resumes right here, nothing was emitted since, and the dead run it
     /// resumes after started right after a call that never returns.
     pub fn just_joined_after_never_returning_call(&self) -> bool {
