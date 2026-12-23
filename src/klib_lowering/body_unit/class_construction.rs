@@ -176,6 +176,7 @@ impl<'u, 's> Linker<'u, 's> {
             index: method,
             receiver,
             args,
+            type_arguments: Box::default(),
         });
         ir.set_logical_type(initialize, Ty::Unit);
         let secondary = if plan.primary {
@@ -403,6 +404,7 @@ impl<'u, 's> Linker<'u, 's> {
             index: method,
             receiver,
             args,
+            type_arguments: Box::default(),
         });
         ir.set_logical_type(run, Ty::Unit);
         // The target is the primary constructor, or the materialized secondary one at its place.
@@ -1454,6 +1456,18 @@ impl<'u, 's> Linker<'u, 's> {
             // An abstract member is a slot without an implementation. Its parameter defaults
             // still lower, for the entry a call leaving them out goes through.
             let declared = declare_function(ir, &header);
+            if !function.type_parameters.is_empty() {
+                super::super::function_lowering::sign_type_parameters(
+                    ir,
+                    declared,
+                    function,
+                    &header,
+                    Some(selected),
+                    &mut |name| {
+                        self.bound_is_interface(&identity.module, header.type_parameters(), name)
+                    },
+                )?;
+            }
             self.functions.insert(identity.clone(), declared);
             if let Some(receiver) = header.value_receiver() {
                 self.member_receivers.insert(identity.clone(), receiver);
