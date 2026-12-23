@@ -449,7 +449,9 @@ fn property_reference_target(
             property_type,
             ..
         } => {
-            resolved_ty(reflection_owner, names);
+            if let Some(owner) = reflection_owner {
+                resolved_ty(owner, names);
+            }
             resolved_ty(property_type, names);
         }
         crate::fir::FirPropertyReferenceTarget::External {
@@ -567,11 +569,13 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
             return;
         }
         IrCheckedOperation::RangeLoop {
+            variable_ty,
             counter,
             source,
             unsigned_compare,
             ..
         } => {
+            *variable_ty = ty(*variable_ty, names);
             *counter = ty(*counter, names);
             progression_source(source, names);
             if let Some(compare) = unsigned_compare {
@@ -675,7 +679,7 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
             tys(params, names);
             *ret = ty(*ret, names);
         }
-        Callee::Module { params, ret, .. } => {
+        Callee::Module { params, ret, .. } | Callee::DependencySupportEntry { params, ret, .. } => {
             tys(params, names);
             *ret = ty(*ret, names);
         }
@@ -2381,6 +2385,7 @@ mod tests {
             variable: 0,
             variable_name: None,
             destructuring_container: false,
+            variable_ty: source_ty,
             counter: source_ty,
             source: IrProgressionSource::Step {
                 nested: Box::new(IrProgressionSource::Literal {

@@ -208,9 +208,10 @@ impl ProductionSignatureSemantics<'_> {
                 .and_then(crate::symbol_resolver::Symbol::value)
                 .filter(|property| property.kind == crate::libraries::PropKind::TopLevel);
                 if let Some(property) = property {
-                    if let Some(signature) = self.demanded_source_signature(
-                        Some(scope),
+                    if let Some(signature) = self.demanded_eager_source_signature(
+                        scope,
                         property.stable_declaration,
+                        origin,
                         demand,
                     )? {
                         return Ok(SelectedValue::declared(signature));
@@ -352,9 +353,13 @@ impl ProductionSignatureSemantics<'_> {
                 }
                 crate::resolve::implicit_rungs::ImplicitRung::Receiver(receiver) => receiver,
             };
-            if let Some(result) =
-                self.selected_member_property_type(scope, receiver, spelling, Some(origin), demand)?
-            {
+            if let Some(result) = self.selected_member_property_type(
+                scope,
+                receiver,
+                spelling,
+                super::member_property_selection::MemberPropertyOrigin::Read(origin),
+                demand,
+            )? {
                 return Ok(self.selected_value(origin, result));
             }
             // Compile-time constants are declaration facts on the receiver classifier, not
@@ -407,7 +412,7 @@ impl ProductionSignatureSemantics<'_> {
                 }
                 if let Some(extension) = extension {
                     if let Some(signature) =
-                        self.demanded_source_signature(None, extension.stable_declaration, demand)?
+                        self.demanded_source_signature(extension.stable_declaration, demand)?
                     {
                         return Ok(SelectedValue::declared(signature));
                     }
@@ -578,10 +583,10 @@ impl ProductionSignatureSemantics<'_> {
                     .map_err(|_| Self::failure());
             }
         };
-        if let Some(signature) = self.demanded_source_signature_at(
-            Some(scope),
+        if let Some(signature) = self.demanded_eager_source_signature(
+            scope,
             property.stable_declaration,
-            Some(origin),
+            origin,
             demand,
         )? {
             return Ok(SelectedValue::declared(signature));

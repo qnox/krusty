@@ -4,8 +4,8 @@
 
 use super::metadata_policy::finish_local_synthetic_class;
 use super::{
-    constructor_defaults, emit_return, finish_code, finish_code_sig, jvm_declared_ty, load,
-    new_writer, slot_words, EmitEnv, EmitOptions,
+    constructor_defaults, emit_return, jvm_declared_ty, load, new_registered_writer, slot_words,
+    EmitEnv, EmitOptions, EmitRun,
 };
 use krusty::backend::annotation_members::{
     AnnotationInstancePlan, AnnotationValueComparison, ANNOTATION_MEMBER_HASH_MULTIPLIER,
@@ -195,16 +195,18 @@ pub(super) fn emit_annotation_impl_class(
         .map(|(_, ty)| crate::annotation_kclass::annotation_member_jvm_type(*ty))
         .collect();
     let hides_constructor = ir.has_value_param_ctor_of(c.fq_name_id());
-    let mut cw = new_writer(&fq, "java/lang/Object", opts);
+    let mut cw = new_registered_writer(env, &fq, "java/lang/Object", opts);
     cw.set_access(0x0001 | 0x0010 | 0x0020 | 0x1000); // PUBLIC | FINAL | SUPER | SYNTHETIC
     cw.add_interface(iface);
-    let (owner, method) = super::class_enclosure(ir, env.override_results, c, facade)
+    let (owner, method) = env
+        .inner_classes
+        .enclosure_of(c)
         .expect("an annotation implementation has an owner");
     assert!(
         method.is_none(),
         "an annotation implementation is enclosed by its owner as a whole"
     );
-    cw.set_enclosing_class(&owner);
+    cw.set_enclosure(owner, None);
     for ((name, declared), jt) in members.iter().zip(&stored) {
         // SYNTHETIC: nothing in source declares these — the class is generated for an annotation
         // instantiation, and kotlinc marks its fields and member accessors so tooling skips them.
@@ -299,7 +301,7 @@ pub(super) fn emit_annotation_impl_class(
         // A member typed as a value class hides the constructor like any other constructor taking
         // one: private here, with the `DefaultConstructorMarker` overload emitted after the members.
         if hides_constructor {
-            finish_code_sig::<0x0002>(
+            env.run.finish_code_sig::<0x0002>(
                 &mut cw,
                 "<init>",
                 &desc,
@@ -308,7 +310,7 @@ pub(super) fn emit_annotation_impl_class(
                 signature.as_deref(),
             );
         } else {
-            finish_code_sig::<0x0001>(
+            env.run.finish_code_sig::<0x0001>(
                 &mut cw,
                 "<init>",
                 &desc,
@@ -356,7 +358,8 @@ pub(super) fn emit_annotation_impl_class(
         g.getfield(fref, slot_words(*jt) as i32);
         emit_return(*jt, &mut g);
         // PUBLIC | FINAL | SYNTHETIC — see the field flags above.
-        finish_code::<0x1011>(&mut cw, name, &accessor_desc, &mut g, 1);
+        env.run
+            .finish_code::<0x1011>(&mut cw, name, &accessor_desc, &mut g, 1);
         // kotlinc names `this` in every member's `LocalVariableTable`, generated class or not.
         cw.set_method_debug(
             name,
@@ -369,7 +372,7 @@ pub(super) fn emit_annotation_impl_class(
     emit_annotation_equals(env, &mut cw, &fq, iface, &members, &stored, &plan);
     let declared = declared_member_types(ir, c, &stored);
     emit_annotation_hashcode(ir, env, &mut cw, &fq, &stored, &declared, &plan);
-    emit_annotation_tostring(&mut cw, &fq, &stored, &declared, &plan);
+    emit_annotation_tostring(env.run, &mut cw, &fq, &stored, &declared, &plan);
     // annotationType(): return <iface>.class. LAST, after the `Object` overrides — kotlinc's member
     // order, and the method table is part of the class file, so emitting it beside the member
     // accessors diverged from the reference on every annotation that is instantiated.
@@ -380,7 +383,8 @@ pub(super) fn emit_annotation_impl_class(
         m.areturn();
         // SYNTHETIC like the accessors: `annotationType()` is the `Annotation` contract, not a
         // source declaration.
-        finish_code::<0x1011>(&mut cw, "annotationType", "()Ljava/lang/Class;", &mut m, 1);
+        env.run
+            .finish_code::<0x1011>(&mut cw, "annotationType", "()Ljava/lang/Class;", &mut m, 1);
         cw.set_method_debug(
             "annotationType",
             "()Ljava/lang/Class;",
@@ -400,7 +404,6 @@ pub(super) fn emit_annotation_impl_class(
             &mut cw,
         );
     }
-    env.inner_classes.register(&mut cw);
     // Part of the public ABI when created in a public inline function's body.
     if ir
         .public_abi_annotation_implementations
@@ -634,7 +637,8 @@ fn emit_annotation_hashcode(
         .into_iter()
         .collect();
     let max_locals = if accumulates { 2 } else { 1 };
-    finish_code::<0x0011>(cw, "hashCode", "()I", &mut cb, max_locals);
+    env.run
+        .finish_code::<0x0011>(cw, "hashCode", "()I", &mut cb, max_locals);
     cw.reserve_ranged_local_names(&result_local);
     cw.set_method_debug(
         "hashCode",
@@ -648,6 +652,7 @@ fn emit_annotation_hashcode(
 /// `toString()` for an annotation impl: `@<fqName>(m1=v1, m2=v2, …)` built with a `StringBuilder` (arrays
 /// rendered via `Arrays.toString`). Straight-line (no frames).
 fn emit_annotation_tostring(
+    run: &EmitRun,
     cw: &mut ClassWriter,
     fq: &str,
     stored: &[Ty],
@@ -665,7 +670,7 @@ fn emit_annotation_tostring(
     if plan.members.is_empty() {
         cb.push_string(&format!("{})", plan.prefix), cw);
         cb.areturn();
-        finish_annotation_tostring(cw, fq, &mut cb, 1);
+        finish_annotation_tostring(run, cw, fq, &mut cb, 1);
         return;
     }
     let sb = "java/lang/StringBuilder";
@@ -811,16 +816,17 @@ fn emit_annotation_tostring(
     let to_str = cw.methodref(sb, "toString", "()Ljava/lang/String;");
     cb.invokevirtual(to_str, 0, 1);
     cb.areturn();
-    finish_annotation_tostring(cw, fq, &mut cb, max_locals);
+    finish_annotation_tostring(run, cw, fq, &mut cb, max_locals);
 }
 
 fn finish_annotation_tostring(
+    run: &EmitRun,
     cw: &mut ClassWriter,
     fq: &str,
     code: &mut CodeBuilder,
     max_locals: u16,
 ) {
-    finish_code::<0x0011>(cw, "toString", "()Ljava/lang/String;", code, max_locals);
+    run.finish_code::<0x0011>(cw, "toString", "()Ljava/lang/String;", code, max_locals);
     cw.set_method_debug(
         "toString",
         "()Ljava/lang/String;",

@@ -9,6 +9,13 @@ run_with_deadline() {
     echo "test deadline: perl is required" >&2
     return 2
   }
+  # With CPU sampling enabled for the job (scripts/ci-perf.sh), the command runs under a low-rate
+  # `perf record` whose recording the job's stop step folds.
+  local -a sampler=()
+  if [ -n "${KRUSTY_CI_PERF_DIR:-}" ]; then
+    sampler=(perf record -q -e cpu-clock:u -F "${KRUSTY_CI_PERF_FREQUENCY:-49}" -g
+      -o "$KRUSTY_CI_PERF_DIR/$$-$RANDOM.data" --)
+  fi
   perl -MPOSIX -e '
     my $seconds = shift @ARGV;
     my $pid = fork();
@@ -31,6 +38,6 @@ run_with_deadline() {
     exit 124 if $timed_out;
     exit(128 + ($? & 127)) if $? & 127;
     exit($? >> 8);
-  ' "$seconds" "$@"
+  ' "$seconds" ${sampler[@]+"${sampler[@]}"} "$@"
 }
 export -f run_with_deadline

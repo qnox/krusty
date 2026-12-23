@@ -7,9 +7,7 @@ assert/jvmCrossinlineAssertInLambda.kt
 assert/jvmInline.kt
 assert/jvmInlineLambda.kt
 assert/jvmNestedClass.kt
-boxingOptimization/checkcastAndInstanceOf.kt
 boxingOptimization/checkcastAndInstanceOf_before.kt
-boxingOptimization/safeCallToPrimitiveEquality3.kt
 callableReference/kt39612.kt
 capturedVarsOptimization/capturedValInLambdaInitializedOutside.kt
 capturedVarsOptimization/returnValueOfArrayConstructor.kt
@@ -17,10 +15,8 @@ checkcast/kt53465.kt
 companion/inlineFunctionObjectCompanionPropertyAccess.kt
 constants/inlineUnsignedIntConstant.kt
 constructors/localPrimaryDefaults.kt
-coroutines/nonLocalReturn.kt
 coroutines/stateMachine/kt25893.kt
 coroutines/stateMachine/withTypeParameter.kt
-deadCodeElimination/unusedPrimitiveAndObjectEquals.kt
 enum/enumEntriesIntrinsicForJava.kt
 fieldsForCapturedValues/innerAndOuterThis.kt
 fieldsForCapturedValues/multipleExtensionReceivers.kt
@@ -45,9 +41,6 @@ forLoop/forInRangeWithUpperBoundMinus1/set.kt
 forLoop/forInRangeWithUpperBoundMinus1/shortArray.kt
 forLoop/forInRangeWithUpperBoundMinus1/string.kt
 forLoop/unsigned/forInConstBoundUnsignedRange.kt
-forLoop/unsigned/forInUnsignedArrayWithIndex.kt
-ieee754/smartCastsForDouble.kt
-ieee754/smartCastsForFloat.kt
 inaccessibleTypeInArray.kt
 inline/noFakeVariableForInlineOnlyFun.kt
 inlineClasses/assertionsForExposedBoxedParameters.kt
@@ -67,7 +60,6 @@ invokedynamic/streamApi.kt
 isArrayOf.kt
 javaFields.kt
 javaStatics.kt
-kt10259_3.kt
 kt82651_before.kt
 localInitializationLVT/inlineClass.kt
 localInitializationLVT/inlineClassVar.kt
@@ -77,7 +69,6 @@ properties/lateinit/companionObjectFromLambda.kt
 properties/openDataClass.kt
 statements/ifSingleBranch.kt
 storeStackBeforeInline/arrayConstructor.kt
-storeStackBeforeInline/withLambda.kt
 stringOperations/concatDynamic.kt
 stringOperations/concatDynamicSpecialSymbols.kt
 stringOperations/concatDynamicUnit.kt

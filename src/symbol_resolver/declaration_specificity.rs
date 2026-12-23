@@ -4,27 +4,40 @@ use crate::libraries::{FunctionInfo, GenericSig};
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind, TypeName};
 
-/// A declaration as kotlinc's declaration comparison reads it at a call of `arguments` value
-/// arguments: its receiver and value parameters over its own type variables, without its context
-/// parameters, and a vararg parameter standing for the element its one argument supplies. kotlinc
-/// compares the parameters the arguments map to, so a declaration whose value parameters do not
-/// each take exactly one argument (an omitted default, an empty or several-element vararg) has no
-/// shape this comparison can express.
+/// A declaration as kotlinc's declaration comparison reads it at a positional call of `arguments`
+/// value arguments: its receiver and its own type variables over the first `arguments` value
+/// parameters, without its context parameters. A defaulted parameter the call omits takes no part,
+/// and a vararg parameter stands for the element its one argument supplies. A declaration with
+/// fewer value parameters than arguments (a several-element vararg) has no shape this comparison
+/// can express. A call that names its arguments maps them itself and uses [`mapped_call_shape`].
 pub(crate) fn declared_call_shape(
     candidate: &FunctionInfo,
     arguments: usize,
 ) -> Option<GenericSig> {
-    let mut signature = candidate.semantic_signature().into_owned();
+    let signature = candidate.semantic_signature();
     let contexts = candidate.context_count.min(signature.params.len());
-    signature.params.drain(..contexts);
-    if signature.params.len() != arguments {
+    let mut mapped = signature.params[contexts..].to_vec();
+    if mapped.len() < arguments {
         return None;
     }
+    mapped.truncate(arguments);
     if let Some(vararg) = candidate.call_sig.vararg_index {
-        let parameter = signature.params.get_mut(vararg.checked_sub(contexts)?)?;
-        *parameter = parameter.array_read_elem().unwrap_or(*parameter);
+        if let Some(parameter) = mapped.get_mut(vararg.checked_sub(contexts)?) {
+            *parameter = parameter.array_read_elem().unwrap_or(*parameter);
+        }
     }
-    Some(signature)
+    Some(mapped_call_shape(&signature, mapped))
+}
+
+/// A declaration as kotlinc's declaration comparison reads it at one call: its receiver and its own
+/// type variables over exactly the value parameters the call's arguments map to, in argument order.
+/// A defaulted parameter the call omits takes no part, so an overload that omits defaults is
+/// compared by the parameters it actually receives.
+pub(crate) fn mapped_call_shape(declared: &GenericSig, mapped: Vec<Ty>) -> GenericSig {
+    GenericSig {
+        params: mapped,
+        ..declared.clone()
+    }
 }
 
 /// Whether `general` is strictly less specific than `specific` by declaration: it accepts
@@ -69,6 +82,23 @@ pub(crate) fn declaration_dominance_maxima(
             })
         })
         .collect()
+}
+
+/// Break an overload specificity tie by comparing the declarations' uninstantiated call shapes.
+pub(crate) fn unique_by_declaration_specificity<'a, T: Copy>(
+    src: &dyn SymbolSource,
+    tied: &[T],
+    function_of: impl Fn(T) -> &'a FunctionInfo,
+    arguments: usize,
+) -> Option<T> {
+    let shapes = tied
+        .iter()
+        .map(|&candidate| declared_call_shape(function_of(candidate), arguments).map(Some))
+        .collect::<Option<Vec<_>>>()?;
+    match declaration_dominance_maxima(src, &shapes).as_slice() {
+        [selected] => Some(tied[*selected]),
+        _ => None,
+    }
 }
 
 pub(super) fn most_specific_indices(

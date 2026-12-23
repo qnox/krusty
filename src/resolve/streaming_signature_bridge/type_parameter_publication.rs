@@ -157,9 +157,8 @@ pub(super) fn symbolic(
                     declaration,
                     source,
                     span,
-                    name,
                     identity,
-                    message,
+                    crate::diag::Finding { name, message },
                 );
             },
         )

@@ -88,6 +88,7 @@ impl BodyFirChecker<'_> {
             | FirExprKind::When { .. }
             | FirExprKind::Try { .. } => true,
             FirExprKind::ClassStorageSharedWrite { .. }
+            | FirExprKind::ClassStorageCaptureSharedWrite { .. }
             | FirExprKind::ConstructorCaptureSharedWrite { .. }
             | FirExprKind::CapturedClassStorageSharedWrite { .. }
             | FirExprKind::CapturedValueWrite { .. }
@@ -580,6 +581,7 @@ impl BodyFirChecker<'_> {
         if let Some(narrowing) = self.info.platform_narrowings.get(&expression).copied() {
             if narrowing == PlatformNarrowing::Declaration
                 && is_value_boundary(self.file.expr(expression))
+                && !merges_into_any(self.file.expr(expression), target.get())
             {
                 self.guard_platform_conditional(expression, value, target)?;
             } else {
@@ -1027,9 +1029,7 @@ impl BodyFirChecker<'_> {
         let Some(expression) = self.body.expr_mut(value) else {
             return;
         };
-        if expression.ty.get().is_platform_nullable()
-            && expression.ty.get().non_null() == target.get().non_null()
-        {
+        if expression.ty.get().is_platform_nullable() {
             expression.ty = target;
         }
     }
@@ -1220,6 +1220,7 @@ impl BodyFirChecker<'_> {
                     | FirExprKind::ClassStorageRead { .. }
                     | FirExprKind::ClassStorageSharedRead { .. }
                     | FirExprKind::ConstructorCaptureRead { .. }
+                    | FirExprKind::ClassStorageCaptureRead { .. }
                     | FirExprKind::EnclosingClassStorageRead { .. }
                     | FirExprKind::CapturedClassStorageRead { .. }
             )
@@ -1281,6 +1282,13 @@ impl BodyFirChecker<'_> {
             Expr::Member { name, .. } | Expr::Name(name) => Some(name.clone()),
             _ => None,
         };
+        if let Some(target) = self.info.resolved_super_call(source) {
+            let producer = target.property_producer?;
+            let property = spelled.as_deref()?;
+            return Some(
+                property_platform_check_name(property, Some(&target.name), producer).into(),
+            );
+        }
         let message = match self.info.expr_lowers.get(&source)? {
             ExprLowering::MemberPropertyRead {
                 name,
@@ -1421,6 +1429,26 @@ impl BodyFirChecker<'_> {
         }
     }
 
+    /// Whether `actual` is a subtype of `target` as the hierarchy-free check proves it, or as any
+    /// bound the declaration of a type parameter lists for it does (a `where` bound included).
+    fn is_declared_upcast(&self, actual: Ty, target: Ty) -> bool {
+        use crate::assignable::{is_subtype, NullOracle, TyCtx};
+        if is_subtype(&TyCtx::new(), &NullOracle, actual, target) {
+            return true;
+        }
+        let crate::types::TyKind::TyParam(name, _) = actual.non_null().kind() else {
+            return false;
+        };
+        self.index
+            .type_parameter_by_semantic_name(name.as_str())
+            .and_then(|parameter| self.index.type_parameter_header(parameter))
+            .is_some_and(|header| {
+                header.bounds.iter().any(|bound| {
+                    bound.ty.get() != actual && self.is_declared_upcast(bound.ty.get(), target)
+                })
+            })
+    }
+
     pub(super) fn selected_type_conversion(
         &self,
         actual: ResolvedTy,
@@ -1434,8 +1462,21 @@ impl BodyFirChecker<'_> {
             // Resolution has selected the declaration on one exact constituent of a semantic
             // intersection. Preserve the source value and publish the selected dispatch view as
             // an explicit checked conversion; lowering must not rediscover the member owner.
-            ValueConversion::IntersectionView | ValueConversion::ReferenceNarrowing => {
-                checked_smart_cast(actual, target)
+            ValueConversion::IntersectionView => checked_smart_cast(actual, target),
+            ValueConversion::ReferenceNarrowing => {
+                let upcast = self.is_declared_upcast(actual.get(), target.get());
+                match checked_smart_cast(actual, target) {
+                    FirConversionKind::SmartCast {
+                        to,
+                        same_erased_upper_bound,
+                        ..
+                    } => FirConversionKind::SmartCast {
+                        to,
+                        same_erased_upper_bound,
+                        upcast,
+                    },
+                    other => other,
+                }
             }
             ValueConversion::NullabilityWidening => {
                 FirConversionKind::NullabilityWidening { to: target }
@@ -1869,6 +1910,15 @@ impl BodyFirChecker<'_> {
     }
 }
 
+/// A conditional committed to exactly `Any` is checked once on its merged value. Any other declared
+/// type reaches every branch (`is_value_boundary`), but kotlinc infers a conditional's result
+/// against `Any` without pushing it down, so its branches keep their flexible types and the join
+/// is what the not-null cast guards (`checkNotNull`, not the per-call `checkNotNullExpressionValue`).
+fn merges_into_any(expression: &Expr, target: Ty) -> bool {
+    matches!(expression, Expr::If { .. } | Expr::When { .. })
+        && matches!(target.kind(), crate::types::TyKind::Obj(name, _) if crate::types::same(name, crate::types::wk::any()))
+}
+
 /// A conditional, a `try`, or a block producing its trailing value: the shapes whose value a
 /// declared platform narrowing guards where it is produced rather than as a whole. kotlinc casts a
 /// `try`'s body and each `catch` to the `try`'s expected type the way it casts `if`/`when` arms.
@@ -1891,5 +1941,6 @@ pub(super) fn checked_smart_cast(actual: ResolvedTy, to: ResolvedTy) -> FirConve
             actual.get(),
             to.get(),
         ),
+        upcast: false,
     }
 }

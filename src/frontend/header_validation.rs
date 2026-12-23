@@ -108,6 +108,31 @@ pub(super) fn validate_after_parsing(
     if !file.is_script {
         report_top_level_functions_without_bodies(file, diags);
     }
+    let prohibit_inline_ctor_param =
+        features.has("ProhibitInlineModifierOnPrimaryConstructorParameters");
+    for declaration in &file.decl_arena {
+        let Decl::Class(class) = declaration else {
+            continue;
+        };
+        for diagnostic in crate::declaration_validation::inline_constructor_parameter_diagnostics(
+            class,
+            &file.declaration_prefixes,
+            prohibit_inline_ctor_param,
+        )
+        .into_iter()
+        .chain(
+            crate::declaration_validation::virtual_inline_member_diagnostics(
+                class,
+                &file.declaration_prefixes,
+            ),
+        ) {
+            if diagnostic.warning {
+                diags.warning_named(diagnostic.span, diagnostic.name, diagnostic.message);
+            } else {
+                diags.error_named(diagnostic.span, diagnostic.name, diagnostic.message);
+            }
+        }
+    }
 }
 
 fn function_body_status(
@@ -289,7 +314,7 @@ fn validate_expect_class(file: &File, class: &crate::ast::ClassDecl, diagnostics
             // the diagnostic for an implementation the header really carries.
             match file.init_blocks.get(body) {
                 Some(header) => diagnostics.error(header.keyword, body_message()),
-                None => diagnostics.error(
+                None => diagnostics.internal_error(
                     class.span,
                     "internal error: an init block in an expect classifier has no `init` keyword",
                 ),

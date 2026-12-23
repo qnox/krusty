@@ -361,6 +361,9 @@ pub(crate) enum RootValue<B> {
 pub(crate) enum ContextValue {
     ImplicitReceiver {
         ty: Ty,
+        /// The `(scope, slot)` identity of the receiver the value selected, which names that exact
+        /// rung to the checker's own receiver of the same identity.
+        identity: (usize, usize),
         current: bool,
         receiver_depth: usize,
         context_name: Option<String>,
@@ -934,6 +937,7 @@ impl<'p, B> Scope<'p, B> {
             if receiver_matches(ty) {
                 return Some(ContextValue::ImplicitReceiver {
                     ty,
+                    identity: receiver.identity,
                     current: index == 0,
                     receiver_depth: index,
                     context_name: receiver.context_name,

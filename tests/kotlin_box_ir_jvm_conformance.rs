@@ -971,6 +971,16 @@ fn atomicfu_atomic_arrays_are_byte_identical_to_kotlinc() {
     );
 }
 
+/// The shared delegated-atomic regression's JVM classes are kotlinc's and its atomicfu plugin's,
+/// byte for byte: a property delegated to an atomic is the atomic's volatile field.
+#[test]
+fn atomicfu_delegated_property_is_byte_identical_to_kotlinc() {
+    assert_plugin_case_matches_kotlinc(
+        include_str!("box_regressions/multimodule/atomicfuDependencyDelegatedProperty.kt"),
+        "atomicfuDependencyDelegatedProperty",
+    );
+}
+
 /// Each Compose fixture, JVM-only and so outside the portable box regressions, compiles to exactly
 /// the classes the reference compiler and its Compose plugin emit, byte for byte, and both builds
 /// pass its `box()`, which composes and recomposes the transformed functions through a recording
@@ -1048,6 +1058,11 @@ fn compose_library_member_calls_are_byte_identical_to_kotlinc() {
 #[test]
 fn compose_remember_calls_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("rememberCall");
+}
+
+#[test]
+fn compose_state_concatenation_is_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("stateConcatenation");
 }
 
 #[test]
@@ -1176,6 +1191,11 @@ fn compose_member_functions_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_abstract_members_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("abstractMembers");
+}
+
+#[test]
 fn compose_member_call_stability_follows_tracked_order_like_kotlinc() {
     assert_compose_fixture_matches_kotlinc("memberRuntimeStability");
 }
@@ -1196,8 +1216,33 @@ fn compose_call_arguments_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_calls_as_call_arguments_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("callsAsCallArguments");
+}
+
+#[test]
+fn compose_stored_lambdas_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("storedLambdas");
+}
+
+#[test]
 fn compose_root_package_keys_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("rootPackageKeys");
+}
+
+#[test]
+fn compose_captured_call_arguments_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("capturedCallArguments");
+}
+
+#[test]
+fn compose_initializer_stability_arguments_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("initializerStabilityArguments");
+}
+
+#[test]
+fn compose_generic_class_members_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("genericClassMembers");
 }
 
 #[test]

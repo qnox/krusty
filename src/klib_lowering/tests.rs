@@ -37,6 +37,7 @@ mod safe_calls;
 mod sam_conversions;
 mod sam_dispatch;
 mod same_library_class;
+mod static_properties;
 mod super_call_roots;
 mod superclass_delegations;
 mod support;
@@ -172,6 +173,7 @@ fn frozen_in_namespaces(
     let mut ir = IrFile::default();
     ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
+            delegated_forwarder: None,
             target: *target,
             default_provider: None,
             params: callable_params.clone(),
@@ -258,6 +260,7 @@ fn frozen_floating_hash_code(
     let mut ir = IrFile::default();
     ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
+            delegated_forwarder: None,
             target: *target,
             default_provider: None,
             params: callable_params.clone(),

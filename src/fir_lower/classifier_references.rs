@@ -4,9 +4,10 @@ use crate::fir::{
     FirAdaptedReferenceArgument, FirCallableReferenceBinding, FirClassifierCallable,
     FirReferenceAdaptation, ResolvedTy,
 };
-use crate::ir::{ExprId, IrCallableReference, IrExpr, IrFunction};
+use crate::ir::{ExprId, IrCallableReference, IrExpr};
 use crate::types::{Ty, TyKind, TypeName};
 
+use super::callable_reference_adapters::CallableReferenceAdapterSpec;
 use super::source_calls::{ExternalConstructorRequest, ModuleConstructorRequest};
 use super::{BodyLowering, FirLoweringFailure};
 
@@ -119,22 +120,14 @@ impl BodyLowering<'_> {
             let body =
                 self.ir
                     .callable_reference_adapter_body(construction, result.get(), reference.ret);
-            let adapter_name = format!(
-                "$fir_ctor_ref_{}_{}",
-                self.body.owner().raw(),
-                self.ir.functions.len()
-            );
-            let function = self.ir.add_fun(IrFunction {
-                name: adapter_name.clone(),
-                params: reference.params.to_vec(),
-                ret: crate::types::stored_value_ty(reference.ret),
-                body: Some(body),
-                is_static: true,
-                dispatch_receiver: None,
-                param_checks: Vec::new(),
-            });
-            self.ir
-                .set_method_visibility(function, crate::types::Visibility::Private);
+            let function = self
+                .add_callable_reference_adapter(CallableReferenceAdapterSpec::from_signature(
+                    "$fir_ctor_ref",
+                    Vec::new(),
+                    reference,
+                    body,
+                ))
+                .function;
 
             return Ok(self.structural_constructor_reference(
                 crate::ir::IrCallableReferenceTarget::Constructor {
@@ -298,23 +291,14 @@ impl BodyLowering<'_> {
         let body =
             self.ir
                 .callable_reference_adapter_body(construction, result.get(), reference.ret);
-        wrapper_parameters.extend(reference.params.iter().copied());
-        let adapter_name = format!(
-            "$fir_ctor_ref_{}_{}",
-            self.body.owner().raw(),
-            self.ir.functions.len()
-        );
-        let function = self.ir.add_fun(IrFunction {
-            name: adapter_name.clone(),
-            params: wrapper_parameters.clone(),
-            ret: crate::types::stored_value_ty(reference.ret),
-            body: Some(body),
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
-        });
-        self.ir
-            .set_method_visibility(function, crate::types::Visibility::Private);
+        let function = self
+            .add_callable_reference_adapter(CallableReferenceAdapterSpec::from_signature(
+                "$fir_ctor_ref",
+                wrapper_parameters,
+                reference,
+                body,
+            ))
+            .function;
         let capture = match captures.as_slice() {
             [] => None,
             [capture] => Some(*capture),
@@ -556,7 +540,6 @@ impl BodyLowering<'_> {
         let TyKind::Fun(reference) = reference_ty.non_null().kind() else {
             return Err(failed());
         };
-        let arity = u8::try_from(reference.params.len()).map_err(|_| failed())?;
         let arguments = if let Some(adaptation) = adaptation {
             if adaptation.arguments.len() != parameters.len() {
                 return Err(failed());
@@ -604,21 +587,15 @@ impl BodyLowering<'_> {
         let body = self
             .ir
             .callable_reference_adapter_body(call, result.get(), reference.ret);
-        let function = self.ir.add_fun(IrFunction {
-            name: format!(
-                "$fir_classifier_ref_{}_{}",
-                self.body.owner().raw(),
-                self.ir.functions.len()
-            ),
-            params: reference.params.clone(),
-            ret: crate::types::stored_value_ty(reference.ret),
-            body: Some(body),
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
-        });
-        self.ir
-            .set_method_visibility(function, crate::types::Visibility::Private);
+        let adapter =
+            self.add_callable_reference_adapter(CallableReferenceAdapterSpec::from_signature(
+                "$fir_classifier_ref",
+                Vec::new(),
+                reference,
+                body,
+            ));
+        let function = adapter.function;
+        let arity = adapter.lambda_arity.ok_or_else(failed)?;
         if enum_value_of && adaptation.is_none() {
             return Ok(self.structural_classifier_reference(
                 classifier,
@@ -713,7 +690,11 @@ impl BodyLowering<'_> {
                     result,
                     element,
                     *size,
-                    Some((*initializer, parameters[1].get())),
+                    Some(super::arrays::ArrayInitializerInput {
+                        value: *initializer,
+                        ty: parameters[1].get(),
+                        direct_inlined: false,
+                    }),
                 )?,
             (FirClassifierCallable::SamConstructor { conversion }, [function]) => self
                 .sam_function_value_adapter(&conversion, *function)

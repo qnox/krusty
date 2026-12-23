@@ -58,7 +58,7 @@ fn lambda_can_contribute_independently(
 /// and lets the next argument contribute.
 pub(super) fn argument_order(
     probes: &[SigCallArgumentProbe<'_>],
-    expectations: &[Option<CallArgumentExpectation>],
+    expectations: &[SigCallArgumentExpectation],
     arguments: &[SigCallArgument],
     graph: &SignatureGraph,
 ) -> Vec<usize> {
@@ -77,8 +77,7 @@ pub(super) fn argument_order(
     let has_concrete_inputs = |index: usize| {
         let Some(expected) = expectations
             .get(index)
-            .and_then(|e| e.as_ref())
-            .map(|e| e.ty)
+            .and_then(|expectation| expectation.ty)
         else {
             return false;
         };
@@ -97,8 +96,7 @@ pub(super) fn argument_order(
             &arguments[index],
             expectations
                 .get(index)
-                .and_then(|e| e.as_ref())
-                .map(|e| e.ty),
+                .and_then(|expectation| expectation.ty),
             graph,
         ) {
             ordered.push(index);
@@ -166,8 +164,8 @@ pub(super) struct Scheduler {
     originally_postponed: Vec<bool>,
     cross_argument_refinement: bool,
     callable_references: Vec<bool>,
-    expectations: Vec<Option<Option<CallArgumentExpectation>>>,
-    expectation_history: Vec<Vec<Option<CallArgumentExpectation>>>,
+    expectations: Vec<Option<Option<ResolvedTy>>>,
+    expectation_history: Vec<Vec<Option<ResolvedTy>>>,
     memo_entries: Vec<Vec<SigExprId>>,
 }
 
@@ -219,10 +217,10 @@ impl Scheduler {
     pub(super) fn record(
         &mut self,
         index: usize,
-        expectation: Option<CallArgumentExpectation>,
+        expectation: Option<ResolvedTy>,
         memo_entries: Vec<SigExprId>,
     ) {
-        self.expectations[index] = Some(expectation.clone());
+        self.expectations[index] = Some(expectation);
         self.expectation_history[index].push(expectation);
         self.memo_entries[index] = memo_entries;
     }
@@ -243,7 +241,7 @@ impl Scheduler {
     pub(super) fn refresh_candidate(
         &self,
         materialized: &[Option<ResolvedSigCallArgument<'_>>],
-        expectations: &[Option<CallArgumentExpectation>],
+        expectations: &[SigCallArgumentExpectation],
     ) -> Option<usize> {
         // Refresh exists for information published by a sibling postponed argument. With only one
         // postponed argument, every changed expectation is feedback from that same argument and
@@ -258,8 +256,10 @@ impl Scheduler {
                 // The final fixed-point request projects the selected callable's current
                 // parameter vector back onto every originally postponed argument. An absent
                 // expectation still cannot be a new input shape.
-                let expectation = expectations.get(index).and_then(|e| e.as_ref())?;
-                let previous = self.expectations[index].as_ref().and_then(|e| e.as_ref());
+                let expectation = expectations
+                    .get(index)
+                    .and_then(|expectation| expectation.ty)?;
+                let previous = self.expectations[index].flatten();
                 // A lambda has already published its body result. Substituting that result into
                 // the callable expectation is a constraint update, not a reason to consume the
                 // contextual body a second time; only a changed receiver/context/value input can
@@ -267,10 +267,10 @@ impl Scheduler {
                 // expected signature selects the referenced overload, including by result type.
                 let input_shape_changed = match (
                     previous
-                        .map(|expectation| expectation.ty.get())
+                        .map(ResolvedTy::get)
                         .map(Ty::non_null)
                         .map(Ty::kind),
-                    Some(expectation.ty.get().non_null().kind()),
+                    Some(expectation.get().non_null().kind()),
                 ) {
                     (Some(TyKind::Fun(previous)), Some(TyKind::Fun(current))) => {
                         previous.params != current.params
@@ -278,7 +278,7 @@ impl Scheduler {
                             || previous.has_receiver != current.has_receiver
                             || previous.suspend != current.suspend
                     }
-                    _ => previous.map(|expectation| expectation.ty) != Some(expectation.ty),
+                    _ => previous != Some(expectation),
                 };
                 let shape_changed = if self.callable_references[index] {
                     previous != Some(expectation)
@@ -288,9 +288,7 @@ impl Scheduler {
                 (postponed
                     && materialized[index].is_some()
                     && shape_changed
-                    && !self.expectation_history[index]
-                        .iter()
-                        .any(|visited| visited.as_ref() == Some(expectation)))
+                    && !self.expectation_history[index].contains(&Some(expectation)))
                 .then_some(index)
             })
     }

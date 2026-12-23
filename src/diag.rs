@@ -33,6 +33,11 @@ pub enum DiagnosticKind {
     /// fails, but the source is valid: kotlinc compiles it, so a build can hand the module to
     /// kotlinc instead of failing. Never a kotlinc diagnostic.
     PluginRefusal,
+    /// A broken compiler invariant: a phase found state an earlier phase guarantees it never
+    /// sees. The message describes the compiler, not the source, and kotlinc has no factory for
+    /// it, so it is never compared against a kotlinc diagnostic. Reported only through
+    /// [`DiagSink::internal_error`], which keeps every such site greppable.
+    InternalInvariant,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -306,7 +311,7 @@ impl DiagSink {
         let restore = self.current_file;
         for failure in failures {
             self.current_file = failure.file;
-            self.error(failure.span, format!("internal error: {}", failure.reason));
+            self.internal_error(failure.span, format!("internal error: {}", failure.reason));
         }
         self.current_file = restore;
         reported
@@ -393,6 +398,13 @@ impl DiagSink {
 
     pub fn error(&mut self, span: Span, msg: impl Into<String>) {
         self.error_kind(span, DiagnosticKind::Compiler, msg);
+    }
+
+    /// Report a broken compiler invariant ([`DiagnosticKind::InternalInvariant`]). The compile
+    /// fails like any error, but the report names no kotlinc factory because the source is not at
+    /// fault. User-facing reports go through [`Self::error_named`] or [`Self::report_error`].
+    pub fn internal_error(&mut self, span: Span, msg: impl Into<String>) {
+        self.error_kind(span, DiagnosticKind::InternalInvariant, msg);
     }
 
     /// Report a grammar error under kotlinc's `SYNTAX`, the name every parser and lexer error of
@@ -919,6 +931,21 @@ mod tests {
         assert_eq!(s.diags.len(), 2, "{:?}", s.diags);
         assert_eq!(s.diags[0].name, None);
         assert_eq!(s.diags[1].name, Some(names::DEPRECATION));
+    }
+
+    #[test]
+    fn an_internal_error_fails_the_compile_without_a_kotlinc_name() {
+        let mut s = DiagSink::new();
+        s.internal_error(
+            Span::new(1, 2),
+            "class storage has no checked classifier owner",
+        );
+
+        assert!(s.has_errors());
+        assert_eq!(s.diags.len(), 1);
+        assert_eq!(s.diags[0].kind, DiagnosticKind::InternalInvariant);
+        assert_eq!(s.diags[0].name, None);
+        assert_eq!(s.diags[0].severity, Severity::Error);
     }
 
     #[test]

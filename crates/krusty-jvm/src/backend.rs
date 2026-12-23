@@ -42,6 +42,9 @@ pub enum SkipReason {
     CollectionToArray(String),
     /// An abstract builtin member lacks the source-superclass facts its materialization needs.
     AbstractBuiltinOverrides(String),
+    /// A source superclass of a class lacks the checked application its inherited collection
+    /// bridges need.
+    InheritedCollectionBridges(String),
     /// A `suspend inline` callee's compiled body does not say where it places a suspend lambda
     /// passed to it: in the caller's frame, or in an object it constructs.
     SuspendLambdaPlacement(String),
@@ -197,6 +200,7 @@ pub(crate) fn run_backend_passes(
         ir,
         lowered_expressions,
         target.lambda_modes,
+        &mut facts.lambda_methods,
     );
     facts.lambda_methods.include_owned_methods(ir);
     // The JVM publishes members kotlinc's plugins generate only in IR (serialization's
@@ -216,7 +220,6 @@ pub(crate) fn run_backend_passes(
         classpath,
         callables,
         &mut facts.default_call_operands,
-        lowered_expressions,
     )
     .map_err(|error| SkipReason::PluginRuntimeCalls(error.to_string()))?;
     run_backend_passes_after_plugins(
@@ -255,7 +258,7 @@ fn run_backend_passes_after_plugins(
     } = target;
     let facades = file_classes.map(|classes| &classes.containers[..]);
     // kotlinc's lambda-offset lowering runs after the plugins' IR extensions, over their output.
-    crate::lambda_offsets::patch(ir, &facts.property_realizations);
+    crate::lambda_offsets::patch(ir, &facts.property_realizations, &facts.lambda_methods);
     // Every later pass reads a type parameter's JVM carrier off its occurrences. Select it once,
     // from the declarations' complete bounds, before any of them runs.
     crate::enclosing_capture_storage::realize(ir).map_err(SkipReason::CallArguments)?;
@@ -361,9 +364,12 @@ fn run_backend_passes_after_plugins(
         crate::collection_override_signatures::select(ir, classpath);
     facts.override_results.collection_boxed_parameters =
         crate::collection_boxed_parameters::select(ir, classpath, facts.jvm_default);
+    facts.override_results.default_stub_holders =
+        crate::default_stub_holders::DefaultStubHolders::select(ir, facts.jvm_default);
     // An abstract class's materialized builtin members precede bridge derivation: their final
     // bridges are ones a subclass inherits rather than declares.
     let abstract_overrides = crate::abstract_builtin_overrides::select(ir, classpath, classifiers)?;
+    let dispatch_classifiers = crate::checked_classifiers::CheckedClassifiers::new(ir, classifiers);
     crate::bridges::derive_bridges(
         ir,
         callables,
@@ -373,6 +379,7 @@ fn run_backend_passes_after_plugins(
         &crate::bridges::SuperclassSources {
             classpath,
             module: classifiers.module(),
+            classifiers: &dispatch_classifiers,
             abstract_overrides: &abstract_overrides,
             module_name,
         },
@@ -390,7 +397,8 @@ fn run_backend_passes_after_plugins(
             ir,
             classpath,
             &facts.override_results,
-        ),
+            &abstract_overrides,
+        )?,
         read_only_stubs: crate::read_only_collection_stubs::select(
             ir,
             classpath,
@@ -475,6 +483,7 @@ fn run_backend_passes_after_plugins(
         crate::module_calls::realize_default_calls(
             ir,
             file_classes,
+            krusty::types::type_name(target.facade),
             &mut facts.default_call_operands,
         )
         .map_err(|_| SkipReason::DefaultCalls)?;
@@ -551,7 +560,7 @@ fn run_backend_passes_after_plugins(
     // value-class and internal-member naming have fixed the accessor's final JVM ABI.
     facts
         .property_reference_realizations
-        .finalize_delegated_getter_signatures(ir);
+        .finalize_delegated_getter_signatures(ir, &facts.override_results);
     // A specialized suspend lambda is already a real class when suspend lowering completes, but
     // its JVM name depends on the caller's final placement and lifted spelling. Realize that name
     // only now and keep the coroutine-emission facts keyed by the same physical identity.
@@ -1446,6 +1455,13 @@ fn report_backend_pass_failure(reason: SkipReason, diags: &mut DiagSink) {
             );
             return;
         }
+        SkipReason::InheritedCollectionBridges(detail) => {
+            diags.error(
+                krusty::diag::Span::new(0, 0),
+                format!("krusty: cannot realize inherited collection bridges: {detail}"),
+            );
+            return;
+        }
         SkipReason::SuspendLambdaPlacement(detail) => {
             diags.error(
                 krusty::diag::Span::new(0, 0),
@@ -1477,6 +1493,7 @@ fn report_backend_pass_failure(reason: SkipReason, diags: &mut DiagSink) {
         | SkipReason::ReadOnlyCollectionStubs(_)
         | SkipReason::CollectionToArray(_)
         | SkipReason::AbstractBuiltinOverrides(_)
+        | SkipReason::InheritedCollectionBridges(_)
         | SkipReason::SuspendLambdaPlacement(_)
         | SkipReason::MemberDispatch(_) => {
             unreachable!()
@@ -1529,6 +1546,7 @@ impl Backend for JvmBackend {
             return Vec::new();
         }
         crate::constant_when_subjects::realize(&mut file.ir);
+        crate::inline_parameters::publish_external_inline_calls(&mut file.ir, &file.callables);
         let (spliced_getters, fun_interface_delegates) = match crate::function_references::realize(
             &mut file.ir,
             &file.callables,

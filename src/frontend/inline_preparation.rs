@@ -151,6 +151,7 @@ fn first_selected(
 struct DefaultCheckSelection {
     roots: Vec<crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
     bodies: Vec<crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
+    containers: Vec<crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
 }
 
 fn default_check_selection(
@@ -161,6 +162,7 @@ fn default_check_selection(
 ) -> Result<DefaultCheckSelection, DefaultPreparationFailure> {
     let mut roots = vec![crate::fx_hash::HashSet::default(); source_count];
     let mut bodies = vec![crate::fx_hash::HashSet::default(); source_count];
+    let mut containers = vec![crate::fx_hash::HashSet::default(); source_count];
     for work in providers {
         let Some(provider) = index.declaration_anchor(work.provider) else {
             crate::trace_compiler!(
@@ -209,8 +211,71 @@ fn default_check_selection(
             ));
         };
         selected_roots.insert(root_id);
+
+        let Some(selected_containers) = containers.get_mut(root.source.raw() as usize) else {
+            return Err(DefaultPreparationFailure::at_declaration(
+                work.provider,
+                "a default argument's lexical root is outside the compilation",
+            ));
+        };
+        let mut seen = crate::fx_hash::HashSet::default();
+        let mut reached_root = work.provider == root_id;
+        let mut current = provider.owner;
+        while let Some(declaration) = current {
+            if !seen.insert(declaration) {
+                return Err(DefaultPreparationFailure::at_declaration(
+                    work.provider,
+                    "the owner chain of a default argument is cyclic",
+                ));
+            }
+            let Some(anchor) = index.declaration_anchor(declaration) else {
+                crate::trace_compiler!(
+                    "fir",
+                    "Pass 1 default container has no finalized anchor: {declaration:?}",
+                );
+                return Err(DefaultPreparationFailure::at_declaration(
+                    work.provider,
+                    "a container of a default argument has no finalized anchor",
+                ));
+            };
+            if anchor.source != provider.source {
+                return Err(DefaultPreparationFailure::at_declaration(
+                    work.provider,
+                    "a default argument and its container are declared in different source files",
+                ));
+            }
+            if declaration == root_id {
+                reached_root = true;
+                let non_local_classifier = anchor.kind == crate::fir::DeclarationKind::Classifier
+                    && index.declaration_header(declaration).is_none_or(|header| {
+                        !header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
+                    });
+                if !non_local_classifier {
+                    selected_containers.insert(declaration);
+                }
+                break;
+            }
+            selected_containers.insert(declaration);
+            current = anchor.owner;
+        }
+        if !reached_root {
+            crate::trace_compiler!(
+                "fir",
+                "Pass 1 default provider {:?} owner chain did not reach lexical root {:?}",
+                work.provider,
+                root_id,
+            );
+            return Err(DefaultPreparationFailure::at_declaration(
+                work.provider,
+                "the owner chain of a default argument does not reach its lexical root",
+            ));
+        }
     }
-    Ok(DefaultCheckSelection { roots, bodies })
+    Ok(DefaultCheckSelection {
+        roots,
+        bodies,
+        containers,
+    })
 }
 
 /// Check every signature-owned default immediately after signature finalization, while the
@@ -507,6 +572,7 @@ fn check_default_source(
             crate::resolve::StableDefaultSelection {
                 roots: &selection.roots[raw_source],
                 defaults: &selection.bodies[raw_source],
+                containers: &selection.containers[raw_source],
             },
             symbols,
             index,
@@ -940,6 +1006,7 @@ pub(super) fn streaming(
                             declarations: &selection.roots[raw_source],
                             bodies: &selection.bodies[raw_source],
                             stable_bodies: &selection.stable_bodies[raw_source],
+                            metadata_classifiers: &[],
                         },
                         &active,
                         index,
@@ -969,7 +1036,7 @@ pub(super) fn streaming(
             if let Err(identity) =
                 inline_bodies.record_builtin_implementations(&info.builtin_implementations)
             {
-                diags.error(
+                diags.internal_error(
                     crate::diag::Span::new(0, 0),
                     format!(
                         "internal error: inconsistent builtin implementation facts for external member {identity:?}"
@@ -1001,7 +1068,7 @@ pub(super) fn streaming(
             if let Err(identity) =
                 record_published_override_facts(&mut inline_bodies, &index, symbols, raw_source)
             {
-                diags.error(
+                diags.internal_error(
                     crate::diag::Span::new(0, 0),
                     format!(
                         "internal error: inconsistent builtin implementation facts for external member {identity:?}"

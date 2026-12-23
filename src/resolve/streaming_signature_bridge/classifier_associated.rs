@@ -52,7 +52,8 @@ impl ProductionSignatureSemantics<'_> {
     ) -> CallExpectationMatch {
         let ClassifierCallee(scope, classifier, spelling) = callee;
         let resolved_type_arguments: Vec<_> = type_arguments.iter().map(|a| a.get()).collect();
-        let argument_names = crate::fir::probe_argument_names(arguments);
+        let argument_names =
+            crate::resolve::signature_call_expectations::probe_argument_names(arguments);
         self.with_resolver(scope, |resolver| {
             let (receiver, raw_candidates) = resolver.classifier_call_candidates(classifier, spelling)?;
             let candidates = Self::structurally_applicable_call_candidates(
@@ -118,11 +119,20 @@ impl ProductionSignatureSemantics<'_> {
                         .unwrap_or_default()
                         .iter()
                         .copied();
-                    let shapes = Self::functional_parameter_shapes(resolver, &selected, parameters);
-                    crate::fir::postponed_call_expectations(
+                    let shapes =
+                        crate::resolve::signature_call_expectations::functional_parameter_shapes(
+                            resolver, &selected, parameters,
+                        );
+                    let inlined =
+                        crate::resolve::signature_call_expectations::candidate_inlined_parameters(
+                            &selected,
+                            shapes.len(),
+                        );
+                    crate::resolve::signature_call_expectations::postponed_call_expectations(
                         arguments,
                         &shapes,
                         &selected.call_sig,
+                        &inlined,
                         trailing_lambda,
                         &bounds,
                         refresh_typed_postponed,
@@ -373,7 +383,7 @@ impl ProductionSignatureSemantics<'_> {
             };
             if let Some(source) = selected.source_key {
                 if let Some(signature) =
-                    self.demanded_source_signature(None, selected.stable_declaration, demand)?
+                    self.demanded_source_signature(selected.stable_declaration, demand)?
                 {
                     let context_count = selected.context_count.min(signature.parameters.len());
                     let parameters = signature.parameters[context_count..]
@@ -521,7 +531,7 @@ impl ProductionSignatureSemantics<'_> {
                 return Err(Self::failure());
             };
             let (params, ret) =
-                match self.demanded_source_signature(None, function.stable_declaration, demand)? {
+                match self.demanded_source_signature(function.stable_declaration, demand)? {
                     Some(signature) => (
                         signature
                             .parameters
@@ -638,11 +648,10 @@ impl ProductionSignatureSemantics<'_> {
                 classifier: property.owner,
                 name: property.name.clone(),
             });
-        let selected =
-            match self.demanded_source_signature(None, property.stable_declaration, demand)? {
-                Some(signature) => SelectedValue::declared(signature),
-                None => SelectedValue::property(&property)?,
-            };
+        let selected = match self.demanded_source_signature(property.stable_declaration, demand)? {
+            Some(signature) => SelectedValue::declared(signature),
+            None => SelectedValue::property(&property)?,
+        };
         Ok(Some(SelectedValue {
             enum_entry,
             ..selected
