@@ -1269,8 +1269,9 @@ impl Checker<'_> {
                         Visibility::PackagePrivate => "package-private",
                         Visibility::Public => "public",
                     };
-                    self.diags.error(
+                    self.diags.error_named(
                         span,
+                        crate::diag::names::INVISIBLE_REFERENCE,
                         format!(
                             "cannot access '{name}': it is {visibility} in '{}'",
                             owner.render()

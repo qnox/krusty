@@ -2760,3 +2760,21 @@ fn named_fragment_reports(
         },
     )
 }
+
+#[test]
+fn a_constructor_that_answers_an_expect_without_actual_is_named_actual_missing() {
+    assert_named_identical(
+        named_split_reports(
+            "NamedActualMissingConstructor",
+            &[(
+                "common.kt",
+                "expect class Foo()\nexpect class Foo2()\nexpect class Bar\nexpect class Bar2\n",
+            )],
+            &[(
+                "platform.kt",
+                "actual class Foo()\nactual class Foo2 {\n    constructor()\n}\nactual class Bar()\nactual class Bar2 {\n    constructor()\n}\n",
+            )],
+        ),
+        &["ACTUAL_MISSING", "ACTUAL_MISSING"],
+    );
+}

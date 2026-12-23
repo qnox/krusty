@@ -348,7 +348,8 @@ pub(super) fn emit_suspend_lambda_class(
         .continuation(shape.result, Wildcards::Declared)
         .expect("a suspend lambda's result has a JVM signature");
     let class_signature = class_signature(&formatter, &shape, &supertype_continuation);
-    let mut cw = new_writer_generic(
+    let mut cw = new_registered_writer_generic(
+        env,
         &shape.class,
         Some(&class_signature),
         &shape.superclass,
@@ -362,7 +363,7 @@ pub(super) fn emit_suspend_lambda_class(
         public_constructor,
     ));
     cw.set_access(visibility | 0x0010 | 0x0020); // [PUBLIC |] FINAL | SUPER
-    super::enclosure::enclose_class(ir, env, c, facade, &mut cw);
+    super::enclosure::enclose_class(env, c, &mut cw);
     let origin = super::enclosure::start_inline_body_source_map(
         ir,
         env.override_results,

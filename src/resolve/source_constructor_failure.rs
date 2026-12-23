@@ -5,6 +5,7 @@ use super::argument_mapping_site::ArgumentMappingSite;
 use super::*;
 
 /// The value-parameter list a constructor-arity diagnostic is written against.
+#[derive(Clone, Copy)]
 pub(super) struct ConstructorValueParameters<'a> {
     pub(super) types: &'a [Ty],
     pub(super) names: &'a [String],
@@ -67,12 +68,20 @@ impl Checker<'_> {
                         return true;
                     }
                 }
-                self.report_argument_mapping_errors(
-                    site,
-                    args,
-                    failure,
-                    CallArgMappingError::finding,
-                );
+                let declaration = candidates.get(index).and_then(|candidate| {
+                    constructor_declaration_display(
+                        class_name,
+                        &ConstructorValueParameters {
+                            types: candidate.target.params(),
+                            names: &candidate.param_names,
+                            defaults: &candidate.defaults,
+                            vararg: candidate.vararg,
+                        },
+                    )
+                });
+                self.report_argument_mapping_errors(site, args, failure, |error| {
+                    error.finding(declaration.as_deref())
+                });
                 true
             }
             None => false,
@@ -100,28 +109,55 @@ impl Checker<'_> {
         {
             return false;
         }
-        let rendered = names
-            .iter()
-            .zip(params)
-            .enumerate()
-            .map(|(index, (name, ty))| {
-                let default = if defaults.get(index).copied().unwrap_or(false) {
-                    " = ..."
-                } else {
-                    ""
-                };
-                let vararg = if vararg == Some(index) { "vararg " } else { "" };
-                format!("{vararg}{name}: {}{default}", ty.source_name())
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
+        let Some(declaration) = constructor_declaration_display(
+            class_name,
+            &ConstructorValueParameters {
+                types: params,
+                names,
+                defaults,
+                vararg,
+            },
+        ) else {
+            return false;
+        };
         let span = self.arity_error_span(site, args, names.len());
         self.diags.report_error(
             span,
-            crate::diagnostic_wording::too_many_arguments(&format!(
-                "constructor({rendered}): {class_name}"
-            )),
+            crate::diagnostic_wording::too_many_arguments(&declaration),
         );
         true
     }
+}
+
+/// The declaration kotlinc quotes for a constructor, `constructor(a: Int, b: String = ...): C`;
+/// `None` when the parameter names do not cover the parameter types.
+pub(super) fn constructor_declaration_display(
+    class_name: &str,
+    parameters: &ConstructorValueParameters<'_>,
+) -> Option<String> {
+    let ConstructorValueParameters {
+        types: params,
+        names,
+        defaults,
+        vararg,
+    } = *parameters;
+    if names.len() != params.len() {
+        return None;
+    }
+    let rendered = names
+        .iter()
+        .zip(params)
+        .enumerate()
+        .map(|(index, (name, ty))| {
+            let default = if defaults.get(index).copied().unwrap_or(false) {
+                " = ..."
+            } else {
+                ""
+            };
+            let vararg = if vararg == Some(index) { "vararg " } else { "" };
+            format!("{vararg}{name}: {}{default}", ty.source_name())
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!("constructor({rendered}): {class_name}"))
 }

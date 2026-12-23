@@ -197,7 +197,7 @@ impl BodyLowering<'_> {
             return self.branch(result, true);
         }
         let lowered = self.branch(result, false)?;
-        self.branch_value(lowered, ty)
+        self.branch_result_value(result, lowered, ty)
     }
 
     /// An `if`-`else if` chain. `if (a) x else if (b) y else z` is `if (a) x else (if (b) y else
@@ -262,7 +262,7 @@ impl BodyLowering<'_> {
     fn if_result(&mut self, result: KlibIrExprId, ty: Ty) -> Lowered<ExprId> {
         if ty != Ty::Unit {
             let lowered = self.branch(result, false)?;
-            return self.branch_value(lowered, ty);
+            return self.branch_result_value(result, lowered, ty);
         }
         let lowered = self.branch(result, true)?;
         let converted = match self.lowered_type(lowered) {
@@ -293,6 +293,35 @@ impl BodyLowering<'_> {
         } else {
             self.expression(result)
         }
+    }
+
+    /// [`Self::branch_value`] of `lowered`, the lowering of the branch result `result`: a read of
+    /// a value the surrounding conditions prove non-null is the smart cast to its non-null type.
+    pub(super) fn branch_result_value(
+        &mut self,
+        result: KlibIrExprId,
+        lowered: ExprId,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        let actual = self.lowered_type(lowered);
+        if actual.is_nullable() && !ty.is_nullable() {
+            // A branch writes its value as a block of that one expression.
+            let mut read = result;
+            while let KlibIrExprKind::Block {
+                statements,
+                origin: None,
+            } = &self.arena.expr(read).kind
+            {
+                let [KlibIrStatement::Expression(only)] = statements.as_slice() else {
+                    break;
+                };
+                read = *only;
+            }
+            if let Some(proven) = self.null_proven_read(read, lowered, actual, ty)? {
+                return self.branch_value(proven, ty);
+            }
+        }
+        self.branch_value(lowered, ty)
     }
 
     /// `lowered` as a branch value of type `ty`: a value of `ty` or a diverging one as it is, a

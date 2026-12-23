@@ -54,6 +54,7 @@ mod property_producer;
 mod provider_override;
 mod resolved_symbols;
 mod result_nullability;
+pub use crate::contracts::Contract;
 pub use declared_callable_table::DeclaredCallableTable;
 pub use resolved_symbols::{Callables, ClassifierFacet, ResolvedSymbols};
 mod runtime_exception;

@@ -658,6 +658,11 @@ impl BodyLowering<'_, '_, '_> {
                 }
             };
             let Some(descriptor) = self.file.type_descriptor(runtime_type)? else {
+                // A library object the program never emitted has no instance that could be
+                // thrown, so the clause matches no exception.
+                if self.file.is_unmaterialized_library_object(runtime_type) {
+                    continue;
+                }
                 return Err(declined!(
                     "a `catch` of `{:?}`, which wears no runtime descriptor",
                     catch.ty

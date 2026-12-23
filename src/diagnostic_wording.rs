@@ -215,6 +215,19 @@ pub fn unresolved_reference(name: &str) -> NamedMessage {
     }
 }
 
+/// The report for a type reference whose `segment` bound to no classifier: the `_` placeholder is
+/// `PLACEHOLDER_PROJECTION_IN_TYPEREF` (inference has no meaning in a type reference), any other
+/// spelling is `UNRESOLVED_REFERENCE`.
+pub(crate) fn unresolved_type_reference(segment: &str) -> NamedMessage {
+    if segment == "_" {
+        return NamedMessage {
+            name: names::PLACEHOLDER_PROJECTION_IN_TYPEREF,
+            message: "Type argument inference is not supported in type references.".to_string(),
+        };
+    }
+    unresolved_reference(segment)
+}
+
 /// `ARGUMENT_TYPE_MISMATCH`: an argument of type `actual` passed where `expected` is declared.
 pub fn argument_type_mismatch(actual: &str, expected: &str) -> NamedMessage {
     NamedMessage {
@@ -265,12 +278,30 @@ pub(crate) fn dsl_scope_violation(symbol: &str) -> NamedMessage {
     }
 }
 
+/// `INSTANCE_ACCESS_BEFORE_SUPER_CALL`: a read of `this`, or of a member through it, in a
+/// constructor header before the supertype constructor has run.
+pub(crate) fn instance_access_before_super_call() -> NamedMessage {
+    NamedMessage {
+        name: names::INSTANCE_ACCESS_BEFORE_SUPER_CALL,
+        message: "Cannot access '<this>' before the instance has been initialized.".to_string(),
+    }
+}
+
 /// `RETURN_NOT_ALLOWED`: a `return` that would leave a frame it may not, such as one from a lambda
 /// that is not inlined into the function around it.
 pub(crate) fn return_not_allowed() -> NamedMessage {
     NamedMessage {
         name: names::RETURN_NOT_ALLOWED,
         message: "'return' is prohibited here.".to_string(),
+    }
+}
+
+/// `UNRESOLVED_LABEL`: a `return@label` or `this@label` whose label names no enclosing lambda or
+/// receiver.
+pub(crate) fn unresolved_label() -> NamedMessage {
+    NamedMessage {
+        name: names::UNRESOLVED_LABEL,
+        message: "Unresolved label.".to_string(),
     }
 }
 
