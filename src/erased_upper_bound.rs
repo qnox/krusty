@@ -70,9 +70,10 @@ fn erased_bound(
                         role @ (ClassifierRole::FunctionOfArity(_)
                         | ClassifierRole::SuspendFunctionOfArity(_)),
                     ) => ErasedBound::Function(role),
-                    Some(ClassifierRole::MappedCollection(_)) | None => {
-                        ErasedBound::Classifier(Ty::obj_name(name).canonical_semantic())
-                    }
+                    Some(
+                        ClassifierRole::MappedCollection(_) | ClassifierRole::ExternalInterface,
+                    )
+                    | None => ErasedBound::Classifier(Ty::obj_name(name).canonical_semantic()),
                 });
             }
             TyKind::Fun(signature) => {

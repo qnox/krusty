@@ -243,7 +243,7 @@ impl Checker<'_> {
             arguments.iter().zip(parameter_indices).zip(&argument_names)
         {
             let Some((parameter, declared)) = elements.get(index) else {
-                self.diags.error(
+                self.diags.internal_error(
                     self.span(argument),
                     "annotation parameter metadata does not match its element declarations"
                         .to_string(),

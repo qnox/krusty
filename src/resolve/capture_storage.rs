@@ -1079,7 +1079,7 @@ impl Checker<'_> {
             return;
         }
         self.diags
-            .error(span, "anonymous super argument has no resolved type");
+            .internal_error(span, "anonymous super argument has no resolved type");
     }
 
     /// Publish super-constructor arguments of an expression-position anonymous object after its
