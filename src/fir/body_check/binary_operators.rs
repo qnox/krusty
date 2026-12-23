@@ -436,6 +436,7 @@ impl BodyFirChecker<'_> {
             lhs,
             rhs,
             zero_divisor,
+            source_operator: true,
         })
     }
 }

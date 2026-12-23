@@ -591,7 +591,7 @@ impl BodyLowering<'_> {
                 let operand = if operand_ty == Ty::Unit
                     && !matches!(operation, FirTypeOperation::SafeCast(_))
                 {
-                    self.unit_value_after_effect(operand, true)
+                    self.unit_value_after_effect(operand, true, origin)
                 } else {
                     operand
                 };
@@ -678,6 +678,7 @@ impl BodyLowering<'_> {
                 lhs,
                 rhs,
                 zero_divisor,
+                source_operator,
             } => {
                 let lhs = self.expression(*lhs)?;
                 match operation {
@@ -715,6 +716,7 @@ impl BodyLowering<'_> {
                             rhs,
                             expression.ty.get(),
                             *zero_divisor,
+                            *source_operator,
                         )
                     }
                 }
@@ -1871,7 +1873,7 @@ impl BodyLowering<'_> {
             {
                 // A Unit computation may have no result carrier. Storage reads and the singleton
                 // already produce a value, which widens like any other reference.
-                self.unit_value_after_effect(expression, false)
+                self.unit_value_after_effect(expression, false, conversion_origin)
             }
             FirConversionKind::NullabilityWidening { to } => self.ir.add_expr(IrExpr::type_op(
                 IrTypeOp::ImplicitCoercion,
@@ -2073,7 +2075,7 @@ impl BodyLowering<'_> {
             FirConversionKind::FunctionValue { .. } => unreachable!("converted above"),
             FirConversionKind::CoerceToUnit => {
                 let positioned = source_type.canonical_semantic() != crate::types::Ty::Unit;
-                self.unit_value_after_effect(expression, positioned)
+                self.unit_value_after_effect(expression, positioned, conversion_origin)
             }
         };
         Ok((converted, None))
@@ -2170,8 +2172,24 @@ impl BodyLowering<'_> {
     /// which kotlinc builds at the expression's offsets. Materializing `Unit` after a `Unit`-valued
     /// effect (whether for a `Unit` consumer or widening to a supertype) has no source position,
     /// so it marks no line.
-    fn unit_value_after_effect(&mut self, effect: ExprId, positioned: bool) -> ExprId {
+    ///
+    /// The `Unit` is the compiler's own, never a source `Unit` expression: it is recorded as such
+    /// on the node (`cause` is the checked boundary that made it), so a consumer that drops a
+    /// coercion's value reads that fact instead of inferring provenance from the node's shape.
+    fn unit_value_after_effect(
+        &mut self,
+        effect: ExprId,
+        positioned: bool,
+        cause: crate::fir::OriginId,
+    ) -> ExprId {
         let unit = self.ir.add_expr(IrExpr::UnitInstance);
+        self.ir.fir_origins.insert(
+            unit,
+            crate::ir::IrNodeOrigin::Synthetic {
+                cause,
+                kind: crate::fir::SyntheticOriginKind::UnitCoercion,
+            },
+        );
         if !positioned {
             let unit_index = unit as usize;
             self.ir.settle_positions(
@@ -2811,13 +2829,14 @@ impl BodyLowering<'_> {
         rhs: ExprId,
         result: Ty,
         zero_divisor: Option<crate::ir::ZeroDivisorCheck>,
+        source_operator: bool,
     ) -> ExprId {
         let op = lower_binary_operation(operation);
         if op.yields_boolean() {
             self.ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs))
         } else {
             self.ir
-                .add_checked_arithmetic(op, lhs, rhs, result, zero_divisor)
+                .add_checked_arithmetic(op, lhs, rhs, result, zero_divisor, source_operator)
         }
     }
 
