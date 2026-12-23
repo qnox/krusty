@@ -181,3 +181,29 @@ fn shadowing_an_outer_name_is_not_a_conflict() {
         "fun f(a: Int) {\n    val b = 1\n    run {\n        val b = 2\n        val a = 3\n    }\n    try {\n        val a = 1\n    } catch (e: Exception) {\n        val e = 1\n    }\n    for (i in 1..2) {\n        val i = 0\n    }\n    val _ = 1\n    val _ = 2\n}\n",
     );
 }
+
+#[test]
+fn backtick_escaped_dollar_names_are_source_declarations() {
+    assert_conflicts(
+        "fun f() {\n    val `$x` = 1\n    val `$x` = 2\n}\n",
+        &[
+            (
+                2,
+                9,
+                "[REDECLARATION] Conflicting declarations:\nlocal val $x: Int\nlocal val $x: Int",
+            ),
+            (
+                3,
+                9,
+                "[REDECLARATION] Conflicting declarations:\nlocal val $x: Int\nlocal val $x: Int",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn locals_the_compiler_generates_do_not_conflict() {
+    assert_accepted(
+        "class C { var n = 0 }\nfun f(c: C) {\n    c.n++\n    c.n++\n    for ((a, b) in listOf(1 to 2)) {}\n    for ((a, b) in listOf(3 to 4)) {}\n}\n",
+    );
+}
