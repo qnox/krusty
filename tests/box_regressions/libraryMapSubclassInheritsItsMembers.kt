@@ -56,7 +56,7 @@ fun box(): String {
     check(Bottom(), "Bottom")?.let { return it }
     val store = Store()
     store["one"] = 1
-    checkLookups(store, "Store")?.let { return it }
+    check(store, "Store")?.let { return it }
     check(Direct(), "Direct")?.let { return it }
     var walked = 0
     for ((key, value) in Pairs()) {
