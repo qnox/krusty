@@ -1,10 +1,11 @@
 //! Authentication of exact Kotlin/Wasm external JavaScript declarations.
 
-use crate::ir::{IrJsExternal, IrJsExternalOperation, IrJsExternalType};
+use crate::ir::{IrJsExternal, IrJsExternalCallback, IrJsExternalOperation, IrJsExternalType};
 use crate::klib_libraries::KlibDeclarationBodies;
 use crate::libraries::{
     ExternalCallableKind, KlibAccessorRole, KlibBodyCallable, KlibDependencyCallable,
 };
+use crate::metadata::id_signature::KlibDeclarationSignature;
 use crate::metadata::klib_ir::tree::{
     KlibIrAnnotation, KlibIrArena, KlibIrFunction, KlibIrNullability, KlibIrType,
     KlibIrTypeArgument, KlibIrTypeId,
@@ -59,7 +60,7 @@ pub(crate) fn authenticate_file_private_global(
         &function.name,
     )?;
     let header = raw_function_header(None, HeaderPurpose::External, arena, function)?;
-    external_declaration(
+    let mut declaration = external_declaration(
         source,
         bodies,
         arena,
@@ -67,8 +68,9 @@ pub(crate) fn authenticate_file_private_global(
         IrJsExternalOperation::GlobalCall { name },
         &header,
         &function.name,
-    )
-    .map(Some)
+    )?;
+    declaration.operation.package = declaring_package(bodies, identity)?;
+    Ok(Some(declaration))
 }
 
 pub(crate) fn authenticate(
@@ -206,7 +208,7 @@ pub(crate) fn authenticate(
         return Ok(None);
     };
 
-    external_declaration(
+    let mut declaration = external_declaration(
         source,
         bodies,
         arena,
@@ -214,8 +216,27 @@ pub(crate) fn authenticate(
         operation,
         &header,
         selected.name(),
-    )
-    .map(Some)
+    )?;
+    declaration.operation.package = declaring_package(bodies, identity)?;
+    Ok(Some(declaration))
+}
+
+/// The package `identity` is declared in: a public signature's own, or the package of the file a
+/// declaration private to its file stands in.
+fn declaring_package(
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> Result<Vec<String>, KlibBodyDeclineReason> {
+    Ok(match &identity.declaration {
+        KlibDeclarationSignature::Public(signature) => signature.package().segments().to_vec(),
+        KlibDeclarationSignature::Accessor(signature) => {
+            signature.property().package().segments().to_vec()
+        }
+        KlibDeclarationSignature::FileLocal { file, .. } => bodies
+            .module_file_package(&identity.module, *file)
+            .map(<[String]>::to_vec)
+            .ok_or(KlibBodyDeclineReason::Unjoined)?,
+    })
 }
 
 fn external_declaration(
@@ -247,25 +268,44 @@ fn external_declaration(
             "a JavaScript external declaration with an unsupported call shape",
         ));
     }
+    let mut callbacks = Vec::new();
     let mut parameters = Vec::with_capacity(params.len() + usize::from(receiver.is_some()));
     if let Some((ty, serialized)) = receiver.zip(function.dispatch_receiver.as_ref()) {
-        parameters.push(crossing(source, bodies, arena, serialized.ty, ty)?);
+        parameters.push(crossing(
+            source,
+            bodies,
+            arena,
+            &mut callbacks,
+            serialized.ty,
+            ty,
+        )?);
     }
     for (parameter, &ty) in function.regular_parameters.iter().zip(params) {
-        parameters.push(crossing(source, bodies, arena, parameter.ty, ty)?);
+        parameters.push(crossing(
+            source,
+            bodies,
+            arena,
+            &mut callbacks,
+            parameter.ty,
+            ty,
+        )?);
     }
-    let result = crossing(source, bodies, arena, function.return_type, ret)?;
-    if matches!(result, IrJsExternalType::Function { .. }) {
-        return Err(unsupported(
-            "a JavaScript external declaration that returns a function",
-        ));
-    }
+    let result = crossing(
+        source,
+        bodies,
+        arena,
+        &mut callbacks,
+        function.return_type,
+        ret,
+    )?;
     Ok(JsExternalDeclaration {
         name: name.to_owned(),
         operation: IrJsExternal {
             operation,
             parameters,
             result,
+            callbacks,
+            package: Vec::new(),
         },
         receiver,
         params: params.to_vec(),
@@ -277,20 +317,16 @@ fn crossing(
     source: &dyn SymbolSource,
     bodies: &KlibDeclarationBodies,
     arena: &KlibIrArena,
+    callbacks: &mut Vec<IrJsExternalCallback>,
     raw: KlibIrTypeId,
     ty: Ty,
 ) -> Result<IrJsExternalType, KlibBodyDeclineReason> {
     let value = ty.non_null();
-    if value == Ty::String
-        || matches!(
-            ty,
-            Ty::Unit | Ty::Boolean | Ty::Byte | Ty::Short | Ty::Int | Ty::Float | Ty::Double
-        )
-    {
+    if IrJsExternalType::crosses_by_value(ty) {
         return Ok(IrJsExternalType::Kotlin(ty));
     }
     if let TyKind::Fun(signature) = value.kind() {
-        return function_crossing(source, bodies, arena, raw, ty, value, signature);
+        return function_crossing(source, bodies, arena, callbacks, (raw, ty), signature);
     }
     let class = match value.kind() {
         TyKind::Obj(owner, arguments) if arguments.is_empty() => {
@@ -322,16 +358,17 @@ fn crossing(
 }
 
 /// A plain function type crosses as a JavaScript function that calls the Kotlin function value.
-/// Its components cross by value, as an external declaration's own operands of Kotlin types do.
+/// Its components cross as an external declaration's own operands do: by value, as a reference, or as
+/// a function.
 fn function_crossing(
     source: &dyn SymbolSource,
     bodies: &KlibDeclarationBodies,
     arena: &KlibIrArena,
-    raw: KlibIrTypeId,
-    ty: Ty,
-    value: Ty,
+    callbacks: &mut Vec<IrJsExternalCallback>,
+    (raw, ty): (KlibIrTypeId, Ty),
     signature: &crate::types::FnSig,
 ) -> Result<IrJsExternalType, KlibBodyDeclineReason> {
+    let value = ty.non_null();
     if signature.suspend || signature.has_receiver || signature.context_count != 0 {
         return Err(unsupported(
             "a JavaScript external declaration with a suspend, receiver or context function type",
@@ -361,6 +398,7 @@ fn function_crossing(
             "a JavaScript external function type has a different serialized classifier identity",
         ));
     }
+    let mut components = Vec::with_capacity(arity + 1);
     for (argument, &component) in arguments
         .iter()
         .zip(signature.params.iter().chain([&signature.ret]))
@@ -370,17 +408,23 @@ fn function_crossing(
                 "a JavaScript external function type has a star argument",
             ));
         };
-        if !matches!(
-            crossing(source, bodies, arena, *raw, component)?,
-            IrJsExternalType::Kotlin(_)
-        ) {
-            return Err(unsupported(
-                "a JavaScript external function type with a non-value component",
-            ));
-        }
+        components.push(crossing(source, bodies, arena, callbacks, *raw, component)?);
     }
+    let result = components.pop().expect("a function type has a result");
+    let callback = IrJsExternalCallback {
+        parameters: components,
+        result,
+    };
+    let index = callbacks
+        .iter()
+        .position(|existing| *existing == callback)
+        .unwrap_or_else(|| {
+            callbacks.push(callback);
+            callbacks.len() - 1
+        });
     Ok(IrJsExternalType::Function {
         nullable: value != ty,
+        callback: index as u32,
     })
 }
 

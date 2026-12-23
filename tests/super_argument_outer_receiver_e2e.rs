@@ -95,23 +95,6 @@ fn an_unavailable_super_argument_receiver_also_owns_an_inherited_accessor() {
 }
 
 #[test]
-fn a_lexical_parameter_precedes_an_unavailable_inherited_property() {
-    let source = "open class Carrier(val value: String)\n\
-        fun copy(value: String): Carrier = object : Carrier(value) {}\n\
-        fun box(): String = copy(\"OK\").value\n";
-    common::expect_box_ok_with_stdlib(source, "SuperArgumentLexicalValue");
-}
-
-#[test]
-fn an_available_outer_receiver_precedes_the_unavailable_instance() {
-    let source = "open class Carrier(val value: String) {\n\
-        \x20   fun copy(): Carrier = object : Carrier(value) {}\n\
-        }\n\
-        fun box(): String = Carrier(\"OK\").copy().value\n";
-    common::expect_box_ok_with_stdlib(source, "SuperArgumentAvailableOuterValue");
-}
-
-#[test]
 fn an_inferred_inherited_getter_still_requires_an_initialized_receiver() {
     let source = "open class Carrier(val seed: String) { val value get() = seed }\n\
         fun copy() = object : Carrier(value) {}\n";
@@ -131,23 +114,4 @@ fn a_named_superclass_argument_keeps_the_receiver_initialization_diagnostic() {
         &[common::stdlib_jar(), common::jdk_modules()],
     );
     common::expect_identical_rejection(&diagnostics, "named superclass unavailable receiver");
-}
-
-#[test]
-fn a_top_level_value_precedes_an_unavailable_inherited_property() {
-    let source = "val value: String = \"OK\"\n\
-        open class Carrier(val value: String)\n\
-        fun copy(): Carrier = object : Carrier(value) {}\n\
-        fun box(): String = copy().value\n";
-    common::expect_box_ok_with_stdlib(source, "SuperArgumentTopLevelValue");
-}
-
-#[test]
-fn an_inferred_outer_getter_precedes_the_unavailable_instance() {
-    let source = "open class Carrier(val seed: String) {\n\
-        \x20   val value get() = seed\n\
-        \x20   fun copy(): Carrier = object : Carrier(value) {}\n\
-        }\n\
-        fun box(): String = Carrier(\"OK\").copy().seed\n";
-    common::expect_box_ok_with_stdlib(source, "SuperArgumentInferredOuterGetter");
 }

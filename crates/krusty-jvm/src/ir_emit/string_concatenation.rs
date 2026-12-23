@@ -51,6 +51,9 @@ impl Emitter<'_> {
                 let method = self
                     .cw
                     .methodref("kotlin/Unit", "toString", "()Ljava/lang/String;");
+                // The conversion is a call at the template's offsets, so it marks them before its
+                // invoke, after an inlined operand made the mapper forget the line.
+                self.mark_expression_start(concat, code);
                 code.invokevirtual(method, 0, 1);
             } else {
                 // A reference is passed to `valueOf(Object)`, which a smart cast reaches uncast.
@@ -61,6 +64,7 @@ impl Emitter<'_> {
                     let method = self
                         .cw
                         .methodref("java/lang/String", "valueOf", valueof_desc(ty));
+                    self.mark_expression_start(concat, code);
                     code.invokestatic(method, slot_words(ty) as i32, 1);
                 }
             }
@@ -169,6 +173,20 @@ impl Emitter<'_> {
     fn append(&mut self, concat: u32, expression: u32, code: &mut CodeBuilder) {
         let ty = self.value_ty(expression);
         let semantic = self.ir.logical_type(expression).unwrap_or(ty);
+        // A variable read keeps its declared type where it is appended: a lambda parameter whose
+        // implementation takes the erased `Object` is cast back to the declared `String` and
+        // appended as one (kotlinc's `checkcast String; append(String)`), unlike a generic call's
+        // result, which is appended as the erased value it is.
+        let ty = if matches!(self.ir.expr(expression), IrExpr::GetValue(_))
+            && jvm_is_erased_top(ir_ty_to_jvm(&ty))
+            && !jvm_is_erased_top(ir_ty_to_jvm(&semantic))
+            && !self.is_value_class_ty(&semantic)
+            && ir_ty_to_jvm(&semantic).is_reference()
+        {
+            semantic
+        } else {
+            ty
+        };
         if ty == Ty::Unit {
             let unit = Ty::obj("kotlin/Unit");
             self.emit_value_as(expression, unit, code);
@@ -275,6 +293,12 @@ impl Emitter<'_> {
         let ty = self.value_ty(part);
         let object = Ty::obj("java/lang/Object");
         if !ty.is_reference() {
+            // A generic declaration's result read as a primitive reaches the bootstrap as the box
+            // the declaration returns, as kotlinc passes it, with no cast or unboxing.
+            if let Some((result, slot)) = self.erased_scalar_result(part) {
+                self.emit_value(result, code);
+                return slot;
+            }
             self.emit_value(part, code);
             return ty;
         }

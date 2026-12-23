@@ -64,10 +64,16 @@ fn nullable(ty: KotlinType) -> KotlinType {
             nullable: true,
             shape,
         },
-        KotlinType::Param { name, id, .. } => KotlinType::Param {
+        KotlinType::Param {
+            name,
+            id,
+            type_annotations,
+            ..
+        } => KotlinType::Param {
             name,
             id,
             nullable: true,
+            type_annotations,
         },
         other => other,
     }
@@ -78,6 +84,7 @@ fn param(id: u64, name: &str) -> KotlinType {
         name: name.to_owned(),
         id: KotlinTypeParameterId(id),
         nullable: false,
+        type_annotations: Box::default(),
     }
 }
 

@@ -168,6 +168,20 @@ _Static_assert(offsetof(KType, reference_context_offsets) == 176, "KType.referen
 _Static_assert(offsetof(KType, reference_context_count) == 184, "KType.reference_context_count moved");
 _Static_assert(offsetof(KType, nominal) == 188, "KType.nominal moved");
 _Static_assert(sizeof(KType) == 192, "KType changed size");
+
+/* The walk member `field` of `type`, or of the nearest superclass that has one. A class of the
+   program inherits the walk thunks of the class it extends, which dispatch VIRTUALLY on a slot
+   every subclass table shares (see `KType::walk_iterator`), so a subclass of a library class is
+   walked through its own `iterator()` or `get()` without a thunk of its own. NULL when no class
+   up the chain has one. Identity is the `super` chain, never a name. */
+#define KT_WALK(type, field)                                                                       \
+    ({                                                                                             \
+        const KType *kt_walk_type_ = (type);                                                       \
+        while (kt_walk_type_ != NULL && kt_walk_type_->field == NULL) {                            \
+            kt_walk_type_ = kt_walk_type_->super;                                                  \
+        }                                                                                          \
+        kt_walk_type_ == NULL ? NULL : kt_walk_type_->field;                                       \
+    })
 _Static_assert(offsetof(KMapMembers, entries) == 56, "KMapMembers.entries moved");
 
 /* What a descriptor publishes about its class's names, in `KType.class_names`.
@@ -234,6 +248,10 @@ size_t kt_gc_global_roots(void);
 /* Every Kotlin reference is one of these. `NULL` is Kotlin's `null`. */
 typedef struct KObject KObject;
 typedef KObject *KRef;
+/* The weak-reference table: the runtime side of `getWeakReferenceImpl`, and the library's
+   exported factory it calls back. */
+KRef Konan_getWeakReferenceImpl(KRef referent);
+KRef makePermanentWeakReferenceImpl(KRef referent);
 
 /* A FUNCTION VALUE's `invoke` is no vtable slot: a call through a function type goes to a stub per
    physical operand count that the final link writes from the function every lambda, callable
@@ -353,10 +371,23 @@ void kt_array_copy_range(KRef source, kt_int from, KRef destination, kt_int to, 
    One function per array kind; `Kotlin_Array_fillImpl` is the reference array's. */
 void Kotlin_Array_fillImpl(KRef array, kt_int from, kt_int to, KRef value);
 void Kotlin_BooleanArray_fillImpl(KRef array, kt_int from, kt_int to, kt_boolean value);
+/* `ByteArray.decodeToString` over `start until start + size`: the bytes as a `String`, each maximal
+   ill-formed subpart written as U+FFFD. */
+KRef Kotlin_ByteArray_unsafeStringFromUtf8(KRef array, kt_int start, kt_int size);
+KRef Kotlin_ByteArray_unsafeStringFromUtf8OrThrow(KRef array, kt_int start, kt_int size);
 void Kotlin_ByteArray_fillImpl(KRef array, kt_int from, kt_int to, kt_byte value);
 void Kotlin_CharArray_fillImpl(KRef array, kt_int from, kt_int to, kt_char value);
 void Kotlin_ShortArray_fillImpl(KRef array, kt_int from, kt_int to, kt_short value);
 void Kotlin_IntArray_fillImpl(KRef array, kt_int from, kt_int to, kt_int value);
+
+/* The regex engine's canonical-decomposition seams (`kotlin.text.regex`), defined in
+   `krusty_regex_decomposition.c`. The decomposition is the full canonical one of the code point;
+   Hangul syllables have none here, the engine decomposes them itself. */
+kt_int kt_regex_canonical_class(kt_int code_point);
+kt_boolean kt_regex_has_single_codepoint_decomposition(kt_int code_point);
+KRef kt_regex_decomposition(kt_int code_point);
+kt_int kt_regex_decompose_string(KRef input, kt_int input_length, KRef output);
+kt_int kt_regex_decompose_code_point(kt_int code_point, KRef output, kt_int from_index);
 void Kotlin_LongArray_fillImpl(KRef array, kt_int from, kt_int to, kt_long value);
 void Kotlin_FloatArray_fillImpl(KRef array, kt_int from, kt_int to, kt_float value);
 void Kotlin_DoubleArray_fillImpl(KRef array, kt_int from, kt_int to, kt_double value);
@@ -576,6 +607,7 @@ KRef kt_mutable_list_of(KRef elements);
 KRef kt_mutable_list_copy_of(KRef elements);
 kt_boolean kt_mutable_list_add(KRef self, KRef value);
 void kt_mutable_list_add_at(KRef self, kt_int index, KRef value);
+void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum);
 /* Answers the element that was there, as Kotlin's `set` does. */
 KRef kt_mutable_list_set(KRef self, kt_int index, KRef value);
 KRef kt_mutable_list_remove_at(KRef self, kt_int index);
@@ -584,11 +616,7 @@ kt_boolean kt_mutable_list_remove(KRef self, KRef value);
 kt_boolean kt_mutable_list_remove_all(KRef self, KRef elements);
 kt_boolean kt_mutable_list_retain_all(KRef self, KRef elements);
 void kt_mutable_list_clear(KRef self);
-/* `list += element` and `list += elements`: Kotlin's `plusAssign`, which is `add`/`addAll` and
-   answers `Unit`. */
-void kt_mutable_list_plus_assign(KRef self, KRef value);
 void kt_mutable_list_add_all(KRef self, KRef elements);
-void kt_mutable_list_add_all_reading_first(KRef self, KRef elements);
 /* `addAll(index, elements)`: whether the argument held any element. */
 kt_boolean kt_mutable_list_add_all_at(KRef self, kt_int index, KRef elements);
 kt_boolean kt_mutable_list_add_all_at_reading_first(KRef self, kt_int index, KRef elements);
@@ -814,6 +842,7 @@ KRef kt_any_to_string(KRef self);
 /* `a.equals(b)` and `a.hashCode()` through the receiver's vtable; null-safe in Kotlin's sense
    (`null` equals only `null`, and hashes to 0). */
 kt_boolean kt_equals(KRef a, KRef b);
+kt_boolean kt_equals_of_receiver(KRef a, KRef b);
 kt_int kt_hash_code(KRef value);
 
 /* `obj is type`: false for null, else true when `type` is on the object's superclass chain. */
@@ -1066,6 +1095,7 @@ extern const KType kt_type_hash_map;
 extern const KType kt_type_hash_set;
 /* `Map.Entry` and `MutableMap.MutableEntry`, the interfaces an entry implements. */
 extern const KType kt_type_map_entry;
+extern const KType kt_type_map_entry_ref;
 extern const KType kt_type_mutable_map_entry;
 
 /* A `HashMap` or `EmptyMap`. */
@@ -1312,6 +1342,18 @@ kt_boolean kt_ktype_is_marked_nullable(KRef self);
 kt_int kt_render_double(kt_double value, char *out);
 kt_int kt_render_float(kt_float value, char *out);
 
+/* Kotlin/Native `FloatingPointParser` seams: parse an unsigned decimal digit string `digits`
+   multiplied by `10^exponent` to the exact IEEE-754 round-to-nearest-ties-to-even `Double` or
+   `Float`. Defined in `krusty_fp.c`. */
+kt_double kt_parse_double_impl(KRef digits, kt_int exponent);
+kt_float  kt_parse_float_impl(KRef digits, kt_int exponent);
+
+/* `@GCUnsafeCall("Kotlin_native_int_bits_to_float")` and `("Kotlin_native_long_bits_to_double")`:
+   the Kotlin/Native 2.4 hex-string parser reads a bit pattern as the `Float` or `Double` it is.
+   Defined in `krusty_fp.c`. */
+kt_float  Kotlin_native_int_bits_to_float(kt_int bits);
+kt_double Kotlin_native_long_bits_to_double(kt_long bits);
+
 KRef kt_box_byte(kt_byte value);
 KRef kt_box_short(kt_short value);
 KRef kt_box_int(kt_int value);
@@ -1350,6 +1392,7 @@ kt_int    kt_number_to_int(KRef value);
 kt_long   kt_number_to_long(KRef value);
 kt_float  kt_number_to_float(KRef value);
 kt_double kt_number_to_double(KRef value);
+kt_char   kt_number_to_char(KRef value);
 
 /* `toString` on each of the four, reading the bits as the value they stand for. */
 KRef kt_ubyte_to_string(kt_byte value);
@@ -1417,6 +1460,8 @@ kt_float Kotlin_math_ceilf(kt_float x);
 /* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value);
 kt_int kt_count_leading_zero_bits_long(kt_long value);
+kt_int Kotlin_Int_countTrailingZeroBits(kt_int value);
+kt_int Kotlin_Long_countTrailingZeroBits(kt_long value);
 
 /* `compareTo` on scalars. Separate functions rather than an emitted `a < b ? -1 : ...` so neither
    operand is evaluated twice, and so the floating-point cases can implement Kotlin's TOTAL order

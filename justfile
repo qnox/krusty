@@ -49,7 +49,7 @@ ci: lint coverage-gate
 lint: lint-tests fmt-check legacy-baseline-check clippy-baseline-check
 
 # The scripts' own tests, split from `lint` so scripts/smoke.sh can run them beside the checks.
-lint-tests: attribution-tests smoke-selection-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests
+lint-tests: attribution-tests smoke-selection-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests
 
 # The incremental kotlinc output cache delta extractor and merger tests.
 kotlinc-cache-tests:
@@ -58,6 +58,10 @@ kotlinc-cache-tests:
 # The CI step that drops kotlinc reference inventories no recent run read, before master saves them.
 reference-cache-tests:
     bash scripts/test-prune-reference-cache.sh
+
+# The cache merge's removal of the generations a newly saved cache entry supersedes.
+superseded-cache-tests:
+    bash scripts/test-drop-superseded-caches.sh
 
 # The attribution check's removal of the footer an integration appends to pull request text and
 # comments.
@@ -77,6 +81,7 @@ smoke-selection-tests:
 versioning-tests:
     bash scripts/test-versioning.sh
     bash scripts/test-sort-kotlin-versions.sh
+    bash scripts/test-reference-toolchain.sh
     bash scripts/test-install-maven.sh
     bash scripts/test-check-intellij-patch.sh
     bash scripts/test-provision-jdks.sh
@@ -85,6 +90,8 @@ versioning-tests:
 # The CI runner profile's machine and contention report, against stand-in /proc and /sys trees.
 runner-profile-tests:
     bash scripts/test-runner-profile.sh
+    python3 scripts/oss-corpus/test_hotspots.py
+    python3 scripts/test-ci-hotspots.py
 
 # The test worker count bounded by memory, against stand-in /proc trees.
 memory-workers-tests:
@@ -843,7 +850,7 @@ supported-kotlin:
 # Newest stable Kotlin reference version — krusty's release version (without the build suffix).
 # A pre-release can sort last and still not be this version.
 max-version:
-    @grep -vE '^\s*(#|$)' {{manifest}} | awk '{print $1}' | bash scripts/sort-kotlin-versions.sh | awk '!/-/ { stable = $0 } END { print stable }'
+    @scripts/max-kotlin-version.sh {{manifest}}
 
 # JSON array of supported Kotlin reference versions, for the GitHub Actions test matrix.
 matrix-json:

@@ -85,6 +85,34 @@ fun boundsInOrder(cursor: IntArray): Int {
     return sum
 }
 
+fun sumClosedNullable(from: Int, to: Int): Int {
+    var total = 0
+    for (i: Int? in from..to) {
+        if (i != null) total = total + i
+    }
+    return total
+}
+
+fun sumUntilAny(n: Int): Int {
+    var total = 0
+    for (i: Any in 0 until n) {
+        if (i is Int) total = total + i
+    }
+    return total
+}
+
+fun countDownNumber(from: Long): String {
+    var digits = ""
+    for (i: Number in from downTo 1L) digits = "$digits$i"
+    return digits
+}
+
+inline fun sumClosedNullableInline(from: Int, to: Int, f: (Int?) -> Int): Int {
+    var total = 0
+    for (i: Int? in from..to) total = total + f(i)
+    return total
+}
+
 // MODULE: main(lib)
 // FILE: Main.kt
 import fixture.*
@@ -105,5 +133,12 @@ fun box(): String {
     if (firstPair(3) != "2*3") return "firstPair 3"
     if (firstPair(2) != "none") return "firstPair 2"
     if (boundsInOrder(intArrayOf(0)) != 1 + 2 + 3 + 4) return "boundsInOrder"
+    if (sumClosedNullable(1, 3) != 6) return "sumClosedNullable"
+    if (sumClosedNullable(Int.MAX_VALUE, Int.MAX_VALUE) != Int.MAX_VALUE) {
+        return "sumClosedNullable max"
+    }
+    if (sumUntilAny(5) != 10) return "sumUntilAny"
+    if (countDownNumber(4L) != "4321") return "countDownNumber"
+    if (sumClosedNullableInline(1, 3) { (it ?: 0) * 2 } != 12) return "sumClosedNullableInline"
     return "OK"
 }

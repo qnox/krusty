@@ -24,48 +24,64 @@ pub(super) fn plan_plugin_expressions(
         .resolved_calls
         .iter()
         .filter_map(|(&expression, call)| {
-            let (owner, name, params, ret, generic_sig, inline, implementation) = match call {
-                ResolvedCall::TopLevel(target) => (
-                    target.callable.owner,
-                    target.callable.name.clone(),
-                    target.callable.params.clone(),
-                    target.callable.ret,
-                    target.callable.generic_sig.as_deref().cloned(),
-                    target.callable.inline,
-                    target.callable.plugin_expression,
-                ),
-                ResolvedCall::Member(target) => (
-                    target
-                        .member
-                        .owner
-                        .or_else(|| target.receiver.kotlin_class_internal())?,
-                    target.member.name.clone(),
-                    target.member.params.clone(),
-                    target.ret,
-                    target.member.generic_sig.clone(),
-                    target.member.inline,
-                    target.member.plugin_expression,
-                ),
-                ResolvedCall::Extension(target) => (
-                    target.callable.owner,
-                    target.callable.name.clone(),
-                    target.params.clone(),
-                    target.callable.ret,
-                    target.callable.generic_sig.as_deref().cloned(),
-                    target.callable.inline,
-                    target.callable.plugin_expression,
-                ),
-                ResolvedCall::Companion(target) => (
-                    target.owner?,
-                    target.name.clone(),
-                    target.params.clone(),
-                    target.ret,
-                    target.generic_sig.clone(),
-                    target.inline,
-                    target.plugin_expression,
-                ),
-                _ => return None,
-            };
+            let (owner, top_level_package, name, params, ret, generic_sig, inline, implementation) =
+                match call {
+                    ResolvedCall::TopLevel(target) => (
+                        target.callable.owner,
+                        Some(
+                            checker
+                                .libraries
+                                .top_level_callable_package(&target.callable),
+                        ),
+                        target.callable.name.clone(),
+                        target.callable.params.clone(),
+                        target.callable.ret,
+                        target.callable.generic_sig.as_deref().cloned(),
+                        target.callable.inline,
+                        target.callable.plugin_expression,
+                    ),
+                    ResolvedCall::Extension(target) => (
+                        target.callable.owner,
+                        match target.callable.declaration_owner {
+                            Some(crate::types::SemanticCallableOwner::Classifier(_)) => None,
+                            _ => Some(
+                                checker
+                                    .libraries
+                                    .top_level_callable_package(&target.callable),
+                            ),
+                        },
+                        target.callable.name.clone(),
+                        target.params.clone(),
+                        target.callable.ret,
+                        target.callable.generic_sig.as_deref().cloned(),
+                        target.callable.inline,
+                        target.callable.plugin_expression,
+                    ),
+                    ResolvedCall::Member(target) => (
+                        target
+                            .member
+                            .owner
+                            .or_else(|| target.receiver.kotlin_class_internal())?,
+                        None,
+                        target.member.name.clone(),
+                        target.member.params.clone(),
+                        target.ret,
+                        target.member.generic_sig.clone(),
+                        target.member.inline,
+                        target.member.plugin_expression,
+                    ),
+                    ResolvedCall::Companion(target) => (
+                        target.owner?,
+                        None,
+                        target.name.clone(),
+                        target.params.clone(),
+                        target.ret,
+                        target.generic_sig.clone(),
+                        target.inline,
+                        target.plugin_expression,
+                    ),
+                    _ => return None,
+                };
             let explicit_receiver =
                 crate::ast::explicit_call_receiver(file, expression).map(|receiver| {
                     (
@@ -82,6 +98,7 @@ pub(super) fn plan_plugin_expressions(
                 explicit_receiver,
                 implicit_receiver,
                 owner,
+                top_level_package,
                 name,
                 params,
                 ret,

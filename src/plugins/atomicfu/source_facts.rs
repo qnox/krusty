@@ -196,6 +196,9 @@ pub(super) struct DirectOperation {
     pub(super) field: u32,
     pub(super) value: AtomicValue,
     pub(super) op: AtomicOp,
+    /// A delegated property's accessor applies the operation to its own instance and parameter,
+    /// which nothing can change between naming and using them.
+    pub(super) delegated: bool,
 }
 
 /// An atomic class's operation, independent of the target representation.
@@ -465,6 +468,17 @@ fn atomic_type(ty: Ty) -> Option<AtomicType> {
 /// An operation of an atomic class, by the updater function it becomes and the parameters that
 /// function takes after the updated instance. `value` is the atomic's property: a read with no
 /// arguments, a write with one.
+/// The operation a delegated property's accessor applies to its atomic: `getValue(thisRef,
+/// property)` reads the value, `setValue(thisRef, property, value)` writes it. The receiver and
+/// the property reference only identify the property, whose storage the atomic already is.
+fn delegated_operation(name: &str, arguments: &[ExprId]) -> Option<(AtomicOp, Vec<ExprId>)> {
+    match (name, arguments) {
+        ("getValue", [_, _]) => Some((AtomicOp::Get, Vec::new())),
+        ("setValue", [_, _, value]) => Some((AtomicOp::Set, vec![*value])),
+        _ => None,
+    }
+}
+
 fn direct_operation(name: &str, arguments: usize) -> Option<AtomicOp> {
     Some(match (name, arguments) {
         ("value", 0) => AtomicOp::Get,
@@ -630,6 +644,10 @@ pub(super) fn record(
         direct_operations: Vec::new(),
         direct_representation: None,
         by_property: HashMap::default(),
+        by_delegate: HashMap::default(),
+        delegates: Vec::new(),
+        delegate_operations: Vec::new(),
+        delegate_representation: None,
         bound: HashMap::default(),
         extensions: Vec::new(),
         bound_receivers: HashMap::default(),
@@ -640,21 +658,34 @@ pub(super) fn record(
     recorder.declarations();
     recorder.extension_declarations();
     let operations = recorder.operations();
-    if let Some(representation) = recorder.direct_representation {
-        let directs = std::mem::take(&mut recorder.directs);
-        let direct_operations = std::mem::take(&mut recorder.direct_operations);
+    let delegates = std::mem::take(&mut recorder.delegates);
+    let delegate_operations = std::mem::take(&mut recorder.delegate_operations);
+    let delegate_representation = recorder.delegate_representation;
+    let direct_representation = recorder.direct_representation;
+    let directs = std::mem::take(&mut recorder.directs);
+    let direct_operations = std::mem::take(&mut recorder.direct_operations);
+    let updaters = std::mem::take(&mut recorder.updaters);
+    let extensions = std::mem::take(&mut recorder.extensions);
+    let extension_calls = std::mem::take(&mut recorder.extension_calls);
+    let update_calls = std::mem::take(&mut recorder.update_calls);
+    if let Some(representation) = delegate_representation {
+        super::direct_fields::rewrite_delegates(
+            ir,
+            &delegates,
+            &delegate_operations,
+            representation,
+            target == Some(CompilationTarget::Jvm),
+        );
+    }
+    if let Some(representation) = direct_representation {
         // Every call of an atomic extension was expanded where it is made, so the declaration,
         // whose receiver no longer exists at run time, is not compiled.
-        for extension in std::mem::take(&mut recorder.extensions) {
+        for extension in extensions {
             ir.inline_only_fns.insert(extension.function);
         }
         super::direct_fields::rewrite(ir, &directs, &direct_operations, representation);
         return;
     }
-    let updaters = std::mem::take(&mut recorder.updaters);
-    let extensions = std::mem::take(&mut recorder.extensions);
-    let extension_calls = std::mem::take(&mut recorder.extension_calls);
-    let update_calls = std::mem::take(&mut recorder.update_calls);
     if updaters.is_empty() && extensions.is_empty() {
         return;
     }
@@ -694,6 +725,13 @@ struct Recorder<'a, 'b> {
     direct_representation: Option<FieldRepresentation>,
     /// Each lowered atomic by its checked identity.
     by_property: HashMap<crate::ir::PropertyId, usize>,
+    /// The atomics properties are delegated to (`var x by atomic(…)`), by the class and field
+    /// holding the delegate, and the operations their accessors apply. A delegated atomic is its
+    /// property's storage on every target, whatever representation the file's other atomics have.
+    by_delegate: HashMap<(ClassId, u32), usize>,
+    delegates: Vec<DirectAtomic>,
+    delegate_operations: Vec<DirectOperation>,
+    delegate_representation: Option<FieldRepresentation>,
     /// Each updater function selected so far.
     bound: HashMap<(TypeName, &'static str), BoundRuntimeFunction>,
     /// The file's inline extension functions of atomics.
@@ -966,6 +1004,49 @@ refusal: false,
                 handler,
             });
         }
+        self.delegate_declarations();
+    }
+
+    /// Classify every property delegated to an atomic, `var x by atomic(initial)`. The delegate
+    /// is the property's storage: kotlinc's transform keeps the value in that field, and the
+    /// property's accessors read and write it directly.
+    fn delegate_declarations(&mut self) {
+        let representation = match self.target {
+            Some(
+                CompilationTarget::WasmJs | CompilationTarget::WasmWasi | CompilationTarget::Jvm,
+            ) => Some(FieldRepresentation::WasmValue),
+            Some(CompilationTarget::Native) => Some(FieldRepresentation::NativeAtomic),
+            Some(CompilationTarget::Js) | None => None,
+        };
+        for class in 0..self.ir.classes.len() as ClassId {
+            for field in 0..self.ir.classes[class as usize].fields.len() as u32 {
+                let declared = &self.ir.classes[class as usize].fields[field as usize];
+                if !declared.is_property_delegate() {
+                    continue;
+                }
+                let Some(AtomicType::Lowered(value)) = atomic_type(declared.ty) else {
+                    continue;
+                };
+                let Some(initializer) = self.initializer(class, field) else {
+                    continue;
+                };
+                let Some(representation) = representation else {
+                    let span = self.source.expression_span(self.ir, initializer.0);
+                    self.reject(span, "a property delegated to an atomic on this target");
+                    continue;
+                };
+                self.delegate_representation = Some(representation);
+                self.by_delegate
+                    .insert((class, field), self.delegates.len());
+                self.delegates.push(DirectAtomic {
+                    class,
+                    field,
+                    value,
+                    array: false,
+                    initializer,
+                });
+            }
+        }
     }
 
     /// Classify every function the file declares on an atomic receiver. kotlinc's transform
@@ -1063,6 +1144,7 @@ refusal: false,
         let owner = match function.declaration {
             RuntimeDeclaration::Package(owner)
             | RuntimeDeclaration::PackageExtension(owner)
+            | RuntimeDeclaration::PackageExtensionGetter(owner)
             | RuntimeDeclaration::Member(owner)
             | RuntimeDeclaration::MemberGetter(owner)
             | RuntimeDeclaration::Static(owner)
@@ -1193,6 +1275,28 @@ refusal: false,
                     field: atomic.field,
                     value: atomic.value,
                     op: AtomicOp::Size,
+                    delegated: false,
+                });
+                continue;
+            }
+            // A property delegated to an atomic reaches it through `getValue` and `setValue`.
+            if let Some((delegate, instance)) = self.delegate_read(receiver) {
+                receivers.push(receiver);
+                let Some((op, arguments)) = delegated_operation(&name, &arguments) else {
+                    self.reject(span, &format!("the atomic operation `{name}`"));
+                    continue;
+                };
+                let atomic = self.delegates[delegate];
+                self.delegate_operations.push(DirectOperation {
+                    expression,
+                    instance,
+                    index: None,
+                    arguments,
+                    class: atomic.class,
+                    field: atomic.field,
+                    value: atomic.value,
+                    op,
+                    delegated: true,
                 });
                 continue;
             }
@@ -1252,6 +1356,7 @@ refusal: false,
                     field: slot.field,
                     value: slot.value,
                     op,
+                    delegated: false,
                 });
                 continue;
             }
@@ -1432,6 +1537,11 @@ refusal: false,
             .filter(|&e| live.get(e as usize).copied().unwrap_or(false))
         {
             if receivers.contains(&expression) {
+                continue;
+            }
+            if self.delegate_read(expression).is_some() {
+                let span = self.source.expression_span(self.ir, expression);
+                self.reject(span, "a property delegated to an atomic used as a value");
                 continue;
             }
             if self.atomic_read(expression).is_some() || self.array_read(expression).is_some() {
@@ -1840,6 +1950,20 @@ refusal: false,
     fn atomic_read(&self, expression: ExprId) -> Option<(usize, ExprId)> {
         self.property_read(expression)
             .filter(|&(slot, _)| !self.is_array(slot))
+    }
+
+    /// The atomic a property is delegated to that `expression` reads, and the instance it reads
+    /// it from.
+    fn delegate_read(&self, expression: ExprId) -> Option<(usize, ExprId)> {
+        let IrExpr::GetField {
+            receiver,
+            class,
+            index,
+        } = self.ir.exprs[expression as usize]
+        else {
+            return None;
+        };
+        Some((*self.by_delegate.get(&(class, index))?, receiver))
     }
 
     /// The lowered atomic array `expression` reads, and the instance it reads it from.
