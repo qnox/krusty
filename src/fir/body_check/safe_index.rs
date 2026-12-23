@@ -131,22 +131,11 @@ impl BodyFirChecker<'_> {
         origin: OriginId,
     ) -> Result<BoundOperand, BodyCheckFailure> {
         let initializer = self.expression(operand)?;
-        // A checked constant is already a reusable value. Bind its expression identity without
-        // allocating a local or introducing a runtime store and reload.
-        if self
-            .body
-            .expr(initializer)
-            .is_some_and(|expression| matches!(expression.kind, FirExprKind::Constant(_)))
-        {
-            let previous = self.expression_substitutions.insert(operand, initializer);
-            return Ok(BoundOperand {
-                key: operand,
-                previous,
-                statement: None,
-            });
-        }
+        // Constant temporaries are folded during lowering after constant evaluation; bind other
+        // operands once so repeated uses inside the increment share one evaluation.
         let ty = self.expression_type(operand)?;
         let local = self.allocate_local();
+        self.body.record_foldable_temporary(local);
         let statement = self.body.add_statement(FirStatement {
             origin,
             kind: FirStatementKind::Local {
@@ -481,6 +470,7 @@ impl BodyFirChecker<'_> {
                     .local_operator_call_on_value(
                         self.file.expr_span(expression),
                         origin,
+                        crate::resolve::capture_field_order::CaptureReadSite::Expr(expression),
                         selected,
                         old_read,
                         &[],

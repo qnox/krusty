@@ -51,6 +51,29 @@ impl Emitter<'_> {
         true
     }
 
+    /// Evaluate both operands of a primitive-to-object comparison in statement position and discard them.
+    pub(super) fn emit_primitive_to_object_discard(
+        &mut self,
+        lhs: ExprId,
+        rhs: ExprId,
+        code: &mut CodeBuilder,
+    ) -> bool {
+        let Some(operands) = self.primitive_to_object_operands(lhs, rhs) else {
+            return false;
+        };
+        self.emit_operands(&[lhs, rhs], code);
+        if !code.is_dead() {
+            if operands.left_is_primitive {
+                code.pop();
+                discard(operands.primitive, code);
+            } else {
+                discard(operands.primitive, code);
+                code.pop();
+            }
+        }
+        true
+    }
+
     /// Whether `lhs == rhs` compares as `PrimitiveToObjectComparison`, a branch of its own.
     pub(super) fn is_primitive_to_object_comparison(&self, lhs: ExprId, rhs: ExprId) -> bool {
         self.primitive_to_object_operands(lhs, rhs).is_some()

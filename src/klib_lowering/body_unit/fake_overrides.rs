@@ -70,7 +70,7 @@ pub(super) fn inherited_member(
 pub(crate) fn emitted_body(
     bodies: &KlibDeclarationBodies,
     identity: &KlibDependencyCallable,
-) -> std::sync::Arc<crate::klib_libraries::EmittedBody> {
+) -> Result<std::sync::Arc<crate::klib_libraries::EmittedBody>, &'static str> {
     bodies.lowered_body(identity, || derive_emitted_body(bodies, identity))
 }
 
@@ -78,7 +78,7 @@ pub(crate) fn emitted_body(
 pub(crate) fn derive_emitted_body(
     bodies: &KlibDeclarationBodies,
     identity: &KlibDependencyCallable,
-) -> crate::klib_libraries::EmittedBody {
+) -> Result<crate::klib_libraries::EmittedBody, &'static str> {
     bodies.emitted_body(identity, super::super::EMITTED_CALL_FORMS, &|callee| {
         resolve_inherited_local_member(bodies, &identity.module, callee)
             .ok()
@@ -122,22 +122,22 @@ impl LocalHierarchy<'_> {
         else {
             return Ok(None);
         };
-        if let Some((arena, class)) = bodies.module_local_class(module, parent) {
+        if let Some((arena, class)) = bodies.module_local_class(module, &parent) {
             return self
-                .resolve_inherited_function(arena, class, parent, *callee_id)
+                .resolve_inherited_function(arena, class, &parent, callee_id)
                 .map(Some);
         }
         let Some(KlibFileLocalOrigin {
             container: class_signature,
             id: property_id,
-        }) = bodies.module_file_local_origin(module, parent)
+        }) = bodies.module_file_local_origin(module, &parent)
         else {
             return Ok(None);
         };
-        let Some((arena, class)) = bodies.module_local_class(module, class_signature) else {
+        let Some((arena, class)) = bodies.module_local_class(module, &class_signature) else {
             return Ok(None);
         };
-        self.resolve_inherited_accessor(arena, class, class_signature, *property_id, *callee_id)
+        self.resolve_inherited_accessor(arena, class, &class_signature, property_id, callee_id)
             .map(Some)
     }
 
@@ -304,9 +304,9 @@ impl LocalHierarchy<'_> {
         // The type-parameter containers kotlinc meets before the function: the property or getter
         // itself, then each local class outward.
         let mut containers = 1;
-        let mut class = class;
+        let mut class = class.clone();
         loop {
-            let Some((_, declared)) = self.class_of(class) else {
+            let Some((_, declared)) = self.class_of(&class) else {
                 return Err(KlibBodyDeclineReason::UnsupportedOperation(
                     "a local class the module does not serialize",
                 ));
@@ -317,18 +317,22 @@ impl LocalHierarchy<'_> {
                 ));
             }
             containers += 1;
-            let Some(origin) = bodies.module_file_local_origin(module, class) else {
+            let Some(origin) = bodies.module_file_local_origin(module, &class) else {
                 return Err(KlibBodyDeclineReason::UnsupportedOperation(
                     "a local class whose enclosing declaration the signature table does not record",
                 ));
             };
-            let container = &origin.container;
-            if let Some((arena, function)) = bodies.module_public_function(module, container) {
-                return enclosing_function_mangle(arena, function, container, containers, &|sig| {
-                    self.class_of(sig)
-                });
+            let container = origin.container;
+            if let Some((arena, function)) = bodies.module_public_function(module, &container) {
+                return enclosing_function_mangle(
+                    arena,
+                    function,
+                    &container,
+                    containers,
+                    &|sig| self.class_of(sig),
+                );
             }
-            if bodies.module_local_class(module, container).is_none() {
+            if bodies.module_local_class(module, &container).is_none() {
                 return Err(KlibBodyDeclineReason::UnsupportedOperation(
                     "a local class declared in a declaration that is no top-level function or local class",
                 ));

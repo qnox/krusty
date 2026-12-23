@@ -61,6 +61,7 @@ struct InheritedForwarder {
     target_owner: String,
     target_descriptor: String,
     dispatch: ForwarderDispatch,
+    varargs: u16,
 }
 
 impl InheritedForwarder {
@@ -211,14 +212,19 @@ fn forwarders(ir: &IrFile, c: &krusty::ir::IrClass, env: &EmitEnv) -> Vec<Inheri
         .into_iter()
         .flatten()
         .filter_map(|default| {
+            let realization = crate::inherited_default_realization::forwarder_realization(
+                default,
+                env.dependency_callables,
+                crate::declared_jvm_default::of_class(c, env.jvm_default),
+            )?;
             let mut forwarder = forwarder(
                 ir,
                 &formatter,
                 &class_type_params,
                 default,
                 env.dependency_callables,
+                realization,
                 env.override_results,
-                crate::declared_jvm_default::of_class(c, env.jvm_default),
             )?;
             forwarder.annotations = declaration_annotations::selected(default, env)?;
             Some(forwarder)
@@ -232,15 +238,10 @@ fn forwarder(
     class_type_params: &[String],
     default: &krusty::fir::ResolvedInheritedDefault,
     callables: &krusty::backend::CheckedBackendCallables,
+    realization: crate::inherited_default_realization::ForwarderRealization<'_>,
     override_results: &crate::override_results::OverrideResults,
-    jvm_default: JvmDefaultMode,
 ) -> Option<InheritedForwarder> {
     use crate::inherited_default_realization::ForwarderRealization as Realization;
-    let realization = crate::inherited_default_realization::forwarder_realization(
-        default,
-        callables,
-        jvm_default,
-    )?;
     let declared = crate::value_classes::forwarded_member_types(ir, callables, default);
     // A suspend member keeps its declared CPS shape.
     let types = if default.suspend {
@@ -275,7 +276,7 @@ fn forwarder(
             param_tys[0] = boxed_jvm;
             target_params[0] = if matches!(
                 realization,
-                Realization::DispatchHolder | Realization::DependencyHolder(_)
+                Realization::DispatchHolder | Realization::DependencyHolder { .. }
             ) {
                 Ty::Int
             } else {
@@ -329,6 +330,7 @@ fn forwarder(
         },
         (&param_tys, ret),
         default.suspend,
+        default.vararg,
     );
     // A `suspend` member's PHYSICAL realization is its CPS shape — a trailing `Continuation` and an
     // `Object` return. kotlinc names the parameter `$completion`, annotates it `@NotNull`, and the
@@ -345,8 +347,15 @@ fn forwarder(
     }
     let dispatch_interface = default.dispatch_interface;
     let (target_interface, target_owner, target_descriptor, dispatch) = match realization {
-        Realization::DependencyHolder(holder) => (
-            default.declaring_interface,
+        Realization::DependencyHolder {
+            holder,
+            republished,
+        } => (
+            if republished {
+                dispatch_interface
+            } else {
+                default.declaring_interface
+            },
             holder.owner.render(),
             holder.descriptor.clone(),
             ForwarderDispatch::HolderStatic,
@@ -367,6 +376,11 @@ fn forwarder(
             method_descriptor(&target_params, target_ret),
             ForwarderDispatch::InterfaceSpecial,
         ),
+    };
+    let varargs = if default.vararg && !default.suspend {
+        krusty::jvm::classfile::ACC_VARARGS
+    } else {
+        0
     };
     Some(InheritedForwarder {
         target_interface,
@@ -398,6 +412,7 @@ fn forwarder(
         target_owner,
         target_descriptor,
         dispatch,
+        varargs,
     })
 }
 
@@ -415,6 +430,7 @@ pub(super) fn forwarder_signature(
     (semantic_params, semantic_ret): (&[Ty], Ty),
     (param_tys, ret): (&[Ty], Ty),
     suspend: bool,
+    vararg: bool,
 ) -> Option<ForwarderSignature> {
     let known = class_type_params
         .iter()
@@ -455,9 +471,17 @@ pub(super) fn forwarder_signature(
                 )
             }),
     )?;
+    let vararg_index = vararg
+        .then(|| semantic_params.len().checked_sub(1))
+        .flatten();
     let mut parameters = String::new();
-    for parameter in semantic_params {
-        parameters.push_str(&formatter.method_ty(parameter, Wildcards::Declared)?);
+    for (index, parameter) in semantic_params.iter().enumerate() {
+        let formatted = if vararg_index == Some(index) {
+            formatter.vararg_element_ty(parameter, Wildcards::Declared)?
+        } else {
+            formatter.method_ty(parameter, Wildcards::Declared)?
+        };
+        parameters.push_str(&formatted);
     }
     if suspend {
         parameters.push_str(&formatter.continuation(semantic_ret, Wildcards::Declared)?);
@@ -535,7 +559,8 @@ fn class_start_line(c: &krusty::ir::IrClass) -> u32 {
     }
 }
 
-/// Write one forwarder: `ACC_PUBLIC | ACC_BRIDGE`, its arguments passed through unchanged.
+/// Write one forwarder: `ACC_PUBLIC | ACC_BRIDGE` (plus `ACC_VARARGS` when the inherited
+/// default ends in a non-suspend `vararg`), its arguments passed through unchanged.
 fn write_forwarder(
     c: &krusty::ir::IrClass,
     cw: &mut ClassWriter,
@@ -630,12 +655,13 @@ fn write_forwarder(
     }
     forwarder.target().cast_result(cw, &mut code, forwarder.ret);
     emit_return(ret, &mut code);
-    finish_code_sig::<0x0041>(
-        cw,
+    code.ensure_locals(argument_words);
+    code.link();
+    cw.add_method_sig(
+        0x0041 | forwarder.varargs,
         name,
         &desc,
-        &mut code,
-        argument_words,
+        &code,
         signature.as_deref(),
     );
     cw.set_method_parameters(name, &desc, &reflected);
@@ -809,12 +835,13 @@ fn write_value_class_static(
     );
     forwarder.target().cast_result(cw, &mut code, forwarder.ret);
     emit_return(forwarder.ret, &mut code);
-    finish_code_sig::<0x0009>(
-        cw,
+    code.ensure_locals(argument_words);
+    code.link();
+    cw.add_method_sig(
+        0x0009 | forwarder.varargs,
         &name,
         &desc,
-        &mut code,
-        argument_words,
+        &code,
         signature.as_deref(),
     );
     cw.set_method_parameters(&name, &desc, &reflected);

@@ -9,7 +9,7 @@ use krusty::ir::{Callee, ExprId, IrExpr, IrFile};
 /// The CPS form of a logical method descriptor: append the trailing `Continuation` parameter and
 /// erase the return to `Object`. A cross-unit suspend callee is resolved by its logical signature,
 /// but the emitted invocation must name its physical CPS descriptor.
-pub(super) fn cps_descriptor(logical: &str) -> String {
+pub(crate) fn cps_descriptor(logical: &str) -> String {
     cps_descriptor_with(logical, continuation_ty())
 }
 

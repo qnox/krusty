@@ -124,6 +124,9 @@ fn typedefs_read_gnu_mode_extension_and_typeof() {
          typedef __builtin_va_list va;\n\
          typedef float v4 __attribute__ ((vector_size (16)));\n\
          typedef _Complex double cd;\n\
+         typedef __float128 f128;\n\
+         typedef _Complex float c128 __attribute__ ((__mode__ (__TC__)));\n\
+         typedef float f64 __attribute__ ((__mode__ (__DF__)));\n\
          typedef quad quad;\n",
     );
     assert_eq!(
@@ -142,6 +145,9 @@ fn typedefs_read_gnu_mode_extension_and_typeof() {
             "va = __builtin_va_list",
             "v4 = float __attribute__((vector_size(16)))",
             "cd = _Complex double",
+            "f128 = __float128",
+            "c128 = _Complex __float128",
+            "f64 = double",
         ]
     );
 }
@@ -391,6 +397,9 @@ fn macro_values(target: NativeTarget, source: &str) -> Vec<String> {
                 }
                 MacroValue::String(text) => format!("{text:?}"),
                 MacroValue::Expression(ty) => format!("expression: {}", declarations.spell(*ty)),
+                MacroValue::Dereference { function, ty } => {
+                    format!("dereference {function}(): {}", declarations.spell(*ty))
+                }
             };
             format!("{} = {value}", constant.name)
         })
@@ -433,6 +442,38 @@ fn macros_read_as_typed_c_expressions_after_the_whole_unit() {
             "TEXT = \"abA\"",
             "READ = expression: int",
             "FIRST = expression: const char *",
+        ]
+    );
+}
+
+#[test]
+fn a_macro_dereferencing_a_call_of_no_parameters_records_the_function() {
+    let source = "extern int *where (void);\n\
+                  extern int *with_argument (int);\n\
+                  extern int number (void);\n\
+                  extern long *variadic_where (void *, ...);\n\
+                  extern int *renamed (void) __asm__ (\"actual_renamed\");\n\
+                  extern int (*rows (void))[2];\n\
+                  #define PLAIN (*where ())\n\
+                  #define BARE *where ()\n\
+                  #define NESTED ((*where ()))\n\
+                  #define ARGUMENT (*with_argument (1))\n\
+                  #define NOT_A_POINTER (*number ())\n\
+                  #define SUM (*where () + 1)\n\
+                  #define TWICE (*where () + *where ())\n\
+                  #define RENAMED (*renamed ())\n\
+                  #define ROWS (*rows ())\n";
+    assert_eq!(
+        macro_values(X86_64, source),
+        [
+            "PLAIN = dereference where(): int",
+            "BARE = dereference where(): int",
+            "NESTED = dereference where(): int",
+            "ARGUMENT = expression: int",
+            "SUM = expression: int",
+            "TWICE = expression: int",
+            "RENAMED = dereference actual_renamed(): int",
+            "ROWS = expression: int [2]",
         ]
     );
 }
