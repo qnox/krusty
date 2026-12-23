@@ -37,6 +37,7 @@ pub use origins::{Origin, OriginStore, SyntheticOriginKind};
 mod branches;
 pub use branches::{FirCatch, FirWhenBranch, FirWhenCondition, FirWhenSubjectNumericEquality};
 mod call_storage;
+mod delegated_forwarders;
 mod expression_storage;
 mod ranges;
 pub use ranges::{
@@ -44,7 +45,7 @@ pub use ranges::{
     FirRuntimeConstruction, FirRuntimeFunction,
 };
 mod indexed_iteration;
-pub use indexed_iteration::{FirBuiltinIterableKind, FirCharSequenceIndexing};
+pub use indexed_iteration::{FirBuiltinIterableKind, FirIndexedMembers};
 mod conversions;
 mod source_forms;
 mod with_index;
@@ -356,6 +357,14 @@ pub enum FirCallTarget {
         /// its arguments. `None` when the receiver already names the declaring class.
         declaring_receiver: Option<ResolvedTy>,
         parameters: Box<[ResolvedTy]>,
+        /// Pre-substitution source parameters aligned 1-to-1 with `parameters`, when the provider
+        /// recorded them. Includes context parameters and any extension receiver slot at
+        /// `extension_receiver_parameter`.
+        declared_parameters: Option<Box<[ResolvedTy]>>,
+        /// Per-parameter `crossinline`/`noinline` modifiers aligned 1-to-1 with `parameters`
+        /// when `inline.can_inline()` (with `None` at `extension_receiver_parameter`), or empty
+        /// when not inlineable.
+        inline_modifiers: Box<[crate::types::InlineParameterModifier]>,
         result: ResolvedTy,
         declared_result: Option<ResolvedTy>,
         /// The declared results of the declarations a suspend member overrides, nearest first, as
@@ -491,6 +500,7 @@ pub struct FirCall {
     pub parameter_types: Box<[ResolvedTy]>,
     pub arguments: Box<[FirCallArgument]>,
     pub substitutions: Box<[FirTypeSubstitution]>,
+    pub delegated_forwarder: Option<super::ResolvedDelegatedMemberId>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -759,6 +769,9 @@ pub struct FirCastPlan {
     /// The parameter names the target's function types were written with, interned in the body
     /// ([`FirBody::cast_parameter_names`]); `None` when the target spells none.
     pub parameter_names: Option<FirCastParameterNamesId>,
+    /// The type flow narrowed the operand read to, when it differs from the stored type the cast
+    /// takes the operand at.
+    pub narrowed_operand: Option<Ty>,
 }
 
 /// Resolver-finalized facts used only by runtime type tests. Casts and null assertions carry no
@@ -1074,12 +1087,12 @@ pub enum FirExprKind {
     SingletonValue {
         classifier: TypeName,
     },
-    /// Enum entry selected during resolution. The classifier and declaration-owned entry name are
-    /// the stable semantic identity; the ordinal remains useful to source-order analyses.
+    /// Enum entry selected during resolution; `self_receiver` keeps an enclosing-entry receiver.
     EnumEntry {
         classifier: TypeName,
         ordinal: u32,
         name: Box<str>,
+        self_receiver: Option<FirExprId>,
     },
     ClassifierPropertyRead {
         owner: TypeName,
@@ -1113,6 +1126,15 @@ pub enum FirExprKind {
         /// Where the value is: the prefix parameter itself, or this body's capture of it.
         site: super::FirConstructorCaptureSite,
     },
+    /// Read, in a callable nested in a local class's member, the class capture field's value that
+    /// the callable captured from the member (see [`FirCaptureSource::ClassStorage`]).
+    /// `enclosing_depth` names the body whose capture table holds it.
+    ClassStorageCaptureRead {
+        owner: DeclarationId,
+        field: u32,
+        shared_cell: bool,
+        enclosing_depth: u32,
+    },
     /// Read a language-level class context from the constructor's semantic prefix. `parameter` is
     /// its declaration ordinal, not a storage-field or backend ABI identity.
     ConstructorContextRead {
@@ -1133,6 +1155,16 @@ pub enum FirExprKind {
         element: ResolvedTy,
         value: FirExprId,
         conversion: Option<FirConversion>,
+    },
+    /// Write the shared cell a nested callable captured from its local class member (see
+    /// [`FirCaptureSource::ClassStorage`]); `element` is the captured cell's exact declared type.
+    ClassStorageCaptureSharedWrite {
+        owner: DeclarationId,
+        field: u32,
+        element: ResolvedTy,
+        value: FirExprId,
+        conversion: Option<FirConversion>,
+        enclosing_depth: u32,
     },
     /// Write through a shared capture in the constructor prefix before its field is readable from
     /// `this`; `element` is the captured cell's exact declared type.
@@ -1189,6 +1221,7 @@ pub enum FirExprKind {
         extension_receiver: Option<FirReceiver>,
         context_arguments: Box<[FirReceiver]>,
         substitutions: Box<[FirTypeSubstitution]>,
+        delegated_forwarder: Option<super::ResolvedDelegatedMemberId>,
     },
     PropertyWrite {
         target: FirPropertyTarget,
@@ -1198,6 +1231,7 @@ pub enum FirExprKind {
         value: FirExprId,
         conversion: Option<FirConversion>,
         substitutions: Box<[FirTypeSubstitution]>,
+        delegated_forwarder: Option<super::ResolvedDelegatedMemberId>,
     },
     /// The accessor soft-keyword `field`, bound by the checker to its stable property declaration.
     /// Raw read of a `lateinit` backing field for `::v.isInitialized`. Distinct from
@@ -1689,6 +1723,9 @@ pub struct FirBody {
     /// Checked execution-scope fact; nested callable bodies own their own value.
     pub(super) direct_suspension: bool,
     debug_value_names: HashMap<LocalValueId, Box<str>>,
+    /// Calls whose value carries kotlinc's `EnhancedNullability`: a Java result enhanced to not-null
+    /// by the declarations it overrides. The checker decides it for every consumer; targets realize it.
+    enhanced_results: HashSet<FirExprId>,
     /// Loop variables a destructuring `for ((a, b) in xs)` binds: compiler-generated containers
     /// that only the prepended destructuring reads, with no source identity.
     destructuring_loop_containers: HashSet<LocalValueId>,
@@ -1713,9 +1750,8 @@ pub struct FirBody {
     /// extension receiver, as they are written, although they are passed before it. kotlinc does so
     /// since 2.5; earlier releases evaluate a call's operands in the order they are passed.
     receiver_ordered_context_arguments: HashSet<FirExprId>,
-    /// Conversion origins that realize, in place, a call of an inline function kotlinc inlines
-    /// (`Char.code`'s getter): the conversion is the end of an inlined call.
-    inlined_call_conversions: HashSet<OriginId>,
+    /// Synthetic origin roles carried across lowering without consulting the module origin store.
+    synthetic_origins: origins::BodySyntheticOrigins,
     /// This callable's own lifting site, for a lambda or local function body.
     lifting_site: Option<FirLiftingSite>,
     /// A local function's declaration span, for a target diagnostic about its realization.
@@ -1793,6 +1829,7 @@ impl FirBody {
             source_lambda: None,
             direct_suspension: false,
             debug_value_names: HashMap::default(),
+            enhanced_results: HashSet::default(),
             destructuring_loop_containers: HashSet::default(),
             debug_lines: Default::default(),
             generated_class_provenance: HashMap::default(),
@@ -1801,7 +1838,7 @@ impl FirBody {
             postfix_updates: HashSet::default(),
             implicit_context_arguments: HashSet::default(),
             receiver_ordered_context_arguments: HashSet::default(),
-            inlined_call_conversions: HashSet::default(),
+            synthetic_origins: origins::BodySyntheticOrigins::default(),
             lifting_site: None,
             declaration_span: None,
             bodiless_lifting_sites: Vec::new(),
@@ -2011,6 +2048,14 @@ impl FirBody {
             previous.is_none(),
             "a FIR value may publish its debug name only once"
         );
+    }
+
+    pub fn mark_enhanced_result(&mut self, expression: FirExprId) {
+        self.enhanced_results.insert(expression);
+    }
+
+    pub fn is_enhanced_result(&self, expression: FirExprId) -> bool {
+        self.enhanced_results.contains(&expression)
     }
 
     pub fn debug_value_name(&self, value: LocalValueId) -> Option<&str> {
@@ -2543,14 +2588,6 @@ impl FirBody {
         self.receiver_ordered_context_arguments.contains(&value)
     }
 
-    pub(crate) fn record_inlined_call_conversion(&mut self, origin: OriginId) {
-        self.inlined_call_conversions.insert(origin);
-    }
-
-    pub(crate) fn is_inlined_call_conversion(&self, origin: OriginId) -> bool {
-        self.inlined_call_conversions.contains(&origin)
-    }
-
     pub(crate) fn set_generated_class_provenance(
         &mut self,
         expression: FirExprId,
@@ -2856,6 +2893,7 @@ impl FirBody {
                 .map(|name| std::mem::size_of::<LocalValueId>() + name.len())
                 .sum::<usize>()
             + self.destructuring_loop_containers.len() * std::mem::size_of::<LocalValueId>()
+            + self.enhanced_results.len() * std::mem::size_of::<FirExprId>()
             + self.debug_lines.payload_bytes()
             + self.default_values.len() * std::mem::size_of::<FirDefaultValue>()
             + self.context_receiver_types.len() * std::mem::size_of::<ResolvedTy>()

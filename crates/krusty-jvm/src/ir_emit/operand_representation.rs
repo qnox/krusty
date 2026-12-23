@@ -35,6 +35,8 @@ pub(super) enum ErasedResult {
         holder: krusty::ir::ExprId,
         elem: Ty,
     },
+    /// A virtual call or property read whose fake-override realization widens its return slot.
+    OverriddenCall { key: krusty::ir::ExprId, slot: Ty },
 }
 
 /// The erased classification a block propagates from its value.
@@ -43,6 +45,8 @@ pub(super) enum ErasedBlockValue {
     Coerced { slot: Ty },
     /// The value is a function value's `invoke`, whose result is `Object`.
     Invocation,
+    /// The value is an overridden call whose realization widens its return slot.
+    OverriddenCall { key: krusty::ir::ExprId, slot: Ty },
 }
 
 /// How a reference value reaches a consumer's reference type.
@@ -159,6 +163,12 @@ impl Emitter<'_> {
                 inner: ErasedBlockValue::Invocation,
                 ..
             })
+        ) || matches!(
+            self.erased_reference_result(expression),
+            Some(ErasedResult::BlockValue {
+                inner: ErasedBlockValue::Coerced { slot },
+                ..
+            }) if jvm_is_erased_top(ir_ty_to_jvm(&slot)) && ir_ty_to_jvm(&expected).is_reference()
         ) {
             self.emit_consumed_operand(expression, code)
         } else {
@@ -282,16 +292,31 @@ impl Emitter<'_> {
                 Ty::obj("java/lang/Object")
             }
             Some(ErasedResult::BlockValue { result, inner }) => {
-                self.erased_results.insert(result);
+                let inserted_key = match inner {
+                    ErasedBlockValue::OverriddenCall { key, .. } => key,
+                    ErasedBlockValue::Coerced { .. } | ErasedBlockValue::Invocation => result,
+                };
+                let inserted = self.erased_results.insert(inserted_key);
                 self.emit_value(expression, code);
-                self.erased_results.remove(&result);
+                if inserted {
+                    self.erased_results.remove(&inserted_key);
+                }
                 match inner {
-                    ErasedBlockValue::Coerced { slot } => slot,
+                    ErasedBlockValue::Coerced { slot }
+                    | ErasedBlockValue::OverriddenCall { slot, .. } => slot,
                     ErasedBlockValue::Invocation => Ty::obj("java/lang/Object"),
                 }
             }
             Some(ErasedResult::SharedCell { holder, elem }) => {
                 self.emit_shared_cell_read(holder, elem, false, code)
+            }
+            Some(ErasedResult::OverriddenCall { key, slot }) => {
+                let inserted = self.erased_results.insert(key);
+                self.emit_value(expression, code);
+                if inserted {
+                    self.erased_results.remove(&key);
+                }
+                slot
             }
             Some(ErasedResult::Invocation) => {
                 // Scoped to this one emission: a copy of the node emitted elsewhere (a `finally`
@@ -381,6 +406,12 @@ impl Emitter<'_> {
                     result: *result,
                     inner: ErasedBlockValue::Invocation,
                 }),
+                Some(ErasedResult::OverriddenCall { key, slot }) => {
+                    Some(ErasedResult::BlockValue {
+                        result: *result,
+                        inner: ErasedBlockValue::OverriddenCall { key, slot },
+                    })
+                }
                 _ => None,
             },
             krusty::ir::IrExpr::TypeOp {
@@ -455,7 +486,25 @@ impl Emitter<'_> {
                     elem: *elem,
                 })
             }
-            _ => None,
+            _ => {
+                if self.boxed_call_result(expression).is_none() {
+                    if let Some(slot) = self.erased_override_result(expression) {
+                        if !super::value_emission::is_unit_or_void_result(value)
+                            && narrows(slot, value)
+                        {
+                            let key = match self.ir.expr(expression) {
+                                IrExpr::PropertyRead {
+                                    operation: Some(op),
+                                    ..
+                                } => *op,
+                                _ => expression,
+                            };
+                            return Some(ErasedResult::OverriddenCall { key, slot });
+                        }
+                    }
+                }
+                None
+            }
         }
     }
 
