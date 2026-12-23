@@ -1278,6 +1278,55 @@ fn a_source_call_of_size_of_reads_the_companion_of_its_type_argument() {
 }
 
 // PLATFORM-SPECIFIC: `kotlinx.cinterop` exists only in the Kotlin/Native stdlib.
+const PINNED_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.get
+import kotlinx.cinterop.set
+import kotlinx.cinterop.usePinned
+
+fun box(): String {
+    val numbers = intArrayOf(5, 3, 9, 1)
+    var sum = 0
+    numbers.usePinned { pinned ->
+        val address = pinned.addressOf(0)
+        for (index in 0 until numbers.size) sum += address[index]
+        address[1] = 40
+    }
+    if (sum != 18) return \"sum: $sum\"
+    if (numbers[1] != 40) return \"write: ${numbers[1]}\"
+    val bytes = ByteArray(3)
+    bytes.usePinned { it.addressOf(2)[0] = 7 }
+    return if (bytes[2] == 7.toByte()) \"OK\" else \"bytes: ${bytes.toList()}\"
+}
+";
+
+#[test]
+fn a_source_pins_an_array_and_reads_and_writes_through_its_element_address() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", PINNED_CONSUMER),
+        "OK\n"
+    );
+    let objects = compile_consumer(target, &[stdlib], PINNED_CONSUMER)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`usePinned` addresses the array's elements in place"
+    );
+}
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop` exists only in the Kotlin/Native stdlib.
 const MEM_SCOPED_CONSUMER: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 import kotlinx.cinterop.IntVar

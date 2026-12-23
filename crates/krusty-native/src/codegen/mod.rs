@@ -281,6 +281,10 @@ impl Backend for CraneliftBackend {
         true
     }
 
+    fn adds_members_to_realized_classes(&self) -> bool {
+        true
+    }
+
     fn presets_constant_top_level_initializers(&self) -> bool {
         true
     }
