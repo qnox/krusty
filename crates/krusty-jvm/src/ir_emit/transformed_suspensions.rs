@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use super::scalar_coercion::{semantic_scalar_adapter, unbox_prim_from};
 use super::{jvm_declared_ty, EmitRun, Emitter};
 use crate::suspend::{ContinuationMetadata, TransformedMachine};
-use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp};
+use krusty::ir::{Callee, ExprId, IrExpr, IrFile, IrTypeOp};
 use krusty::jvm::bytecode::CodegenMarker;
 use krusty::jvm::bytecode_passes::coroutines::markers::SuspendMarker;
 use krusty::jvm::bytecode_passes::coroutines::CoroutinePolicy;
@@ -425,10 +425,24 @@ impl Emitter<'_> {
         }
     }
 
+    /// Whether `e` is an inline call whose body the splice writes into this method: the splice
+    /// brackets it after the call's own operands are bound, as kotlinc's `inlineCall` does, so the
+    /// caller's stack is not saved ahead of them.
+    fn is_spliced_inline_call(&self, e: ExprId) -> bool {
+        matches!(
+            self.ir.expr(e),
+            IrExpr::Call { callee, .. }
+                if matches!(&**callee, Callee::Static { inline, .. } if inline.can_inline())
+        )
+    }
+
     /// Open suspension point `e`, before its arguments. A block has no invoke to mark: it is the
     /// point from its first instruction.
     pub(super) fn open_transformed_suspension(&mut self, e: ExprId, code: &mut CodeBuilder) {
-        if self.transformed_suspensions.results.contains_key(&e) && self.is_marked(e) {
+        if self.transformed_suspensions.results.contains_key(&e)
+            && self.is_marked(e)
+            && !self.is_spliced_inline_call(e)
+        {
             code.inline_call_marker(true);
         }
         if self.is_transformed_block(e) {
@@ -484,7 +498,9 @@ impl Emitter<'_> {
                     self.unbox_on_resume(value_class, carrier, code);
                 }
             }
-            code.inline_call_marker(false);
+            if !self.is_spliced_inline_call(e) {
+                code.inline_call_marker(false);
+            }
         } else if self.transformed_suspensions.kept_for_inlining && result == Ty::Unit {
             // The invoke of an inline lambda parameter returning `Unit` in a body kept for
             // inlining: the lambda replaces it, and kotlinc marks where its result is on the stack.

@@ -8305,7 +8305,7 @@ impl<'a> Checker<'a> {
                         if matches!(
                             self.file.expr(*argument),
                             Expr::Lambda { .. } | Expr::CallableRef { .. } | Expr::Elvis { .. }
-                        ) || self.unbound_call_result_signature(*argument).is_some()
+                        ) || self.argument_result_is_open(*argument)
                             || self.is_contextual_sam_constructor_call(scope, *argument)
                         {
                             None
@@ -11500,7 +11500,7 @@ impl<'a> Checker<'a> {
                                 })
                             }),
                         Expr::Call { .. } => known_sig.is_none(),
-                        _ => false,
+                        _ => known_sig.is_none() && self.conditional_has_call_value(a),
                     };
                     let probe_mark = probe.then_some(self.diags.diags.len());
                     let checked = self.expr(scope, a);

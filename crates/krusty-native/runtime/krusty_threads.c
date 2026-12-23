@@ -159,8 +159,6 @@ static void kt_end_on_uncaught(const KThread *thread) {
     kt_report_uncaught(name, length);
 }
 
-void kt_end_on_uncaught_current(void) { kt_end_on_uncaught(kt_running); }
-
 static KThread *kt_thread_of(KThreadId tid) {
     for (KThread *thread = kt_threads; thread != NULL; thread = thread->next) {
         if (thread->tid == tid) {
