@@ -341,10 +341,15 @@ pub(super) fn prepare_common_ir(
         let ktype_arguments_targets =
             crate::backend::target_calls::ktype_arguments_targets(&file.ir, provider);
         let projection_list = projection_list(provider);
+        let reflect_type_of_targets =
+            crate::backend::target_calls::reflect_type_of_targets(&file.ir, &file.callables);
+        let ktype_construction = crate::resolve::selected_ktype_construction(provider);
         (calls.realize)(
             &mut file.ir,
             &crate::backend::target_calls::TargetCallFacts {
                 type_of_targets: &type_of_targets,
+                reflect_type_of_targets: &reflect_type_of_targets,
+                ktype_construction: ktype_construction.as_ref(),
                 ktype_arguments_targets: &ktype_arguments_targets,
                 projection_list: projection_list.as_ref(),
                 classifiers: &file.classifiers,
