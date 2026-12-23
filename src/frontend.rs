@@ -434,22 +434,8 @@ struct ActualizedHeaders {
     expect_sources: Vec<crate::source::ExpectStandIn>,
     /// Expect-owned defaults, as stable provider→target work.
     defaults: Vec<crate::fir::DefaultArgumentProvider>,
-    /// Implementations that did not write `actual`.
-    unmarked: Vec<crate::fir::DeclarationId>,
-    /// `expect` declarations an implementation was written for and none matched.
-    incompatible: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
-    /// Matched classifiers and the `expect` members they never implemented.
-    unactualized_members: Vec<crate::fir::UnactualizedMembers>,
-    /// `actual` members rejected only for spelling their type parameters differently.
-    incompatible_members:
-        crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
-    /// Top-level implementations rejected against an `expect` declaration, with why.
-    incompatible_actuals: Vec<crate::fir::IncompatibleActual>,
-    /// The header of each incompatible `expect` classifier, rendered from resolved identities.
-    expect_headers: crate::fx_hash::HashMap<
-        crate::fir::DeclarationId,
-        crate::fir::header::actualization::RenderedClassifierHeader,
-    >,
+    /// What matching found wrong between an `expect` and the implementation written for it.
+    mismatches: crate::fir::ExpectActualMismatches,
 }
 
 fn actualize_headers_and_collect_inherited_defaults(
@@ -460,13 +446,8 @@ fn actualize_headers_and_collect_inherited_defaults(
     let crate::fir::Actualization {
         pairs,
         alias_callables,
-        unmarked,
-        incompatible,
-        unactualized_members,
-        incompatible_members,
-        incompatible_actuals,
+        mismatches,
         incompatible_classifiers,
-        expect_classifier_headers,
         lexical_classifiers,
     } = actualization;
     let matched = pairs
@@ -631,12 +612,7 @@ fn actualize_headers_and_collect_inherited_defaults(
         targets: actualized_targets,
         expect_sources,
         defaults: work,
-        unmarked,
-        incompatible,
-        unactualized_members,
-        incompatible_members,
-        incompatible_actuals,
-        expect_headers: expect_classifier_headers,
+        mismatches,
     }
 }
 
@@ -732,9 +708,10 @@ fn report_unmatched_expect_roots(
             .and_then(crate::source::SourceFragment::name)
             .unwrap_or(compilation_module);
         let package = headers.sources.get(stub.source).map(|file| file.package);
-        diags.error_kind(
+        diags.error_named_kind(
             range,
             crate::diag::DiagnosticKind::Actualization,
+            crate::diag::names::NO_ACTUAL_FOR_EXPECT,
             crate::diagnostic_wording::no_actual_for_expect(
                 session.reference(),
                 name,
@@ -1587,11 +1564,7 @@ where
         matched_expect_declarations,
         actualized_targets,
         (actual_expect_sources, aliased_expects, replaced_expects, alias_callables),
-        incompatible_expects,
-        unactualized_members,
-        incompatible_members,
-        incompatible_actuals,
-        expect_headers,
+        mismatches,
     ) = if multiplatform {
         let bindings =
             crate::resolve::actualization_type_bindings(&pass1_headers, platform.as_ref());
@@ -1608,12 +1581,7 @@ where
             targets: actualized_targets,
             expect_sources,
             defaults,
-            unmarked,
-            incompatible,
-            unactualized_members,
-            incompatible_members,
-            incompatible_actuals,
-            expect_headers,
+            mismatches,
         } = actualize_headers_and_collect_inherited_defaults(
             &mut pass1_headers,
             actualization,
@@ -1622,7 +1590,7 @@ where
         // Reported here, while every file's syntax is still live: the diagnostic points at the
         // declaration's NAME, and the compact inventory anchors only its whole range.
         no_expect_for_actual::report_unmarked_implementations(
-            &unmarked,
+            &mismatches.unmarked,
             &files,
             &pass1_headers,
             diags,
@@ -1670,11 +1638,7 @@ where
                 replaced_expects,
                 alias_callables,
             ),
-            incompatible,
-            unactualized_members,
-            incompatible_members,
-            incompatible_actuals,
-            expect_headers,
+            mismatches,
         )
     } else {
         (
@@ -1683,11 +1647,7 @@ where
             crate::fx_hash::HashSet::default(),
             crate::fx_hash::HashSet::default(),
             (Vec::new(), Vec::new(), Vec::new(), Default::default()),
-            crate::fx_hash::HashSet::default(),
-            Vec::new(),
-            crate::fx_hash::HashMap::default(),
-            Vec::new(),
-            crate::fx_hash::HashMap::default(),
+            Default::default(),
         )
     };
     let platform = if inferred_count < files.len() {
@@ -1743,7 +1703,7 @@ where
             UnmatchedExpectRoots {
                 headers: &pass1_headers,
                 matched: &matched_expect_declarations,
-                incompatible: &incompatible_expects,
+                incompatible: &mismatches.incompatible,
                 symbols: &symbols,
                 session,
                 sources,
@@ -1850,13 +1810,13 @@ where
         // still live.
         if !expect_bodies_rejected {
             let counterparts = no_expect_for_actual::Counterparts {
-                incompatible_members: &incompatible_members,
-                rejected: &incompatible_actuals,
+                incompatible_members: &mismatches.incompatible_members,
+                rejected: &mismatches.incompatible_actuals,
                 written: &expected_members,
                 inferred_returns: &inferred_returns,
                 expect_members: &expect_members,
                 expect_classifiers: &expect_classifiers,
-                expect_headers: &expect_headers,
+                expect_headers: &mismatches.expect_classifier_headers,
             };
             no_expect_for_actual::report(
                 &unmatched_actuals,
@@ -1867,7 +1827,7 @@ where
                 diags,
             );
             no_expect_for_actual::report_unactualized_members(
-                &unactualized_members,
+                &mismatches.unactualized_members,
                 &unmatched_actuals,
                 &counterparts,
                 &symbols,

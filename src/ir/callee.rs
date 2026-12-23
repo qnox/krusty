@@ -18,6 +18,16 @@ pub enum IrCallOperator {
     In,
 }
 
+/// The forwarder of a delegating class a member call is bound to, by its applied signature. The
+/// class delegates the interface that declares the member (`class Storage : MutableMap<..> by
+/// delegate`), so kotlinc calls the class's own forwarder, signed with the delegation's applied
+/// types, and not the interface's member.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IrDelegatedForwarder {
+    pub parameters: Box<[Ty]>,
+    pub result: Ty,
+}
+
 /// The target of an `IrExpr::Call`. `Local` references a function defined in this IR file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Callee {
@@ -160,6 +170,9 @@ pub enum Callee {
         /// The source operator this convention call was written as, which kotlinc's IR gives the
         /// call as its statement origin; `None` for a call written as one.
         operator: Option<IrCallOperator>,
+        /// The delegating class's forwarder the checker bound this member call to, when the call
+        /// dispatches on a class that delegates the interface declaring the member.
+        delegated_forwarder: Option<Box<IrDelegatedForwarder>>,
     },
     /// A resolved classpath static method — `invokestatic owner.name:descriptor`. Used for stdlib
     /// extension/top-level functions resolved from the classpath (`StringsKt.repeat`, `RangesKt.until`),

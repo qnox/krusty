@@ -3,7 +3,9 @@
 
 use crate::ir::{Callee, ExprId, IrConst, IrExpr, IrFile};
 use crate::libraries::InlineKind;
-use crate::plugins::{FrontendExpressionContext, FrontendSelectedCall, PluginExpressionPlan};
+use crate::plugins::{
+    FrontendExpressionContext, FrontendSelectedCall, PluginExpressionPlan, PluginOperationPlan,
+};
 use crate::types::{type_name, Ty};
 
 use super::{class_ty, declare_runtime_call, KSERIALIZER_FQ};
@@ -63,7 +65,7 @@ pub(super) fn plan(
         operands.push((*is_optional, call.params[2]));
     }
     let serializer = super::intrinsic_serializer::plan(ctx, *element)?;
-    Some(PluginExpressionPlan {
+    Some(PluginExpressionPlan::Operation(PluginOperationPlan {
         plugin: "serialization",
         operation,
         data: Vec::new(),
@@ -71,7 +73,7 @@ pub(super) fn plan(
         implicit_receiver,
         operands,
         synthesized: vec![serializer],
-    })
+    }))
 }
 
 /// Realize one planned descriptor-element operation. `true` means the kind belongs to this module;

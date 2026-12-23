@@ -327,7 +327,9 @@ fn realized_parents(
     while let Some(IrEnclosure::Lambda(function)) = enclosure {
         enclosure = ir.lambda_enclosures.get(&function).copied();
     }
-    if let Some(IrEnclosure::Function(function)) = enclosure {
+    if let Some(IrEnclosure::Function(function) | IrEnclosure::DefaultFunction(function)) =
+        enclosure
+    {
         if let Some((_, site)) = ir.lifted_functions.get(&function) {
             if let Some(written) = site.path.last().and_then(|step| step.name.as_deref()) {
                 named = ir.lifted_names.get(&function).map(|name| (written, name));

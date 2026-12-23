@@ -111,12 +111,15 @@ fn write_out(directory: &Path, bytes: &[u8]) -> Result<PathBuf, PlatformLibrarie
         return Ok(path);
     }
     std::fs::create_dir_all(directory).map_err(|error| unwritable(error, directory))?;
+    // Threads of one process write the same library concurrently, so each stages its own file.
+    static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let staging = directory.join(format!(
-        ".{}.{}.tmp",
+        ".{}.{}.{}.tmp",
         path.file_name()
             .and_then(|name| name.to_str())
             .unwrap_or_default(),
-        std::process::id()
+        std::process::id(),
+        STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     std::fs::write(&staging, bytes).map_err(|error| unwritable(error, &staging))?;
     std::fs::rename(&staging, &path).map_err(|error| {

@@ -380,7 +380,8 @@ impl Checker<'_> {
         label_span: Option<Span>,
     ) {
         if self.return_is_prohibited(target) {
-            self.diags.error(span, "'return' is prohibited here.");
+            self.diags
+                .report_error(span, crate::diagnostic_wording::return_not_allowed());
         } else if target == Some(ReturnTarget::Function)
             && self.lambda_returns.inferred_expression_body
         {
@@ -895,7 +896,8 @@ impl Checker<'_> {
             .statement(statement)
             .map(|label| Span::new(label.lo, label.lo + 1))
             .unwrap_or(self.file.stmt_spans[statement.0 as usize]);
-        self.diags.error(span, "unresolved label.".to_string());
+        self.diags
+            .report_error(span, crate::diagnostic_wording::unresolved_label());
     }
 
     /// Report a `this@label` that names no enclosing receiver. kotlinc words it `unresolved label.`
@@ -904,7 +906,8 @@ impl Checker<'_> {
         let written = self.span(expression);
         let at = written.lo + "this".len() as u32;
         let span = Span::new(at, at + 1 + label.len() as u32);
-        self.diags.error(span, "unresolved label.".to_string());
+        self.diags
+            .report_error(span, crate::diagnostic_wording::unresolved_label());
     }
 
     /// The same in expression position (`x ?: return@Missing`), which reaches the checker through a
@@ -916,7 +919,8 @@ impl Checker<'_> {
             .expression(expression)
             .map(|label| Span::new(label.lo, label.lo + 1))
             .unwrap_or(self.span(expression));
-        self.diags.error(span, "unresolved label.".to_string());
+        self.diags
+            .report_error(span, crate::diagnostic_wording::unresolved_label());
     }
 }
 

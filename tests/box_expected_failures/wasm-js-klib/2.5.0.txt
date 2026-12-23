@@ -43,7 +43,6 @@ casts/wasmCastMessages.kt
 casts/wasmCastMessagesWasmJs.kt
 classes/kt2566_2.kt
 classes/nestedInitBlocksWithLambda.kt
-closures/captureInSuperConstructorCall/kt4174a.kt
 closures/closuresAsSingleton.kt
 collections/clashWithInternalMapMethod.kt
 constants/kt9532.kt
@@ -64,7 +63,6 @@ coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/inlinedTryCatchFinally.kt
 coroutines/kt21080.kt
 coroutines/kt45377.kt
-coroutines/kt51530.kt
 coroutines/longRangeInSuspendCall.kt
 coroutines/returnsNothing1.kt
 coroutines/suspendFunctionAsCoroutine/superCall.kt
@@ -119,9 +117,6 @@ ktype/nonReified_recursionInReified.kt
 ktype/nonReified_reifiedUpperBound.kt
 literals/strdedup1.kt
 localClass/noPrimaryConstructor.kt
-localClasses/closureWithSelfInstantiation.kt
-localClasses/kt4174.kt
-localClasses/kt45383.kt
 multiplatform/k2/hmpp/inheritanceFromLibraryExpectClass.kt
 multiplatform/k2/hmpp/kt83572.kt
 multiplatform/k2/hmpp/mutlipleExpectsForOneActual.kt
@@ -130,11 +125,9 @@ multiplatform/k2/hmpp/propertyAlias3-3.kt
 multiplatform/k2/hmpp/propertyAliasTwoLibs.kt
 multiplatform/k2/internalOverride2.kt
 nothingValue/nothingValueException.kt
-objects/objectInLocalAnonymousObject.kt
 operatorConventions/kt44647.kt
 primitiveTypes/kt46864_double.kt
 primitiveTypes/kt6590_identityEquals.kt
-primitiveTypes/numberToChar/abstractMethodInSuperinterface.kt
 primitiveTypes/smartCastOnNullableDoubleIdentityEquals.kt
 privateConstructors/inline.kt
 properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
