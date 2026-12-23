@@ -115,20 +115,14 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         let semantic = self.value_ty(receiver);
-        if semantic == Ty::Unit {
+        let virtual_to_string_owner = if semantic == Ty::Unit {
             // A Unit expression leaves no value. Materialize its semantic singleton through the
             // ordinary reference-consumer adapter, then dispatch the selected `toString` exactly
             // as kotlinc does.
             let unit = Ty::obj("kotlin/Unit");
             self.emit_value_as(receiver, unit, code);
-            self.mark_dispatch_line(expression, code);
-            let method = self
-                .cw
-                .methodref("kotlin/Unit", "toString", "()Ljava/lang/String;");
-            code.invokevirtual(method, 0, 1);
-            return;
-        }
-        if let Some(wrapper) = self.primitive_type_parameter_wrapper(receiver, semantic) {
+            Some("kotlin/Unit")
+        } else if let Some(wrapper) = self.primitive_type_parameter_wrapper(receiver, semantic) {
             if let Some(boxed) = self.smart_cast_box(receiver) {
                 let source = self.emit_consumed_operand(boxed, code);
                 self.coerce_reference_on_stack(source, Ty::nullable(semantic), code);
@@ -136,10 +130,13 @@ impl Emitter<'_> {
                 self.emit_value(receiver, code);
                 self.box_scalar_operand(semantic, code);
             }
+            Some(wrapper)
+        } else {
+            None
+        };
+        if let Some(owner) = virtual_to_string_owner {
             self.mark_dispatch_line(expression, code);
-            let method = self
-                .cw
-                .methodref(wrapper, "toString", "()Ljava/lang/String;");
+            let method = self.cw.methodref(owner, "toString", "()Ljava/lang/String;");
             code.invokevirtual(method, 0, 1);
             return;
         }

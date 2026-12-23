@@ -14,7 +14,7 @@ private class GBox<T : Int>(val x: T) {
     fun member(): String = x.toString()
 }
 
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 private value class VBox<T : Int>(val x: T) {
     override fun toString(): String = x.toString()
     fun other(): String = x.toString()
