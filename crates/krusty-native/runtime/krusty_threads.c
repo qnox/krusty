@@ -329,6 +329,10 @@ void kt_native_leave(KThread *thread) { kt_acquire(thread); }
 
 /* ---- in from foreign code ----------------------------------------------------------------------- */
 
+/* The room generated callback entries keep for the record (`THREAD_ENTRY_BYTES` in the code
+   generator). */
+_Static_assert(sizeof(KThreadEntry) <= 192, "a callback entry's frame room holds the record");
+
 void kt_callback_enter(KThreadEntry *entry, void *stack_bottom) {
     KThreadId tid = kt_current_thread_id();
     kt_lock();
