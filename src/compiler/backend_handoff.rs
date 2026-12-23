@@ -265,9 +265,7 @@ pub(super) fn record_checked_klib_dependency_facts(
         represented,
         read_objects,
     )
-    .map_err(|identity| {
-        format!("checked KLIB body graph has no exact member facts for {identity:?}")
-    })?;
+    .map_err(|error| error.to_string())?;
     callables
         .record_klib_dependency_facts(checked)
         .map_err(|identity| {
@@ -330,6 +328,17 @@ pub(super) fn prepare_common_ir(
         &mut file.dependency_exports,
     )
     .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
+    if let Some(realize) = preparation.target_calls {
+        let type_of_targets = crate::backend::target_calls::type_of_targets(&file.ir, provider);
+        realize(
+            &mut file.ir,
+            &crate::backend::target_calls::TargetCallFacts {
+                type_of_targets: &type_of_targets,
+                classifiers: &file.classifiers,
+            },
+        )
+        .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
+    }
     let classifiers = file.classifiers.module();
     let module_name = file.module_name;
     let exported_constructors = file
