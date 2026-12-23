@@ -32,7 +32,6 @@ callableReference/function/local/enumExtendsTrait.kt
 casts/kt80795.kt
 classes/kt2566_2.kt
 collections/inheritFromAbstractMutableListInt.kt
-compileKotlinAgainstKotlin/inlineClasses/suspendFunWithDefaultMangling.kt
 compileKotlinAgainstKotlin/interfaceDelegationAndBridgesProcessing.kt
 compileKotlinAgainstKotlin/jvm8/defaults/enable/superPropAccess.kt
 compileKotlinAgainstKotlin/jvm8/defaults/enable/superPropAccessFromInterface.kt
@@ -120,7 +119,6 @@ nothingValue/nothingValueException.kt
 operatorConventions/kt44647.kt
 primitiveTypes/equalsHashCodeToString.kt
 primitiveTypes/kt3517.kt
-primitiveTypes/numberToChar/abstractMethodInSuperinterface.kt
 privateConstructors/inline.kt
 properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/eagerInitializationGlobal2.kt

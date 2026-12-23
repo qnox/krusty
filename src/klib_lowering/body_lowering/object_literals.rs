@@ -159,7 +159,7 @@ impl<'a> BodyLowering<'a> {
         Some(super::EmittedProperty {
             name,
             getter: member.fun,
-            owner: Ty::obj_name(member.owner),
+            owner: Some(Ty::obj_name(member.owner)),
             ret: member.ret,
         })
     }

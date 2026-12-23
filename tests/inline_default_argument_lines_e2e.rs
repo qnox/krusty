@@ -17,7 +17,22 @@ const LIB: &str = "package lib\n\
                    inline fun twoNestedDefaults(a: Int = nested(), b: Int = nested() + a) = a + b\n\
                    inline fun f4(a: Int = 1, b: Int = nested()) = a + b\n\
                    inline fun lambdaDefault(a: Int = 1, noinline b: () -> Int = { nested() }) = a + b()\n\
-                   inline fun suppliedMiddle(a: Int = nested(), b: Int = nested(), c: Int = nested() + 1) = a + b + c\n";
+                   inline fun suppliedMiddle(a: Int = nested(), b: Int = nested(), c: Int = nested() + 1) = a + b + c\n\
+                   class Holder(@PublishedApi internal val items: MutableList<String>) {\n\
+                       val snapshot: List<String>\n\
+                           inline get() = items.toList()\n\
+                       inline fun recordElvisAndLambda(\n\
+                           label: String = items.firstOrNull() ?: \"empty\",\n\
+                           noinline block: () -> String = {\n\
+                               label\n\
+                           },\n\
+                       ): String = label + \":\" + block()\n\
+                   }\n\
+                   fun defaultWithRun(\n\
+                       value: String = run {\n\
+                           \"from-run\"\n\
+                       }\n\
+                   ): String = value\n";
 
 fn assert_matches_kotlinc(main: &str) {
     let classes = common::classes_against_kotlinc_module(&[("lib.kt", LIB), ("main.kt", main)]);
@@ -171,5 +186,30 @@ fn a_default_that_calls_an_inline_function_with_a_parameter_matches_kotlincs_cla
          \x20   val x = withTwiceDefault(1)\n\
          \x20   return x\n\
          }\n",
+    );
+}
+
+#[test]
+fn an_inline_call_with_elvis_default_and_second_noinline_lambda_default_matches_kotlincs_classes() {
+    assert_matches_kotlinc(
+        "package main\n\
+         \n\
+         import lib.Holder\n\
+         \n\
+         fun t(): String {\n\
+         \x20   val h = Holder(mutableListOf(\"a\"))\n\
+         \x20   return h.recordElvisAndLambda()\n\
+         }\n",
+    );
+}
+
+#[test]
+fn a_default_containing_inline_run_keeps_the_default_stubs_lambda_marker() {
+    assert_matches_kotlinc(
+        "package main\n\
+         \n\
+         import lib.defaultWithRun\n\
+         \n\
+         fun t(): String = defaultWithRun()\n",
     );
 }

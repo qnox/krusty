@@ -1987,6 +1987,14 @@ kt_double kt_number_to_double(KRef value) {
     return number.is_real ? number.real : (kt_double)number.integer;
 }
 
+kt_char kt_number_to_char(KRef value) {
+    KNumber number;
+    if (!kt_number_of(value, &number)) {
+        return 0;
+    }
+    return (kt_char)(number.is_real ? kt_saturate_int(number.real) : (kt_int)number.integer);
+}
+
 /* ---- class literals -------------------------------------------------------------------------- */
 
 /* The descriptor is STATIC storage, not a heap object: the collector resolves a candidate address

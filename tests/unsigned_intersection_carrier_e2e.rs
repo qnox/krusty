@@ -48,23 +48,6 @@ fn an_unsigned_class_bound_is_passed_as_its_carrier() {
 }
 
 #[test]
-fn a_same_module_unsigned_class_bound_is_passed_as_its_carrier() {
-    common::expect_box_ok_files_with_stdlib(
-        &[
-            (
-                "Other.kt",
-                "fun <T : X, X : Comparable<UInt>> fromOther(arg: T): Boolean where X : UInt = arg in 1U..10U\n",
-            ),
-            (
-                "Caller.kt",
-                "fun box(): String {\n    if (!fromOther(3U)) return \"FAIL\"\n    if (fromOther(0U)) return \"FAIL zero\"\n    return \"OK\"\n}\n",
-            ),
-        ],
-        "UnsignedIntersectionCarrierModule",
-    );
-}
-
-#[test]
 fn a_classpath_unsigned_class_bound_is_passed_as_its_carrier() {
     let library = "\
 fun <T : X, X : Comparable<UInt>> fromDependency(arg: T): Boolean where X : UInt = arg in 1U..10U

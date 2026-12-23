@@ -44,6 +44,7 @@ mod fresh_storage;
 mod function_argument_arrays;
 mod function_references;
 mod generated_member_metadata;
+mod generated_members;
 mod generic_erasure;
 mod implicit_null_assertions;
 mod in_place_delegates;
