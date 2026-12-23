@@ -36359,16 +36359,11 @@ impl<'a> Checker<'a> {
         // (`m.onErrorResume { Mono.empty() }` takes its element type from the SAM's own result).
         // A result that still mentions a callee formal is not fixed yet and must not be pushed —
         // overload inference owns it until it is.
-        let result_constraint =
-            expectation
-                .fixed_result()
-                .map_or(LambdaResultConstraint::CallOwned, |result| {
-                    if expectation.result_bounded {
-                        LambdaResultConstraint::Bounded(result)
-                    } else {
-                        LambdaResultConstraint::Fixed(result)
-                    }
-                });
+        let result_constraint = expectation
+            .fixed_result()
+            .map_or(LambdaResultConstraint::CallOwned, |result| {
+                self.lambda_result_constraint(result, expectation.result_bounded)
+            });
         if !expectation.context_types.is_empty() || expectation.receiver.is_some() {
             self.check_lambda_with_implicit_receivers_and_return_labeled(
                 scope,

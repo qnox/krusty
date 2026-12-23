@@ -1018,14 +1018,30 @@ impl Checker<'_> {
                 signature,
                 specialized_params: &signature.params,
                 has_receiver,
-                result_constraint: if bounded {
-                    LambdaResultConstraint::Bounded(signature.ret)
-                } else {
-                    LambdaResultConstraint::Fixed(signature.ret)
-                },
+                result_constraint: self.lambda_result_constraint(signature.ret, bounded),
             },
             label,
         )
+    }
+
+    /// The constraint a lambda's result takes under `result`. A result that only the call's
+    /// expected type bounded stays a bound, as kotlinc 2.5 has it; kotlinc through 2.4 commits the
+    /// body's result to that bound.
+    pub(super) fn lambda_result_constraint(
+        &self,
+        result: Ty,
+        bounded: bool,
+    ) -> LambdaResultConstraint {
+        let keeps_bound = !self
+            .file
+            .language
+            .reference
+            .has(crate::kotlin_version::Quirk::LambdaResultCommitsToExpectedBound);
+        if bounded && keeps_bound {
+            LambdaResultConstraint::Bounded(result)
+        } else {
+            LambdaResultConstraint::Fixed(result)
+        }
     }
 }
 
