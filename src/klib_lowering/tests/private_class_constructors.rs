@@ -147,6 +147,7 @@ fn a_member_of_a_file_private_class_names_the_constructors_and_bodies_of_its_cla
         .iter()
         .map(|identity| {
             let callees = crate::klib_lowering::emitted_body(bodies, identity)
+                .expect("the body lowers")
                 .callables
                 .iter()
                 .map(|callee| callee.declaration.clone())
