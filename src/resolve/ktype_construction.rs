@@ -42,6 +42,10 @@ pub struct KTypeConstruction {
     pub ktype: RuntimeConstruction,
     /// `KTypeProjection(KVariance?, KType?)`.
     pub projection: RuntimeConstruction,
+    /// The library's own `KTypeParameter` implementation, `(name, upperBounds, variance,
+    /// isReified, containerFqName)`, when the library has one: Kotlin/Wasm's
+    /// `KTypeParameterImpl`.
+    pub type_parameter: Option<RuntimeConstruction>,
     /// `kotlin.collections.emptyList<T>()`.
     pub empty_list: ListFunction,
     /// `kotlin.collections.listOf<T>(element: T)`.
@@ -66,9 +70,21 @@ pub(crate) fn selected(source: &dyn SymbolSource) -> Option<KTypeConstruction> {
         "kotlin/reflect/KTypeProjection",
         &[variance, Ty::nullable(ktype_ty)],
     )?;
+    let type_parameter = constructor(
+        source,
+        "kotlin/wasm/internal/KTypeParameterImpl",
+        &[
+            Ty::obj("kotlin/String"),
+            Ty::obj_args("kotlin/collections/List", &[ktype_ty]),
+            Ty::obj("kotlin/reflect/KVariance"),
+            Ty::Boolean,
+            Ty::obj("kotlin/String"),
+        ],
+    );
     Some(KTypeConstruction {
         ktype,
         projection,
+        type_parameter,
         empty_list: list_function(source, "emptyList", |params| params.is_empty())?,
         single_list: list_function(
             source,

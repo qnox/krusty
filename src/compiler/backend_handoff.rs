@@ -354,8 +354,7 @@ pub(super) fn prepare_common_ir(
                 projection_list: projection_list.as_ref(),
                 classifiers: &file.classifiers,
             },
-        )
-        .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
+        )?;
     }
     let classifiers = file.classifiers.module();
     let module_name = file.module_name;
