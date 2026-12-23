@@ -654,6 +654,21 @@ pub(super) fn retain_preferred<T>(candidates: &mut Vec<T>, preferred: impl Fn(&T
     }
 }
 
+/// The result-reachability preferences of overload selection, in kotlinc's order: a candidate
+/// whose result-only producer cannot reach its parameter's class, then one that takes a callable
+/// reference only by discarding the reference's own result, is kept only when no other kind is.
+/// Ordinary calls and member extensions both rank by this one operation.
+pub(super) fn retain_result_preferred<T>(
+    candidates: &mut Vec<T>,
+    unreachable_result: impl Fn(&T) -> bool,
+    discards_reference_result: impl Fn(&T) -> bool,
+) {
+    retain_preferred(candidates, |candidate| !unreachable_result(candidate));
+    retain_preferred(candidates, |candidate| {
+        !discards_reference_result(candidate)
+    });
+}
+
 /// Under `+EagerLambdaAnalysis` a lambda's analyzed result discriminates the applicable
 /// candidates before most-specific selection, as kotlinc's `EagerLambdaResolution` does: the
 /// candidates the result does not fit are dropped while one still fits. Without the feature the

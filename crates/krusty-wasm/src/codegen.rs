@@ -269,6 +269,7 @@ impl Backend for WasmBackend {
         signature: krusty::backend::DependencyCallableSignature<'_>,
     ) -> bool {
         lower::array_storage::calls::recognize(signature).is_some()
+            || lower::js_references::recognize(signature).is_some()
             || krusty::backend::throwable_storage::SuppressionAccessor::from_declaration(signature)
                 .is_some()
             || krusty::backend::throwable_storage::is_stack_getter(signature)

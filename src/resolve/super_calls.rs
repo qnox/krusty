@@ -182,26 +182,29 @@ impl ResolvedSuperCall {
 }
 
 impl Checker<'_> {
-    /// Select the live semantic receiver rung denoted by a `super` spelling. Bare `super` uses
-    /// the nearest class dispatch receiver; `super@Label` and `super<T>@Label` use the labeled
-    /// receiver-stack rung. Resolving through [`Self::resolve_this_label_receiver`] preserves the
-    /// live scope-tower identity so nested objects and local classes record enclosing `super@Outer`
-    /// captures accurately.
-    pub(super) fn super_receiver(
+    /// Select the runtime receiver denoted by a `super` spelling. Bare `super` uses the current
+    /// dispatch receiver; `super@Label` and `super<T>@Label` use the exact labeled receiver-stack
+    /// coordinate. The type drives supertype/member selection, while the coordinate is preserved for
+    /// lowering so it never reconstructs a label or searches for a same-typed enclosing instance.
+    pub(super) fn super_receiver_selection(
         &self,
         scope: &CheckerScope<'_>,
         spelling: &str,
-    ) -> Option<ImplicitReceiver> {
-        let index = if let Some((_, label)) = spelling.rsplit_once('@') {
-            self.this_labels
+    ) -> Option<ImplicitReceiverSelection> {
+        let (ty, current, receiver_depth) = if let Some((_, label)) = spelling.rsplit_once('@') {
+            let index = self
+                .this_labels
                 .iter()
-                .rposition(|(candidate, _, is_class, _)| *is_class && candidate == label)?
+                .rposition(|(candidate, _, is_class, _)| *is_class && candidate == label)?;
+            let top = self.this_labels.len().checked_sub(1)?;
+            (self.this_labels[index].1, index == top, top - index)
         } else {
             // An unlabeled `super` always belongs to the nearest CLASS dispatch receiver. Inside a
             // member extension, `scope.this_ty()` is the extension receiver (`fun D.foo()` sees
             // `D` as plain `this`), but `super<B>.m()` still dispatches through the containing
             // class. Use the same receiver-stack coordinate as an explicit `super@Class` spelling.
-            self.this_labels
+            let index = self
+                .this_labels
                 .iter()
                 .rposition(|(_, _, is_class, _)| *is_class)
                 .or_else(|| {
@@ -210,26 +213,21 @@ impl Checker<'_> {
                             .iter()
                             .rposition(|(_, candidate, _, _)| *candidate == ty)
                     })
-                })?
+                })?;
+            let top = self.this_labels.len().checked_sub(1)?;
+            (self.this_labels[index].1, index == top, top - index)
         };
-        let mut receiver = self.resolve_this_label_receiver(scope, index);
-        // `resolve_this_label_receiver` returns flow-narrowed `ty` on `this` (`if (this is Sub)`).
-        // `super` resolution inspects the lexical class's direct supertypes, never a subclass view.
-        receiver.ty = receiver.declared_ty;
-        receiver.class_receiver = true;
-        Some(receiver)
-    }
-
-    /// Select the runtime receiver denoted by a `super` spelling together with its checked
-    /// selection metadata.
-    pub(super) fn super_receiver_selection(
-        &self,
-        scope: &CheckerScope<'_>,
-        spelling: &str,
-    ) -> Option<(ImplicitReceiver, ImplicitReceiverSelection)> {
-        let receiver = self.super_receiver(scope, spelling)?;
-        let selection = self.implicit_receiver_selection(receiver);
-        Some((receiver, selection))
+        Some(self.implicit_receiver_selection(ImplicitReceiver {
+            receiver_role: None,
+            ty,
+            declared_ty: ty,
+            identity: (0, receiver_depth),
+            extension_receiver: None,
+            class_receiver: true,
+            current,
+            receiver_depth,
+            dsl_shadowed: false,
+        }))
     }
 
     /// An enum entry with a declaration body is an anonymous subclass, while its source-level
