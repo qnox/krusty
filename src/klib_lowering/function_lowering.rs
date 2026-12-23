@@ -1046,12 +1046,23 @@ fn header(
                 crate::libraries::KlibDeclarationSignature::Public(selected),
                 KlibIrSignature::Public(serialized)
             ) if selected == serialized
+        ) || matches!(
+            (signature, &function.base.symbol.signature),
+            (
+                crate::libraries::KlibDeclarationSignature::Accessor(selected),
+                KlibIrSignature::Accessor(serialized)
+            ) if selected == serialized
         );
         if !exact_entry
             || !compiled.authenticates(arena, serialized.iter().map(|(_, parameter)| *parameter))
         {
             return Err(mismatch(
                 "the serialized parameters disagree with the provider's compiled entry".to_owned(),
+            ));
+        }
+        if !compiled.authenticates_result(arena, function) {
+            return Err(mismatch(
+                "the serialized result disagrees with the provider's compiled entry".to_owned(),
             ));
         }
         compiled.declared_count()
@@ -1305,7 +1316,9 @@ fn cross_check(
         }
         let selected_index = index - usize::from(receiver_index.is_some_and(|slot| index > slot));
         let chosen = &selected.params()[selected_index];
-        if selected.compiled_parameters().is_none()
+        if !selected
+            .compiled_parameters()
+            .is_some_and(|compiled| compiled.rewrites_parameter(index))
             && !same_type_ignoring_type_use_annotations(*ty, *chosen)
         {
             return Err(mismatch(format!(
@@ -1331,7 +1344,11 @@ fn cross_check(
         }
         checked.push(chosen.clone());
     }
-    if !same_type_ignoring_type_use_annotations(ret, selected.ret()) {
+    if !selected
+        .compiled_parameters()
+        .is_some_and(crate::libraries::KlibCompiledFunctionParameters::rewrites_result)
+        && !same_type_ignoring_type_use_annotations(ret, selected.ret())
+    {
         return Err(mismatch(format!(
             "the result is {ret:?} serialized and {:?} selected",
             selected.ret()
