@@ -1773,7 +1773,13 @@ impl<'s> CallLinker for Linker<'_, 's> {
         let Some(linked) = self.private_class_member(ir, &identity)? else {
             return Ok(None);
         };
-        let (Callee::Local(getter), Some(owner)) = (linked.callee, linked.receiver) else {
+        let (
+            Callee::Local {
+                function: getter, ..
+            },
+            Some(owner),
+        ) = (linked.callee, linked.receiver)
+        else {
             return Ok(None);
         };
         let Some(name) = callee.property().declaration().segments().last() else {
@@ -1822,7 +1828,10 @@ impl<'s> CallLinker for Linker<'_, 's> {
         };
         let name = Box::<str>::from(name);
         let linked = self.link_local_function(ir, getter)?;
-        let Callee::Local(getter) = linked.callee else {
+        let Callee::Local {
+            function: getter, ..
+        } = linked.callee
+        else {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "a property private to its file whose getter is not a function of this unit",
             ));
@@ -2130,7 +2139,7 @@ impl<'s> Linker<'_, 's> {
         let vararg = parameter_vararg(declaration);
         let declaration = &ir.functions[function as usize];
         Ok(LinkedCallee {
-            callee: Callee::Local(function),
+            callee: Callee::local(function),
             receiver: None,
             params: declaration.params.clone(),
             ret: declaration.ret,
@@ -2390,7 +2399,7 @@ impl<'s> Linker<'_, 's> {
             ));
         };
         Ok(LinkedCallee {
-            callee: Callee::Local(function),
+            callee: Callee::local(function),
             receiver: Some(receiver),
             params: params.to_vec(),
             ret: declared.ret,
@@ -2650,6 +2659,18 @@ impl<'s> Linker<'_, 's> {
     ) -> Result<FunId, KlibBodyDeclineReason> {
         // A host function has no body to queue; the target imports it.
         if let Some(declared) = host_imports::declare(ir, arena, function, &header) {
+            if !function.type_parameters.is_empty() {
+                super::function_lowering::sign_type_parameters(
+                    ir,
+                    declared,
+                    function,
+                    &header,
+                    selected,
+                    &mut |name| {
+                        self.bound_is_interface(&identity.module, header.type_parameters(), name)
+                    },
+                )?;
+            }
             self.functions.insert(identity.clone(), declared);
             return Ok(declared);
         }
@@ -2690,6 +2711,18 @@ impl<'s> Linker<'_, 's> {
         }
         let callee = inline_functions::Candidate::new(declared, function, &header, selected);
         callee.declare(ir, self.root, identity, &mut |name| self.is_interface(name))?;
+        if !function.type_parameters.is_empty() {
+            super::function_lowering::sign_type_parameters(
+                ir,
+                declared,
+                function,
+                &header,
+                selected,
+                &mut |name| {
+                    self.bound_is_interface(&identity.module, header.type_parameters(), name)
+                },
+            )?;
+        }
         self.functions.insert(identity.clone(), declared);
         if let Some(formals) = self.private_members.get_mut(identity) {
             *formals = header.own_formals(function);

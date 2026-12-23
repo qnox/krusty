@@ -2071,6 +2071,7 @@ pub struct ResolvedLocalFunctionCall {
     pub provided_arg_count: usize,
     pub context_args: Vec<ResolvedContextArgument>,
     pub receiver: Option<ExprId>,
+    pub type_arguments: Box<[Ty]>,
 }
 
 #[derive(Clone, Debug)]
@@ -2697,6 +2698,7 @@ pub enum ExprLowering {
     LocalFunction {
         stmt_id: StmtId,
         bound_receiver: bool,
+        type_arguments: Box<[Ty]>,
     },
     /// A local function reference whose expected shape applies defaults or packs a vararg.
     AdaptedLocalFunctionRef {
@@ -2708,6 +2710,7 @@ pub enum ExprLowering {
         /// Declared types of the leading context parameters the reference site binds
         /// (`CallableReferencesToContextual`); empty when it binds none.
         bound_context_types: Vec<Ty>,
+        type_arguments: Box<[Ty]>,
     },
     /// A fun-interface constructor reference (`::Action`) after ordinary SAM discovery and generic
     /// specialization. Checked FIR consumes this complete semantic method shape directly.
@@ -9617,6 +9620,12 @@ impl<'a> Checker<'a> {
                     // the explicit args fill the remaining value params and every context param is
                     // satisfied by an in-scope source, resolve them and record the sources for the
                     // lowerer (mirrors the top-level context-parameter path).
+                    let type_arguments: Box<[Ty]> = inferred_type_arguments
+                        .iter()
+                        .flatten()
+                        .flatten()
+                        .copied()
+                        .collect();
                     let ctx_count = self.local_function_context_count(stmt_id);
                     if ctx_count > 0 && ctx_count <= sig.params.len() {
                         if let Some(sources) = context_sources {
@@ -9687,11 +9696,14 @@ impl<'a> Checker<'a> {
                             self.mark_context_extension_receiver_used(scope, call, &sources);
                             self.mark_local_function_call(
                                 call,
-                                stmt_id,
-                                sig.clone(),
-                                args.len(),
-                                sources,
-                                None,
+                                ResolvedLocalFunctionCall {
+                                    stmt_id,
+                                    sig: sig.clone(),
+                                    provided_arg_count: args.len(),
+                                    context_args: sources,
+                                    receiver: None,
+                                    type_arguments,
+                                },
                             );
                             return sig.ret;
                         }
@@ -9730,11 +9742,14 @@ impl<'a> Checker<'a> {
                             let ret = sig.ret;
                             self.mark_local_function_call(
                                 call,
-                                stmt_id,
-                                sig,
-                                args.len(),
-                                Vec::new(),
-                                None,
+                                ResolvedLocalFunctionCall {
+                                    stmt_id,
+                                    sig,
+                                    provided_arg_count: args.len(),
+                                    context_args: Vec::new(),
+                                    receiver: None,
+                                    type_arguments,
+                                },
                             );
                             return ret;
                         }
@@ -9806,7 +9821,17 @@ impl<'a> Checker<'a> {
                         }
                     }
                     let ret = sig.ret;
-                    self.mark_local_function_call(call, stmt_id, sig, args.len(), Vec::new(), None);
+                    self.mark_local_function_call(
+                        call,
+                        ResolvedLocalFunctionCall {
+                            stmt_id,
+                            sig,
+                            provided_arg_count: args.len(),
+                            context_args: Vec::new(),
+                            receiver: None,
+                            type_arguments,
+                        },
+                    );
                     return ret;
                 }
                 if let Some((implicit, selected)) = selected_local_extension {
@@ -9814,8 +9839,10 @@ impl<'a> Checker<'a> {
                         statement: stmt_id,
                         signature,
                         context_args,
-                        ..
+                        bindings,
                     } = selected;
+                    let type_arguments =
+                        local_call_applicability::bound_local_type_arguments(&signature, &bindings);
                     let context_count = signature.context_count.min(signature.params.len());
                     let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
                     let Some(slots) = self.check_local_call_arguments(
@@ -9852,11 +9879,14 @@ impl<'a> Checker<'a> {
                     let ret = signature.ret;
                     self.mark_local_function_call(
                         call,
-                        stmt_id,
-                        signature,
-                        args.len(),
-                        context_args,
-                        Some(callee),
+                        ResolvedLocalFunctionCall {
+                            stmt_id,
+                            sig: signature,
+                            provided_arg_count: args.len(),
+                            context_args,
+                            receiver: Some(callee),
+                            type_arguments,
+                        },
                     );
                     return ret;
                 }
@@ -10704,7 +10734,9 @@ impl<'a> Checker<'a> {
                             );
                         }
                     }
-                    if matches!(self.file.expr(a), Expr::Lambda { .. }) {
+                    if ordinary_this_member_postponed.is_none()
+                        && matches!(self.file.expr(a), Expr::Lambda { .. })
+                    {
                         if let Some((pt, receiver, signature, inlined)) =
                             ordinary_this_member_lambda_shape
                                 .as_ref()
@@ -10840,9 +10872,11 @@ impl<'a> Checker<'a> {
                     // fallback when overload selection did not produce a SAM expectation.
                     // An implicit receiver's extension, once selected, is the call's callable; a
                     // same-named top-level SAM candidate is not.
-                    if let Some(TopLevelSamSelection::Picked(_, _, sam_signatures)) = top_level_sam
-                        .as_ref()
-                        .filter(|_| this_member_ext_lambda_plan.is_none())
+                    if let Some(TopLevelSamSelection::Picked(_, _, sam_signatures)) =
+                        top_level_sam.as_ref().filter(|_| {
+                            this_member_ext_lambda_plan.is_none()
+                                && ordinary_this_member_postponed.is_none()
+                        })
                     {
                         if let Some(Some(signature)) = sam_signatures.get(i) {
                             if let Some(checked) = self.check_sam_argument_with_signature_labeled(
@@ -10947,7 +10981,9 @@ impl<'a> Checker<'a> {
                     // marks this param a RECEIVER function type, so bind `this` to the receiver from
                     // `@Metadata` (a `Recv.() -> R` param has no value params).
                     if let Some(recv) = recv_i {
-                        if matches!(self.file.expr(a), Expr::Lambda { .. }) {
+                        if ordinary_this_member_postponed.is_none()
+                            && matches!(self.file.expr(a), Expr::Lambda { .. })
+                        {
                             return self.check_lambda_with_receiver_labeled(
                                 scope,
                                 a,
@@ -27592,39 +27628,16 @@ impl<'a> Checker<'a> {
     fn mark_receiver_lambda(&mut self, e: ExprId, receiver: Ty) {
         self.update_lambda_info(e, |info| info.receiver = Some(receiver));
     }
-    fn mark_local_function_ref(&mut self, e: ExprId, stmt_id: StmtId, bound_receiver: bool) {
-        self.expr_lowers.insert(
-            e,
-            ExprLowering::LocalFunction {
-                stmt_id,
-                bound_receiver,
-            },
-        );
-    }
-
-    fn mark_local_function_call(
-        &mut self,
-        call: ExprId,
-        stmt_id: StmtId,
-        sig: Signature,
-        provided_arg_count: usize,
-        context_args: Vec<ResolvedContextArgument>,
-        receiver: Option<ExprId>,
-    ) {
+    fn mark_local_function_call(&mut self, call: ExprId, resolved: ResolvedLocalFunctionCall) {
         crate::trace_compiler!(
             "resolve",
-            "selected local call={call:?} stmt={stmt_id:?} receiver={receiver:?} context={context_args:?}",
+            "selected local call={call:?} stmt={:?} receiver={:?} context={:?}",
+            resolved.stmt_id,
+            resolved.receiver,
+            resolved.context_args,
         );
-        self.resolved_calls.insert(
-            call,
-            ResolvedCall::LocalFunction(Box::new(ResolvedLocalFunctionCall {
-                stmt_id,
-                sig,
-                provided_arg_count,
-                context_args,
-                receiver,
-            })),
-        );
+        self.resolved_calls
+            .insert(call, ResolvedCall::LocalFunction(Box::new(resolved)));
     }
     fn mark_source_call(&mut self, call: ExprId, source_key: Option<(u32, u32)>) {
         if let Some(source_key) = source_key {
@@ -36827,13 +36840,20 @@ impl<'a> Checker<'a> {
                             &its,
                         );
                         let ret = selected.signature.ret;
+                        let type_arguments = local_call_applicability::bound_local_type_arguments(
+                            &selected.signature,
+                            &selected.bindings,
+                        );
                         self.mark_local_function_call(
                             e,
-                            selected.statement,
-                            selected.signature,
-                            indices.len(),
-                            selected.context_args,
-                            Some(array),
+                            ResolvedLocalFunctionCall {
+                                stmt_id: selected.statement,
+                                sig: selected.signature,
+                                provided_arg_count: indices.len(),
+                                context_args: selected.context_args,
+                                receiver: Some(array),
+                                type_arguments,
+                            },
                         );
                         return self.set(e, ret);
                     }

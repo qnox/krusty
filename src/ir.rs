@@ -730,15 +730,14 @@ pub enum IrExpr {
         /// outer receiver or local-class captures. Default ordinals begin after this prefix.
         default_prefix_count: u32,
     },
-    /// A virtual call to a class instance method `methods[index]` of `class` on `receiver`. `args[i] =
-    /// None` means parameter `i` is omitted and takes its default (`p.copy(y=5)`, `f(a)` of `f(a, b=…)`);
-    /// the meaning is backend-agnostic — the JVM realizes omitted args via the `$default` stub + mask,
-    /// another backend may fill them inline. All-`Some` is an ordinary full call.
+    /// A virtual call to a class method `methods[index]` of `class` on `receiver`; `args[i] = None`
+    /// takes parameter `i`'s default, and `type_arguments` records the call's checked arguments.
     MethodCall {
         class: ClassId,
         index: u32,
         receiver: ExprId,
         args: Vec<Option<ExprId>>,
+        type_arguments: Box<[Ty]>,
     },
     /// Read a checked enum entry constant; `self_receiver` preserves a direct enclosing receiver.
     EnumEntry {
