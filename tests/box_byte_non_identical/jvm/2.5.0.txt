@@ -794,7 +794,6 @@ regressions/arrayListListIteratorInterfaces.kt
 regressions/arrayListRange.kt
 regressions/arrayListValueMembers.kt
 regressions/arrayLiteralSpread.kt
-regressions/atomicCompareExchange.kt
 regressions/callableReferenceNameReadsEvaluateTheirBoundValue.kt
 regressions/collectionLiteralForTypeVariableBuiltFromOtherBound.kt
 regressions/commonSupertypeContravariant.kt
@@ -994,7 +993,6 @@ versionOverloads/valueClassSecondaryConstructor.kt
 wasmStringSwitch/typeOperatorSafeCast.kt
 when/enumOptimization/nestedWhenInCondition.kt
 when/kt45081.kt
-when/kt47365.kt
 when/kt5448.kt
 when/noElseCoerceToUnit.kt
 when/nullableWhen.kt
