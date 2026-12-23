@@ -116,6 +116,27 @@ fn source_parameters(c: &IrClass) -> Vec<SourceCtorParameter<'_>> {
         .collect()
 }
 
+/// The user annotations of the primary constructor's `RuntimeVisibleParameterAnnotations` slots.
+/// An inner class's synthetic `this$0` is excluded (`visitAnnotableParameterCount`), whereas a
+/// local class's captured-variable prefix parameters occupy leading slots before the source
+/// parameters.
+pub(super) fn annotation_slots(
+    c: &IrClass,
+    source_parameters: &[SourceCtorParameter<'_>],
+) -> Vec<krusty::ir::DeclarationAnnotations> {
+    let leading_captures =
+        (c.constructor_prefix_count as usize).saturating_sub(usize::from(c.is_inner_class));
+    std::iter::repeat_with(|| krusty::ir::DeclarationAnnotations::new(Vec::new()))
+        .take(leading_captures)
+        .chain(source_parameters.iter().map(|parameter| {
+            parameter
+                .annotations
+                .cloned()
+                .unwrap_or_else(|| krusty::ir::DeclarationAnnotations::new(Vec::new()))
+        }))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::primary_ctor_source_parameters;
@@ -246,25 +267,4 @@ mod tests {
             .collect();
         assert_eq!(nullabilities, vec![1, 1, 2, 0, 0, 1]);
     }
-}
-
-/// The user annotations of the primary constructor's `RuntimeVisibleParameterAnnotations` slots.
-/// An inner class's synthetic `this$0` is excluded (`visitAnnotableParameterCount`), whereas a
-/// local class's captured-variable prefix parameters occupy leading slots before the source
-/// parameters.
-pub(super) fn annotation_slots(
-    c: &IrClass,
-    source_parameters: &[SourceCtorParameter<'_>],
-) -> Vec<krusty::ir::DeclarationAnnotations> {
-    let leading_captures =
-        (c.constructor_prefix_count as usize).saturating_sub(usize::from(c.is_inner_class));
-    std::iter::repeat_with(|| krusty::ir::DeclarationAnnotations::new(Vec::new()))
-        .take(leading_captures)
-        .chain(source_parameters.iter().map(|parameter| {
-            parameter
-                .annotations
-                .cloned()
-                .unwrap_or_else(|| krusty::ir::DeclarationAnnotations::new(Vec::new()))
-        }))
-        .collect()
 }
