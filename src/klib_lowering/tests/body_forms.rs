@@ -226,6 +226,24 @@ fn a_call_cycle_links_back_to_the_declared_function() {
 }
 
 #[test]
+fn a_contract_block_is_removed_from_a_body_as_kotlinc_does() {
+    const SHAPES: [Shape; 1] = [("a", &[T::Int], T::Int)];
+    let demo = demo(&SHAPES, |_, body| {
+        let a = body.param(0);
+        let contract = operator(&["kotlin", "contracts"], None, "contract", &[]).0;
+        let block = body.call_signature(contract, Vec::new(), None, T::Unit);
+        Some(vec![KlibIrStatement::Expression(block), body.ret(a)])
+    });
+    let mut unit = DependencyBodyUnit::default();
+    let a = demo.lower(&mut unit, "a", &[]).expect("lowers");
+    validated(unit.ir());
+    assert_eq!(
+        lowered_body(&unit, a),
+        source_body("fun a(a: Int): Int {\n return a\n}\n", "a", 1)
+    );
+}
+
+#[test]
 fn a_declining_callee_leaves_the_unit_as_it_was() {
     let shapes: [Shape; 3] = [
         ("a", &[T::Int], T::Int),
