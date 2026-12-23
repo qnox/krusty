@@ -68,6 +68,8 @@ impl AnnotationConstructorDefaults {
 pub(super) enum Discharge<'a> {
     /// Exactly one inherited member implements it.
     Implemented(&'a InheritedDependencyMember),
+    /// Several inherited members implement it: every one is compatible, so none can be chosen.
+    Ambiguous,
     /// No inherited member implements it, and every one was compared in full.
     Owed,
     /// No inherited member implements it, but one of them states a shape the record cannot
@@ -230,7 +232,7 @@ pub(super) fn implementations<'a>(
         match implements(headers, bindings, actualized_aliases, expect, name, member) {
             Some(true) => {
                 if implementing.replace(member).is_some() {
-                    return Discharge::Owed;
+                    return Discharge::Ambiguous;
                 }
             }
             Some(false) => {}

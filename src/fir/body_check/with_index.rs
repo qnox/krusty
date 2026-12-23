@@ -4,9 +4,8 @@
 
 use super::*;
 use crate::fir::{
-    FirBuiltinIterableKind, FirCharSequenceIndexing, FirConversionKind, FirDestructureEntry,
-    FirExprKind, FirIndexedValueComponent, FirStatementId, FirStatementKind, FirWithIndexLoop,
-    LocalValueId,
+    FirBuiltinIterableKind, FirConversionKind, FirDestructureEntry, FirExprKind, FirIndexedMembers,
+    FirIndexedValueComponent, FirStatementId, FirStatementKind, FirWithIndexLoop, LocalValueId,
 };
 use crate::libraries::CompilerIntrinsic;
 use crate::resolve::ResolvedCall;
@@ -35,17 +34,14 @@ impl BodyFirChecker<'_> {
             return Ok(None);
         }
         let declared_receiver = call.receiver;
-        let Expr::Call { callee, .. } = self.file.expr(iterable) else {
-            return Ok(None);
-        };
-        let Expr::Member {
-            receiver: receiver_source,
-            ..
-        } = self.file.expr(*callee)
-        else {
-            return Ok(None);
-        };
-        let receiver_source = *receiver_source;
+        // `insert_extension_call` records the operand of every `withIndex()` selection; its
+        // absence is an inconsistent checked file, not a receiver to guess from the declaration.
+        let operand = self
+            .info
+            .with_index_operand(iterable)
+            .map(Ty::platform_lower_bound)
+            .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingStableCallTarget))?;
+        let receiver_source = crate::ast::explicit_call_receiver(self.file, iterable);
         let Some(FirExprKind::Call(call)) = self.body.expr(checked).map(|call| &call.kind) else {
             return Ok(None);
         };
@@ -72,6 +68,7 @@ impl BodyFirChecker<'_> {
         let Some(nested) = self.with_index_nested_header(
             statement,
             receiver_source,
+            operand,
             receiver.value,
             element,
             declared_receiver,
@@ -85,12 +82,18 @@ impl BodyFirChecker<'_> {
             return Ok(None);
         }
         let index = self.allocate_local();
-        if let Some(expression) = self.body.expr_mut(body) {
-            expression.kind = FirExprKind::Block {
-                statements: statements[1..].into(),
-                result,
-            };
-        }
+        let remaining = match (&statements[1..], result) {
+            ([], Some(inner)) => inner,
+            (rest, _) => {
+                if let Some(expression) = self.body.expr_mut(body) {
+                    expression.kind = FirExprKind::Block {
+                        statements: rest.into(),
+                        result,
+                    };
+                }
+                body
+            }
+        };
         Ok(Some((
             FirLoopHeader::WithIndex(Box::new(FirWithIndexLoop {
                 nested,
@@ -98,7 +101,7 @@ impl BodyFirChecker<'_> {
                 destructure,
                 components,
             })),
-            body,
+            remaining,
         )))
     }
 
@@ -233,7 +236,8 @@ impl BodyFirChecker<'_> {
     fn with_index_nested_header(
         &mut self,
         statement: StmtId,
-        receiver_source: ExprId,
+        receiver_source: Option<ExprId>,
+        operand: Ty,
         receiver: FirExprId,
         element: LocalValueId,
         declared_receiver: Ty,
@@ -244,68 +248,97 @@ impl BodyFirChecker<'_> {
             .get(statement.0 as usize)
             .copied()
             .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
-        let receiver_ty = self
-            .info
-            .semantic_ty(receiver_source)
-            .platform_lower_bound();
+        // An unsigned array is indexed through its own members, whatever spelling its receiver has.
+        if operand.unsigned_array_ty().is_some() {
+            let receiver_ty = operand;
+            if let Some(indexing) = self.unsigned_array_indexing(span, receiver_ty)? {
+                let element_ty = receiver_ty.array_read_elem().ok_or_else(|| {
+                    self.failure(Some(span), BodyCheckFailureKind::MissingSourceSpan)
+                })?;
+                let element_ty = self.resolved_type(span, element_ty)?;
+                return Ok(Some(FirLoopHeader::Iterable {
+                    variable: element,
+                    element_ty,
+                    variable_ty: element_ty,
+                    kind: FirBuiltinIterableKind::UnsignedArray(Box::new(indexing)),
+                    iterable: receiver,
+                }));
+            }
+        }
+        let receiver_ty = operand;
         let indexed = receiver_ty
             .array_read_elem()
             .map(|element| (element, FirBuiltinIterableKind::Array))
             .or((receiver_ty == Ty::String).then_some((Ty::Char, FirBuiltinIterableKind::String)));
         if let Some((element_ty, kind)) = indexed {
+            let element_ty = self.resolved_type(span, element_ty)?;
             return Ok(Some(FirLoopHeader::Iterable {
                 variable: element,
-                variable_ty: self.resolved_type(span, element_ty)?,
+                element_ty,
+                variable_ty: element_ty,
                 kind,
                 iterable: receiver,
             }));
         }
         if declared_receiver.obj_internal() == Some(crate::types::wk::char_sequence()) {
+            let element_ty = self.resolved_type(span, Ty::Char)?;
             return self
-                .char_sequence_indexing(span, declared_receiver)?
+                .indexed_members(span, declared_receiver)?
                 .map(|indexing| {
                     Ok(FirLoopHeader::Iterable {
                         variable: element,
-                        variable_ty: self.resolved_type(span, Ty::Char)?,
+                        element_ty,
+                        variable_ty: element_ty,
                         kind: FirBuiltinIterableKind::CharSequence(Box::new(indexing)),
                         iterable: receiver,
                     })
                 })
                 .transpose();
         }
-        let Some(protocol) = self.info.iterator_protocol(receiver_source).cloned() else {
+        let Some(receiver_source) = receiver_source else {
             return Ok(None);
         };
+        let Some(mut protocol) = self.info.iterator_protocol(receiver_source).cloned() else {
+            return Ok(None);
+        };
+        // The iterator specialization belongs to a plain loop over the iterable itself; this
+        // loop's header is the `withIndex()` receiver's protocol.
+        protocol.receiver_next = None;
         let element_ty = self.resolved_type(span, protocol.elem_ty)?;
-        if let Some(header) =
-            self.progression_loop_header(element, element_ty, receiver_source, receiver)?
-        {
+        if let Some(header) = self.progression_loop_header(
+            element,
+            element_ty,
+            element_ty,
+            receiver_source,
+            receiver,
+        )? {
             return Ok(Some(header));
         }
         self.iterator_loop_header_from_protocol(statement, element, element_ty, receiver, &protocol)
             .map(Some)
     }
 
-    /// The `length` and `get` of `kotlin.CharSequence` (`char_sequence`) resolution selected for
-    /// indexing a `CharSequence`. `None` keeps the loop iterating `IndexedValue`s.
-    pub(super) fn char_sequence_indexing(
+    /// The size property and `get` resolution selected on the indexed class `receiver`
+    /// (`kotlin.CharSequence` or an unsigned array class). `None` when resolution selected no plan
+    /// for `receiver`.
+    pub(super) fn indexed_members(
         &self,
         span: crate::diag::Span,
-        char_sequence: Ty,
-    ) -> Result<Option<FirCharSequenceIndexing>, BodyCheckFailure> {
-        let Some(indexing) = self.info.char_sequence_indexing() else {
+        receiver: Ty,
+    ) -> Result<Option<FirIndexedMembers>, BodyCheckFailure> {
+        let Some(indexing) = self.info.indexed_members(receiver) else {
             return Ok(None);
         };
-        let length = self.property_target_at(
+        let size = self.property_target_at(
             Some(span),
             None,
             Some(super::properties::ExternalPropertyTarget {
-                property: indexing.length.property,
-                receiver: Some(char_sequence),
+                declaring_receiver: None,
+                property: indexing.size.property,
+                receiver: Some(receiver),
                 parameters: Vec::new(),
-                result: indexing.length.ty,
+                result: indexing.size.ty,
                 extension_receiver_parameter: None,
-
                 metadata_constant_read: false,
                 semantic_role: None,
             }),
@@ -313,9 +346,81 @@ impl BodyFirChecker<'_> {
             &[],
         )?;
         let get = self.selected_call_target(Some(span), Some(&indexing.get))?;
-        Ok(Some(FirCharSequenceIndexing {
-            length,
+        Ok(Some(FirIndexedMembers {
+            size,
             get: get.target,
         }))
+    }
+
+    /// The members of unsigned array class `iterable_ty` selected for indexing it. `None` when
+    /// `iterable_ty` is not an unsigned array; an unsigned array whose members the resolver did not
+    /// select was reported there and fails the body here.
+    pub(super) fn unsigned_array_indexing(
+        &self,
+        span: crate::diag::Span,
+        iterable_ty: Ty,
+    ) -> Result<Option<FirIndexedMembers>, BodyCheckFailure> {
+        let Some(array_ty) = iterable_ty.unsigned_array_ty() else {
+            return Ok(None);
+        };
+        self.indexed_members(span, array_ty)?
+            .map(Some)
+            .ok_or_else(|| self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::{checked_function_body_with_platform, jvm_stdlib_semantics};
+    use crate::fir::{FirExprKind, FirLoopHeader, FirStatementId, FirStatementKind};
+
+    #[test]
+    fn with_index_unwraps_synthetic_destructure_wrapper_from_loop_body() {
+        let (body, _) = checked_function_body_with_platform(
+            "// WITH_STDLIB\n\
+             fun sum(xs: List<Int>): Int {\n\
+                 var total = 0\n\
+                 for ((i, v) in xs.withIndex()) {\n\
+                     val z = i + v\n\
+                     total += z\n\
+                 }\n\
+                 return total\n\
+             }\n",
+            "sum",
+            jvm_stdlib_semantics(),
+        );
+        let loop_body = (0..body.statement_count())
+            .find_map(|raw| {
+                match body
+                    .statement(FirStatementId::from_raw(raw as u32))
+                    .map(|statement| &statement.kind)
+                {
+                    Some(FirStatementKind::Loop {
+                        header: FirLoopHeader::WithIndex(_),
+                        body,
+                        ..
+                    }) => Some(*body),
+                    _ => None,
+                }
+            })
+            .expect("withIndex loop in checked FIR");
+        let Some(FirExprKind::Block { statements, .. }) =
+            body.expr(loop_body).map(|expression| &expression.kind)
+        else {
+            panic!("withIndex loop body must be a block");
+        };
+        assert!(
+            !statements.is_empty(),
+            "stripping the synthetic destructure must unwrap the inner body block rather than leaving an empty wrapper"
+        );
+        let first_stmt = body.statement(statements[0]).expect("first statement");
+        assert!(
+            matches!(
+                first_stmt.kind,
+                FirStatementKind::Local { target, .. }
+                    if body.debug_value_name(target) == Some("z")
+            ),
+            "loop body should start directly with inner `val z`"
+        );
     }
 }

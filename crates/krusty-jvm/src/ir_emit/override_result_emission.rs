@@ -12,7 +12,7 @@ use super::scalar_coercion::{box_prim_free, unbox_prim_from};
 use super::signature_formatter::{JvmSignatureFormatter, MethodSignatureParts};
 use super::{
     discard, ir_method_desc, ir_ty_to_jvm, jvm_declared_ty, jvm_is_erased_top, method_descriptor,
-    method_signature, type_descriptor, CodeBuilder, EmitEnv, Emitter,
+    method_signature, ty_from_descriptor_ret, type_descriptor, CodeBuilder, EmitEnv, Emitter,
 };
 use crate::collection_override_signatures::OverrideSignature;
 use crate::override_results::OverrideResults;
@@ -133,7 +133,7 @@ impl Emitter<'_> {
         }
     }
     /// The primitive Kotlin result of call `e`, when its callee's JVM result is the wrapper.
-    fn boxed_call_result(&self, e: ExprId) -> Option<Ty> {
+    pub(super) fn boxed_call_result(&self, e: ExprId) -> Option<Ty> {
         self.override_results.boxed_call_result(self.ir, e)
     }
 
@@ -170,10 +170,23 @@ impl Emitter<'_> {
             self.coerce_reference_on_stack(Ty::Unit, Ty::obj("kotlin/Unit"), code);
             return;
         }
-        self.emit_physical_value_node(e, node, code);
         if let Some(primitive) = self.boxed_call_result(e) {
+            let inserted = self.erased_results.insert(e);
+            self.emit_physical_value_node(e, node, code);
+            if inserted {
+                self.erased_results.remove(&e);
+            }
             let wrapper = jvm_declared_ty(&Ty::nullable(primitive));
-            unbox_prim_from(self.cw, code, wrapper, primitive);
+            let on_stack = self
+                .ir
+                .jvm_overridden_call_realizations
+                .get(&e)
+                .map(|realization| ty_from_descriptor_ret(&realization.descriptor))
+                .filter(|ty| ty.is_reference())
+                .unwrap_or(wrapper);
+            unbox_prim_from(self.cw, code, on_stack, primitive);
+        } else {
+            self.emit_physical_value_node(e, node, code);
         }
     }
 
@@ -189,7 +202,11 @@ impl Emitter<'_> {
         let Some(primitive) = self.boxed_call_result(e) else {
             return false;
         };
+        let inserted = self.erased_results.insert(e);
         self.emit_physical_value_node(e, node, code);
+        if inserted {
+            self.erased_results.remove(&e);
+        }
         discard(jvm_declared_ty(&Ty::nullable(primitive)), code);
         true
     }
@@ -202,6 +219,16 @@ impl Emitter<'_> {
         if matches!(self.ir.expr(value), IrExpr::NoResult) {
             self.emit_value(value, code);
             return;
+        }
+        // A suspend function returns its callee's `Object` as it is: the copied frame of a
+        // suspend inline call that is the returned value narrows nothing.
+        if ret == Ty::obj("java/lang/Object") {
+            if let Some(body) = self.erased_copied_body(value) {
+                self.erased_results.insert(body);
+                self.emit_value(value, code);
+                self.erased_results.remove(&body);
+                return;
+            }
         }
         let returned = self.value_ty(value);
         if returned.is_jvm_scalar()

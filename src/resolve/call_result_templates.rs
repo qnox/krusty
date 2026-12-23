@@ -807,29 +807,35 @@ impl Checker<'_> {
                         .any(shape_mentions_result_formal)
                 })
             }
-            ResolvedConstructor::PlainSlots { member, slots, .. } => {
-                member.generic_sig.as_ref().is_some_and(|generic| {
-                    slots.iter().enumerate().any(|(parameter, argument)| {
-                        argument.is_some()
-                            && generic
-                                .params
-                                .get(parameter)
-                                .copied()
-                                .is_some_and(shape_mentions_result_formal)
-                    })
+            ResolvedConstructor::PlainSlots {
+                member,
+                argument_slots,
+                ..
+            } => member.generic_sig.as_ref().is_some_and(|generic| {
+                argument_slots.iter().any(|&slot| {
+                    generic
+                        .params
+                        .get(slot)
+                        .copied()
+                        .is_some_and(shape_mentions_result_formal)
                 })
-            }
-            ResolvedConstructor::Synthetic { ctor, args, .. } => ctor
+            }),
+            ResolvedConstructor::Synthetic {
+                ctor,
+                argument_slots,
+                ..
+            } => ctor
                 .declaration
                 .generic_sig
                 .as_ref()
                 .is_some_and(|generic| {
-                    generic
-                        .params
-                        .iter()
-                        .take(args.len())
-                        .copied()
-                        .any(shape_mentions_result_formal)
+                    argument_slots.iter().any(|&slot| {
+                        generic
+                            .params
+                            .get(slot)
+                            .copied()
+                            .is_some_and(shape_mentions_result_formal)
+                    })
                 }),
         };
         fn is_declaration_fallback(

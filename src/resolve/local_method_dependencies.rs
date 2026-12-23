@@ -522,7 +522,7 @@ impl Checker<'_> {
         let Some(declaration) = self.active_source_member_declaration(source) else {
             return;
         };
-        if self.signature_defaults_only || self.capture_scope.is_some() {
+        if self.capture_scope.is_some() {
             if let Some((_, candidate)) =
                 self.body_local_method_candidate(scope, owner, function, source, declaration)
             {
