@@ -1426,6 +1426,48 @@ fn wasm_library_not_null_assertion_into_a_nullable_property_runs() {
     }
 }
 
+#[test]
+fn wasm_library_bodies_smart_cast_and_call_super_of_their_own_library() {
+    let programs = [
+        (
+            "DependencyBodySmartCastsGenericValue",
+            include_str!("box_regressions/multimodule/DependencyBodySmartCastsGenericValue.kt"),
+        ),
+        (
+            "DependencyBodySmartCastsStableProperty",
+            include_str!("box_regressions/multimodule/DependencyBodySmartCastsStableProperty.kt"),
+        ),
+        (
+            "DependencyBodySuperCallsMethodOfLibraryClass",
+            include_str!(
+                "box_regressions/multimodule/DependencyBodySuperCallsMethodOfLibraryClass.kt"
+            ),
+        ),
+        (
+            "DependencyBodySuperCallsOpenAndFinalMembersOfLibraryClass",
+            include_str!(
+                "box_regressions/multimodule/DependencyBodySuperCallsOpenAndFinalMembersOfLibraryClass.kt"
+            ),
+        ),
+    ];
+    for (stem, source) in programs {
+        super::box_reference_classes::checked_box(source, stem)
+            .expect("pinned kotlinc must run the exact KLIB module graph");
+        let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+        let units = krusty::conformance::module_units(&modules);
+        for target in WasmTarget::ALL {
+            let lane = WasmLane { target };
+            assert!(focused_wasm_lane_available(&lane, stem));
+            assert_eq!(
+                lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+                Outcome::Pass,
+                "{stem} on {}",
+                target.name()
+            );
+        }
+    }
+}
+
 // PLATFORM-SPECIFIC: Wasm's checked-access default and host trap are independent of the portable
 // reference-array value/identity/effect-order case in the shared box inventory.
 const REFERENCE_ARRAY_BOUNDS: &str = r#"fun captured(index: Int): Throwable? {

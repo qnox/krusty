@@ -4,9 +4,7 @@ use super::*;
 
 #[test]
 fn official_generic_property_and_parameter_smart_casts_lower_under_their_null_tests() {
-    let Some(root) = distribution_root() else {
-        return;
-    };
+    let root = distribution_root().expect("the Kotlin/Native distribution is provisioned");
     let work = ProducerDirectory::new();
     let source = work.0.join("GenericSmartCast.kt");
     std::fs::write(
@@ -21,17 +19,7 @@ fn official_generic_property_and_parameter_smart_casts_lower_under_their_null_te
     )
     .unwrap();
     let library = work.0.join("generic-smart-cast");
-    let output = std::process::Command::new(root.join("bin/kotlinc-native"))
-        .args(["-p", "library", "-nopack", "-o"])
-        .arg(&library)
-        .arg(source)
-        .output()
-        .expect("run exact Native producer");
-    assert!(
-        output.status.success(),
-        "producer: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    produce_native_library(&root, &library, &source);
     let libraries = KlibLibraries::open(&[
         KlibLibraryInput::platform_stdlib(
             root.join("klib/common/stdlib"),
