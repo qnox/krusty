@@ -441,3 +441,21 @@ fn a_dependency_calls_a_default_body_of_a_private_nested_interface() {
 fn an_uninlined_dependency_calls_a_default_body_of_a_private_nested_interface() {
     atomicfu_consumer_runs(PRIVATE_DEFAULT, &["-Xklib-ir-inliner=disabled"]);
 }
+
+const PRIVATE_CONSTRUCTOR_REFERENCE: &str = include_str!(
+    "box_regressions/multimodule/DependencyReferencesAPrivateNestedClassConstructor.kt"
+);
+/// A library member references the constructor of a class private to its enclosing class.
+#[test]
+fn a_dependency_references_a_private_nested_class_constructor() {
+    atomicfu_consumer_runs(PRIVATE_CONSTRUCTOR_REFERENCE, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_references_a_private_nested_class_constructor() {
+    atomicfu_consumer_runs(
+        PRIVATE_CONSTRUCTOR_REFERENCE,
+        &["-Xklib-ir-inliner=disabled"],
+    );
+}

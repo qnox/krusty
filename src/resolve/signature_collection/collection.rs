@@ -2767,7 +2767,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             ret_shape: self_shape,
                             visibility: copy_annotations.copy_visibility(
                                 respects_ctor_visibility,
-                                c.primary_ctor_visibility,
+                                c.primary_ctor_modifiers.visibility,
                             ),
                             stable_declaration: compact_generated_member_declaration(
                                 compact_headers,
