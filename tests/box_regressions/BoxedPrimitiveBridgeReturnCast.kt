@@ -1,8 +1,9 @@
+import kotlin.jvm.JvmInline
+
 interface INum { fun foo(): Number }
 interface IComp { fun foo(): Comparable<Int> }
 interface IAny { fun foo(): Any }
 interface INullInt { fun foo(): Int? }
-interface ISer { fun foo(): java.io.Serializable }
 
 open class BaseInt {
     open fun foo(): Int = 42
@@ -12,7 +13,6 @@ class ChildNum : BaseInt(), INum
 class ChildComp : BaseInt(), IComp
 class ChildAny : BaseInt(), IAny
 class ChildNullInt : BaseInt(), INullInt
-class ChildSer : BaseInt(), ISer
 
 open class BaseLong { open fun bar(): Long = 7L }
 interface ILongNum { fun bar(): Number }
@@ -27,7 +27,7 @@ interface ICharComp { fun ch(): Comparable<Char> }
 class ChildCharComp : BaseChar(), ICharComp
 
 interface ITag
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class TaggedVal(val x: Int) : ITag, Comparable<TaggedVal> {
     override fun compareTo(other: TaggedVal): Int = x - other.x
 }
@@ -46,7 +46,6 @@ fun box(): String {
     val c: IComp = ChildComp()
     val a: IAny = ChildAny()
     val ni: INullInt = ChildNullInt()
-    val s: ISer = ChildSer()
     val l: ILongNum = ChildLongNum()
     val b: IBoolComp = ChildBoolComp()
     val ch: ICharComp = ChildCharComp()
@@ -58,7 +57,6 @@ fun box(): String {
         c.foo().compareTo(42) == 0 &&
         a.foo() == 42 &&
         ni.foo() == 42 &&
-        s.foo() == 42 &&
         l.bar().toLong() == 7L &&
         b.baz().compareTo(true) == 0 &&
         ch.ch().compareTo('a') == 0 &&

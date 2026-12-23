@@ -22,7 +22,11 @@ fn assert_byte_identical_and_ok(stem: &str, source: &str, classes: &[&str]) {
 
 #[test]
 fn boxed_primitive_return_bridges_cast_to_narrower_reference_targets_and_match_kotlinc() {
-    let source = include_str!("box_regressions/BoxedPrimitiveBridgeReturnCast.kt");
+    // The shared program leaves the annotation optional for the targets that have none; the JVM
+    // oracle needs it.
+    let source = include_str!("box_regressions/BoxedPrimitiveBridgeReturnCast.kt")
+        .replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
+    let source = source.as_str();
     assert_byte_identical_and_ok(
         "BoxedPrimitiveBridgeReturnCast",
         source,
@@ -31,7 +35,6 @@ fn boxed_primitive_return_bridges_cast_to_narrower_reference_targets_and_match_k
             "ChildComp",
             "ChildAny",
             "ChildNullInt",
-            "ChildSer",
             "ChildLongNum",
             "ChildBoolComp",
             "ChildCharComp",
@@ -55,5 +58,26 @@ fn boxed_primitive_parameter_bridges_cast_to_narrower_reference_targets_and_matc
             "ChildParamAny",
             "BoxedPrimitiveBridgeParamCastKt",
         ],
+    );
+}
+
+// PLATFORM-SPECIFIC: `java.io.Serializable` exists only on the JVM, so this bridge-return target
+// is not part of the shared portable program above.
+#[test]
+fn boxed_primitive_return_bridge_casts_to_java_serializable_and_matches_kotlinc() {
+    let source = r#"
+interface ISer { fun foo(): java.io.Serializable }
+open class BaseInt { open fun foo(): Int = 42 }
+class ChildSer : BaseInt(), ISer
+
+fun box(): String {
+    val s: ISer = ChildSer()
+    return if (s.foo() == 42) "OK" else "FAIL"
+}
+"#;
+    assert_byte_identical_and_ok(
+        "BoxedPrimitiveBridgeSerializableReturnCast",
+        source,
+        &["ChildSer", "BoxedPrimitiveBridgeSerializableReturnCastKt"],
     );
 }
