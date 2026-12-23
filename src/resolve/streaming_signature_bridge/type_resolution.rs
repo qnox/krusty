@@ -261,6 +261,11 @@ impl ProductionSignatureSemantics<'_> {
             Some(crate::symbol_resolver::ClassifierMiss::Unresolved(segment)) => segment,
             _ => spelling.to_string(),
         };
-        self.record_unresolved_reference_at(owner.0, owner.1, span, &segment)
+        self.record_source_diagnostic_at(
+            owner.0,
+            owner.1,
+            span,
+            crate::diagnostic_wording::unresolved_type_reference(&segment),
+        )
     }
 }

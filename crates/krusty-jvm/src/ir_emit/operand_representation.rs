@@ -163,6 +163,12 @@ impl Emitter<'_> {
                 inner: ErasedBlockValue::Invocation,
                 ..
             })
+        ) || matches!(
+            self.erased_reference_result(expression),
+            Some(ErasedResult::BlockValue {
+                inner: ErasedBlockValue::Coerced { slot },
+                ..
+            }) if jvm_is_erased_top(ir_ty_to_jvm(&slot)) && ir_ty_to_jvm(&expected).is_reference()
         ) {
             self.emit_consumed_operand(expression, code)
         } else {
