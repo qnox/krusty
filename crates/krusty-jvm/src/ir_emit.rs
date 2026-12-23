@@ -2710,7 +2710,7 @@ fn emit_interface_class(
     // The synthetic accessors of private statics come next, then the `access$…$jd` bridges
     // (kotlinc's order): declared bodies first, then the republished surface for inherited
     // defaults this interface does not redeclare.
-    emit_function_reference_bridges(ir, c, facade, &mut cw, env);
+    access_bridges::emit_function_reference_bridges(ir, c, facade, &mut cw, env);
     static_accessors::emit(
         ir,
         env.run,
@@ -3186,7 +3186,7 @@ fn emit_enum_class(
     jvm_static_members::emit_companion_bridges(ir, c, &mut cw, env);
     bridge_emission::emit_bridges(ir, c, &mut cw, env);
     constructor_accessors::emit_sealed_accessors(ir, c, &fq, &mut cw);
-    emit_function_reference_bridges(ir, c, facade, &mut cw, env);
+    access_bridges::emit_function_reference_bridges(ir, c, facade, &mut cw, env);
     static_accessors::emit(
         ir,
         env.run,
@@ -3394,35 +3394,6 @@ fn emit_holder_method(
         cw,
         env,
     );
-}
-
-/// The `access$<name>` bridges the callable references to `class`'s private functions call, which
-/// kotlinc appends to the class after its declared members. Each is the function the JVM lowered it
-/// into, emitted as any other method.
-pub(super) fn emit_function_reference_bridges(
-    ir: &IrFile,
-    class: &krusty::ir::IrClass,
-    facade: &str,
-    cw: &mut ClassWriter,
-    env: &EmitEnv,
-) {
-    for &target in &class.methods {
-        let Some(bridge) = env.generated_members.function_reference_bridge(target) else {
-            continue;
-        };
-        emit_method(
-            ir,
-            bridge,
-            MethodSlot {
-                static_owner: StaticOwner::Class(class.fq_name),
-                instance: false,
-            },
-            &class.fq_name(),
-            facade,
-            cw,
-            env,
-        );
-    }
 }
 
 fn emit_method_inner(

@@ -58,7 +58,7 @@ pub(super) fn emit(
     if class.is_sealed {
         super::jvm_overloads::emit_marker_accessors(ir, class, fq_name, writer, env);
     }
-    super::emit_function_reference_bridges(ir, class, facade, writer, env);
+    super::access_bridges::emit_function_reference_bridges(ir, class, facade, writer, env);
     let marker_accessor = hidden_primary_marker(ir, class);
     let companion_marker = class.is_companion && marker_accessor;
     if companion_marker {
