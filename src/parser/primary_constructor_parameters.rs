@@ -9,8 +9,7 @@ use super::*;
 /// modifiers.
 #[derive(Default)]
 pub(super) struct PrimaryConstructorPrefix {
-    pub(super) visibility: Visibility,
-    pub(super) visibility_span: Option<Span>,
+    pub(super) modifiers: crate::ast::PrimaryConstructorModifiers,
     pub(super) annotations: Vec<crate::ast::AnnotationRef>,
     pub(super) annotation_args: Vec<Vec<crate::ast::ExprId>>,
     /// Where the primary constructor starts: its first annotation, modifier, `constructor`
@@ -41,7 +40,7 @@ impl Parser<'_> {
         if self.at(TokenKind::At) || self.at_modifier() {
             let prefix_start = self.i;
             let modifiers = self.skip_decl_prefix();
-            prefix.visibility_span = self.t[prefix_start..self.i]
+            prefix.modifiers.visibility_span = self.t[prefix_start..self.i]
                 .iter()
                 .find(|token| {
                     token.kind == TokenKind::Ident
@@ -53,7 +52,8 @@ impl Parser<'_> {
                 .map(|token| token.span);
             // The declared constructor visibility survives into `@Metadata` (and, for
             // `protected`, the JVM `<init>` access flags).
-            prefix.visibility = visibility_of(&modifiers);
+            prefix.modifiers.visibility = visibility_of(&modifiers);
+            prefix.modifiers.is_actual = modifiers.iter().any(|modifier| modifier == "actual");
             prefix.annotations = self.take_pending_annotations();
             prefix.annotation_args = self.take_pending_annotation_args();
         }

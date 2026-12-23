@@ -441,6 +441,35 @@ impl Emitter<'_> {
             let unit = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
             code.getstatic(unit, 1);
             true
+        } else if let Some(operand) = coerces_to_unit
+            .then(|| {
+                emission
+                    .discarded_join
+                    .then(|| self.unit_coercion_operand(body))
+                    .flatten()
+            })
+            .flatten()
+        {
+            if self.ir.calls_default_stub(operand) {
+                // The stub's erased result is narrowed to `Unit` in front of the join's `pop`.
+                self.emit_value(operand, code);
+                let completes = !self.diverges(operand);
+                if completes {
+                    let unit = self.cw.class_ref("kotlin/Unit");
+                    code.checkcast(unit);
+                }
+                return completes;
+            }
+            // A joined `Unit` that is only popped is not read, so the coercion of an erased generic
+            // result to `Unit` casts nothing: kotlinc discards the result where an inlined body
+            // produces it and materializes the join's `Unit`.
+            self.emit(operand, code);
+            let completes = !self.discarding_diverges(operand);
+            if completes {
+                let unit = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
+                code.getstatic(unit, 1);
+            }
+            completes
         } else if coerces_to_unit && !self.yields_unit(body) {
             // A `when` ending in an open `else -> if` is `Unit` without changing its other arms'
             // types: kotlinc discards such an arm's value and materializes the join's `Unit`.
@@ -459,6 +488,19 @@ impl Emitter<'_> {
             self.emit_value(body, code);
             self.adapt_physical_operand_for(body, self.value_ty(body), emission.result_ty, code);
             !self.diverges(body)
+        }
+    }
+
+    /// The operand an `ImplicitCoercion` to `Unit` wraps.
+    fn unit_coercion_operand(&self, body: u32) -> Option<u32> {
+        match self.ir.expr(body) {
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand: Ty::Unit,
+                ..
+            } if self.ir.compiled_inline_call(*arg).is_some() => Some(*arg),
+            _ => None,
         }
     }
 
