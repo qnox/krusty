@@ -518,7 +518,6 @@ ir/kt52677.kt
 ir/serializationRegressions/anonFakeOverride.kt
 javaInterop/objectMethods/cloneableClassWithoutClone.kt
 jdk/kt1397.kt
-ktype/ktype1_basics1.kt
 ktype/nonReified_class.kt
 ktype/nonReified_fun.kt
 ktype/nonReified_reifiedUpperBound.kt
