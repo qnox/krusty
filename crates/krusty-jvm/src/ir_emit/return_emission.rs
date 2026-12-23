@@ -181,7 +181,12 @@ impl Emitter<'_> {
         // `inline` functions) and debug-range boundaries retain it.
         // An inlined expansion that ended on its own closing `nop` keeps the `Unit` it produced
         // under that line; the return takes its line at the physical return after it.
-        let after_frame_nop = code.ends_on_discarded_unit_after_anchor_nop();
+        // A method with its own state machine has no discarded `Unit` to leave the pair: the
+        // transformer took it, so the expansion ends on the `nop` alone.
+        let after_frame_nop = code.ends_on_discarded_unit_after_anchor_nop()
+            || (self.transformer_owns_method()
+                && value.is_some_and(|value| matches!(self.ir.expr(value), IrExpr::UnitInstance))
+                && code.ends_on_closing_jump_and_nop());
         let fallthrough_line = self.ir.fallthrough_return_line(returned);
         let deferred_line = fallthrough_line
             .or_else(|| value.and_then(|value| self.ir.source_line(value)))

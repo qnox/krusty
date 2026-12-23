@@ -447,6 +447,19 @@ impl CodeBuilder {
         self.dead_line.kept
     }
 
+    /// Whether the code ends on the jump to the next instruction a spliced lambda's return leaves
+    /// behind its line, and the `nop` that follows it: the closing of an inlined expansion whose
+    /// discarded `Unit` the method's own transformer removed.
+    pub fn ends_on_closing_jump_and_nop(&self) -> bool {
+        const GOTO: u8 = 0xa7;
+        self.line_marks.last().is_some_and(|&(pc, _)| {
+            let pc = usize::from(pc);
+            pc + 4 == self.bytes.len()
+                && self.bytes[pc] == GOTO
+                && self.bytes.last() == Some(&0x00)
+        })
+    }
+
     /// Whether the last entry numbers `line` on a `nop` written just behind the cursor, the
     /// provisional anchor that closes a spliced lambda's frame.
     pub fn line_anchored_by_trailing_nop(&self, line: u16) -> bool {
