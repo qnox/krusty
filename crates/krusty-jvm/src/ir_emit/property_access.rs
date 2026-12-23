@@ -1204,6 +1204,7 @@ mod tests {
                 ty: Ty::obj("java/lang/String"),
                 interface: false,
                 operation: None,
+                declaration: None,
             }));
         }
         for prop_name in ["pubPrivSet", "jfVar", "jsVar"] {
