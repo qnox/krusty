@@ -1202,32 +1202,11 @@ pub(crate) fn lower_value_classes(
         ir.record_vc_ctor_declared_params(internal, declared);
     }
 
-    for c in &mut ir.classes {
-        let mut method_keys: HashSet<(String, String)> = c
-            .methods
-            .iter()
-            .map(|&fid| {
-                let f = &ir.functions[fid as usize];
-                (f.name.clone(), ir_method_desc(&f.params, &f.ret))
-            })
-            .collect();
-        // A dropped bridge takes its plan with it, and a later one's plan follows its ordinal.
-        // An internal-name bridge still shares the implementation's name and descriptor: the
-        // module suffix is applied later. Only that bridge is kept; a duplicate whose target
-        // happens to spell the same name is still dropped.
-        let kept = c
-            .bridges
-            .iter()
-            .map(|b| {
-                let desc = ir_method_desc(&b.erased_params, &b.erased_ret);
-                method_keys.insert((b.name.clone(), desc)) || b.module_name_bridge
-            })
-            .collect::<Vec<_>>();
-        facts.bridge_adaptations.retain(c.fq_name_id(), &kept);
-        let mut kept = kept.into_iter();
-        c.bridges
-            .retain(|_| kept.next().expect("one answer per bridge"));
-    }
+    bridge_realization::retain_distinct_bridges(
+        ir,
+        facts.override_results,
+        facts.bridge_adaptations,
+    );
 
     // 2b. A same-file method whose DECLARED return is a value class `X` but whose REALIZED return is
     //     `X`'s erased underlying (an interface's `onResult-<hash>()Ljava/lang/Object;`) hands back the
