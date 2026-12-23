@@ -1566,6 +1566,15 @@ fn native_official_dependency_adapted_function_references_run() {
     );
 }
 
+/// A library member returns `setOf` of an anonymous object as a set of its supertype.
+#[test]
+fn native_official_dependency_returns_a_set_of_an_anonymous_object_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyReturnsSetOfAnonymousObject.kt"),
+        "DependencyReturnsSetOfAnonymousObject",
+    );
+}
+
 /// A library body returns and calls an unbound reference to an extension function.
 #[test]
 fn native_official_dependency_lowers_an_unbound_reference_to_an_extension_function() {
