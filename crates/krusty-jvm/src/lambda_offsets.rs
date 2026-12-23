@@ -146,10 +146,14 @@ fn enclosing_line(
     let mut current = parents[lambda as usize]?;
     loop {
         if matches!(ir.expr(current), IrExpr::Variable { .. }) {
-            // A real local variable, `when` subject or destructuring container stops the search.
-            // A lowered call-operand binding only evaluates an operand before checking the block
-            // that owns it.
-            if !ir.call_operand_bindings.contains(&current) {
+            // A real local variable, `when` subject, destructuring container, or omitted inline
+            // parameter default stops the search: in kotlinc's pre-inlining pass the default lives
+            // on the callee's parameter declaration rather than as a call operand at the call site.
+            // Any other lowered call-operand binding only evaluates an operand before checking the
+            // block that owns it.
+            if !ir.call_operand_bindings.contains(&current)
+                || is_omitted_inline_default(ir, current)
+            {
                 return None;
             }
             child = current;
@@ -220,18 +224,12 @@ fn block_step(
         return BlockStep::Continue;
     }
     if crate::line_numbers::realizes_inlined_call(ir, block) {
-        if is_omitted_inline_default(ir, child) {
-            return BlockStep::Stop;
-        }
         return BlockStep::Call(ir.source_line(block));
     }
     if crate::line_numbers::is_direct_invoke_block(ir, block) {
         return BlockStep::Call(ir.source_line(block));
     }
     if let Some(outer) = two_layer_inline_wrapper(ir, parents, block) {
-        if is_omitted_inline_default(ir, child) {
-            return BlockStep::Stop;
-        }
         return BlockStep::Call(ir.source_line(outer));
     }
     if let Some(result) = *value {
@@ -790,5 +788,64 @@ mod tests {
         assert_eq!(ir.source_line(capture), Some(25));
         assert_eq!(ir.source_line(capturing_temp), Some(25));
         assert_eq!(ir.function_position(capturing_invoke).decl_line, Some(25));
+    }
+
+    #[test]
+    fn stops_at_omitted_inline_default_in_same_module_inline_frame() {
+        let mut ir = IrFile::default();
+        let default_lambda = add_lambda_literal(&mut ir, 21, Vec::new());
+        let default_lambda_binding = add_binding(&mut ir, 1, default_lambda, true);
+        ir.set_debug_local_provenance(
+            default_lambda_binding,
+            IrDebugLocalProvenance::inline_value(IrInlineLocalRole::DefaultedValue, 1),
+        );
+
+        let realized_invoke = ir.add_fun(IrFunction {
+            name: "invoke".into(),
+            params: Vec::new(),
+            ret: Ty::Int,
+            body: None,
+            is_static: false,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        ir.function_position_mut(realized_invoke).decl_line = Some(21);
+        let capture = ir.add_expr(IrExpr::GetValue(0));
+        ir.set_source_line(capture, 21);
+        let realized_site = ir.add_expr(IrExpr::New {
+            internal: type_name("Holder$recordInline$1"),
+            args: vec![capture],
+            ctor_params: Some(vec![Ty::Int]),
+            declared_params: None,
+            ctor_desc: None,
+            external_target: None,
+            defaults: Box::new([]),
+            default_prefix_count: 0,
+        });
+        ir.set_source_line(realized_site, 21);
+        let realized_binding = add_binding(&mut ir, 2, realized_site, true);
+        ir.set_debug_local_provenance(
+            realized_binding,
+            IrDebugLocalProvenance::inline_value(IrInlineLocalRole::DefaultedValue, 1),
+        );
+
+        let marker = ir.add_expr(IrExpr::InlineFrameMarker);
+        let body = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
+        let inline_block = ir.add_expr(IrExpr::Block {
+            stmts: vec![default_lambda_binding, realized_binding, marker],
+            value: Some(body),
+        });
+        ir.set_source_line(inline_block, 87);
+
+        let methods = LambdaMethods::for_test_literal_sites([RealizedLambdaLiteralSite {
+            node: realized_site,
+            class_invoke: Some(realized_invoke),
+        }]);
+        patch(&mut ir, &PropertyRealizations::default(), &methods);
+
+        assert_eq!(ir.source_line(default_lambda), Some(21));
+        assert_eq!(ir.source_line(realized_site), Some(21));
+        assert_eq!(ir.source_line(capture), Some(21));
+        assert_eq!(ir.function_position(realized_invoke).decl_line, Some(21));
     }
 }

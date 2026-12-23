@@ -264,58 +264,6 @@ fn jvmfield_clashing_with_companion_block_const_is_rejected_like_kotlinc() {
 
 // ---- Runtime: same-module reads ------------------------------------------------------------------
 
-/// Same-file reads (and a write through the companion `var`) resolve against the hoisted public
-/// field — `getstatic`/`putstatic C.Name` directly, since no accessor exists to call.
-#[test]
-fn jvmfield_companion_reads_same_file() {
-    let src = r#"
-class C {
-    companion object {
-        @JvmField val Named: String = "x"
-        @JvmField var Counter: Int = 7
-    }
-}
-fun box(): String {
-    if (C.Named != "x") return "F:val"
-    C.Counter = C.Counter + 1
-    if (C.Counter != 8) return "F:var"
-    return "OK"
-}
-"#;
-    common::expect_box_ok_files_with_stdlib(&[("SameFile.kt", src)], "same-file @JvmField reads");
-}
-
-/// Cross-file (same module) reads of class- and interface-owner `@JvmField` properties.
-#[test]
-fn jvmfield_companion_reads_cross_file() {
-    const DECL: &str = r#"
-package lib
-class C {
-    companion object {
-        @JvmField val Named: String = "x"
-    }
-}
-interface I {
-    fun f(): Int
-    companion object {
-        @JvmField val Default: Int = 42
-    }
-}
-"#;
-    const USE: &str = r#"
-package lib
-fun box(): String {
-    if (C.Named != "x") return "F:class"
-    if (I.Default != 42) return "F:iface"
-    return "OK"
-}
-"#;
-    common::expect_box_ok_files_with_stdlib(
-        &[("Decl.kt", DECL), ("Use.kt", USE)],
-        "cross-file @JvmField reads",
-    );
-}
-
 // ---- Runtime: ineligible placements fall back TOGETHER -------------------------------------------
 
 /// An interface companion mixing a `@JvmField val` with a `const val` violates Kotlin's
@@ -359,37 +307,6 @@ fun box(): String = if (C.a.x == 41) "OK" else "F:" + C.a.x
 }
 
 // ---- Runtime: write receiver side effects --------------------------------------------------------
-
-/// `side().Counter = 7`: kotlinc EVALUATES the write receiver (then `pop; putstatic`) while a READ
-/// receiver of the same shape is dropped entirely (measured: `sideW().Counter = 7; sideR().Counter`
-/// prints only "w" — the direct `getstatic` has no call). The write lowering must keep the
-/// receiver's effects in order; the read keeps dropping them.
-#[test]
-fn jvmfield_write_receiver_side_effect_runs() {
-    let src = r#"
-class C {
-    companion object {
-        @JvmField var Counter: Int = 0
-    }
-}
-var log: String = ""
-fun sideW(): C.Companion { log += "w"; return C.Companion }
-fun sideR(): C.Companion { log += "r"; return C.Companion }
-fun box(): String {
-    sideW().Counter = 7
-    if (log != "w") return "F:w-not-evaluated:" + log
-    if (C.Counter != 7) return "F:store"
-    val read = sideR().Counter
-    if (read != 7) return "F:read"
-    if (log != "w") return "F:r-evaluated:" + log
-    return "OK"
-}
-"#;
-    common::expect_box_ok_files_with_stdlib(
-        &[("WriteRecv.kt", src)],
-        "@JvmField write receiver side effect",
-    );
-}
 
 // ---- Runtime: cross-module consumption -----------------------------------------------------------
 

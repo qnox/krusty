@@ -16,6 +16,7 @@ use crate::inline_expansion::{
 
 mod caller_sites;
 mod converted_inline_lambda;
+mod default_lambda_frame;
 mod escaping_anonymous;
 mod escaping_lambda;
 mod immediate_lambda;
@@ -694,6 +695,7 @@ impl BodyLowering<'_> {
         // The declaration's own lambda each spliced default copies.
         let mut default_lambda_origin = HashMap::default();
         let mut default_copies = Vec::new();
+        let mut default_lambda_captures: HashMap<usize, Vec<ExprId>> = HashMap::default();
         for &index in &default_lambdas {
             let IrExpr::Lambda {
                 impl_fn: declared, ..
@@ -711,6 +713,11 @@ impl BodyLowering<'_> {
             };
             default_lambda_implementations.push(impl_fn);
             default_lambda_origin.insert(impl_fn, declared);
+            // The stub builds the lambda from locals of its own: each value it captures is stored
+            // in one before the callee's frame opens, and the spliced body reads that copy.
+            let stored =
+                self.store_default_lambda_captures(lambda, defaults[index]?, function, &frame)?;
+            default_lambda_captures.insert(index, stored);
             // The lambda is the expansion's copy of the declaration's default.
             frame.record_copy(self.ir, lambda, function);
             // The lambda's body is the callee's code of the lambda's own class.
@@ -735,6 +742,8 @@ impl BodyLowering<'_> {
                 // kotlinc's `$default` stub still holds the branch that stores a default lambda,
                 // which its inliner expands in place.
                 if default_lambdas.contains(&index) {
+                    operand_declarations
+                        .extend(default_lambda_captures.remove(&index).unwrap_or_default());
                     let branch = self.default_lambda_branch(defaults[index]?, function, &frame);
                     operand_declarations.push(branch);
                     continue;
@@ -1211,10 +1220,14 @@ impl BodyLowering<'_> {
         // this expansion has succeeded; otherwise the original call still needs that body.
         // A default lambda's implementation stays a method of the declaration's default stub,
         // whichever way this expansion took its body.
+        // A lambda the expansion also keeps as a value (a suspend lambda captures it and invokes it
+        // when it runs) stays a method of its own: only the invocations were spliced.
+        let kept_as_value = implementations_kept_as_values(self.ir, cloned_root);
         for function in inlined_escaping_implementations
             .into_iter()
             .filter(|function| !default_lambda_implementation_set.contains(function))
             .chain(directly_spliced_implementations)
+            .filter(|function| !kept_as_value.contains(function))
         {
             self.ir.inline_only_fns.insert(function);
             self.ir.functions[function as usize].body = None;
@@ -1285,7 +1298,9 @@ impl BodyLowering<'_> {
                 });
                 self.ir.mark_inline_result_boundary(frame);
                 // A result declared as an unreified type parameter leaves the copied body erased;
-                // the call site adapts it to the specialized type once that frame has ended.
+                // the call site adapts it to the specialized type once that frame has ended. A
+                // suspend function's body returns the erased `Object` a suspension leaves, whatever
+                // result it declares.
                 let declared_ret = self.ir.functions[function as usize].ret;
                 if declared_ret
                     .non_null()
@@ -1293,6 +1308,9 @@ impl BodyLowering<'_> {
                     .is_some_and(|name| !reified_bindings.contains_key(name))
                 {
                     self.ir.record_inline_declared_type(frame, declared_ret);
+                } else if self.ir.suspend_funs.contains(&function) {
+                    self.ir
+                        .record_inline_declared_type(frame, Ty::nullable(Ty::obj("kotlin/Any")));
                 }
                 return Some(frame);
             }
@@ -1466,14 +1484,22 @@ impl BodyLowering<'_> {
         Some(())
     }
 
-    /// Evaluate each operand of a reference invoked in place where the adapted call reads it.
+    /// Evaluate each operand of a reference or anonymous function invoked in place where the body
+    /// reads it.
     ///
-    /// kotlinc keeps literal constant operands of a directly-invoked callable reference in place at
-    /// their single read so they follow the call's line and stack order without taking a local.
-    /// Non-constant, non-stable operands bind to unnamed temporaries before the adapted call so
-    /// temporary elimination governs stack placement. That holds only while `body` reads every
-    /// in-place operand once, in order; returns `false` without modifying anything when not.
-    fn place_in_place_operands(&mut self, body: ExprId, operands: &[(u32, ExprId, Ty)]) -> bool {
+    /// kotlinc keeps literal constant operands of a directly-invoked callable reference or
+    /// anonymous function in place at their reads without taking a local. Non-constant, non-stable
+    /// operands bind to unnamed temporaries before the body so temporary elimination governs stack
+    /// placement. For callable references (`allow_multi_or_reordered_constants == false`), every
+    /// in-place operand must be read once, in order; returns `false` without modifying anything
+    /// when not. For anonymous functions (`allow_multi_or_reordered_constants == true`), constant
+    /// operands are cloned at every read regardless of count or order.
+    fn place_in_place_operands(
+        &mut self,
+        body: ExprId,
+        operands: &[(u32, ExprId, Ty)],
+        allow_multi_or_reordered_constants: bool,
+    ) -> bool {
         fn reads(
             ir: &crate::ir::IrFile,
             expression: ExprId,
@@ -1485,13 +1511,26 @@ impl BodyLowering<'_> {
                     found.push((ordinal, expression));
                 }
             }
-            crate::ir::for_each_child(&ir.exprs, expression, &mut |child| {
-                reads(ir, child, operands, found);
-            });
+            if let IrExpr::Lambda { captures, .. } = ir.expr(expression) {
+                for &capture in captures {
+                    reads(ir, capture, operands, found);
+                }
+            } else {
+                crate::ir::for_each_child(&ir.exprs, expression, &mut |child| {
+                    reads(ir, child, operands, found);
+                });
+            }
         }
         let mut found = Vec::new();
         reads(self.ir, body, operands, &mut found);
-        if found.len() != operands.len()
+        if allow_multi_or_reordered_constants {
+            if !operands
+                .iter()
+                .all(|&(_, value, _)| matches!(self.ir.expr(value), IrExpr::Const(_)))
+            {
+                return false;
+            }
+        } else if found.len() != operands.len()
             || found
                 .iter()
                 .enumerate()
@@ -1500,18 +1539,24 @@ impl BodyLowering<'_> {
             return false;
         }
         let body_line = self.ir.source_line(body);
-        for (&(_, read), &(_, value, _)) in found.iter().zip(operands) {
+        for &(ordinal, read) in &found {
+            let value = operands[ordinal].1;
             let logical = self.ir.logical_type(value);
+            let placed = if allow_multi_or_reordered_constants {
+                crate::ir::clone_expression_dag(self.ir, value).0
+            } else {
+                value
+            };
             // Multi-line direct-invoke calls mark the reference/call line on the constant at its
             // placed read rather than the argument's original source line.
             if let Some(line) = self.ir.source_line(read).or(body_line) {
-                self.ir.set_source_line(value, line);
+                self.ir.set_source_line(placed, line);
             } else {
-                self.ir.take_source_line(value);
+                self.ir.take_source_line(placed);
             }
             self.ir.exprs[read as usize] = IrExpr::Block {
                 stmts: Vec::new(),
-                value: Some(value),
+                value: Some(placed),
             };
             if let Some(logical) = logical {
                 self.ir.set_logical_type(read, logical);
@@ -1589,10 +1634,28 @@ impl BodyLowering<'_> {
             binding,
             LambdaParameterBinding::Declared { callee: None, .. }
         );
+        let anonymous_function = self
+            .ir
+            .lambda_origins
+            .get(&impl_fn)
+            .is_some_and(|origin| origin.form == crate::ir::IrLambdaForm::AnonymousFunction);
+        let temporary_in_place_operands = in_place && (indexed_parameters || anonymous_function);
         let lambda_parameter_identities = self
             .ir
             .function_parameter_identities(impl_fn)
             .map(<[crate::ir::IrParameterIdentity]>::to_vec);
+        // A default lambda is code of its own class, inlined from the callee's `$default` entry:
+        // its captures and operands are stored before the frame opens, and the lambda's parameters
+        // are stored again, under their names, once it has.
+        let default_lambda_frame = matches!(
+            binding,
+            LambdaParameterBinding::Declared {
+                default_lambda: Some(_),
+                ..
+            }
+        );
+        // Each is (operand slot, the slot of its frame declaration, type, source name).
+        let mut frame_parameters: Vec<(u32, u32, Ty, String)> = Vec::new();
         for (parameter, (value, ty)) in captures
             .into_iter()
             .chain(args)
@@ -1602,8 +1665,10 @@ impl BodyLowering<'_> {
             if parameter == capture_count {
                 operand_declarations = Some(declarations.len());
             }
+            let is_operand = parameter >= capture_count;
+            let operand_temporary_in_place = is_operand && temporary_in_place_operands;
             let parameter = u32::try_from(parameter).ok()?;
-            let slot = if receiver_parameter == Some(parameter) {
+            let slot = if receiver_parameter == Some(parameter) && !operand_temporary_in_place {
                 let slot = self.allocate_temporary();
                 let declaration = self.ir.add_expr(IrExpr::Variable {
                     index: slot,
@@ -1622,15 +1687,16 @@ impl BodyLowering<'_> {
                 slot
             } else {
                 // A reference passed to an inline function names its parameters `pN` and keeps
-                // them as locals. One invoked in place binds unnamed temporaries for evaluated
-                // or mutable operands so kotlinc's temporary pass decides what stays in locals.
+                // them as locals. A reference or anonymous function invoked in place binds
+                // unnamed temporaries for evaluated or mutable operands so kotlinc's temporary pass
+                // decides what stays in locals.
                 let reference_parameter = (indexed_parameters && !in_place)
                     .then(|| (parameter as usize).checked_sub(capture_count))
                     .flatten();
-                let source_name = if indexed_parameters {
+                let source_name = if indexed_parameters || operand_temporary_in_place {
                     None
                 } else {
-                    (parameter as usize >= capture_count)
+                    is_operand
                         .then(|| {
                             lambda_parameter_identities
                                 .as_ref()
@@ -1640,21 +1706,43 @@ impl BodyLowering<'_> {
                         .flatten()
                 };
                 match (self.ir.expr(value), &source_name, binding) {
-                    // A literal constant operand of a reference invoked in place stays at its
-                    // single read in the adapted call instead of taking a local.
-                    (IrExpr::Const(_), None, _) if in_place && indexed_parameters => {
+                    // A default lambda's parameter is an unnamed local until its frame opens.
+                    (_, Some(_), _) if default_lambda_frame && !indexed_parameters => {
+                        let slot = self.allocate_temporary();
+                        let declaration = self.ir.add_expr(IrExpr::Variable {
+                            index: slot,
+                            ty,
+                            init: Some(value),
+                            named: false,
+                        });
+                        self.ir.call_operand_bindings.insert(declaration);
+                        declarations.push(declaration);
+                        // The body reads the frame's own declaration, a fresh value stored from
+                        // the operand's: no backend rebinds a live index.
+                        match source_name {
+                            Some(name) => {
+                                let frame = self.allocate_temporary();
+                                frame_parameters.push((slot, frame, ty, name));
+                                frame
+                            }
+                            None => slot,
+                        }
+                    }
+                    // A literal constant operand of a reference or anonymous function invoked in
+                    // place stays at its reads instead of taking a local.
+                    (IrExpr::Const(_), None, _) if operand_temporary_in_place => {
                         let slot = self.allocate_temporary();
                         in_place_operands.push((slot, value, ty));
                         slot
                     }
                     // A callable-reference parameter is `pN` even when the argument already
                     // lives in a slot. Reusing that slot would drop the local kotlinc writes.
-                    // Directly-invoked references only reuse stable (`val`/parameter) reads,
-                    // binding mutable `var` reads to a snapshot temporary before later arguments
-                    // evaluate.
+                    // Directly-invoked references and anonymous functions only reuse stable
+                    // (`val`/parameter) reads, binding mutable `var` reads to a snapshot temporary
+                    // before later arguments evaluate; captures always reuse their enclosing slot.
                     (IrExpr::GetValue(slot), None, _)
                         if reference_parameter.is_none()
-                            && (!(in_place && indexed_parameters)
+                            && (!operand_temporary_in_place
                                 || self.ir.stable_value_read(value).is_some()) =>
                     {
                         *slot
@@ -1670,14 +1758,14 @@ impl BodyLowering<'_> {
                             named: source_name.is_some(),
                         });
                         self.ir.call_operand_bindings.insert(declaration);
-                        if in_place && indexed_parameters {
+                        if operand_temporary_in_place {
                             self.ir.argument_evaluation_bindings.insert(declaration);
                         }
                         // An unused (`_`) parameter is bound as any other lambda parameter: the
                         // inliner hands it over as an `Object` and the store casts it back, though
                         // no name is recorded for it.
                         let is_lambda_parameter =
-                            parameter as usize >= capture_count && !indexed_parameters;
+                            is_operand && !indexed_parameters && !operand_temporary_in_place;
                         if let Some(name) = source_name {
                             self.ir.value_names.insert(declaration, name);
                         }
@@ -1687,7 +1775,7 @@ impl BodyLowering<'_> {
                                 IrDebugLocalProvenance::InlineLambdaParameter { depth: 0 },
                             );
                         }
-                        if (parameter as usize) >= capture_count && !indexed_parameters {
+                        if is_operand && !indexed_parameters && !operand_temporary_in_place {
                             if let Some(provenance) =
                                 self.ir.inline_context_parameter(impl_fn, parameter)
                             {
@@ -1801,6 +1889,7 @@ impl BodyLowering<'_> {
                 }
             }
             declarations.push(marker);
+            declarations.extend(self.default_lambda_frame_parameters(frame_parameters));
         }
         let (body, _) = crate::ir::clone_expression_dag(self.ir, inline_body);
         // An empty spliced body has no instruction after its parameter/frame locals begin. Keep
@@ -1836,7 +1925,8 @@ impl BodyLowering<'_> {
             local_base,
         )?;
         self.next_temporary = local_base.checked_add(local_count)?;
-        if !in_place_operands.is_empty() && !self.place_in_place_operands(body, &in_place_operands)
+        if !in_place_operands.is_empty()
+            && !self.place_in_place_operands(body, &in_place_operands, anonymous_function)
         {
             // An operand the call does not read once, in order, keeps its evaluation here.
             for &(slot, value, ty) in &in_place_operands {
@@ -1913,6 +2003,24 @@ fn unit_only_body_result(ir: &crate::ir::IrFile, root: ExprId) -> Option<ExprId>
     };
     (matches!(ir.expr(*unit), IrExpr::UnitInstance) && ir.is_unit_only_scaffolding(root))
         .then_some(*unit)
+}
+
+/// The implementations of the lambdas `root` still builds as values: the splice replaced every
+/// invocation it could, so a lambda left in the expansion is called through its method.
+fn implementations_kept_as_values(ir: &crate::ir::IrFile, root: ExprId) -> HashSet<u32> {
+    let mut kept = HashSet::default();
+    let mut seen = HashSet::default();
+    let mut pending = vec![root];
+    while let Some(expression) = pending.pop() {
+        if !seen.insert(expression) {
+            continue;
+        }
+        if let IrExpr::Lambda { impl_fn, .. } = ir.expr(expression) {
+            kept.insert(*impl_fn);
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    kept
 }
 
 #[cfg(test)]
