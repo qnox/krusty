@@ -168,7 +168,7 @@ fn a_member_a_class_inherits_from_two_supertypes_stands_for_the_declaration_of_e
         )),
     };
     assert_eq!(
-        bodies.inherited_declarations("consumer", &inherited_getter()),
+        bodies.inherited_declarations("consumer", &inherited_getter(), &[]),
         Ok(vec![declared("Base"), declared("Other")])
     );
 }
@@ -184,7 +184,29 @@ fn a_member_one_supertype_declares_stands_for_that_declaration_alone() {
         )),
     };
     assert_eq!(
-        bodies.inherited_declarations("consumer", &inherited_getter()),
+        bodies.inherited_declarations("consumer", &inherited_getter(), &[]),
         Ok(vec![declared])
+    );
+}
+
+#[test]
+fn a_member_stands_for_the_declaration_each_other_supertype_of_the_class_declares() {
+    let bodies = bodies(Vec::new(), true);
+    let base =
+        KlibDeclarationSignature::Accessor(getter(rendered("fixture/Base.rawPtr|rawPtr{}[0]"), 0));
+    let declared = |name: &str| KlibDependencyCallable {
+        module: "stdlib".to_owned(),
+        declaration: KlibDeclarationSignature::Accessor(getter(
+            rendered(&format!("fixture/{name}.rawPtr|rawPtr{{}}[0]")),
+            0,
+        )),
+    };
+    assert_eq!(
+        bodies.inherited_declarations("consumer", &base, &[rendered("fixture/Other|null[0]")]),
+        Ok(vec![declared("Base"), declared("Other")])
+    );
+    assert_eq!(
+        bodies.inherited_declarations("consumer", &base, &[]),
+        Ok(vec![declared("Base")])
     );
 }

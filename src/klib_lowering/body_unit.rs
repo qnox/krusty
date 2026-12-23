@@ -1672,6 +1672,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         &self,
         symbol: &KlibIrSymbol,
         supertypes: &[Ty],
+        declared_supertypes: &[crate::metadata::id_signature::KlibPublicIdSignature],
         property: bool,
     ) -> Result<Vec<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
         let signature = match &symbol.signature {
@@ -1690,7 +1691,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         let identities = self
             .sources
             .bodies
-            .inherited_declarations(&self.active_module, &signature)
+            .inherited_declarations(&self.active_module, &signature, declared_supertypes)
             .map_err(|()| {
                 KlibBodyDeclineReason::SignatureMismatch(
                     "two libraries serialize one overridden declaration".to_owned(),
