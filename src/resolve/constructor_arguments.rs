@@ -922,7 +922,8 @@ impl Checker<'_> {
                     // A lambda's arity is contextual (an omitted parameter list can mean zero
                     // parameters or implicit `it`), so its provisional type cannot reject a function
                     // candidate. Non-lambda values already have a stable function shape and must match.
-                    lambda_literal || self.generic_function_constructor_arg_fits(expected, actual)
+                    lambda_literal
+                        || self.generic_function_constructor_arg_fits(None, expected, actual)
                 }
             }
     }
