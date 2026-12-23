@@ -3838,12 +3838,24 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         self.checked_contextual_function_result(declaration, actual, expected)
     }
 
+    fn expects_scoped_solution(
+        &self,
+        declaration: crate::fir::DeclarationId,
+        expected: crate::fir::ResolvedTy,
+    ) -> bool {
+        self.scoped_frame_solution(declaration, expected.get())
+            .is_some()
+    }
+
     fn solved_scoped_expectation(
         &self,
         declaration: crate::fir::DeclarationId,
         expected: crate::fir::ResolvedTy,
     ) -> Option<crate::fir::ResolvedTy> {
-        self.solved_expectation(declaration, expected)
+        let solved = self.scoped_frame_solution(declaration, expected.get())?;
+        (!solved.mentions_ty_param())
+            .then(|| crate::fir::ResolvedTy::new(solved).ok())
+            .flatten()
     }
 
     fn make_contextual_function_type(

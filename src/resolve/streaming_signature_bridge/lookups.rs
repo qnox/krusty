@@ -118,23 +118,7 @@ impl ProductionSignatureSemantics<'_> {
                     owner: declaration,
                     source: anchor.source,
                 };
-                // A variable of a call inside the tail that nothing has solved yet is not a type
-                // the builder can see; the tail is completed against the frame's solution.
-                let mut unsolved = crate::fx_hash::HashSet::default();
-                crate::types::collect_type_parameters(actual.get(), &mut unsolved);
-                let mut fixed = crate::fx_hash::HashSet::default();
-                self.extend_with_declared_type_parameters(declaration, &mut fixed);
-                let unsolved = unsolved
-                    .into_iter()
-                    .filter(|name| !fixed.contains(name))
-                    .map(crate::types::TyParamName::new)
-                    .collect::<Vec<_>>();
-                self.record_scoped_call_constraints(
-                    scope,
-                    &[expected.get()],
-                    &[actual.get()],
-                    &unsolved,
-                );
+                self.record_scoped_argument_constraints(scope, &[expected.get()], &[actual.get()]);
             }
             return Ok(actual);
         }

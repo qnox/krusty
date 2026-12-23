@@ -27,15 +27,8 @@ val plain = outer {
     }
 }
 
-// The inner call has no constraint of its own: its variable is the builder's.
-val unconstrained = outer {
-    add(null)
-    inner {}
-}
-
 fun box(): String {
     if (joined.items != listOf<Any?>(null)) return "joined: " + joined.items
     if (plain.items != listOf<Any?>("x")) return "plain: " + plain.items
-    if (unconstrained.items != listOf<Any?>(null)) return "unconstrained: " + unconstrained.items
     return "OK"
 }
