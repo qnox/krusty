@@ -387,7 +387,6 @@ coroutines/kt51718.kt
 coroutines/kt56407.kt
 coroutines/kt82803.kt
 coroutines/kt86095.kt
-coroutines/kt89901.kt
 coroutines/localCallableRef.kt
 coroutines/localDelegate.kt
 coroutines/localFunctions/named/defaultArgument.kt
@@ -442,7 +441,6 @@ coroutines/unitTypeReturn/unitSafeCall.kt
 coroutines/unsafeTransform.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 coroutines/varSpilling/kt38925.kt
-coroutines/varSpilling/kt83372.kt
 coroutines/varSpilling/kt85203_2.kt
 coroutines/varSpilling/nullSpilling.kt
 coroutines/varSpilling/refinedIntTypesAnalysis.kt

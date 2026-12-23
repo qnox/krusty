@@ -263,15 +263,11 @@ fn collect_tail_calls(
             }
         }
         IrExpr::Block { stmts, value } => {
-            // A `Unit` coercion block (`CoerceToUnit` / `unit_value_after_effect`) wraps its
-            // effect in `Block { stmts, value: Some(UnitInstance) }`. In a `Unit` function, that
-            // synthetic `UnitInstance` is not a source expression after the tail statement (an
-            // explicit source `Unit` lowers to `GetObject`).
-            let trailing_value = value.filter(|&v| {
-                !(unit_ret
-                    && !stmts.is_empty()
-                    && matches!(ir.exprs[v as usize], IrExpr::UnitInstance))
-            });
+            // A `Unit` coercion block wraps its effect in `Block { stmts, value: Some(Unit) }`.
+            // In a `Unit` function, the coercion's `Unit` (recorded as such by lowering) is not
+            // a source expression after the tail statement; a source `Unit` stays one.
+            let trailing_value =
+                value.filter(|&v| !(unit_ret && !stmts.is_empty() && ir.is_unit_coercion_value(v)));
             // kotlinc's block ends in its value as its last statement.
             let statements: Vec<ExprId> = stmts.iter().copied().chain(trailing_value).collect();
             if let Some(index) = tail_statement(ir, &statements, unit_ret) {
@@ -397,6 +393,13 @@ mod tests {
         let cond = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
         let call = dummy_call(&mut ir, Ty::Unit);
         let synth_unit = ir.add_expr(IrExpr::UnitInstance);
+        ir.fir_origins.insert(
+            synth_unit,
+            krusty::ir::IrNodeOrigin::Synthetic {
+                cause: krusty::fir::OriginId::from_raw(0),
+                kind: krusty::fir::SyntheticOriginKind::UnitCoercion,
+            },
+        );
         let coerced_branch = ir.add_expr(IrExpr::Block {
             stmts: vec![call],
             value: Some(synth_unit),
@@ -421,18 +424,15 @@ mod tests {
         assert_eq!(ir.source_line(stmts[0]), Some(42));
         assert!(matches!(ir.expr(stmts[0]), IrExpr::Return(Some(_))));
 
-        // Explicit source `Unit` (`GetObject`) after the suspension prevents tail-call return.
+        // A source `Unit` after the suspension, which no coercion recorded, prevents tail-call
+        // return: it is the block's value, not a coercion's.
         let mut explicit_ir = IrFile::with_package(None);
         let cond2 = explicit_ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
         let call2 = dummy_call(&mut explicit_ir, Ty::Unit);
-        let explicit_unit = explicit_ir.add_expr(IrExpr::ExternalStaticField {
-            owner: krusty::types::type_name("kotlin/Unit"),
-            name: "INSTANCE".to_owned(),
-            descriptor: "Lkotlin/Unit;".to_owned(),
-        });
+        let explicit_unit = explicit_ir.add_expr(IrExpr::UnitInstance);
         let explicit_branch = explicit_ir.add_expr(IrExpr::Block {
-            stmts: vec![call2, explicit_unit],
-            value: None,
+            stmts: vec![call2],
+            value: Some(explicit_unit),
         });
         let when2 = explicit_ir.add_expr(IrExpr::When {
             branches: vec![(Some(cond2), explicit_branch)],

@@ -50,6 +50,10 @@ pub enum SyntheticOriginKind {
     /// start/source offset of its own, while keeping the invocation's closing line for an
     /// enclosing expression body's implicit return.
     DirectInvokeBlock,
+    /// The `Unit` value a checked coercion to `Unit` (or a widening of a `Unit` computation)
+    /// produces after its effect. It is the compiler's own value: no source `Unit` expression
+    /// stands behind it.
+    UnitCoercion,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
