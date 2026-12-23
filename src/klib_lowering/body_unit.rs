@@ -1747,6 +1747,10 @@ impl<'s> CallLinker for Linker<'_, 's> {
         )
     }
 
+    fn held_as_reference(&self, ty: Ty) -> bool {
+        super::type_evidence::held_as_reference(self.sources.declarations, ty)
+    }
+
     fn link_accessor(
         &mut self,
         ir: &mut IrFile,

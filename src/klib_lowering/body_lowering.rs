@@ -650,6 +650,14 @@ pub(super) trait CallLinker {
         let _ = (operand, target);
         false
     }
+
+    /// Whether values of `ty` are references on every target, so a nullable value of its
+    /// classifier and a non-null one share one representation: a class that is neither a
+    /// primitive nor a value class. A linker with no declaration source cannot tell.
+    fn held_as_reference(&self, ty: Ty) -> bool {
+        let _ = ty;
+        false
+    }
 }
 
 /// What a constructor call does with the constructor it names.
