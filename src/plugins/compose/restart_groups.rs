@@ -2188,6 +2188,8 @@ mod tests {
         let facts = RestartableFunction {
             function,
             restartable: true,
+            replace_group: false,
+            bodiless: false,
             key: 0,
             offsets: (0, 0),
             source_information: None,
@@ -2203,14 +2205,14 @@ mod tests {
             dispatch: false,
             calls: Vec::new(),
             branches: Vec::new(),
-            lifting: (
+            lifting: Some((
                 IrLiftingSequence {
                     source: crate::fir::SourceFileId::from_raw(0),
                     owner: "FixtureKt".into(),
                     container: "Content".into(),
                 },
                 0,
-            ),
+            )),
         };
 
         record_requirements(|runtime| {
