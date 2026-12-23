@@ -1118,6 +1118,7 @@ mod tests {
             args: vec![continuation],
             params: vec![Ty::obj("kotlin/coroutines/Continuation")],
             ret: Ty::Int,
+            owner: None,
         });
         ir.mark_unintercepted_suspension(suspension, Ty::Int, None);
 
