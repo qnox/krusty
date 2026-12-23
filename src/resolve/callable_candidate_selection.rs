@@ -40,6 +40,22 @@ fn tower_receiver_rank(candidate: &SelectedCallable) -> u32 {
     }
 }
 
+/// Bind a callable's generic formals from the types of its selected context arguments: each
+/// context argument's type is unified with the declared type of the context parameter it fills.
+/// Every callable origin that selects context arguments binds through this one operation.
+pub(super) fn bind_context_argument_types(
+    bindings: &mut crate::symbol_resolver::GSigBinds,
+    declared_parameters: &[Ty],
+    context_actuals: impl Iterator<Item = (usize, Ty)>,
+    contributes_to_inference: impl Fn(usize) -> bool,
+) {
+    for (parameter, actual) in context_actuals {
+        if contributes_to_inference(parameter) {
+            crate::symbol_resolver::unify_ty(declared_parameters[parameter], actual, bindings);
+        }
+    }
+}
+
 impl Checker<'_> {
     /// Select one declaration from a provider's raw callable family. Receiver/name lookup has already
     /// produced the family; applicability, generic binding, and contextual argument shape are shared.
@@ -111,6 +127,7 @@ impl Checker<'_> {
         let mut applicable = Vec::new();
         let mut sam_converted = crate::fx_hash::HashSet::default();
         let mut misfits = crate::fx_hash::HashSet::default();
+        let mut mapped_declarations = HashMap::<usize, crate::libraries::GenericSig>::default();
         let mut unreachable_results = crate::fx_hash::HashSet::default();
         let mut discarded_reference_results = crate::fx_hash::HashSet::default();
         let mut empty_intersection_diagnostics = HashMap::default();
@@ -242,24 +259,20 @@ impl Checker<'_> {
                 );
             }
             let mut receiver_bindings = bindings.clone();
-            for (parameter, actual) in initial_shape
-                .context_actual_types
-                .iter()
-                .enumerate()
-                .filter_map(|(parameter, actual)| actual.map(|actual| (parameter, actual)))
-            {
-                if !candidate
-                    .call_sig
-                    .parameter_contributes_to_inference(parameter)
-                {
-                    continue;
-                }
-                crate::symbol_resolver::unify_ty(
-                    signature.params[parameter],
-                    actual,
-                    &mut bindings,
-                );
-            }
+            bind_context_argument_types(
+                &mut bindings,
+                &signature.params,
+                initial_shape
+                    .context_actual_types
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(parameter, actual)| actual.map(|actual| (parameter, actual))),
+                |parameter| {
+                    candidate
+                        .call_sig
+                        .parameter_contributes_to_inference(parameter)
+                },
+            );
             // Receiver, explicit-type-argument, and context-argument evidence is fixed before
             // ordinary value arguments participate. Preserve that boundary so an invariant
             // expected result can replace a provisional value-argument solution without replacing
@@ -1368,6 +1381,33 @@ impl Checker<'_> {
                     ))
                 })
                 .collect::<Option<Vec<_>>>()?;
+            // The declaration comparison reads the declared parameters the arguments map to, with
+            // the declaration's own type variables kept rigid; `declaration_specificity_params`
+            // above is the classifier view of the same positions.
+            let mapped_declaration = argument_parameters
+                .iter()
+                .copied()
+                .zip(named_whole_arrays.iter().copied())
+                .enumerate()
+                .map(|(argument, (visible_parameter, whole_array))| {
+                    let parameter = *shape.parameter_indices.get(visible_parameter)?;
+                    let declared = *declared_signature.params.get(parameter)?;
+                    Some(
+                        if shape.call_sig.vararg_index == Some(visible_parameter)
+                            && !whole_array
+                            && !self.file.is_spread_arg(args[argument])
+                        {
+                            declared.array_read_elem().unwrap_or(declared)
+                        } else {
+                            declared
+                        },
+                    )
+                })
+                .collect::<Option<Vec<_>>>()?;
+            mapped_declarations.insert(
+                index,
+                crate::symbol_resolver::mapped_call_shape(&declared_signature, mapped_declaration),
+            );
             let inferred_ret = crate::symbol_resolver::instantiate_slot(
                 &source,
                 Some(&signature),
@@ -1790,10 +1830,12 @@ impl Checker<'_> {
             let source = self.fed_source();
             let shapes = maximal
                 .iter()
-                .map(|(_, _, _, _, _, candidate, _, _)| {
-                    candidate.info.generic_sig.as_ref().and_then(|_| {
-                        crate::symbol_resolver::declared_call_shape(&candidate.info, arg_tys.len())
-                    })
+                .map(|(_, _, index, _, _, candidate, _, _)| {
+                    candidate
+                        .info
+                        .generic_sig
+                        .as_ref()
+                        .and_then(|_| mapped_declarations.get(index).cloned())
                 })
                 .collect::<Vec<_>>();
             let retained = crate::symbol_resolver::declaration_dominance_maxima(&source, &shapes)
@@ -1817,10 +1859,7 @@ impl Checker<'_> {
                 .filter_map(|entry| {
                     let candidate = &entry.5;
                     candidate.info.generic_sig.as_ref()?;
-                    let shape = crate::symbol_resolver::declared_call_shape(
-                        &candidate.info,
-                        arg_tys.len(),
-                    )?;
+                    let shape = mapped_declarations.get(&entry.2)?.clone();
                     (shape.params.len() == arg_tys.len()
                         && shape
                             .params

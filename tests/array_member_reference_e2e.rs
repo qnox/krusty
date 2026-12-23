@@ -52,18 +52,6 @@ fn explicit_array_member_calls_are_array_operations() {
     common::expect_box_same_as_kotlinc(CALLS, "ArrayMemberCallsRun");
 }
 
-/// A reference to `IntArray::size` reads the length through that same `size` operation.
-const SIZE_REFERENCE: &str = "fun length(values: IntArray): Int {\n\
-    \x20   val size: (IntArray) -> Int = IntArray::size\n\
-    \x20   return size(values)\n\
-    }\n\
-    fun box(): String = if (length(IntArray(4)) == 4) \"OK\" else \"Fail\"\n";
-
-#[test]
-fn an_array_size_reference_reads_the_array_length() {
-    common::expect_box_same_as_kotlinc(SIZE_REFERENCE, "ArraySizeReference");
-}
-
 /// JVM `Array<T>.clone()` returns the receiver's own array type, nullable element included:
 /// `Array<String?>.clone()` is an `Array<String?>`, never `Array<String>`.
 const NULLABLE_CLONE: &str = "class Reader(val names: Array<String?>) {\n\

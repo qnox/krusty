@@ -72,15 +72,8 @@ fn an_omitted_source_alias_argument_is_inferred_through_the_alias_expansion() {
     common::expect_box_same_as_kotlinc(SRC, "OmittedSourceAliasArguments");
 }
 
-const ALIAS_SUPERCLASS_CONSTRUCTOR: &str = r#"
-open class Carrier<T>(val value: T)
-typealias Nested<T> = Carrier<List<T>>
-private fun <T> copy(value: T) = object : Nested<T>(listOf(value)) {}
-fun box(): String {
-    copy("OK")
-    return "OK"
-}
-"#;
+const ALIAS_SUPERCLASS_CONSTRUCTOR: &str =
+    include_str!("box_regressions/aliasSuperclassConstructorRunsLikeKotlinc.kt");
 
 fn assert_complete_class_abi(classes: &common::ClassSets) {
     let inventory = |classes: &std::collections::BTreeMap<String, Vec<u8>>| {
@@ -117,121 +110,8 @@ fn alias_superclass_constructor_complete_abi_matches_kotlinc() {
     )]));
 }
 
-#[test]
-fn alias_superclass_constructor_runs_like_kotlinc() {
-    common::expect_box_same_as_kotlinc(
-        ALIAS_SUPERCLASS_CONSTRUCTOR,
-        "alias_superclass_constructor",
-    );
-}
-
-#[test]
-fn a_direct_superclass_argument_keeps_the_enclosing_value() {
-    let source = r#"
-open class Carrier<T>(val value: T)
-private fun <T> copy(value: T) = object : Carrier<List<T>>(listOf(value)) {}
-fun box(): String {
-    copy("OK")
-    return "OK"
-}
-"#;
-    common::expect_box_same_as_kotlinc(source, "direct_superclass_lexical_value");
-}
-
-#[test]
-fn an_aliased_superclass_argument_without_a_property_collision_runs_like_kotlinc() {
-    let source = r#"
-open class Carrier<T>(val stored: T)
-typealias Nested<T> = Carrier<List<T>>
-private fun <T> copy(value: T) = object : Nested<T>(listOf(value)) {}
-fun box(): String = copy("OK").stored.single()
-"#;
-    common::expect_box_same_as_kotlinc(source, "aliased_superclass_distinct_property");
-}
-
-#[test]
-fn a_named_class_superclass_argument_keeps_its_constructor_parameter() {
-    let source = r#"
-open class Carrier<T>(val value: T)
-class Named<T>(value: T) : Carrier<List<T>>(listOf(value))
-fun box(): String = Named("OK").value.single()
-"#;
-    common::expect_box_same_as_kotlinc(source, "named_superclass_constructor_parameter");
-}
-
-#[test]
-fn an_aliased_superclass_lambda_keeps_the_enclosing_value() {
-    let source = r#"
-open class Carrier<T>(val value: () -> T)
-typealias Nested<T> = Carrier<List<T>>
-private fun <T> copy(value: T) = object : Nested<T>({ listOf(value) }) {}
-fun box(): String = copy("OK").value().single()
-"#;
-    common::expect_box_same_as_kotlinc(source, "aliased_superclass_lexical_lambda");
-}
-
-#[test]
-fn constructor_edge_baseline_lambda_capture_without_a_property_collision() {
-    let source = r#"
-open class Carrier<T>(val stored: () -> T)
-typealias Nested<T> = Carrier<List<T>>
-private fun <T> copy(value: T) = object : Nested<T>({ listOf(value) }) {}
-fun box(): String = copy("OK").stored().single()
-"#;
-    common::expect_box_same_as_kotlinc(source, "anonymous_super_argument_lambda_capture_baseline");
-}
-
-#[test]
-fn a_direct_superclass_lambda_keeps_the_enclosing_generic_value() {
-    let source = r#"
-open class Carrier<T>(val stored: () -> T)
-private fun <T> copy(value: T) = object : Carrier<T>({ value }) {}
-fun box(): String = copy("OK").stored()
-"#;
-    common::expect_box_same_as_kotlinc(source, "direct_superclass_generic_lambda_capture");
-}
-
-#[test]
-fn a_nested_aliased_superclass_lambda_keeps_the_enclosing_generic_value() {
-    let source = r#"
-open class Carrier<T>(val stored: () -> T)
-typealias Nested<T> = Carrier<List<T>>
-private fun <T> copy(value: T) = object : Nested<T>({ { listOf(value) }() }) {}
-fun box(): String = copy("OK").stored().single()
-"#;
-    common::expect_box_same_as_kotlinc(source, "nested_aliased_superclass_generic_lambda_capture");
-}
-
-#[test]
-fn an_anonymous_superclass_lambda_retains_the_enclosing_mutable_cell() {
-    let source = r#"
-open class Carrier(val stored: () -> String)
-fun box(): String {
-    var value = "before"
-    val copy = object : Carrier({ value }) {}
-    value = "OK"
-    return copy.stored()
-}
-"#;
-    common::expect_box_same_as_kotlinc(source, "anonymous_superclass_lambda_shared_cell");
-}
-
-const SHADOWED_SUPERCLASS_LAMBDA: &str = r#"
-open class Carrier(val stored: (String) -> String)
-fun box(): String {
-    val value = "unselected"
-    val copy = object : Carrier({ value -> value }) {}
-    return copy.stored("OK")
-}
-"#;
-
-#[test]
-fn a_superclass_lambda_parameter_shadows_the_enclosing_value() {
-    common::expect_box_same_as_kotlinc(
-        SHADOWED_SUPERCLASS_LAMBDA,
-        "anonymous_superclass_lambda_parameter_shadow",
-    );
-}
+const SHADOWED_SUPERCLASS_LAMBDA: &str =
+    include_str!("box_regressions/aSuperclassLambdaParameterShadowsTheEnclosingValue.kt");
 
 // PLATFORM: the complete JVM ABI proves the shadowed outer value adds no capture storage.
 #[test]

@@ -331,7 +331,7 @@ fn write_class(
         tables,
         public_abi,
     } = owner_tables;
-    let mut cw = new_writer(internal, "java/lang/Object", opts);
+    let mut cw = new_registered_writer(env, internal, "java/lang/Object", opts);
     cw.set_access(0x1031); // PUBLIC | FINAL | SUPER | SYNTHETIC
     cw.reserve_method_name("<clinit>");
     cw.reserve_descriptor("()V");
@@ -381,7 +381,6 @@ fn write_class(
         cw.add_field(0x1019, &table_field(index), "[I"); // PUBLIC | STATIC | FINAL | SYNTHETIC
     }
     // The owner may itself be nested (an object expression), which the file's nest declares.
-    env.inner_classes.register(&mut cw);
     cw.add_inner_class(InnerClassSpec {
         inner: internal.to_string(),
         outer: Some(owner.to_string()),

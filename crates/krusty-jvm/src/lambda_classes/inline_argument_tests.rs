@@ -73,3 +73,187 @@ fn inline_arguments_follow_each_recorded_call_kind_and_modifier() {
         assert!(!inline_call_argument(&ir, argument));
     }
 }
+
+#[test]
+fn external_inline_call_arguments_distinguish_inline_noinline_generic_and_receivers() {
+    use krusty::backend::CheckedBackendCallables;
+    use krusty::fir::ExternalCallableId;
+    use krusty::libraries::{
+        ExternalCallableKind, ExternalCallableRealization, InlineKind, LibraryCallable,
+    };
+    use krusty::types::type_name;
+
+    struct TestCallables(Vec<(ExternalCallableId, ExternalCallableRealization)>);
+
+    impl krusty::symbol_source::SymbolSource for TestCallables {
+        fn external_callable(
+            &self,
+            identity: ExternalCallableId,
+        ) -> Option<ExternalCallableRealization> {
+            self.0
+                .iter()
+                .find(|(id, _)| *id == identity)
+                .map(|(_, realization)| realization.clone())
+        }
+    }
+
+    let make_realization = |kind: ExternalCallableKind,
+                            declared: Vec<Ty>,
+                            modifiers: Box<[InlineParameterModifier]>,
+                            source_receiver: Option<Ty>| {
+        let mut callable = LibraryCallable::library(
+            type_name("dep/DepKt"),
+            "fn",
+            declared.clone(),
+            Ty::Unit,
+            Ty::Unit,
+            "()V",
+        );
+        callable.inline = InlineKind::CanInline;
+        callable.declared_params = Some(declared.into_boxed_slice());
+        callable.inline_modifiers = modifiers;
+        callable.source_receiver = source_receiver;
+        ExternalCallableRealization {
+            callable,
+            kind,
+            declaration_owner: None,
+            parameter_identities: Box::new([]),
+            declaration_signature: None,
+            dependency_callable: None,
+            direct_c_function: None,
+            struct_member: None,
+            klib_body_companion_receiver: None,
+            klib_body_type_parameters: Box::new([]),
+            klib_body_declaration_modifiers: None,
+            klib_body_class_contract: None,
+            klib_body_accessor: None,
+            klib_body_vararg_index: None,
+            klib_body_parameter_defaults: None,
+            declares_parameter_defaults: false,
+            default_parameters: Default::default(),
+            composable_parameters: Default::default(),
+            target_scheme: None,
+        }
+    };
+
+    let mut ir = IrFile::default();
+    let fun_ty = Ty::fun(vec![], Ty::Unit);
+    let generic_t = Ty::ty_param("T", Ty::nullable(Ty::obj_name(krusty::types::wk::any())));
+    let inlined_arg = ir.add_expr(IrExpr::UnitInstance);
+    let noinline_default_arg = ir.add_expr(IrExpr::UnitInstance);
+    let generic_arg = ir.add_expr(IrExpr::UnitInstance);
+    let ext_fun_receiver = ir.add_expr(IrExpr::UnitInstance);
+    let ext_generic_receiver = ir.add_expr(IrExpr::UnitInstance);
+    let trailing_arg = ir.add_expr(IrExpr::UnitInstance);
+
+    let add_call = |ir: &mut IrFile,
+                    target: ExternalCallableId,
+                    dispatch_receiver: Option<ExprId>,
+                    args: Vec<ExprId>,
+                    defaults: Vec<u32>| {
+        let call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::External {
+                delegated_forwarder: None,
+                target,
+                default_provider: None,
+                params: vec![fun_ty; args.len()],
+                ret: Ty::Unit,
+                substitutions: Vec::new(),
+                defaults,
+                extension_receiver_parameter: None,
+                operator: None,
+            }),
+            dispatch_receiver,
+            args,
+        });
+        ir.inline_call_sites.insert(call);
+        call
+    };
+
+    let t_mixed = ExternalCallableId::from_raw(1);
+    let t_default_noinline = ExternalCallableId::from_raw(2);
+    let t_ext_fun = ExternalCallableId::from_raw(3);
+    let t_ext_generic = ExternalCallableId::from_raw(4);
+
+    add_call(
+        &mut ir,
+        t_mixed,
+        None,
+        vec![generic_arg, inlined_arg],
+        vec![],
+    );
+    add_call(
+        &mut ir,
+        t_default_noinline,
+        None,
+        vec![noinline_default_arg],
+        vec![0],
+    );
+    let ext_fun_call = add_call(
+        &mut ir,
+        t_ext_fun,
+        Some(ext_fun_receiver),
+        vec![trailing_arg],
+        vec![],
+    );
+    ir.ext_call_source_receiver.insert(ext_fun_call, fun_ty);
+    add_call(
+        &mut ir,
+        t_ext_generic,
+        Some(ext_generic_receiver),
+        vec![],
+        vec![],
+    );
+
+    let provider = TestCallables(vec![
+        (
+            t_mixed,
+            make_realization(
+                ExternalCallableKind::TopLevel,
+                vec![generic_t, fun_ty],
+                Box::new([InlineParameterModifier::None, InlineParameterModifier::None]),
+                None,
+            ),
+        ),
+        (
+            t_default_noinline,
+            make_realization(
+                ExternalCallableKind::TopLevel,
+                vec![Ty::Boolean, fun_ty],
+                Box::new([
+                    InlineParameterModifier::None,
+                    InlineParameterModifier::Noinline,
+                ]),
+                None,
+            ),
+        ),
+        (
+            t_ext_fun,
+            make_realization(
+                ExternalCallableKind::Extension,
+                vec![fun_ty, fun_ty],
+                Box::new([InlineParameterModifier::Noinline]),
+                Some(fun_ty),
+            ),
+        ),
+        (
+            t_ext_generic,
+            make_realization(
+                ExternalCallableKind::Extension,
+                vec![generic_t],
+                Box::new([]),
+                Some(generic_t),
+            ),
+        ),
+    ]);
+    let callables = CheckedBackendCallables::freeze(&ir, &provider)
+        .expect("external test callables freeze cleanly");
+    crate::inline_parameters::publish_external_inline_calls(&mut ir, &callables);
+
+    assert!(inline_call_argument(&ir, inlined_arg));
+    assert!(inline_call_argument(&ir, ext_fun_receiver));
+    assert!(!inline_call_argument(&ir, noinline_default_arg));
+    assert!(!inline_call_argument(&ir, generic_arg));
+    assert!(!inline_call_argument(&ir, trailing_arg));
+    assert!(!inline_call_argument(&ir, ext_generic_receiver));
+}

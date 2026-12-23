@@ -28,6 +28,10 @@ pub enum FirCaptureSource {
     Value(LocalValueId),
     /// The enclosing constructor's synthetic prefix parameter for `owner`'s capture field.
     ConstructorPrefix { owner: DeclarationId, field: u32 },
+    /// A capture field of the local class whose member body encloses the capturing callable. The
+    /// member supplies it by reading its own `this`, so a lambda in the member carries the field's
+    /// value and never the instance.
+    ClassStorage { owner: DeclarationId, field: u32 },
 }
 
 /// Where a read of a constructor's synthetic prefix parameter finds its value.
@@ -52,7 +56,7 @@ impl FirCaptureSource {
     pub fn value(self) -> Option<LocalValueId> {
         match self {
             Self::Value(value) => Some(value),
-            Self::ConstructorPrefix { .. } => None,
+            Self::ConstructorPrefix { .. } | Self::ClassStorage { .. } => None,
         }
     }
 }

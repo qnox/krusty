@@ -111,3 +111,87 @@ fn a_written_lambda_parameter_type_excludes_a_receiver_overload() {
         );
     }
 }
+
+#[test]
+fn single_candidate_postponed_family_keeps_overload_ambiguous() {
+    let source = r#"
+import kotlin.reflect.KProperty0
+
+val prop: Int = 42
+
+fun over(x: Int, r: () -> Int): String = "int"
+fun over(x: Any, pad: Int = 0, r: KProperty0<Int>): Int = r.get()
+
+fun bad() = over(1, r = ::prop)
+"#;
+    let sources = [("Main.kt", source)];
+    let krusty_errors = common::krusty_error_blocks_with_args(&sources, &[]);
+    let kotlinc_errors = common::reference_error_blocks(&sources, &[]);
+    assert_eq!(krusty_errors, kotlinc_errors);
+    assert_eq!(krusty_errors.len(), 3);
+}
+
+#[test]
+fn single_candidate_named_callable_reference_family_keeps_call_undecided() {
+    let source = r#"
+import kotlin.reflect.KProperty0
+
+val prop: Int = 42
+
+fun over(x: Any, r: (Int) -> Int): String = "any"
+fun over(x: Int, pad: Int = 0, r: KProperty0<Int>): Int = r.get()
+
+fun result() = over(1, r = ::prop)
+fun box(): String = if (result() == 42) "OK" else "fail"
+"#;
+    let sources = [("Main.kt", source)];
+    common::assert_sources_accepted_like_kotlinc(&sources, &[]);
+    let classes = common::classes_against_kotlinc_module(&sources);
+    assert_eq!(
+        classes.krusty.keys().collect::<Vec<_>>(),
+        classes.reference.keys().collect::<Vec<_>>()
+    );
+    for (class, reference) in &classes.reference {
+        assert!(
+            classes.krusty[class] == *reference,
+            "{class} differs from kotlinc"
+        );
+    }
+}
+
+#[test]
+fn positional_lambda_with_omitted_default_and_receiver_lambda_shape_inferred_signatures() {
+    let source = r#"
+class Scope(var tag: String = "")
+
+fun takeReceiver(f: Scope.(String) -> String): String = Scope("ok").f("hi")
+fun inferredReceiver() = takeReceiver { suffix -> "$tag:$suffix" }
+
+inline fun <R> withDefault(fn: (Int) -> R, x: Int = 42): R = fn(x)
+fun inferredPositionalDefault() = withDefault({ it + 1 })
+
+fun overloadedDefault(fn: (Int) -> String, x: Int = 7): String = "def:${fn(x)}"
+fun overloadedDefault(a: String, b: String): String = "$a:$b"
+fun inferredOverloadedDefault() = overloadedDefault({ "n=$it" })
+
+fun box(): String {
+    if (inferredReceiver() != "ok:hi") return "recv:${inferredReceiver()}"
+    if (inferredPositionalDefault() != 43) return "def:${inferredPositionalDefault()}"
+    if (inferredOverloadedDefault() != "def:n=7") return "over:${inferredOverloadedDefault()}"
+    return "OK"
+}
+"#;
+    let sources = [("Main.kt", source)];
+    common::assert_sources_accepted_like_kotlinc(&sources, &[]);
+    let classes = common::classes_against_kotlinc_module(&sources);
+    assert_eq!(
+        classes.krusty.keys().collect::<Vec<_>>(),
+        classes.reference.keys().collect::<Vec<_>>()
+    );
+    for (class, reference) in &classes.reference {
+        assert!(
+            classes.krusty[class] == *reference,
+            "{class} differs from kotlinc"
+        );
+    }
+}

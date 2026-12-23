@@ -733,6 +733,7 @@ fn call(
 ) -> ExprId {
     ir.add_expr(IrExpr::Call {
         callee: Box::new(crate::ir::Callee::External {
+            delegated_forwarder: None,
             target: function.target,
             default_provider: None,
             params: function.params.clone(),
