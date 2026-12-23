@@ -22622,10 +22622,34 @@ fn member_extension_function_with(
             },
         ));
     }
-    let maximal =
+    let mut maximal = maximal;
+    if let Some(file) = probes.lambda_syntax {
+        member_extension_selection::retain_eager_lambda_fits(
+            file,
+            &candidates,
+            &mut maximal,
+            |candidate| &candidate.ranked,
+        );
+    }
+    let mut maximal =
         member_extension_selection::retain_ranked(source, &candidates, maximal, |candidate| {
             &candidate.ranked
         });
+    if let Some(file) = probes.lambda_syntax {
+        member_extension_selection::refine_lambda_result_tie(
+            file,
+            (args, arg_tys),
+            &candidates,
+            &mut maximal,
+            |candidate| {
+                (
+                    &candidate.diagnostic_candidate,
+                    &candidate.visible_params,
+                    candidate.ranked.lambda_result_fits,
+                )
+            },
+        );
+    }
     match maximal.as_slice() {
         [index] => MemberExtensionFunctionSelection::Selected(Box::new(candidates[*index].clone())),
         _ => MemberExtensionFunctionSelection::Ambiguous(
@@ -43713,6 +43737,7 @@ impl<'a> Checker<'a> {
             score_candidate: &|params, call_sig, slots| {
                 call_applicability::score(self, scope, params, call_sig, slots)
             },
+            lambda_syntax: Some(self.file),
         })
     }
 

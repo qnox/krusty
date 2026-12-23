@@ -591,11 +591,31 @@ impl Checker<'_> {
                 &member_extensions,
                 |candidate| candidate.0.priority,
             );
-            let maximal = member_extension_selection::retain_ranked(
+            let mut maximal = maximal;
+            member_extension_selection::retain_eager_lambda_fits(
+                self.file,
+                &member_extensions,
+                &mut maximal,
+                |candidate| &candidate.1.ranked,
+            );
+            let mut maximal = member_extension_selection::retain_ranked(
                 &self.fed_source(),
                 &member_extensions,
                 maximal,
                 |candidate| &candidate.1.ranked,
+            );
+            member_extension_selection::refine_lambda_result_tie(
+                self.file,
+                (args, &provisional),
+                &member_extensions,
+                &mut maximal,
+                |candidate| {
+                    (
+                        &candidate.0.diagnostic_candidate,
+                        &candidate.1.visible_params,
+                        candidate.1.ranked.lambda_result_fits,
+                    )
+                },
             );
             let [selected] = maximal.as_slice() else {
                 return None;

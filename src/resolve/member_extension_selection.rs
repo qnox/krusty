@@ -111,13 +111,21 @@ pub(super) enum MemberExtensionLambdaShape {
     Absent,
     Ambiguous,
     Selected(Box<crate::symbol_resolver::LambdaCallShape>),
+    /// Equally specific candidates that shape the lambdas differently. The caller decides, as it
+    /// does for an ordinary call's tie, whether the lambda's result refines it.
+    Tied(
+        Vec<(
+            crate::symbol_resolver::LambdaCallShape,
+            crate::libraries::FunctionInfo,
+        )>,
+    ),
 }
 
 impl MemberExtensionLambdaShape {
     pub(super) fn selected(self) -> Option<crate::symbol_resolver::LambdaCallShape> {
         match self {
             Self::Selected(shape) => Some(*shape),
-            Self::Absent | Self::Ambiguous => None,
+            Self::Absent | Self::Ambiguous | Self::Tied(_) => None,
         }
     }
 }
@@ -758,7 +766,12 @@ pub(super) fn member_extension_lambda_shape_with(
             .iter()
             .any(|count| *count > 0)
             .then_some(context_counts);
-        plans.push((shape.priority, instantiated.ranked, lambda_shape));
+        plans.push((
+            shape.priority,
+            instantiated.ranked,
+            lambda_shape,
+            shape.diagnostic_candidate.clone(),
+        ));
     }
     ResultPreference::retain_preferred(&mut plans, |plan| plan.1.preference);
     let maximal = maximal_member_extensions(oracle, &plans, |(priority, ..)| *priority);
@@ -766,8 +779,17 @@ pub(super) fn member_extension_lambda_shape_with(
     let Some(selected) = best.next() else {
         return MemberExtensionLambdaShape::Absent;
     };
-    if best.any(|index| plans[index].2 != plans[selected].2) {
-        return MemberExtensionLambdaShape::Ambiguous;
+    let rest = best.collect::<Vec<_>>();
+    if rest
+        .iter()
+        .any(|index| plans[*index].2 != plans[selected].2)
+    {
+        return MemberExtensionLambdaShape::Tied(
+            std::iter::once(selected)
+                .chain(rest)
+                .map(|index| (plans[index].2.clone(), plans[index].3.clone()))
+                .collect(),
+        );
     }
     MemberExtensionLambdaShape::Selected(Box::new(plans.swap_remove(selected).2))
 }
@@ -903,4 +925,34 @@ mod tests {
             ]
         );
     }
+}
+
+/// Kotlin's eager lambda analysis: once a lambda body has been checked, a candidate whose
+/// lambda result does not fit its parameter drops out while another one fits.
+pub(super) fn retain_eager_lambda_fits<T>(
+    file: &crate::ast::File,
+    items: &[T],
+    indices: &mut Vec<usize>,
+    ranked: impl Fn(&T) -> &RankedMemberExtension,
+) {
+    super::call_applicability::retain_eager_fits(file, indices, |index| {
+        ranked(&items[*index]).lambda_result_fits
+    });
+}
+
+/// The lambda-return refinement of a most-specific tie between member extensions; the same
+/// rule an ordinary call applies after its own most-specific step.
+pub(super) fn refine_lambda_result_tie<'a, T>(
+    file: &crate::ast::File,
+    call: (&[ExprId], &[Ty]),
+    items: &'a [T],
+    indices: &mut Vec<usize>,
+    facts: impl Fn(&'a T) -> (&'a crate::libraries::FunctionInfo, &'a [Ty], bool),
+) {
+    let mut tied = indices
+        .iter()
+        .map(|index| (*index, &items[*index]))
+        .collect::<Vec<_>>();
+    super::call_applicability::refine_lambda_tie(file, call, &mut tied, |(_, item)| facts(item));
+    *indices = tied.into_iter().map(|(index, _)| index).collect();
 }
