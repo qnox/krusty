@@ -37,13 +37,36 @@ pub type TargetCallRealization =
 /// what the dependency closure roots for them.
 pub type TargetBoundObjects = fn(&dyn BackendClassifierSource, &[TypeName]) -> Vec<TypeName>;
 
-/// What a target does with the calls it realizes itself: the rewrite of an emitted file's IR, and
-/// the objects its rewritten calls read.
+/// The constructors a target's rewrite of a call of `callee` builds, by exact declaration: what
+/// the dependency closure roots, with the hierarchy of each, for a library body that makes the
+/// call. A body's serialized inventory cannot name them because only the rewrite introduces them.
+pub type TargetAddedConstructors = fn(
+    &dyn SemanticPlatform,
+    &crate::libraries::ExternalCallableRealization,
+) -> Vec<ExternalCallableId>;
+
+/// What a target does with the calls it realizes itself: the rewrite of an emitted file's IR, the
+/// objects its rewritten calls read, and the constructors its rewrites build.
 #[derive(Clone, Copy)]
 pub struct TargetCalls {
     pub realize: TargetCallRealization,
     /// Absent where the target's rewritten calls read no object.
     pub bound_objects: Option<TargetBoundObjects>,
+    /// Absent where the target's rewrites build no constructor a library body's inventory
+    /// cannot name.
+    pub added_constructors: Option<TargetAddedConstructors>,
+}
+
+/// Whether `realization` is exactly the getter of `kotlin.reflect.KType.arguments`.
+pub fn is_ktype_arguments_getter(
+    realization: &crate::libraries::ExternalCallableRealization,
+) -> bool {
+    realization.declaration_owner
+        == Some(crate::types::SemanticCallableOwner::Classifier(
+            crate::types::type_name("kotlin/reflect/KType"),
+        ))
+        && realization.callable.params.is_empty()
+        && matches!(&*realization.callable.name, "arguments" | "<get-arguments>")
 }
 
 /// Whether `realization` is exactly `kotlinx.cinterop.typeOf`.
