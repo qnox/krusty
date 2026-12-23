@@ -122,58 +122,14 @@ fn split_defaults_use_the_leftmost_provider_and_its_complete_mask() {
     assert_inherited_default("InheritedDefaultSplit", SPLIT_DEFAULTS, "Anull");
 }
 
-const INTERMEDIATE_CLASS_WITH_INTERFACE: &str = "interface A {\n\
-    fun foo(foo: Any? = \"A\"): String\n\
-}\n\
-interface B {\n\
-    fun foo(foo: Any? = \"B\"): String\n\
-}\n\
-open class B2 : B {\n\
-    override fun foo(foo: Any?): String = \"B2:$foo\"\n\
-}\n\
-open class C : B2(), A {\n\
-    final override fun foo(foo: Any?): String = \"C:$foo\"\n\
-}\n\
-fun box(): String {\n\
-    val c = C()\n\
-    val a: A = c\n\
-    return if (a.foo() == \"C:A\" && c.foo() == \"C:B\") \"OK\" else \"fail\"\n\
-}\n";
+const INTERMEDIATE_CLASS_WITH_INTERFACE: &str =
+    include_str!("box_regressions/intermediateClassWithInterfaceDefault.kt");
 
-const OPEN_CLASS_HIERARCHY_WITH_INTERFACE: &str = "open class B1 {\n\
-    open fun foo(x: Int = 1): Int = x\n\
-}\n\
-open class B2 : B1() {\n\
-    override fun foo(x: Int): Int = x + 10\n\
-}\n\
-interface A {\n\
-    fun foo(x: Int = 2): Int\n\
-}\n\
-open class C : B2(), A {\n\
-    final override fun foo(x: Int): Int = x + 100\n\
-}\n\
-fun box(): String {\n\
-    val c = C()\n\
-    val a: A = c\n\
-    return if (a.foo() == 102 && c.foo() == 101) \"OK\" else \"fail\"\n\
-}\n";
+const OPEN_CLASS_HIERARCHY_WITH_INTERFACE: &str =
+    include_str!("box_regressions/openClassHierarchyWithInterfaceDefault.kt");
 
-const TWO_INTERMEDIATE_INTERFACES: &str = "interface A {\n\
-    fun foo(x: Int = 1): Int\n\
-}\n\
-interface B {\n\
-    fun foo(x: Int = 2): Int\n\
-}\n\
-interface A2 : A {\n\
-    override fun foo(x: Int): Int = x\n\
-}\n\
-interface B2 : B {\n\
-    override fun foo(x: Int): Int = x\n\
-}\n\
-class C : A2, B2 {\n\
-    override fun foo(x: Int): Int = x + 10\n\
-}\n\
-fun box(): String = if (C().foo() == 11) \"OK\" else \"fail\"\n";
+const TWO_INTERMEDIATE_INTERFACES: &str =
+    include_str!("box_regressions/twoIntermediateInterfacesDefault.kt");
 
 fn assert_all_classes_byte_identical(name: &str, src: &str, classes: &[&str]) {
     assert_eq!(
