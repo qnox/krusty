@@ -495,7 +495,9 @@ fn encode_class_header(
             "the primary constructor annotations of `{name}`"
         )));
     }
-    if !syntax.singleton && syntax.primary_ctor_visibility != crate::types::Visibility::Public {
+    if !syntax.singleton
+        && syntax.primary_ctor_modifiers.visibility != crate::types::Visibility::Public
+    {
         return Err(refuse(format!(
             "the primary constructor visibility of `{name}`"
         )));
