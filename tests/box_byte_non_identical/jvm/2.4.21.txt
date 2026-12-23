@@ -648,15 +648,12 @@ lateinit/innerIsInitialized.kt
 lateinit/isInitialized.kt
 lateinit/localNotInitialized.kt
 localClass/localFunctionInLocalClass.kt
-localClasses/capturingInDefaultConstructorParameter.kt
 localClasses/closureWithSelfInstantiation.kt
-localClasses/defaultParameterInConstructor.kt
 localClasses/inLocalExtensionFunction.kt
 localClasses/inLocalExtensionProperty.kt
 localClasses/kt10835.kt
 localClasses/kt10835a.kt
 localClasses/kt2700.kt
-localClasses/kt3584.kt
 localClasses/kt45383.kt
 localClasses/localClassCaptureExtensionReceiver.kt
 localClasses/localDataClass.kt
