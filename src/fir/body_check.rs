@@ -1562,17 +1562,12 @@ impl BodyFirChecker<'_> {
                                 enclosing_depth,
                                 binding,
                             } => {
-                                let origin = self.expression_origin(expression)?;
-                                if let Some(span) = self.file.expr_span(expression) {
-                                    self.body.add_capture_use(span, name);
-                                }
-                                self.body.add_capture(FirCapture {
-                                    origin,
+                                self.capture_outer_read(
+                                    expression,
                                     enclosing_depth,
-                                    source: FirCaptureSource::Value(binding.value),
-                                    ty: binding.ty,
-                                    shared_cell: false,
-                                });
+                                    binding,
+                                    name,
+                                )?;
                                 return self.checked_storage_read_with_declared_type(
                                     expression,
                                     binding.ty,
@@ -2489,18 +2484,13 @@ impl BodyFirChecker<'_> {
                             enclosing_depth,
                             binding,
                         } => {
-                            if let Some(span) =
-                                self.file.stmt_spans.get(statement.0 as usize).copied()
-                            {
-                                self.body.add_capture_use(span, name);
-                            }
-                            self.body.add_capture(FirCapture {
+                            self.capture_outer_write(
+                                statement,
                                 origin,
                                 enclosing_depth,
-                                source: FirCaptureSource::Value(binding.value),
-                                ty: binding.ty,
-                                shared_cell: true,
-                            });
+                                binding,
+                                name,
+                            );
                             let checked = self.expression(*value)?;
                             let cause = self.expression_origin(*value)?;
                             FirExprKind::CapturedValueWrite {
