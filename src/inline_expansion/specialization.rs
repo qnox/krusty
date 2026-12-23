@@ -402,6 +402,7 @@ fn intrinsic_type_operand_mut(operation: &mut IrIntrinsic) -> Option<&mut Ty> {
         | IrIntrinsic::EnumOrdinal
         | IrIntrinsic::EnumName
         | IrIntrinsic::NullableAnyToString { .. }
+        | IrIntrinsic::KTypeArguments { .. }
         | IrIntrinsic::CoroutineContext => None,
     }
 }
