@@ -202,7 +202,7 @@ impl KlibDeclarationBodies {
             if member == *declaration {
                 continue;
             }
-            for inherited in self.inherited(body_module, &member).unwrap_or_default() {
+            for inherited in self.inherited(body_module, &member)? {
                 if !found.contains(&inherited) {
                     found.push(inherited);
                 }
