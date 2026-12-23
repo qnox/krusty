@@ -585,8 +585,6 @@ impl Expansion {
             .filter(|slot| !self.passed_on.contains(slot))
             .any(|slot| reads(ir, expanded, *slot))
         {
-            eprintln!("TMPDBG inline fn={:?} lambdas={:?} passed_on={:?}", ir.functions[function as usize].name, lambdas, self.passed_on);
-            for slot in &lambdas { if !self.passed_on.contains(slot) && reads(ir, expanded, *slot) { eprintln!("TMPDBG read slot {} in expanded {:?}", slot, ir.expr(expanded)); } }
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "an inline function's lambda parameter used other than by invoking it",
             ));
