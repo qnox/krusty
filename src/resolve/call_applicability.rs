@@ -344,8 +344,7 @@ pub(super) fn score_with_declaration(
         };
         if (!call_sig.parameter_admits(parameter, expected, semantic_actual)
             || (call_sig.vararg_index != Some(parameter)
-                && (checker.lexical_type_parameter_rejects(scope, expected, semantic_actual)
-                    || checker.lexical_function_value_rejects(scope, expected, semantic_actual))))
+                && checker.lexical_type_parameter_rejects(scope, expected, semantic_actual)))
             && !contextual_call_result
         {
             return None;
@@ -375,7 +374,7 @@ pub(super) fn score_with_declaration(
         context_only_result
             .then_some(usize::from(contextual_call_result))
             .or_else(|| {
-                let fit = checker.member_argument_score(expected, semantic_actual)?;
+                let fit = checker.member_argument_score(Some(scope), expected, semantic_actual)?;
                 let inferred_fit = declared.is_some_and(|declared| {
                     declared.names_own_variable(
                         parameter,
@@ -410,7 +409,11 @@ pub(super) fn score_with_declaration(
                     .is_fun()
                     .then(|| {
                         checker
-                            .generic_function_constructor_arg_fits(expected, semantic_actual)
+                            .generic_function_constructor_arg_fits(
+                                Some(scope),
+                                expected,
+                                semantic_actual,
+                            )
                             .then_some(1)
                     })
                     .flatten()

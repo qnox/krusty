@@ -1465,47 +1465,6 @@ impl Checker<'_> {
         !crate::symbol_resolver::ty_subst_keep_unbound(ty, &lexical_bindings).mentions_ty_param()
     }
 
-    /// Whether the function value `actual` certainly does not fit the function type `expected`
-    /// because of a type parameter that an enclosing declaration fixes at `scope`. Such a
-    /// parameter is a real type, not an inference variable: `(ConfigBox<T>) -> String` is no
-    /// `(ConfigBox<Int>) -> String`. A component either side leaves open to the callee's own
-    /// variables, or that `expected` erases to its top, stays with the constraint system. Parameters
-    /// compare contravariantly and the result covariantly.
-    pub(super) fn lexical_function_value_rejects(
-        &self,
-        scope: &CheckerScope<'_>,
-        expected: Ty,
-        actual: Ty,
-    ) -> bool {
-        let (TyKind::Fun(expected), TyKind::Fun(actual)) =
-            (expected.non_null().kind(), actual.non_null().kind())
-        else {
-            return false;
-        };
-        if expected.params.len() != actual.params.len() {
-            return false;
-        }
-        let rejects = |supertype: Ty, subtype: Ty| {
-            (supertype.mentions_ty_param() || subtype.mentions_ty_param())
-                && !supertype.is_erased_top()
-                && subtype != Ty::Error
-                && supertype != Ty::Error
-                && !supertype.mentions_pending()
-                && !subtype.mentions_pending()
-                && !self.postponed_call_mentions(supertype)
-                && !self.postponed_call_mentions(subtype)
-                && Self::type_is_lexically_fixed(scope, supertype)
-                && Self::type_is_lexically_fixed(scope, subtype)
-                && !self.receiver_is_assignable(subtype, supertype)
-        };
-        expected
-            .params
-            .iter()
-            .zip(&actual.params)
-            .any(|(expected, actual)| !expected.is_erased_top() && rejects(*actual, *expected))
-            || (expected.ret != Ty::Unit && rejects(expected.ret, actual.ret))
-    }
-
     /// Whether `actual` certainly cannot be a value of the type parameter `expected` that an
     /// enclosing declaration fixes at `scope`. Only values of that very parameter (or of one bounded
     /// by it) are; its erased `Any?` bound is not a top type. A selected callee's still-open formal,

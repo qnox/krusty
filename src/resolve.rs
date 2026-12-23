@@ -5359,7 +5359,12 @@ impl<'a> Checker<'a> {
     /// `Any`; the call is then reported as having no applicable member even though `T` is exactly what
     /// the argument is there to bind. So a function-typed parameter is matched on ARITY, and only its
     /// components that are NOT the erased top are judged.
-    fn member_argument_score(&self, expected: Ty, actual: Ty) -> Option<usize> {
+    fn member_argument_score(
+        &self,
+        scope: Option<&CheckerScope<'_>>,
+        expected: Ty,
+        actual: Ty,
+    ) -> Option<usize> {
         if callable_candidate_selection::is_exact_argument_rank(expected, actual) {
             return Some(4);
         }
@@ -5383,7 +5388,7 @@ impl<'a> Checker<'a> {
         {
             return Some(1);
         }
-        self.erased_function_param_fits(expected, actual)
+        self.erased_function_param_fits(scope, expected, actual)
             .then_some(1)
     }
 }
@@ -19919,7 +19924,7 @@ fun box(): String {
                 .params[0];
             assert!(
                 checker
-                    .member_argument_score(suspend_expected, property_function)
+                    .member_argument_score(None, suspend_expected, property_function)
                     .is_some(),
                 "property callable does not fit suspend parameter: expected={suspend_expected:?} nominal={property_nominal:?} function={property_function:?}"
             );
