@@ -667,7 +667,7 @@ impl Emitter<'_> {
         }
         let before = code.stack_height();
         self.emit_value(arg, code);
-        (code.stack_height() - before == 1).then(|| PendingResultCast::Call(target))
+        (code.stack_height() - before == 1).then_some(PendingResultCast::Call(target))
     }
 
     fn finish_result_cast(&mut self, cast: PendingResultCast, code: &mut CodeBuilder) {
