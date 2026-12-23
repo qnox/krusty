@@ -3,36 +3,7 @@
 //! the slot its result shares with the lambda's `$i$a` marker.
 use super::common;
 
-const SOURCE: &str = r#"
-sealed class Outcome {
-    class Success : Outcome()
-    class Failed(val message: String) : Outcome()
-}
-
-fun work(s: String) {
-    if (s.isEmpty()) throw IllegalStateException()
-}
-
-fun plain(s: String): Result<Unit> = runCatching { work(s) }
-
-fun folded(s: String): Outcome = runCatching { work(s) }.fold(
-    onSuccess = { Outcome.Success() },
-    onFailure = { e -> Outcome.Failed(e.message ?: e.toString()) },
-)
-
-fun stored(s: String): Int {
-    val result = runCatching { work(s) }
-    println(s)
-    return result.hashCode()
-}
-
-class Holder {
-    fun member(s: String): Result<Unit> {
-        val result = runCatching { work(s) }
-        return result
-    }
-}
-"#;
+const SOURCE: &str = include_str!("box_regressions/RunCatchingBytes.kt");
 
 #[test]
 fn run_catching_matches_kotlinc_bytes() {
