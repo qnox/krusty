@@ -11,6 +11,16 @@ pub fn kotlinc_args(src: &str) -> Vec<String> {
 
 /// [`kotlinc_args`] for the reference release `release`, which a test pins itself.
 pub fn kotlinc_args_for(release: krusty::kotlin_version::KotlinVersion, src: &str) -> Vec<String> {
+    directives_for(release, src).0
+}
+
+/// The reference runner's kotlinc arguments for `src`'s `// LANGUAGE:` directives under `release`
+/// (see [`kotlinc_args`]), and the features the same directives switch on or off as krusty reads
+/// them. Both come from one reading of the directives.
+pub fn directives_for(
+    release: krusty::kotlin_version::KotlinVersion,
+    src: &str,
+) -> (Vec<String>, Vec<krusty::features::FeatureSetting>) {
     let table = krusty::features::FeatureTable::for_version(release)
         .expect("the reference release has a feature table");
     let flags = language_tokens(src)
@@ -19,12 +29,7 @@ pub fn kotlinc_args_for(release: krusty::kotlin_version::KotlinVersion, src: &st
     let mut arguments =
         krusty::conformance::reference_jvm_properties(flags.iter().map(String::as_str));
     arguments.extend(flags);
-    arguments
-}
-
-/// The features `src`'s `// LANGUAGE:` directives switch on or off, as krusty reads them.
-pub fn feature_settings(src: &str) -> Vec<krusty::features::FeatureSetting> {
-    language_tokens(src)
+    let features = language_tokens(src)
         .filter_map(|token| {
             let (enabled, name) = match token.as_bytes().first()? {
                 b'+' => (true, &token[1..]),
@@ -36,7 +41,8 @@ pub fn feature_settings(src: &str) -> Vec<krusty::features::FeatureSetting> {
                 enabled,
             })
         })
-        .collect()
+        .collect();
+    (arguments, features)
 }
 
 fn language_tokens(src: &str) -> impl Iterator<Item = &str> {
