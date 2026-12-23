@@ -3599,7 +3599,6 @@ compiler/testData/diagnostics/tests/multiplatform/actualTypealias_defaultParamsI
 compiler/testData/diagnostics/tests/multiplatform/actualWithUnimportedClass.kt
 compiler/testData/diagnostics/tests/multiplatform/actualWithoutExpectWhenExpectIsFakeOverride.kt
 compiler/testData/diagnostics/tests/multiplatform/aliasedRepeatedAnnotationInMultiplatform.kt
-compiler/testData/diagnostics/tests/multiplatform/ambiguousActualsJavaPrimitiveIntTypeVsIntegerObject.kt
 compiler/testData/diagnostics/tests/multiplatform/annotationArgArrayVsOutArray.kt
 compiler/testData/diagnostics/tests/multiplatform/annotationArgArrayVsVararg.kt
 compiler/testData/diagnostics/tests/multiplatform/arrayLimitationsInJvm.kt
@@ -3771,7 +3770,6 @@ compiler/testData/diagnostics/tests/multiplatform/multipleExpectsSameActual_Off.
 compiler/testData/diagnostics/tests/multiplatform/nestedClassViaActualTypealiasIncompatibilities.kt
 compiler/testData/diagnostics/tests/multiplatform/nestedClassViaActualTypealiasWithTypeParam.kt
 compiler/testData/diagnostics/tests/multiplatform/noImplicitDefaultConstructorOnExpectClass.kt
-compiler/testData/diagnostics/tests/multiplatform/noOverrideClashWithSignatureInMppCommon.kt
 compiler/testData/diagnostics/tests/multiplatform/optionalExpectationDiagnostics.kt
 compiler/testData/diagnostics/tests/multiplatform/packageConflictsWithClassifierInMultiplatform.kt
 compiler/testData/diagnostics/tests/multiplatform/privateTopLevelDeclarations.kt
