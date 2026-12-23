@@ -29,7 +29,6 @@ arithmetic/basic_charCornerCases.kt
 arithmetic/github1856.kt
 arrays/arrayConstructorWithNonInlineLambda.kt
 arrays/arrayGetAssignMultiIndex.kt
-arrays/arraysAreCloneable.kt
 arrays/arraysOfInlineClass/arrayOfInlineClassOfArrayOfInlineClass.kt
 arrays/collectionAssignGetMultiIndex.kt
 arrays/forInReversed/reversedOriginalUpdatedInLoopBody.kt
