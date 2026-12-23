@@ -52,6 +52,31 @@ pub struct SecondaryCtor {
     pub visibility_written: bool,
 }
 
+/// Modifiers written on a class's primary constructor header (`actual private constructor(...)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrimaryConstructorModifiers {
+    /// The PRIMARY constructor's declared visibility (`class C protected constructor(…)`) —
+    /// `Public` when unmodified. Carried into `@Metadata` `Constructor.flags`; a protected one
+    /// also reaches the JVM `<init>` access flags.
+    pub visibility: Visibility,
+    /// Span of an explicit primary-constructor visibility modifier. The data-copy visibility
+    /// migration diagnostic points at the modifier rather than the whole constructor.
+    pub visibility_span: Option<Span>,
+    /// Whether the primary constructor wrote `actual` (`actual class C actual constructor()`).
+    /// Like every other member it actualizes, or fails to, independently of its class.
+    pub is_actual: bool,
+}
+
+impl Default for PrimaryConstructorModifiers {
+    fn default() -> Self {
+        Self {
+            visibility: Visibility::Public,
+            visibility_span: None,
+            is_actual: false,
+        }
+    }
+}
+
 /// The source lines a class's PRIMARY constructor declaration owns. The parser stores each token's
 /// OFFSET and the post-pass that fills `ClassDecl::decl_line` rewrites it to its 1-based line, like
 /// [`SecondaryCtor::delegation_line`]; 0 = not written.

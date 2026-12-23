@@ -139,8 +139,22 @@ pub(super) fn authenticate<'a, 'b>(
                 "the serialized class header has a non-class symbol",
             ));
         }
-        let (types, formals, outer) =
+        let (mut types, formals, outer) =
             bind_class_parameters(class, bodies, member.arena, member.class)?;
+        // A constructor or member may take a class private to its file as a parameter, which its
+        // provider names by that class's qualified name.
+        super::private_signature_classes::bind_with(
+            &mut types,
+            member.arena,
+            member.function,
+            &|signature| {
+                Ok(super::private_signature_classes::provider_name(
+                    bodies,
+                    &class.module,
+                    signature,
+                ))
+            },
+        )?;
         return Ok(ClassMemberHeader {
             bodies,
             contract: class,
