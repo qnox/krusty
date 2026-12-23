@@ -82,6 +82,7 @@ pub(super) fn finish_tailrec_body(
         ir,
         IrExpr::Break {
             label: Some(LOOP_LABEL.to_owned()),
+            inline_return: false,
         },
         origin,
     );

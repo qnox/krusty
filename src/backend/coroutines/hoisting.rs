@@ -578,6 +578,7 @@ fn hoist_stmt(
                     });
                     let leave = ir.add_expr(IrExpr::Break {
                         label: label.clone(),
+                        inline_return: false,
                     });
                     let test = ir.add_expr(IrExpr::When {
                         branches: vec![(Some(value), proceed), (None, leave)],

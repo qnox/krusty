@@ -338,7 +338,7 @@ fn emit_stmt(ir: &IrFile, e: u32, depth: usize, inst: bool, out: &mut String) {
                 out.push_str("}\n");
             }
         }
-        IrExpr::Break { label } => {
+        IrExpr::Break { label, .. } => {
             indent(depth, out);
             out.push_str(
                 &label

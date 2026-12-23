@@ -112,7 +112,7 @@ pub fn mark_must_inline_lambdas(ir: &mut IrFile) -> Result<(), MissingInlinePara
 fn jumps_out_of_caller_loop(ir: &IrFile, body: u32) -> bool {
     fn escapes(ir: &IrFile, expression: u32, loops: &mut Vec<Option<String>>) -> bool {
         match ir.expr(expression) {
-            IrExpr::Break { label } | IrExpr::Continue { label } => match label {
+            IrExpr::Break { label, .. } | IrExpr::Continue { label } => match label {
                 None => loops.is_empty(),
                 Some(label) => !loops
                     .iter()
