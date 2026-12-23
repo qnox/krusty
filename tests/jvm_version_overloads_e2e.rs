@@ -68,7 +68,9 @@ fn assert_source_set_classes_with_dependency(
         let path = work.join(file);
         std::fs::write(&path, source).expect("write the fixture");
         args.push(path.to_string_lossy().into_owned());
-        args.extend(common::language_directives::kotlinc_args_for(release, source));
+        args.extend(common::language_directives::kotlinc_args_for(
+            release, source,
+        ));
         features.extend(common::language_directives::feature_settings(source));
     }
     let stdlib = common::kotlinc_server::kotlinc_lib_for_release(&name)
