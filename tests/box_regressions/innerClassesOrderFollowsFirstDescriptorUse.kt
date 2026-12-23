@@ -3,6 +3,7 @@
 interface A { fun a(): Int }
 interface B { fun b(): Int }
 interface C { fun c(): Int }
+interface Task { fun run() }
 
 class Sum(val a: A, val b: B, val c: C) { fun total() = a.a() + b.b() * 10 + c.c() * 100 }
 
@@ -14,7 +15,7 @@ class Holder {
     var result = 0
 
     fun run(): Int {
-        val task = object : Runnable {
+        val task = object : Task {
             override fun run() {
                 result = Sum(a = first, b = second, c = third).total()
             }
