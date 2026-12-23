@@ -5,7 +5,7 @@ use super::*;
 impl KlibDeclarationBodies {
     /// The callee a serialized declaration names in `module`: a member of an external class
     /// private to its file is the host's operation, which its declaring class classifies before
-    /// any lookup; every other declaration is the one library declaration it links to exactly.
+    /// any lookup; every other declaration is the one it reaches in the library's producer graph.
     pub(super) fn host_or_linked_callee(
         &self,
         module: &str,
@@ -14,10 +14,7 @@ impl KlibDeclarationBodies {
         if let Some(member) = self.external_class_member(module, declaration) {
             return Some(member);
         }
-        match self.linked_origin(module, declaration) {
-            KlibCalleeOrigin::Exact(callee) => Some(callee),
-            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-        }
+        self.reached_callee(module, declaration)
     }
 
     /// The constructor or method of a class private to its file that the host implements, as the
