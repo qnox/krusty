@@ -15,6 +15,16 @@ enum PublishedBackingFieldLoad {
     UnknownOwner,
 }
 
+/// Semantic inputs captured for an implicit dispatch-property read.
+pub(super) struct DispatchPropertyRead {
+    pub(super) receiver: ImplicitReceiver,
+    pub(super) receiver_identity: (usize, usize),
+    pub(super) owner_storage: bool,
+    pub(super) binding_ty: Ty,
+    pub(super) declared_ty: Ty,
+    pub(super) selected_ty: Ty,
+}
+
 impl Checker<'_> {
     /// Check a name with its expected type visible to an explicit-backing-field read.
     /// [`Checker::expr`] takes `expected` before the name is resolved, so the refinement
@@ -58,6 +68,11 @@ impl Checker<'_> {
         body_local_class: bool,
         properties: &mut [ScopedProperty],
     ) {
+        let default_owned_class = self.signature_defaults_only
+            && self.checked_local_class_declarations.contains(&declaration);
+        if self.signature_defaults_only && !default_owned_class {
+            return;
+        }
         self.with_scoped_capture_identities(|checker| {
             checker.check_explicit_backing_field_initializers_impl(
                 scope,
@@ -211,9 +226,11 @@ impl Checker<'_> {
     /// property carries that field and the receiver's static type is exactly the declaring class.
     /// The field is loaded only when this expression is compiled into that class and the property
     /// does not dispatch (`other.a` and `this.a` are `getfield`; a local function and a lambda are
-    /// too). An open `override` calls the getter even inside the class. A nested or inner class
-    /// keeps the field's type but calls the getter, which returns the public type and is then
-    /// checked back. A subclass value and an inherited property stay on the public type and getter.
+    /// too). An open `override` calls the getter even inside the class. A nested or inner class,
+    /// and a non-private `inline` body whose storage type remains visible, keep the field's type
+    /// and call the getter, which returns the public type and is then checked back. An effectively
+    /// public-API `inline` body, a subclass value, and an inherited property stay on the public
+    /// type and getter.
     pub(super) fn qualified_owner_storage_type(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -221,6 +238,9 @@ impl Checker<'_> {
         receiver_ty: Ty,
         name: &str,
     ) -> Option<Ty> {
+        if !self.explicit_backing_field_type_visible() {
+            return None;
+        }
         let binding = scope.ancestors().find_map(|rung| {
             let local = rung.own_binding(name, Ns::Value)?.value()?;
             match local.origin {
@@ -248,20 +268,78 @@ impl Checker<'_> {
         if declared_owner != binding_owner {
             return None;
         }
-        if self.direct_backing_field_load(scope, expression, true, true, receiver_identity) {
+        let direct_load =
+            self.direct_backing_field_load(scope, expression, true, true, receiver_identity);
+        if direct_load {
+            if let Some(ExprLowering::MemberPropertyRead { owner_storage, .. }) =
+                self.expr_lowers.get_mut(&expression)
+            {
+                *owner_storage = true;
+            }
+            (binding.ty != declared_ty).then_some(binding.ty)
+        } else if self.public_backing_type_meets(expression, self.expected) {
+            None
+        } else {
+            (binding.ty != declared_ty).then_some(binding.ty)
+        }
+    }
+
+    /// Whether an explicit backing field's narrower storage type is visible in the current body.
+    /// An effectively public-API `inline` body exposes only the public property type because
+    /// external callers inline it outside the declaring class and module.
+    pub(super) fn explicit_backing_field_type_visible(&self) -> bool {
+        !self.in_effective_public_api_inline()
+    }
+
+    /// Select the expression type and direct-field-load decision for an implicit dispatch-property
+    /// read after receiver selection.
+    pub(super) fn finish_dispatch_property_read(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        read: DispatchPropertyRead,
+    ) -> Ty {
+        let selected_dispatch_property = read.receiver.identity == read.receiver_identity;
+        let direct_load = self.direct_backing_field_load(
+            scope,
+            expression,
+            selected_dispatch_property,
+            read.owner_storage,
+            read.receiver_identity,
+        );
+        if direct_load {
             if let Some(ExprLowering::MemberPropertyRead { owner_storage, .. }) =
                 self.expr_lowers.get_mut(&expression)
             {
                 *owner_storage = true;
             }
         }
-        (binding.ty != declared_ty).then_some(binding.ty)
+        let use_binding_ty = selected_dispatch_property
+            && read.binding_ty != read.declared_ty
+            && (!read.owner_storage
+                || (self.explicit_backing_field_type_visible()
+                    && (direct_load
+                        || !self.public_backing_type_meets(expression, self.expected))));
+        if use_binding_ty {
+            // Lookup already carries the field storage type or flow-narrowed type of this exact
+            // dispatch property. When calling a getter in an `internal` inline function, nested
+            // class, or open override, only use the narrower field type if the public property type
+            // does not already satisfy the expected type.
+            read.binding_ty
+        } else {
+            self.receiver_property_narrowed_read_ty(
+                scope,
+                expression,
+                read.receiver.identity,
+                read.selected_ty,
+            )
+        }
     }
 
     /// Load the explicit backing field only for a dispatch binding compiled into its declaring
-    /// class when the property itself does not dispatch. A nested class calls the getter. An
-    /// `override` that is not `final` is open, so it calls the getter even in the declaring class
-    /// and the field type is a cast of the public result.
+    /// class when the property itself does not dispatch and the body is not inlined outside that
+    /// class. A nested class, a non-private `inline` body, and a non-`final` `override` call the
+    /// getter.
     pub(super) fn direct_backing_field_load(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -270,7 +348,11 @@ impl Checker<'_> {
         owner_storage: bool,
         receiver_identity: (usize, usize),
     ) -> bool {
-        if !selected_dispatch_property || !owner_storage {
+        if !selected_dispatch_property
+            || !owner_storage
+            || !self.explicit_backing_field_type_visible()
+            || self.in_non_private_inline()
+        {
             return false;
         }
         let compiled_into_declaring_class = scope
@@ -429,7 +511,7 @@ impl Checker<'_> {
         property: &ScopedProperty,
         owner_storage_visible: bool,
     ) -> Option<Ty> {
-        if !owner_storage_visible {
+        if !owner_storage_visible || !self.explicit_backing_field_type_visible() {
             return None;
         }
         let declaring_class = scope
@@ -502,6 +584,9 @@ impl Checker<'_> {
         expression: ExprId,
         receiver_ty: Ty,
     ) -> Option<Ty> {
+        if !self.explicit_backing_field_type_visible() {
+            return None;
+        }
         let owner = receiver_ty.non_null().obj_internal()?;
         let ExprLowering::MemberPropertyRead {
             owner: declared_owner,

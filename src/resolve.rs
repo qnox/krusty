@@ -25166,6 +25166,7 @@ struct BodyState {
     fn_closure_reassigned: Vec<ClosureWrite>,
     lexical_class_context: Vec<TypeName>,
     exact_anonymous_class_roots: crate::fx_hash::HashSet<TypeName>,
+    non_private_inline_depth: u32,
 }
 
 enum MemberSlotCall {
@@ -25598,6 +25599,7 @@ impl<'a> Checker<'a> {
             fn_closure_reassigned: std::mem::take(&mut self.fn_closure_reassigned),
             lexical_class_context: std::mem::take(&mut self.lexical_class_context),
             exact_anonymous_class_roots: std::mem::take(&mut self.exact_anonymous_class_roots),
+            non_private_inline_depth: self.inline_access.take_non_private_inline_depth(),
         }
     }
 
@@ -25619,6 +25621,8 @@ impl<'a> Checker<'a> {
         self.fn_closure_reassigned = saved.fn_closure_reassigned;
         self.lexical_class_context = saved.lexical_class_context;
         self.exact_anonymous_class_roots = saved.exact_anonymous_class_roots;
+        self.inline_access
+            .restore_non_private_inline_depth(saved.non_private_inline_depth);
     }
 
     fn reset_body_mutations(&mut self, body: Option<ExprId>) {
@@ -38393,43 +38397,18 @@ impl<'a> Checker<'a> {
                             self.try_member_read(scope, receiver.ty, &n, self.span(e), Some(e))
                         {
                             self.mark_implicit_receiver_selection(e, receiver);
-                            // Receiver depths are relative to the current scope and shift under a
-                            // nearer receiver lambda. The binding's lexical rung is stable: every
-                            // receiver before it was already offered by the scope tower, so the first
-                            // receiver at its rung is the exact dispatch instance carrying this flow.
-                            let selected_dispatch_property = receiver.identity == receiver_identity;
-                            // The field is visible only in the class that declares it, and only
-                            // when the property does not dispatch. A nested class, and an open
-                            // override, call the getter.
-                            if self.direct_backing_field_load(
+                            let ty = self.finish_dispatch_property_read(
                                 scope,
                                 e,
-                                selected_dispatch_property,
-                                owner_storage,
-                                receiver_identity,
-                            ) {
-                                if let Some(ExprLowering::MemberPropertyRead {
+                                explicit_backing_fields::DispatchPropertyRead {
+                                    receiver,
+                                    receiver_identity,
                                     owner_storage,
-                                    ..
-                                }) = self.expr_lowers.get_mut(&e)
-                                {
-                                    *owner_storage = true;
-                                }
-                            }
-                            let ty = if selected_dispatch_property && l.ty != declared_ty {
-                                // Lookup already carries the flow type of this exact dispatch
-                                // property after a narrowing shadow changed it. Otherwise the
-                                // semantic member selection supplies the applied generic type,
-                                // narrowed by a proof about this very receiver's property.
-                                l.ty
-                            } else {
-                                self.receiver_property_narrowed_read_ty(
-                                    scope,
-                                    e,
-                                    receiver.identity,
+                                    binding_ty: l.ty,
+                                    declared_ty,
                                     selected_ty,
-                                )
-                            };
+                                },
+                            );
                             // The member selection reads the symbol table, which still holds the
                             // marker while that member's own type is being determined — and it wins
                             // over the scope binding on purpose (a nearer receiver's same-named
