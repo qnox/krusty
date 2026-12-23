@@ -2675,7 +2675,7 @@ pub(crate) fn result_classifier_reaches(
             .into_iter()
             .any(|(ty, _)| {
                 ty.obj_internal()
-                    .is_some_and(|owner| owner.matches("kotlin/Function"))
+                    .is_some_and(|owner| owner == crate::types::KOTLIN_FUNCTION)
             });
     }
     return_shape_at_expected_owner(source, declared, expected).is_some()
