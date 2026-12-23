@@ -124,7 +124,7 @@ impl BodyLowering<'_> {
         let operand = if operand_ty == Ty::Unit
             && !matches!(operation, crate::fir::FirTypeOperation::SafeCast(_))
         {
-            self.unit_value_after_effect(operand, true)
+            self.unit_value_after_effect(operand, true, expression.origin)
         } else {
             operand
         };

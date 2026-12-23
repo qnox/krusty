@@ -47,7 +47,7 @@ pub enum LambdaReceiverSlot {
     Context(u32),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct ReceiverCaptureIds {
     next: u32,
     assigned: HashMap<ReceiverDeclarationRole, u32>,
