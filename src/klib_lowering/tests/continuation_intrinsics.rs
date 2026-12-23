@@ -85,6 +85,7 @@ impl Declaration {
             KlibBodyCallableShape {
                 class_contract: None,
                 accessor: None,
+                contract: None,
                 name: self.name,
                 kind: self.kind,
                 visibility: crate::types::Visibility::Public,

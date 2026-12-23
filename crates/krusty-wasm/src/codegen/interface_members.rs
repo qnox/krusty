@@ -40,7 +40,8 @@ use super::super::objects::REFERENCE;
 use super::super::runtime::Runtime;
 use super::callable_registry::CallableRegistry;
 use super::classes::{
-    accessor_function, field_carrier, Accessor, BridgedMember, FileClasses, OverrideBridge,
+    accessor_function, field_carrier, field_getter_results, Accessor, BridgedMember, FileClasses,
+    OverrideBridge,
 };
 use super::laid_out_classes::{
     BridgeRejection, DependencyImplementation, ResultAdapter, SignatureAdapters,
@@ -453,6 +454,24 @@ impl FileRecorder<'_, '_, '_> {
                 )
                 .map(Some)
             }
+            InterfaceEntry::Slot(Slot::DeclaredBridge {
+                parameters,
+                result,
+                target_slot,
+                target,
+            }) => {
+                let implementation = match target_slot {
+                    Some(slot) => self.slot_function(*slot)?,
+                    None => self.slot_entry(&Slot::Function(*target))?,
+                };
+                let target = &ir.functions[*target as usize];
+                self.thunk(
+                    (parameters, *result),
+                    (&target.params, target.ret),
+                    implementation,
+                )
+                .map(Some)
+            }
             InterfaceEntry::Slot(Slot::AccessorBridge {
                 declared,
                 implemented,
@@ -598,11 +617,12 @@ impl FileRecorder<'_, '_, '_> {
             }
             Slot::FieldGetter { class, field } | Slot::FieldSetter { class, field } => {
                 let setter = matches!(slot, Slot::FieldSetter { .. });
-                let value = field_carrier(self.program.module, ir, *class, *field)?;
                 let signature = if setter {
+                    let value = field_carrier(self.program.module, ir, *class, *field)?;
                     (vec![REFERENCE, value], Vec::new())
                 } else {
-                    (vec![REFERENCE], vec![value])
+                    let results = field_getter_results(self.program.module, ir, *class, *field)?;
+                    (vec![REFERENCE], results)
                 };
                 let ty = self
                     .program

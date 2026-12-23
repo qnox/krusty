@@ -463,9 +463,15 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         // names no module function or property (one a plugin synthesized, or a dependency member
         // the class overrides) is matched among the owner's methods by its signature.
         let fid = match target {
-            Some(krusty::ir::IrVirtualTarget::Function(
-                krusty::fir::ResolvedFunctionOverrideTarget::Module(callable),
-            )) => ir
+            Some(
+                krusty::ir::IrVirtualTarget::Function(
+                    krusty::fir::ResolvedFunctionOverrideTarget::Module(callable),
+                )
+                | krusty::ir::IrVirtualTarget::DelegatedFunction {
+                    overridden: krusty::fir::ResolvedFunctionOverrideTarget::Module(callable),
+                    ..
+                },
+            ) => ir
                 .checked_callable_functions
                 .get(&callable)
                 .copied()
@@ -476,9 +482,23 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 )
                 | krusty::ir::IrVirtualTarget::PropertySetter(
                     krusty::fir::ResolvedPropertyOverrideTarget::Module(property),
-                ),
+                )
+                | krusty::ir::IrVirtualTarget::DelegatedPropertyGetter {
+                    overridden: krusty::fir::ResolvedPropertyOverrideTarget::Module(property),
+                    ..
+                }
+                | krusty::ir::IrVirtualTarget::DelegatedPropertySetter {
+                    overridden: krusty::fir::ResolvedPropertyOverrideTarget::Module(property),
+                    ..
+                },
             ) => {
-                let setter = matches!(target, Some(krusty::ir::IrVirtualTarget::PropertySetter(_)));
+                let setter = matches!(
+                    target,
+                    Some(
+                        krusty::ir::IrVirtualTarget::PropertySetter(_)
+                            | krusty::ir::IrVirtualTarget::DelegatedPropertySetter { .. }
+                    )
+                );
                 let accessor = match ir.local_property_layouts.get(&property) {
                     Some(krusty::ir::IrLocalPropertyLayout::Member {
                         getter,
@@ -673,7 +693,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             ));
         };
         let ty = self.file.ir.classes[class as usize].fields[field as usize].ty;
-        self.load_field(object, class, field, ty).map(Some)
+        self.load_field(object, class, field, ty)
     }
 
     fn direct_property_write(
@@ -999,6 +1019,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let selected_parameters = selected_parameters.ok_or_else(outside)?;
                 let selected_result = selected_result.ok_or_else(outside)?;
                 let checked = krusty::ir::Callee::External {
+                    delegated_forwarder: None,
                     target,
                     default_provider: None,
                     params: selected_parameters.to_vec(),
