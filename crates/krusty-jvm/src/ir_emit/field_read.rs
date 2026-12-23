@@ -1,5 +1,6 @@
 //! JVM realization of checked instance-field reads.
 
+use super::null_assertions::PropertyReadRealization;
 use super::{
     field_in_static_storage, instance_field_jvm_name, jvm_value_ty, slot_words, static_accessors,
     type_descriptor, Emitter,
@@ -103,17 +104,10 @@ impl Emitter<'_> {
             let baseline = code.stack_height();
             self.emit_value(receiver, code);
             code.invokestatic(method, 1, slot_words(field_ty) as i32);
-            if let Some(property) = self.ir.classes[class as usize]
-                .properties
-                .iter()
-                .find(|property| property.backing_field == Some(index))
-            {
-                let accessor = crate::private_static_access::member_property_accessor_name(
-                    &krusty::names::property_getter_name(&property.name),
-                    false,
-                );
-                self.record_property_read_check_name(expression, format!("{accessor}(...)"));
-            }
+            self.record_property_read_realization(
+                expression,
+                PropertyReadRealization::SyntheticAccessor,
+            );
             if super::bottom_values::is_non_null_nothing(field_semantic_ty)
                 && self.completes_bottom_value(expression)
             {
@@ -136,7 +130,10 @@ impl Emitter<'_> {
             self.emit_value(receiver, code);
             let field_ref = self.cw.fieldref(&owner, &name, &type_descriptor(field_ty));
             code.getfield(field_ref, slot_words(field_ty) as i32);
-            self.record_property_read_check_name(expression, source_name.clone());
+            self.record_property_read_realization(
+                expression,
+                PropertyReadRealization::Named(source_name.clone()),
+            );
         }
         // A `lateinit var` read throws while the field is still null. The bridge above performs a
         // raw field read, so the use site keeps the same guard as a direct read.

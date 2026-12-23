@@ -4,11 +4,26 @@ use super::Emitter;
 use krusty::ir::{ExprId, NullCheck};
 use krusty::jvm::classfile::CodeBuilder;
 
+/// How a read of a Kotlin property was physically realized, which kotlinc's platform-value check
+/// message names.
+pub(super) enum PropertyReadRealization {
+    /// The field or accessor the read emitted, as the message names it.
+    Named(String),
+    /// The synthetic accessor of the property's getter, read from another class.
+    SyntheticAccessor,
+}
+
 impl Emitter<'_> {
     /// Remember how the property read `read` was physically realized, for the platform-value
     /// check that may wrap it.
-    pub(super) fn record_property_read_check_name(&mut self, read: ExprId, described: String) {
-        self.operand_lines.property_read_check_name = Some((read, described));
+    pub(super) fn record_property_read_realization(
+        &mut self,
+        read: ExprId,
+        realization: PropertyReadRealization,
+    ) {
+        self.operand_lines
+            .property_read_realizations
+            .insert(read, realization);
     }
 
     /// Check the reference on top of the stack against null, leaving it in place.
@@ -30,10 +45,14 @@ impl Emitter<'_> {
         // in its failure (`getenv(...) must not be null`); `x!!` has no such name and uses the
         // one-argument form. Both consume the duplicate and leave the value in place.
         let m = match check {
-            NullCheck::Named { message, .. } => {
+            NullCheck::Named {
+                message,
+                kotlin_property,
+                ..
+            } => {
                 // kotlinc describes a Kotlin property by how the read was realized: the field of
                 // a direct read, the synthetic accessor of a read from another class. The checker
-                // only knew the declaration, and named its getter.
+                // names the property, and the emitter formats the realization it chose.
                 let read = match self.ir.expr(operand) {
                     krusty::ir::IrExpr::PropertyRead {
                         operation: Some(operation),
@@ -41,16 +60,24 @@ impl Emitter<'_> {
                     } => *operation,
                     _ => operand,
                 };
-                let realized = self
-                    .operand_lines
-                    .property_read_check_name
-                    .take()
-                    .filter(|(realized, _)| *realized == read)
-                    .filter(|_| message.starts_with("<get-"));
-                match realized {
-                    Some((_, described)) => code.push_string(&described, self.cw),
-                    None => code.push_string(message, self.cw),
-                }
+                let realization = kotlin_property.as_ref().and_then(|property| {
+                    let realization = self
+                        .operand_lines
+                        .property_read_realizations
+                        .remove(&read)?;
+                    Some(match realization {
+                        PropertyReadRealization::Named(described) => described,
+                        PropertyReadRealization::SyntheticAccessor => {
+                            let accessor =
+                                crate::private_static_access::member_property_accessor_name(
+                                    &krusty::names::property_getter_name(property),
+                                    false,
+                                );
+                            format!("{accessor}(...)")
+                        }
+                    })
+                });
+                code.push_string(realization.as_deref().unwrap_or(message), self.cw);
                 self.cw.methodref(
                     "kotlin/jvm/internal/Intrinsics",
                     "checkNotNullExpressionValue",

@@ -156,6 +156,10 @@ pub enum FirSamMethod {
 pub struct FirPlatformNarrowing {
     /// The checked producer's name; `None` for a value kotlinc cannot name, such as a block's.
     pub message: Option<Box<str>>,
+    /// The Kotlin-declared property whose read is the checked value. kotlinc describes such a read
+    /// by how it is realized (the field, or a synthetic accessor), which only the emitter chooses,
+    /// so the check carries the property instead of a description.
+    pub kotlin_property: Option<Box<str>>,
     /// The consumer the narrowed value reaches.
     pub site: FirPlatformNarrowingSite,
 }
