@@ -115,7 +115,9 @@ pub fn ktype_arguments_targets(
 
 /// The stdlib constructor that builds a `KType`'s `arguments`, as a file-level runtime
 /// construction, when the platform declares it.
-pub fn projection_list(provider: &dyn SemanticPlatform) -> Option<crate::ir::IrRuntimeConstruction> {
+pub fn projection_list(
+    provider: &dyn SemanticPlatform,
+) -> Option<crate::ir::IrRuntimeConstruction> {
     crate::resolve::selected_ktype_projection_list(provider).map(|construction| {
         crate::ir::IrRuntimeConstruction {
             classifier: construction.classifier,

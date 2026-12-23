@@ -1005,7 +1005,9 @@ impl super::Emitter<'_> {
                         )
                     }
                     krusty::ir::IrIntrinsic::KTypeArguments { .. } => {
-                        unreachable!("only a target that stores a type's arguments builds this read")
+                        unreachable!(
+                            "only a target that stores a type's arguments builds this read"
+                        )
                     }
                     // kotlinc's string concatenation renders a value-class operand through the
                     // class's own `toString-impl`, not the `toString()` intrinsic an explicit call
