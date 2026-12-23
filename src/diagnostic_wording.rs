@@ -305,6 +305,14 @@ pub(crate) fn unresolved_label() -> NamedMessage {
     }
 }
 
+/// `UNDERSCORE_IS_RESERVED`: a declaration named with underscores only and without back-ticks.
+pub(crate) fn underscore_is_reserved() -> NamedMessage {
+    NamedMessage {
+        name: names::UNDERSCORE_IS_RESERVED,
+        message: "Names _, __, ___, ... are reserved in Kotlin.".to_string(),
+    }
+}
+
 /// `CANNOT_CHECK_FOR_ERASED`: a runtime type test whose target's arguments the operand's type does
 /// not prove.
 pub(crate) fn cannot_check_for_erased(rendered: &str) -> NamedMessage {
