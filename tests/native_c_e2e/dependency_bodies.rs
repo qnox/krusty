@@ -641,6 +641,85 @@ fn an_official_library_body_reads_and_writes_the_fields_of_an_interop_struct() {
     );
 }
 
+const ARRAY_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import fixture.arrays.krusty_fixture_samples
+import fixture.arrays.krusty_samples
+import kotlinx.cinterop.get
+import kotlinx.cinterop.pointed
+import kotlinx.cinterop.set
+
+fun describe(): String {
+    val samples = krusty_fixture_samples()!!.pointed
+    val before = \"${samples.tag},${samples.values[0]},${samples.values[2]},${samples.small[1]},${samples.ratio}\"
+    samples.values[1] = 70
+    return \"$before;${samples.values[1]},${samples.values[3]},${samples.ratio}\"
+}
+";
+
+const ARRAY_CONSUMER: &str = "\
+import lib.describe
+
+fun box(): String {
+    val text = describe()
+    return if (text == \"5,10,30,2,0.25;70,40,0.25\") \"OK\" else \"wrong: $text\"
+}
+";
+
+/// The C record `krusty_fixture_samples` answers: in-place arrays before and after a scalar.
+const ARRAY_IMPLEMENTATION: &str = "\
+struct krusty_samples {
+    signed char tag;
+    int values[4];
+    short small[3];
+    double ratio;
+};
+static struct krusty_samples samples = {5, {10, 20, 30, 40}, {1, 2, 3}, 0.25};
+struct krusty_samples *krusty_fixture_samples(void) {
+    return &samples;
+}
+";
+
+#[test]
+fn an_official_library_body_reads_and_writes_the_in_place_arrays_of_an_interop_struct() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let arrays = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/native_cinterop/struct_array_members.klib");
+    let Some(library) = official_library(
+        &scratch.0,
+        ARRAY_PRODUCER,
+        &["-l".to_owned(), arrays.display().to_string()],
+    ) else {
+        return require("the Kotlin/Native distribution");
+    };
+    let mut objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(arrays),
+            KlibLibraryInput::dependency(library),
+        ],
+        ARRAY_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    objects.push(c_object(
+        &c_compiler().expect("a host C compiler"),
+        &scratch.0,
+        ARRAY_IMPLEMENTATION,
+    ));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "the library body reads and writes the C record's arrays in place at their offsets"
+    );
+}
+
 const GENERIC_PRODUCER: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 package lib
