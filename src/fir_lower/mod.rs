@@ -263,7 +263,11 @@ pub(crate) fn lower_body_with_context(
     local_callables: &mut FileLoweringContext,
 ) -> Result<LoweredFirBody, FirLoweringFailure> {
     let owner = body.owner();
-    ir.source_line_count = ir.source_line_count.max(body.source_line_count());
+    // A default value kept for an override is checked in the file that declares the default: its
+    // line count is that file's, and the file lowered here keeps its own.
+    if !body.is_default_fragment() {
+        ir.source_line_count = ir.source_line_count.max(body.source_line_count());
+    }
     local_callables::record_lifting_sites(&body, index, ir)?;
     interface_delegation::record_delegate_calls(&body, ir);
     #[cfg(feature = "trace")]
