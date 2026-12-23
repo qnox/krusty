@@ -591,12 +591,13 @@ pub enum IrExpr {
         /// suspension unless the value is still needed.
         named: bool,
     },
-    /// A built-in operator over primitive operands, carrying its checked zero-divisor outcome.
+    /// Built-in operator over primitive operands, with checked zero-divisor and operator provenance.
     PrimitiveBinOp {
         op: IrBinOp,
         lhs: ExprId,
         rhs: ExprId,
         zero_divisor: Option<ZeroDivisorCheck>,
+        source_operator: bool,
     },
     /// Source `==`/`!=` whose mode was fixed by checking. Inlining copies `mode` unchanged; a
     /// backend realizes it and does not choose IEEE versus structural equality from the operand
@@ -1069,7 +1070,7 @@ pub enum IrEnclosure {
     /// A suspend lambda's body. Whether the lambda is a scope of its own is the backend's: one it
     /// realizes as a class of its own encloses what the body declares, and otherwise the body's
     /// declarations belong to the scope the lambda is written in (see
-    /// [`IrFile::lambda_enclosures`]).
+    /// [`FunctionFacts::written_in`]).
     Lambda(FunId),
     /// A source property accessor. The common IR keeps the property identity and accessor role;
     /// each backend resolves that pair through its finalized property realization.
@@ -1645,8 +1646,6 @@ pub struct IrFile {
     /// by expression id. A target that realizes one as a class of its own records that class's
     /// enclosure.
     pub callable_reference_enclosures: crate::fx_hash::HashMap<u32, IrEnclosure>,
-    /// The scope each [`IrEnclosure::Lambda`] lambda is written in, by the lambda's function.
-    pub lambda_enclosures: crate::fx_hash::HashMap<FunId, IrEnclosure>,
     /// Every lifting site the file's bodies declare (see [`crate::fir::FirLiftingSite`]), by
     /// sequence and source position: the step's source name, and whether it is lifted at all.
     pub lifting_sequences:

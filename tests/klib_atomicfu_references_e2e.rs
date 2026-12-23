@@ -33,6 +33,8 @@ const INIT_BLOCK: &str =
     include_str!("box_regressions/multimodule/DependencyObjectLiteralWithInitBlock.kt");
 const NULLABLE_ASSERTION: &str =
     include_str!("box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt");
+const ANONYMOUS_SET: &str =
+    include_str!("box_regressions/multimodule/DependencyReturnsSetOfAnonymousObject.kt");
 const CONTINUATION_BOUND: &str =
     include_str!("box_regressions/multimodule/DependencyContinuationBoundOfAClassFormal.kt");
 const LATEINIT_INITIALIZATION: &str =
@@ -45,6 +47,8 @@ const PRIVATE_BOUND: &str =
     include_str!("box_regressions/multimodule/DependencyInlineBoundOfAPrivateNestedClassifier.kt");
 const FUNCTION_REFERENCE_NAME: &str =
     include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt");
+const SMART_CAST_FLOATING_POINT: &str =
+    include_str!("box_regressions/multimodule/DependencyBodyComparesSmartCastFloatingPoint.kt");
 const GENERIC_CONSTRUCTOR_REFERENCE: &str =
     include_str!("box_regressions/multimodule/DependencyReferencesGenericConstructor.kt");
 const PRIVATE_SETUP: &str = include_str!(
@@ -57,6 +61,8 @@ const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependenc
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
 const NESTED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNestedLambdas.kt");
 const OUTER: &str = include_str!("box_regressions/multimodule/atomicfuDependencyOuterAtomic.kt");
+const PRIVATE_CLASS_INLINE: &str =
+    include_str!("box_regressions/multimodule/atomicfuDependencyPrivateClassInlineMember.kt");
 const NOT_NULL: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNotNull.kt");
 const GENERIC_RECEIVER: &str =
     include_str!("box_regressions/multimodule/atomicfuDependencyGenericReceiver.kt");
@@ -166,8 +172,18 @@ fn a_dependency_inline_member_bounded_by_a_private_nested_interface_runs() {
 }
 
 #[test]
+fn a_dependency_returns_a_set_of_an_anonymous_object_as_its_supertype() {
+    atomicfu_consumer_runs(ANONYMOUS_SET, &[]);
+}
+
+#[test]
 fn a_dependency_reads_the_name_of_a_function_reference() {
     atomicfu_consumer_runs(FUNCTION_REFERENCE_NAME, &[]);
+}
+
+#[test]
+fn a_dependency_compares_a_smart_cast_floating_point_operand() {
+    atomicfu_consumer_runs(SMART_CAST_FLOATING_POINT, &[]);
 }
 
 #[test]
@@ -229,6 +245,17 @@ fn a_dependency_asserts_its_reference_atomic_read_non_null() {
 #[test]
 fn a_dependency_asserts_its_reference_atomic_read_non_null_in_a_lambda_it_passes() {
     atomicfu_consumer_runs(NOT_NULL, &["-Xklib-ir-inliner=disabled"]);
+}
+
+/// A private inline member of an open class is expanded at its calls, not dispatched.
+#[test]
+fn a_dependency_private_class_inline_member_updates_its_atomic() {
+    atomicfu_consumer_runs(PRIVATE_CLASS_INLINE, &[]);
+}
+
+#[test]
+fn a_dependency_private_class_inline_member_call_updates_its_atomic() {
+    atomicfu_consumer_runs(PRIVATE_CLASS_INLINE, &["-Xklib-ir-inliner=disabled"]);
 }
 
 /// A member of a generic class is called on a reference atomic's read, which the field intrinsic
