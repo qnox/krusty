@@ -255,7 +255,12 @@ impl Builder<'_> {
         };
         self.add(
             IrExpr::Call {
-                callee: Box::new(external(function.function, function.instantiated(element), list_ty, element)),
+                callee: Box::new(external(
+                    function.function,
+                    function.instantiated(element),
+                    list_ty,
+                    element,
+                )),
                 dispatch_receiver: None,
                 args,
             },
