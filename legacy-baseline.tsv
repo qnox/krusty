@@ -40,7 +40,7 @@
 # Call selection without a shared applicability ranking.
 171	fns	select_
 # The temporary signature bridge, which must disappear.
-30906	lines	src/resolve/streaming_signature_bridge*
+30885	lines	src/resolve/streaming_signature_bridge*
 # Design debt that the diagnostics and byte-identity fixes remove. Each row only falls.
 # Diagnostic sites that build an error inline instead of naming it.
 370	matches	\.error\(	src/resolve.rs	src/resolve/**

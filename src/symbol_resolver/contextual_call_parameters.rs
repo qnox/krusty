@@ -107,7 +107,19 @@ fn typed_argument_evidence<'a>(
 /// Only parameter positions that contribute to generic inference participate, and multiple integer
 /// literals mapped to the same formal accumulate together so a callable-reference candidate is
 /// admitted only when it accepts every constant magnitude.
-pub(crate) fn integer_literal_lower_bounds(
+pub(crate) fn integer_literal_lower_bounds_beside(
+    selected: &FunctionInfo,
+    kinds: &[CallArgKind],
+    beside_reference: bool,
+) -> IntegerLiteralBounds {
+    if beside_reference {
+        integer_literal_lower_bounds(selected, kinds)
+    } else {
+        IntegerLiteralBounds::EMPTY
+    }
+}
+
+fn integer_literal_lower_bounds(
     selected: &FunctionInfo,
     kinds: &[CallArgKind],
 ) -> IntegerLiteralBounds {

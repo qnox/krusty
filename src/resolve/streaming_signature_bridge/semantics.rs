@@ -1767,31 +1767,13 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             )
             && self
                 .with_resolver(scope, |resolver| {
-                    let has_bare = |candidate: &crate::libraries::FunctionInfo| {
-                        candidate
-                            .generic_sig
-                            .as_ref()
-                            .is_some_and(crate::symbol_resolver::has_bare_bounded_formal_parameter)
-                    };
-                    Some(
-                        resolver
-                            .accessible_top_level_candidates(spelling)
-                            .iter()
-                            .any(has_bare)
-                            || self
-                                .implicit_receivers(scope)
-                                .into_iter()
-                                .chain(self.enclosing_lexical_singleton_receivers(scope))
-                                .any(|receiver| {
-                                    resolver
-                                        .receiver_callables(receiver, spelling)
-                                        .into_parts()
-                                        .0
-                                        .overloads
-                                        .iter()
-                                        .any(has_bare)
-                                }),
-                    )
+                    let receivers = self
+                        .implicit_receivers(scope)
+                        .into_iter()
+                        .chain(self.enclosing_lexical_singleton_receivers(scope));
+                    Some(crate::symbol_resolver::call_has_bare_bounded_candidate(
+                        resolver, spelling, receivers,
+                    ))
                 })
                 .unwrap_or(false);
         if !crate::resolve::signature_call_expectations::call_expectation_lookup_required(
@@ -1933,13 +1915,8 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 ) {
                     specialized_parameters = parameters;
                 }
-                let integer_literal_bounds = if beside_reference {
-                    crate::symbol_resolver::contextual_call_parameters::integer_literal_lower_bounds(
-                        &selected, &kinds,
-                    )
-                } else {
-                    crate::fir::IntegerLiteralBounds::EMPTY
-                };
+                let integer_literal_bounds = crate::symbol_resolver::integer_literal_lower_bounds_beside(
+&selected, &kinds, beside_reference);
                 crate::trace_compiler!(
                     "signature",
                     "call expectation specialization {spelling} type_arguments={resolved_type_arguments:?} arguments={kinds:?} parameters={specialized_parameters:?}",
