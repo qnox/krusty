@@ -38,13 +38,9 @@ arrays/forInUnsignedArray/forInUnsignedArrayWithIndex.kt
 arrays/forInUnsignedArray/forInUnsignedArrayWithIndexNoElementVar.kt
 arrays/forInUnsignedArray/forInUnsignedArrayWithIndexNoIndexVar.kt
 arrays/genericArrayInObjectLiteralConstructor.kt
-arrays/inlineInitializer.kt
 arrays/kt1291.kt
-arrays/kt42932.kt
 arrays/kt47483.kt
 arrays/kt503.kt
-arrays/kt945.kt
-arrays/multiArrayConstructors.kt
 arrays/primitiveArrays.kt
 arrays/stdlib.kt
 assert/alwaysEnable.kt
@@ -54,9 +50,7 @@ basics/spread_operator_0.kt
 basics/unchecked_cast6.kt
 basics/unit4.kt
 bce/bceCases.kt
-bce/delegatedProperty.kt
 bce/forEachIndexedTest.kt
-bce/inheritance.kt
 binaryOp/overflowChar.kt
 boxing/boxing5.kt
 boxing/boxing8.kt
@@ -102,7 +96,6 @@ callableReference/adaptedReferences/suspendConversion/inlineWithExtensionPropert
 callableReference/adaptedReferences/suspendConversion/inlineWithParameters.kt
 callableReference/adaptedReferences/suspendConversion/propertyReferenceToSuspendFunction.kt
 callableReference/adaptedReferences/suspendUnitConversion.kt
-callableReference/adaptedReferences/varargViewedAsArray.kt
 callableReference/adaptedReferences/varargViewedAsPrimitiveArray.kt
 callableReference/adaptedReferences/varargWithDefaultValue.kt
 callableReference/arrayConstructorArgument.kt
@@ -163,7 +156,6 @@ classes/kt343.kt
 classes/kt471.kt
 classes/kt496.kt
 classes/kt5347.kt
-classes/kt633.kt
 classes/kt723.kt
 classes/kt8011a.kt
 classes/nestedInitBlocksWithLambda.kt
@@ -447,11 +439,9 @@ coroutines/varSpilling/kt85203_2.kt
 coroutines/varSpilling/nullSpilling.kt
 coroutines/varSpilling/refinedIntTypesAnalysis.kt
 coroutines/varargCallFromSuspend.kt
-cycles/cycle_for.kt
 dataClasses/components/kt49812.kt
 dataClasses/dnnInPropertyType.kt
 dataClasses/propertyOfDnnType.kt
-dataClasses/toString/arrayParams.kt
 dataClasses/toString/unitComponent.kt
 dataClasses/unitComponent.kt
 deadCodeElimination/intersectingVariableRange.kt
@@ -995,7 +985,6 @@ ranges/forInDownTo/forNullableIntInDownTo.kt
 ranges/forInIndices/forInArrayListIndices.kt
 ranges/forInIndices/forNullableIntInArrayIndices.kt
 ranges/forInIndices/forNullableIntInCollectionIndices.kt
-ranges/forInIndices/kt43159_GenericArray.kt
 ranges/forInUntil/forInUntilChar.kt
 ranges/forInUntil/forInUntilInt.kt
 ranges/forInUntil/forInUntilLong.kt
@@ -1169,7 +1158,6 @@ regressions/valueClassWritablePropertyAcrossFiles.kt
 regressions/varargReferenceTypeVariableInput.kt
 regressions/wasmClassLiterals.kt
 regressions/wasmErasedAnyToString.kt
-reified/arraysReification/jaggedArray.kt
 reified/arraysReification/jaggedDeep.kt
 reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
