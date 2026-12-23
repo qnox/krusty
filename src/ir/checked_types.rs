@@ -45,10 +45,12 @@ impl IrFile {
                 }
                 IrExpr::Checked(checked_op)
                     if let IrCheckedOperation::RangeLoop {
-                        variable, counter, ..
+                        variable,
+                        variable_ty,
+                        ..
                     } = &**checked_op =>
                 {
-                    declare(*variable, *counter)
+                    declare(*variable, *variable_ty)
                 }
                 _ => {}
             }
@@ -254,6 +256,8 @@ mod tests {
         let loop_ = file.add_expr(IrExpr::Checked(Box::new(IrCheckedOperation::RangeLoop {
             variable: 8,
             variable_name: None,
+            destructuring_container: false,
+            variable_ty: Ty::Long,
             counter: Ty::Long,
             source: IrProgressionSource::Literal {
                 operation: crate::fir::FirRangeOperation::Through,

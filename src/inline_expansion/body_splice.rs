@@ -48,6 +48,9 @@ pub(crate) struct SplicedInlineBody {
     pub(crate) produced: SplicedResult,
     /// Each expression of the function's body, with its copy.
     pub(crate) copies: HashMap<ExprId, ExprId>,
+    /// The inline copies the expansion itself added while leaving the body's returns (the breaks
+    /// that replace them and the stores of their values), which no expression of the body owns.
+    pub(crate) synthesized: Vec<ExprId>,
 }
 
 pub(crate) enum SplicedResult {
@@ -149,19 +152,26 @@ pub(crate) fn splice_inline_body(
 
     let protected = protected_lambda_bodies(ir, body);
     let (cloned_root, cloned) = crate::ir::clone_expression_dag(ir, body);
-    let highest_local = cloned
+    // Number the locals densely. A body an earlier expansion already filled carries indices from
+    // that expansion's numbering, so spacing them by their highest index would make every nested
+    // expansion reserve the sum of the numbering below it and overflow after a few dozen levels.
+    let mut local_indices = cloned
         .values()
         .filter(|copy| !protected.contains(*copy))
-        .filter_map(|copy| value_indices(ir.expr(*copy)).into_iter().max())
+        .flat_map(|copy| value_indices(ir.expr(*copy)))
         .filter(|index| *index >= parameter_count)
-        .max();
-    let local_count = highest_local
-        .map(|highest| highest + 1 - parameter_count)
-        .unwrap_or(0);
+        .collect::<Vec<_>>();
+    local_indices.sort_unstable();
+    local_indices.dedup();
     let local_base = *next_temporary;
-    *next_temporary = local_base
-        .checked_add(local_count)
+    *next_temporary = u32::try_from(local_indices.len())
+        .ok()
+        .and_then(|count| local_base.checked_add(count))
         .ok_or(InlineBodySpliceFailure::ValueIdentityOverflow)?;
+    let local_slot = |index: u32| {
+        let rank = local_indices.binary_search(&index).ok()?;
+        local_base.checked_add(u32::try_from(rank).ok()?)
+    };
 
     let mut copies = cloned
         .iter()
@@ -195,7 +205,7 @@ pub(crate) fn splice_inline_body(
                 .ok_or(InlineBodySpliceFailure::MissingCopy)?,
             parameter_count,
             &operand_slots,
-            local_base,
+            &local_slot,
         )
         .ok_or(InlineBodySpliceFailure::ValueRebase)?;
         if let IrExpr::Return(value) = ir.expr(copy).clone() {
@@ -212,6 +222,7 @@ pub(crate) fn splice_inline_body(
     let result_ty =
         crate::types::ty_subst_keep_unbound(ir.functions[function as usize].ret, bindings);
     let close_line = ir.function_position(function).close_line;
+    let first_synthesized = ir.exprs.len();
     let produced = finish_expansion(
         ir,
         FinishedCopy {
@@ -224,10 +235,15 @@ pub(crate) fn splice_inline_body(
         },
         next_temporary,
     )?;
+    let synthesized = (first_synthesized..ir.exprs.len())
+        .filter_map(|id| ExprId::try_from(id).ok())
+        .filter(|&id| ir.is_inline_copy(id))
+        .collect();
     Ok(SplicedInlineBody {
         statements,
         produced,
         copies: cloned,
+        synthesized,
     })
 }
 

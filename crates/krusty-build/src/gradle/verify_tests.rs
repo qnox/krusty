@@ -74,9 +74,10 @@ fn verify_task_reports_krusty_against_kotlinc() {
         ["verify-compile", "verify-compile", "verify-report"],
         "{runs:?}"
     );
-    // Each verified compilation is keyed by its own classpath fingerprint.
+    // Only supported compilations are keyed by a classpath fingerprint; the refused test
+    // compilation skips fingerprinting.
     let fingerprints = invocations(&read_invocation_log(&fixture.fingerprints).expect("log"));
-    assert_eq!(fingerprints.len(), 2, "{fingerprints:?}");
+    assert_eq!(fingerprints.len(), 1, "{fingerprints:?}");
 
     for report in ["krusty-verify.html", "krusty-verify.md"] {
         assert!(report_dir.join(report).is_file(), "{report}");

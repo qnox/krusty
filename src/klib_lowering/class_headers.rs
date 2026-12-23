@@ -42,6 +42,23 @@ fn mismatch(detail: &str) -> KlibBodyDeclineReason {
     KlibBodyDeclineReason::SignatureMismatch(detail.to_owned())
 }
 
+/// A serialized classifier and its published metadata both declare it external.
+pub(super) fn authenticate_external_classifier(
+    contract: &KlibBodyClassContract,
+    class: &KlibIrClass,
+) -> Result<(), KlibBodyDeclineReason> {
+    if !contract.is_external
+        || !crate::metadata::semantic::class_is_external(class.base.flags)
+        || class.base.symbol.kind != KlibIrSymbolKind::Class
+        || class.base.symbol.signature != KlibIrSignature::Public(contract.signature.clone())
+    {
+        return Err(mismatch(
+            "the serialized JavaScript classifier disagrees with its external metadata",
+        ));
+    }
+    Ok(())
+}
+
 /// Semantic type conversion interns class paths, so prove the raw identity, including its mask,
 /// before using a member's dispatch receiver as a semantic class application.
 pub(super) fn authenticate_receiver(
@@ -346,6 +363,9 @@ fn bind_class_parameters<'b>(
             return Err(mismatch(
                 "the serialized class upper bounds disagree with its provider",
             ));
+        }
+        for (&id, &bound) in parameter.supertypes.iter().zip(&bounds) {
+            types.record_bound_classifier(arena, id, bound);
         }
         if !types.record_bounds(parameters.formals[index], parameters.bounds[index].clone())
             || !types.record_variance(parameters.formals[index], parameters.variances[index])

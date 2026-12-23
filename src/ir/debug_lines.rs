@@ -108,7 +108,7 @@ impl IrFile {
             .copied()
     }
 
-    pub(crate) fn mark_fallthrough_return_line(&mut self, returned: ExprId, line: u32) {
+    pub fn mark_fallthrough_return_line(&mut self, returned: ExprId, line: u32) {
         self.generated_lines
             .fallthrough_returns
             .insert(returned, line);
@@ -144,6 +144,12 @@ impl IrFile {
 
     pub fn dispatch_line(&self, call: ExprId) -> Option<u32> {
         self.generated_lines.dispatches.get(&call).copied()
+    }
+
+    pub fn move_dispatch_line(&mut self, source: ExprId, target: ExprId) {
+        if let Some(line) = self.generated_lines.dispatches.remove(&source) {
+            self.generated_lines.dispatches.insert(target, line);
+        }
     }
 
     pub fn mark_positionless(&mut self, expression: ExprId) {

@@ -224,6 +224,8 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         floating_point_text_at_run_time: _,
         string_length_at_run_time: _,
         null_receiver_is_unchecked: _,
+        equality_receiver_is_unchecked: _,
+        primitive_bound_crashes: _,
         file_annotations: _,
         file_annotations_attached: _,
         functions: _,
@@ -241,6 +243,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         referenced_module_properties: _,
         referenced_module_classifiers: _,
         classifier_hierarchies: _,
+        superclass_chains: _,
         inherited_defaults: _,
         function_slot_families: _,
         custom_serializer_constructions: _,
@@ -327,6 +330,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         runtime_bindings: _,
         enum_initializers: _,
         host_imports: _,
+        js_externals: _,
         dependency_file_initializers: _,
         class_declared_spellings: _,
         class_superclass_positions: _,
@@ -733,6 +737,7 @@ mod tests {
         let mut ir = IrFile::default();
         let argument = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
         let source_callee = Callee::External {
+            delegated_forwarder: None,
             target: crate::fir::ExternalCallableId::from_raw(3),
             default_provider: None,
             params: vec![Ty::Int],

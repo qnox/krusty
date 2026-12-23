@@ -15,6 +15,7 @@
 
 mod published_slots;
 
+pub use super::module_classes::DelegatedForwarderKey;
 pub use published_slots::PublishedClassSlots;
 
 use crate::fx_hash::{HashMap, HashSet};
@@ -149,6 +150,7 @@ pub struct ModuleSlotPlan {
     tables: HashMap<TypeName, Result<PlannedTable, Unsupported>>,
     /// What each planned member takes after its dispatch receiver and answers.
     signatures: HashMap<PlanKey, (Box<[Ty]>, Ty)>,
+    delegated_forwarders: HashMap<DelegatedForwarderKey, PlanKey>,
     interfaces: ModuleInterfaces,
 }
 
@@ -280,13 +282,18 @@ impl ModuleSlotPlan {
                 }
             }
         }
+        let mut delegated_forwarders = HashMap::default();
         for (name, class) in classes.iter() {
             for (ordinal, forwarder) in class.forwarders.iter().enumerate() {
+                let key = PlanKey::Forwarder {
+                    class: name,
+                    ordinal: u32::try_from(ordinal).expect("too many forwarders"),
+                };
+                if let Some(source) = forwarder.source {
+                    delegated_forwarders.insert(source, key);
+                }
                 signatures.insert(
-                    PlanKey::Forwarder {
-                        class: name,
-                        ordinal: u32::try_from(ordinal).expect("too many forwarders"),
-                    },
+                    key,
                     carried(&forwarder.parameters, forwarder.result, forwarder.suspend),
                 );
             }
@@ -294,8 +301,14 @@ impl ModuleSlotPlan {
         Self {
             tables: planner.tables,
             signatures,
+            delegated_forwarders,
             interfaces: ModuleInterfaces::build(classes, representation),
         }
+    }
+
+    /// The planned slot key for a checked interface-delegation forwarder.
+    pub fn delegated_forwarder_key(&self, key: DelegatedForwarderKey) -> Option<PlanKey> {
+        self.delegated_forwarders.get(&key).copied()
     }
 
     /// The signature of slot `slot` of `table`, one of this plan's tables; `None` when the slot is

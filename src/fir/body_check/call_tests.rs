@@ -4108,8 +4108,9 @@ fn java_sam_platform_number_is_explicitly_narrowed_before_primitive_operator() {
             Some((lambda.expr(value)?.ty.get(), to.get()))
         })
         .expect("the selected primitive plus must own its platform-value conversion");
-    assert_eq!(source, Ty::enhanced_flexible(Ty::Int));
-    assert!(source.spells_enhanced_flexible());
+    // A Java type variable's occurrence is flexible after the Kotlin argument is substituted; the
+    // callback input is that platform type, which diagnostics spell `Int` as kotlinc does.
+    assert_eq!(source, Ty::platform_nullable(Ty::Int));
     assert_eq!(target, Ty::Int);
 }
 

@@ -226,8 +226,11 @@ pub(super) fn emit_statics(ir: &IrFile, facade: &str, cw: &mut ClassWriter, env:
         .iter()
         .map(|&(pc, line)| (pc, u32::from(line)))
         .collect();
-    finish_code::<0x0008>(e.cw, "<clinit>", "()V", &mut code, e.frame.max());
-    if !clinit_lines.is_empty() {
+    if env
+        .run
+        .finish_code::<0x0008>(e.cw, "<clinit>", "()V", &mut code, e.frame.max())
+        && !clinit_lines.is_empty()
+    {
         e.cw.set_method_lines("<clinit>", "()V", &clinit_lines);
     }
 }
@@ -363,8 +366,7 @@ pub(super) fn emit_default_static_accessor(
     // it there published a non-null `String` setter for a `var x: Label?` and refused the null
     // the property accepts, so the declaration's own recorded type answers instead.
     let accessor_ty = s.erased_declared_ty.unwrap_or(s.ty);
-    let nullability = field_nullability_kind(accessor_ty);
-    let acc_ann = super::nullability_annotation(nullability);
+    let acc_ann = crate::declared_type_nullability::declared_annotation(accessor_ty, jt);
     // The accessors erase the property's type arguments in their descriptors, so each carries the
     // same generic `Signature` its backing field does — kotlinc signs `getXs()` as
     // `()Ljava/util/List<Ljava/lang/String;>;` and `setXs(List)` as `(Ljava/util/List<…>;)V`.
@@ -390,7 +392,10 @@ pub(super) fn emit_default_static_accessor(
             },
             // The guard checks the stored value: a non-null `N` over a `String?` carrier admits
             // null there, so kotlinc emits none.
-            param_assertions && nullability == 1 && field_nullability_kind(s.ty) == 1,
+            param_assertions
+                && crate::declared_type_nullability::declared_reference_nullability(accessor_ty)
+                    == 1
+                && field_nullability_kind(s.ty) == 1,
         );
         return;
     }
@@ -1138,11 +1143,11 @@ pub(super) fn emit_class_static_initializer(
         clinit.ret_void();
         clinit.ensure_locals(e.frame.max());
         clinit.link();
-        if env.run.emission_failed() {
-            return;
-        }
-        e.cw.add_method(0x0008, "<clinit>", "()V", &clinit);
-        if byte_parity && !canonical_delegated_array && !clinit_lines.is_empty() {
+        if env.run.add_method(e.cw, 0x0008, "<clinit>", "()V", &clinit)
+            && byte_parity
+            && !canonical_delegated_array
+            && !clinit_lines.is_empty()
+        {
             e.cw.set_method_lines("<clinit>", "()V", &clinit_lines);
         }
     }
@@ -1397,6 +1402,28 @@ fn emit_lateinit_getter_guard(
     super::field_read::push_uninitialized_lateinit_result(&type_descriptor(ty), code, cw);
 }
 
+#[derive(Clone, Copy)]
+enum StaticReadTarget {
+    PrivateBridge(crate::private_static_access::BridgedStorage),
+    CompanionBlockGetter(TypeName),
+    DirectOwnerField(TypeName),
+    CompanionHoistedBridge(TypeName),
+    DirectFacadeField,
+    FacadeGetter,
+}
+
+impl StaticReadTarget {
+    fn invokes_accessor(self) -> bool {
+        matches!(
+            self,
+            Self::PrivateBridge(_)
+                | Self::CompanionBlockGetter(_)
+                | Self::CompanionHoistedBridge(_)
+                | Self::FacadeGetter
+        )
+    }
+}
+
 impl Emitter<'_> {
     /// Straight-line expressions, except a raw `lateinit` read that inlines its guard.
     pub(super) fn static_expr_branches(&self, expr: u32, node: &krusty::ir::IrExpr) -> bool {
@@ -1418,15 +1445,11 @@ impl Emitter<'_> {
             && (declaration.owner.is_some() || !self.ir.has_jvm_default_static_getter(index))
     }
 
-    /// Read static `index` from wherever its storage lives, as seen from the class being emitted.
-    pub(super) fn emit_get_static(&mut self, i: u32, expr: u32, code: &mut CodeBuilder) {
+    fn static_read_target(&self, i: u32, expr: u32) -> StaticReadTarget {
         let s = &self.ir.statics[i as usize];
-        let jt = jvm_declared_ty(&s.ty);
-        let name = s.name.clone();
         let is_const = s.is_const;
         let is_lateinit = s.is_lateinit;
         let is_private = s.visibility.is_private();
-        let facade = self.facade.clone();
         let probe = self.ir.lateinit_initialization_probes.contains(&expr);
         let calls_getter = is_lateinit && !probe && self.ir.has_jvm_default_static_getter(i);
         // A PRIVATE property's field, or the backing field of a source-declared getter, read from
@@ -1443,28 +1466,14 @@ impl Emitter<'_> {
                 )
             })
         {
-            let m = static_accessors::static_methodref(
-                self.cw,
-                self.ir,
-                &facade,
-                storage.owner,
-                &format!("access${}$p", property_getter_name(&name)),
-                &format!("(){}", type_descriptor(jt)),
-            );
-            code.invokestatic(m, 0, slot_words(jt) as i32);
-            // `access$get<X>$p` is a raw `getstatic`. The use site throws; `isInitialized` does not.
-            if is_lateinit && !probe {
-                self.emit_lateinit_use_guard(&name, &type_descriptor(jt), code);
-            }
-            return;
+            return StaticReadTarget::PrivateBridge(storage);
         }
         // A static declaring an OWNER lives on that class, not the facade. Within the owner
         // read the (private) field directly; from any other class — the companion's
         // delegating accessors — go through the owner's PUBLIC synthetic `access$get<X>$cp`
         // bridge, kotlinc's hoisted-companion-property access shape. A `@JvmField` static
         // is a PUBLIC field with no bridges: every reader goes `getstatic` directly.
-        if let Some(owner) = self.ir.statics[i as usize].owner {
-            let owner_name = owner.render();
+        if let Some(owner) = s.owner {
             let emitted_by_owner = self.static_owner == Some(StaticOwner::Class(owner));
             // A block property's default lateinit getter owns the initialization check even
             // inside the class. An interface also uses the getter to read from its storage class.
@@ -1475,17 +1484,9 @@ impl Emitter<'_> {
                     || companion_blocks::in_interface_storage_class(self.ir, i))
                 && companion_blocks::getter_owned(self.ir, i)
             {
-                let m = companion_blocks::accessor_methodref(
-                    self.ir,
-                    self.cw,
-                    i,
-                    &owner_name,
-                    &self.ir.jvm_static_getter_name(i),
-                    &format!("(){}", type_descriptor(jt)),
-                );
-                code.invokestatic(m, 0, slot_words(jt) as i32);
-                return;
-            } else if emitted_by_owner
+                return StaticReadTarget::CompanionBlockGetter(owner);
+            }
+            if emitted_by_owner
                 || !self.ir.is_jvm_companion_hoisted_static(i)
                 || self.ir.is_jvm_field_static(i)
                 || hoisted_lateinit_field_visibility(self.ir, i).is_some_and(|visibility| {
@@ -1497,13 +1498,77 @@ impl Emitter<'_> {
                     )
                 })
             {
+                return StaticReadTarget::DirectOwnerField(owner);
+            }
+            return StaticReadTarget::CompanionHoistedBridge(owner);
+        }
+        // Within the facade (or a `const val`, which is public) read the field directly; from
+        // another class a plain top-level property is private, so go through `getX()` — kotlinc's
+        // cross-file property-access compilation. A public `lateinit` calls `getX()` even from the
+        // facade, so the throw lives in the getter. `isInitialized` still `getstatic`s the public
+        // field. A private `lateinit` inlines the guard on the raw read. A body a caller may splice
+        // into another class reads a non-private property through `getX()` even in the facade.
+        if (self.facade_field_reachable(i) || is_const || (probe && !is_private)) && !calls_getter {
+            StaticReadTarget::DirectFacadeField
+        } else {
+            StaticReadTarget::FacadeGetter
+        }
+    }
+
+    pub(super) fn static_read_invokes_accessor(&self, i: u32, expr: u32) -> bool {
+        self.static_read_target(i, expr).invokes_accessor()
+    }
+
+    /// Read static `index` from wherever its storage lives, as seen from the class being emitted.
+    pub(super) fn emit_get_static(&mut self, i: u32, expr: u32, code: &mut CodeBuilder) {
+        let s = &self.ir.statics[i as usize];
+        let semantic_ty = s.ty;
+        let jt = jvm_declared_ty(&s.ty);
+        let name = s.name.clone();
+        let is_lateinit = s.is_lateinit;
+        let facade = self.facade.clone();
+        let probe = self.ir.lateinit_initialization_probes.contains(&expr);
+        let target = self.static_read_target(i, expr);
+        let baseline = code.stack_height();
+        let mut emit_hoisted_lateinit_guard = false;
+        let mut emit_use_lateinit_guard = false;
+        match target {
+            StaticReadTarget::PrivateBridge(storage) => {
+                let m = static_accessors::static_methodref(
+                    self.cw,
+                    self.ir,
+                    &facade,
+                    storage.owner,
+                    &format!("access${}$p", property_getter_name(&name)),
+                    &format!("(){}", type_descriptor(jt)),
+                );
+                code.invokestatic(m, 0, slot_words(jt) as i32);
+                // `access$get<X>$p` is a raw `getstatic`. The use site throws; `isInitialized` does not.
+                emit_use_lateinit_guard = is_lateinit && !probe;
+            }
+            StaticReadTarget::CompanionBlockGetter(owner) => {
+                let owner_name = owner.render();
+                let m = companion_blocks::accessor_methodref(
+                    self.ir,
+                    self.cw,
+                    i,
+                    &owner_name,
+                    &self.ir.jvm_static_getter_name(i),
+                    &format!("(){}", type_descriptor(jt)),
+                );
+                code.invokestatic(m, 0, slot_words(jt) as i32);
+            }
+            StaticReadTarget::DirectOwnerField(owner) => {
+                let owner_name = owner.render();
                 let fref = self.cw.fieldref(
                     &companion_blocks::storage_class(self.ir, i, &owner_name),
                     self.ir.static_field_jvm_name(i),
                     &type_descriptor(jt),
                 );
                 code.getstatic(fref, slot_words(jt) as i32);
-            } else {
+                emit_hoisted_lateinit_guard = is_lateinit && !probe;
+            }
+            StaticReadTarget::CompanionHoistedBridge(owner) => {
                 let m = static_accessors::static_methodref(
                     self.cw,
                     self.ir,
@@ -1513,59 +1578,59 @@ impl Emitter<'_> {
                     &format!("(){}", type_descriptor(jt)),
                 );
                 code.invokestatic(m, 0, slot_words(jt) as i32);
+                emit_hoisted_lateinit_guard = is_lateinit && !probe;
             }
-            // Owner bridges and direct owner reads both expose raw storage. A normal `lateinit`
-            // use guards that value here; only the initialization-probe identity suppresses it.
-            if is_lateinit && !probe {
-                if self
-                    .function
-                    .is_some_and(|function| is_hoisted_default_getter(self.ir, function, i))
-                {
-                    let null_tail_line = self
-                        .ir
-                        .jvm_companion_static_declaration(i)
-                        .map(|(_, property)| property)
-                        // A visibility-only setter keeps the default implementation, but its
-                        // written header extends the property declaration: the getter's null tail
-                        // sits on that declaration's last line. The source header plus the
-                        // declaration-owned body flag identify that exact shape.
-                        .filter(|property| {
-                            property.accessor_lines.setter != 0
-                                && !property.modifiers.declared_setter
-                                && property.accessor_lines.setter != property.decl_line
-                        })
-                        .map(|property| property.accessor_lines.declaration_end);
-                    emit_lateinit_getter_guard(&name, jt, null_tail_line, code, self.cw);
-                } else {
-                    self.emit_lateinit_use_guard(&name, &type_descriptor(jt), code);
-                }
+            StaticReadTarget::DirectFacadeField => {
+                let fref = self.cw.fieldref(
+                    &facade,
+                    self.ir.static_field_jvm_name(i),
+                    &type_descriptor(jt),
+                );
+                code.getstatic(fref, slot_words(jt) as i32);
+                emit_use_lateinit_guard = is_lateinit && !probe;
+            }
+            StaticReadTarget::FacadeGetter => {
+                let m = self.cw.methodref(
+                    &facade,
+                    &self.ir.jvm_static_getter_name(i),
+                    &format!("(){}", type_descriptor(jt)),
+                );
+                code.invokestatic(m, 0, slot_words(jt) as i32);
             }
         }
-        // Within the facade (or a `const val`, which is public) read the field directly; from
-        // another class a plain top-level property is private, so go through `getX()` — kotlinc's
-        // cross-file property-access compilation. A public `lateinit` calls `getX()` even from the
-        // facade, so the throw lives in the getter. `isInitialized` still `getstatic`s the public
-        // field. A private `lateinit` inlines the guard on the raw read. A body a caller may splice
-        // into another class reads a non-private property through `getX()` even in the facade.
-        else if (self.facade_field_reachable(i) || is_const || (probe && !is_private))
-            && !calls_getter
+        if target.invokes_accessor()
+            && !probe
+            && super::bottom_values::is_non_null_nothing(semantic_ty)
+            && self.completes_bottom_value(expr)
         {
-            let fref = self.cw.fieldref(
-                &facade,
-                self.ir.static_field_jvm_name(i),
-                &type_descriptor(jt),
-            );
-            code.getstatic(fref, slot_words(jt) as i32);
-            if is_lateinit && !probe {
+            super::bottom_values::finish(self.cw, code, baseline, true);
+            return;
+        }
+        if emit_hoisted_lateinit_guard {
+            if self
+                .function
+                .is_some_and(|function| is_hoisted_default_getter(self.ir, function, i))
+            {
+                let null_tail_line = self
+                    .ir
+                    .jvm_companion_static_declaration(i)
+                    .map(|(_, property)| property)
+                    // A visibility-only setter keeps the default implementation, but its
+                    // written header extends the property declaration: the getter's null tail
+                    // sits on that declaration's last line. The source header plus the
+                    // declaration-owned body flag identify that exact shape.
+                    .filter(|property| {
+                        property.accessor_lines.setter != 0
+                            && !property.modifiers.declared_setter
+                            && property.accessor_lines.setter != property.decl_line
+                    })
+                    .map(|property| property.accessor_lines.declaration_end);
+                emit_lateinit_getter_guard(&name, jt, null_tail_line, code, self.cw);
+            } else {
                 self.emit_lateinit_use_guard(&name, &type_descriptor(jt), code);
             }
-        } else {
-            let m = self.cw.methodref(
-                &facade,
-                &self.ir.jvm_static_getter_name(i),
-                &format!("(){}", type_descriptor(jt)),
-            );
-            code.invokestatic(m, 0, slot_words(jt) as i32);
+        } else if emit_use_lateinit_guard {
+            self.emit_lateinit_use_guard(&name, &type_descriptor(jt), code);
         }
     }
 
@@ -1883,8 +1948,14 @@ impl Emitter<'_> {
 
 /// Declare an interface's static fields: its companion's constants, then each hoisted `@JvmField`
 /// property. `<clinit>` already interned `Companion`; these follow it in the field table.
-pub(super) fn declare_interface_statics(ir: &IrFile, c: &IrClass, cw: &mut ClassWriter) {
+pub(super) fn declare_interface_statics(
+    ir: &IrFile,
+    c: &IrClass,
+    env: &EmitEnv,
+    cw: &mut ClassWriter,
+) {
     let fq_name = c.fq_name();
+    let signature_formatter = JvmSignatureFormatter::new(ir, env);
     // `<clinit>` already interned `Companion`. These constants follow it in the field table, and
     // their names, descriptors, and `ConstantValue` payloads intern together at the field visit —
     // after that alias store, before `@Metadata`. A hoisted `@JvmField` property is visited later
@@ -1894,15 +1965,13 @@ pub(super) fn declare_interface_statics(ir: &IrFile, c: &IrClass, cw: &mut Class
             && !ir.is_jvm_field_static(*index as u32)
             && !companion_blocks::in_interface_storage_class(ir, *index as u32)
     }) {
-        let descriptor = ir_type_desc(&property.ty);
+        let jt = jvm_declared_ty(&property.ty);
+        let descriptor = type_descriptor(jt);
         let value = property.init.and_then(|init| constant_value(ir, init));
-        let nullability = (descriptor.starts_with('L') || descriptor.starts_with('[')).then(|| {
-            if property.ty.is_nullable() {
-                "Lorg/jetbrains/annotations/Nullable;"
-            } else {
-                "Lorg/jetbrains/annotations/NotNull;"
-            }
-        });
+        let signature = signature_formatter
+            .field_signature(&property.ty, None, property.is_var)
+            .filter(|_| !property.property_delegate);
+        let nullability = crate::declared_type_nullability::declared_annotation(property.ty, jt);
         // An interface field is public, static, and final. A companion-block property still
         // publishes its accessor; this field is what that accessor reads, under the same
         // physical name. A private field is not a legal interface member. Companion constants
@@ -1928,7 +1997,14 @@ pub(super) fn declare_interface_statics(ir: &IrFile, c: &IrClass, cw: &mut Class
         } else {
             0x0019
         };
-        cw.add_field_late(access, name, &descriptor, value, nullability);
+        cw.add_field_late_sig(
+            access,
+            name,
+            &descriptor,
+            signature.as_deref(),
+            value,
+            nullability,
+        );
         deprecate_moved_interface_field(ir, c, static_index, cw);
     }
 
@@ -1941,15 +2017,20 @@ pub(super) fn declare_interface_statics(ir: &IrFile, c: &IrClass, cw: &mut Class
         .enumerate()
         .filter(|(index, s)| s.owner_matches(&fq_name) && ir.is_jvm_field_static(*index as u32))
     {
-        let descriptor = ir_type_desc(&s.ty);
-        let nullability = (descriptor.starts_with('L') || descriptor.starts_with('[')).then(|| {
-            if s.ty.is_nullable() {
-                "Lorg/jetbrains/annotations/Nullable;"
-            } else {
-                "Lorg/jetbrains/annotations/NotNull;"
-            }
-        });
-        cw.add_field_late(0x0019, &s.name, &descriptor, None, nullability);
+        let jt = jvm_declared_ty(&s.ty);
+        let descriptor = type_descriptor(jt);
+        let signature = signature_formatter
+            .field_signature(&s.ty, None, s.is_var)
+            .filter(|_| !s.property_delegate);
+        let nullability = crate::declared_type_nullability::declared_annotation(s.ty, jt);
+        cw.add_field_late_sig(
+            0x0019,
+            &s.name,
+            &descriptor,
+            signature.as_deref(),
+            None,
+            nullability,
+        );
         deprecate_moved_interface_field(ir, c, static_index, cw);
         let static_index =
             u32::try_from(static_index).expect("too many statics for a packed index");

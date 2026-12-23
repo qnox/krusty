@@ -19,7 +19,8 @@ use super::cps::{
     spliced_inline_suspensions, SuspendLambdaCapture, SuspendLambdaClass, SuspendLambdaMachine,
     SuspendLambdaParameters, TransformedMachine,
 };
-use super::{append_continuation, box_returns, continuation_ty, ensure_tail_return, int_ty};
+use super::cps_returns::ensure_fallthrough_return;
+use super::{append_continuation, box_returns, continuation_ty, int_ty};
 use crate::lambda_classes::{site, suspend_site_requires_reification, Site};
 use krusty::fx_hash::HashSet;
 use krusty::ir::{
@@ -186,12 +187,7 @@ pub(super) fn route(
         return Routed::Failed;
     }
     // kotlinc maps a `Unit` lambda's implicit return to the body's closing `}`.
-    let units = ensure_tail_return(ir, body, unit_return);
-    if let Some(close) = ir.function_position(fid).close_line {
-        for unit in units {
-            ir.set_source_line(unit, close);
-        }
-    }
+    ensure_fallthrough_return(ir, fid, body, unit_return);
     adopt_lifted_callables(ir, fid, class);
     become_invoke_suspend(ir, fid, internal);
     enclose_in_invoke_suspend(ir, fid);
@@ -725,10 +721,7 @@ fn become_invoke_suspend(ir: &mut IrFile, fid: u32, class: TypeName) {
             Some("$result".to_string()),
         ),
     ]));
-    for owner in &mut ir.classes {
-        owner.methods.retain(|&method| method != fid);
-    }
-    ir.class_method_owners.remove(&fid);
+    ir.detach_class_method(fid);
     let function = &mut ir.functions[fid as usize];
     function.name = "invokeSuspend".to_string();
     function.params = vec![object];

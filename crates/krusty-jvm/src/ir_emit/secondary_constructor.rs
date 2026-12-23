@@ -272,6 +272,7 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
             e.this_uninitialized = true;
             e.regeneration_site = Some(super::bytecode_inline_call::RegenerationSite::constructor(
                 &sc_desc,
+                super::metadata_policy::in_public_inline_scope(ir, c.enclosure),
                 env.signature_symbols,
             ));
             // A secondary constructor can own the class-initialization body when no primary
@@ -621,13 +622,16 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
             .inlined_line_marks()
             .map(|(pc, _)| pc)
             .collect::<Vec<_>>();
-        cw.add_method_sig(
+        if !env.run.add_method_sig(
+            cw,
             sc_access,
             "<init>",
             &sc_desc,
             &sctor,
             sc_signature.as_deref(),
-        );
+        ) {
+            return;
+        }
         if !generated {
             cw.keep_method_debug("<init>", &sc_desc, &sctor);
         }

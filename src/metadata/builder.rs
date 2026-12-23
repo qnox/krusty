@@ -692,14 +692,9 @@ fn function_pb(
         if flags != 0 {
             vp.field_varint(1, flags);
         }
-        // An anonymous context parameter has no source name. Metadata records kotlinc's
-        // `<unused var>`, the same spelling a property's context parameter uses.
-        let recorded_name = if context_kind == Some(&crate::types::ContextParameterKind::Anonymous)
-        {
-            "<unused var>"
-        } else {
-            pname.as_str()
-        };
+        let recorded_name = context_kind.map_or(pname.as_str(), |&kind| {
+            super::declaration_records::context_parameter_name(kind, pname)
+        });
         vp.field_varint(2, st.local(recorded_name) as u64); // ValueParameter.name = 2
                                                             // A `vararg` parameter is SPELLED as its element (`vararg xs: Cargo`) but RECORDED as the
                                                             // array, so the element's spelling has to be lifted under the array rather than applied to
@@ -1159,11 +1154,7 @@ fn property_pb(
         if *kind == crate::types::ContextParameterKind::LegacyReceiver {
             continue;
         }
-        let name = if *kind == crate::types::ContextParameterKind::Anonymous {
-            "<unused var>"
-        } else {
-            name
-        };
+        let name = super::declaration_records::context_parameter_name(*kind, name);
         let mut parameter = Pb::new();
         parameter.field_varint(2, st.local(name) as u64); // ValueParameter.name = 2
         st.put_type(&mut parameter, 3, 5, &ty); // ValueParameter.type(_id) = 3 / 5

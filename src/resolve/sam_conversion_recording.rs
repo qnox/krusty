@@ -80,7 +80,7 @@ impl Checker<'_> {
                 .classifier(internal)
                 .is_some_and(|classifier| classifier.sam_eligible)
             {
-                self.diags.error(
+                self.diags.internal_error(
                     self.span(call),
                     "functional interface has no complete single-abstract-method contract"
                         .to_string(),
@@ -224,7 +224,7 @@ impl Checker<'_> {
         let Some(source_suspend) =
             self.sam_source_suspend(scope, *argument, operand_view, &selected.signature)
         else {
-            self.diags.error(
+            self.diags.internal_error(
                 self.span(*argument),
                 "functional-interface conversion has no selected callable source view".to_string(),
             );
@@ -459,7 +459,7 @@ impl Checker<'_> {
         sam: crate::symbol_resolver::SamSignature,
     ) -> Option<ResolvedSamConversion> {
         let Some(source_suspend) = self.sam_source_suspend(scope, argument, nominal, &sam) else {
-            self.diags.error(
+            self.diags.internal_error(
                 self.span(argument),
                 "functional-interface conversion has no selected callable source view".to_string(),
             );
@@ -652,6 +652,7 @@ mod tests {
             internal: crate::types::type_name("fixture/Target"),
             method: "apply".into(),
             declaration: Some(crate::symbol_resolver::SamMethodDeclaration::FunctionTypeInvoke),
+            rigid_inputs: Vec::new(),
             params: Vec::new(),
             contravariant_params: Vec::new(),
             ret: Ty::Unit,
@@ -703,7 +704,7 @@ mod tests {
                 Span::new(12, 13),
                 None,
                 Severity::Error,
-                DiagnosticKind::Compiler,
+                DiagnosticKind::InternalInvariant,
                 "functional-interface conversion has no selected callable source view",
                 None,
             )]
@@ -787,7 +788,7 @@ mod tests {
                 Span::new(12, 13),
                 None,
                 Severity::Error,
-                DiagnosticKind::Compiler,
+                DiagnosticKind::InternalInvariant,
                 "functional interface has no complete single-abstract-method contract",
                 None,
             )]

@@ -257,15 +257,17 @@ impl<'a> RegenerationSite<'a> {
             name.clone()
         };
         // A copy is public ABI when the code it is written in is (`isInPublicInlineScope`): a
-        // non-private inline function, or a lambda class that function's ABI publishes.
-        let public_inline = (ir.inline_fns.contains(&function)
-            && !ir.method_visibility(function).is_private())
-            || ir.classes.iter().any(|class| {
-                class
-                    .lambda
-                    .as_ref()
-                    .is_some_and(|lambda| lambda.invoke == function && lambda.public_inline_abi)
-            });
+        // non-private inline function, a class declared in one, or a lambda class that function's
+        // ABI publishes.
+        let public_inline = super::super::metadata_policy::in_public_inline_scope(
+            ir,
+            Some(krusty::ir::IrEnclosure::Function(function)),
+        ) || ir.classes.iter().any(|class| {
+            class
+                .lambda
+                .as_ref()
+                .is_some_and(|lambda| lambda.invoke == function && lambda.public_inline_abi)
+        });
         Some(RegenerationSite {
             method,
             descriptor,
@@ -302,12 +304,17 @@ impl<'a> RegenerationSite<'a> {
     }
 
     /// The site of a constructor. kotlinc numbers its regenerated objects under `$special` and
-    /// points `EnclosingMethod` at `<init>` with `descriptor`.
+    /// points `EnclosingMethod` at `<init>` with `descriptor`. `public_inline` is whether the
+    /// class is declared in a public inline function's scope, which its constructor code shares.
     pub(in crate::ir_emit) fn constructor(
         descriptor: &str,
+        public_inline: bool,
         symbols: &'a dyn BackendClassifierSource,
     ) -> RegenerationSite<'a> {
-        Self::special("<init>", descriptor, symbols)
+        RegenerationSite {
+            public_inline,
+            ..Self::special("<init>", descriptor, symbols)
+        }
     }
 
     /// The site of a JVM special method. Copies are numbered under `$special` and retain this

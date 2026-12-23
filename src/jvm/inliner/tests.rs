@@ -114,6 +114,7 @@ fn inline_plain(
             objects: &mut NoObjects,
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
+            keep_finally_markers: false,
         },
     )
 }
@@ -649,6 +650,7 @@ fn an_invoke_of_an_inline_lambda_becomes_the_lambdas_body() {
             objects: &mut NoObjects,
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
+            keep_finally_markers: false,
         },
     )
     .expect("inlines");
@@ -762,6 +764,7 @@ fn a_lambda_passed_to_another_call_is_not_inlined() {
             objects: &mut NoObjects,
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
+            keep_finally_markers: false,
         },
     );
     assert_eq!(inlined.err(), Some(InlineError::LambdaParameterAccess));
@@ -823,6 +826,7 @@ fn a_lambda_invoked_over_a_stacked_value_is_bracketed_for_fix_stack() {
             objects: &mut NoObjects,
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
+            keep_finally_markers: false,
         },
     )
     .expect("inlines");
@@ -1437,4 +1441,286 @@ fn a_reified_class_left_in_place_behind_an_intervening_reference_refuses_the_inl
         ),
         Err(InlineError::UnreifiedClass)
     );
+}
+
+#[test]
+fn inline_caller_keeps_spliced_finally_markers() {
+    use crate::jvm::bytecode_passes::coroutines::markers::{
+        int_constant_insn, is_finally_marker, INLINE_MARKER_CLASS,
+    };
+
+    let marker = |name: &str| {
+        Node::Insn(Insn::Method {
+            op: 0xb8,
+            owner: INLINE_MARKER_CLASS.to_string(),
+            name: name.to_string(),
+            desc: "(I)V".to_string(),
+            interface: false,
+        })
+    };
+    let mut callee = MethodNode::new(ACC_STATIC, "f", "()V");
+    callee.nodes = vec![
+        Node::Insn(int_constant_insn(1)),
+        marker("finallyStart"),
+        op(0x00),
+        Node::Insn(int_constant_insn(1)),
+        marker("finallyEnd"),
+        op(0xb1),
+    ];
+
+    let stripped = inline(
+        &callee,
+        &Parameters::default(),
+        &[],
+        false,
+        0,
+        &Default::default(),
+        InliningContext {
+            lines: &mut OwnLines,
+            classes: &NoClasses,
+            objects: &mut NoObjects,
+            enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
+            scopes: None,
+            keep_finally_markers: false,
+        },
+    )
+    .expect("inlines without finally markers");
+    assert_eq!(
+        stripped
+            .nodes
+            .iter()
+            .filter(|node| is_finally_marker(node))
+            .count(),
+        0
+    );
+
+    let kept = inline(
+        &callee,
+        &Parameters::default(),
+        &[],
+        false,
+        0,
+        &Default::default(),
+        InliningContext {
+            lines: &mut OwnLines,
+            classes: &NoClasses,
+            objects: &mut NoObjects,
+            enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
+            scopes: None,
+            keep_finally_markers: true,
+        },
+    )
+    .expect("inlines keeping finally markers");
+    assert_eq!(
+        kept.nodes
+            .iter()
+            .filter(|node| is_finally_marker(node))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn inline_lambda_coerces_nullable_and_non_null_value_classes_around_invoke() {
+    let mut callee = MethodNode::new(
+        ACC_STATIC,
+        "apply",
+        "(Ljava/lang/Object;Lkotlin/jvm/functions/Function1;)Ljava/lang/Object;",
+    );
+    let (start, end) = (callee.new_label(), callee.new_label());
+    callee.nodes = vec![
+        Node::Label(start),
+        Node::Line { line: 10, start },
+        var(0x19, 1),
+        var(0x19, 0),
+        method(
+            0xb9,
+            "kotlin/jvm/functions/Function1",
+            "invoke",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+        ),
+        op(0xb0),
+        Node::Label(end),
+    ];
+    callee.local_variables = vec![
+        local("x", "Ljava/lang/Object;", start, end, 0),
+        local("block", "Lkotlin/jvm/functions/Function1;", start, end, 1),
+    ];
+    callee.max_locals = 2;
+    callee.max_stack = 2;
+
+    let build_lambda = |nullable: bool| {
+        let mut node = MethodNode::new(
+            ACC_STATIC,
+            "apply$lambda",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+        );
+        let (l_start, l_end) = (node.new_label(), node.new_label());
+        node.nodes = vec![
+            Node::Label(l_start),
+            Node::Line {
+                line: 20,
+                start: l_start,
+            },
+            var(0x19, 0),
+            op(0xb0),
+            Node::Label(l_end),
+        ];
+        node.max_locals = 1;
+        node.max_stack = 1;
+        Lambda {
+            node,
+            parameter_types: vec!["Ljava/lang/String;".to_string()],
+            return_type: "Ljava/lang/String;".to_string(),
+            value_class_parameters: vec![Some(ValueClassCoercion {
+                class: "Name".to_string(),
+                nullable,
+            })],
+            value_class_return: Some(ValueClassCoercion {
+                class: "Name".to_string(),
+                nullable,
+            }),
+            captured: 0..0,
+            capture_names: Vec::new(),
+            default_class: None,
+            suspend: false,
+            generated_return_landing: false,
+        }
+    };
+
+    let parameters = Parameters {
+        parameters: vec![
+            Parameter {
+                category: Category::Reference,
+                binding: Binding::Temporary,
+            },
+            Parameter {
+                category: Category::Reference,
+                binding: Binding::Lambda(0),
+            },
+        ],
+        captured: Vec::new(),
+        capture_owners: Vec::new(),
+        non_inline_suspend: Vec::new(),
+    };
+
+    let nullable_inlined = inline(
+        &callee,
+        &parameters,
+        &[build_lambda(true)],
+        false,
+        0,
+        &Default::default(),
+        InliningContext {
+            lines: &mut OwnLines,
+            classes: &NoClasses,
+            objects: &mut NoObjects,
+            enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
+            scopes: None,
+            keep_finally_markers: false,
+        },
+    )
+    .expect("nullable value-class lambda inlines");
+
+    let insns: Vec<&Insn> = nullable_inlined.instructions().collect();
+    let ifnull_positions: Vec<(usize, LabelId)> = insns
+        .iter()
+        .enumerate()
+        .filter_map(|(i, insn)| match insn {
+            Insn::Jump { op: 0xc6, target } => Some((i, *target)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ifnull_positions.len(), 2);
+
+    // Parameter coercion before astore:
+    // checkcast Name; dup; ifnull L_null; invokevirtual Name.unbox-impl; goto L_done; [L_null:] pop; aconst_null
+    let (param_ifnull, param_null_label) = ifnull_positions[0];
+    assert_eq!(
+        insns[param_ifnull - 2],
+        &Insn::Type {
+            op: 0xc0,
+            class: "Name".to_string()
+        }
+    );
+    assert_eq!(insns[param_ifnull - 1], &Insn::Op(0x59)); // dup
+    assert_eq!(
+        insns[param_ifnull + 1],
+        &Insn::Method {
+            op: 0xb6,
+            owner: "Name".to_string(),
+            name: "unbox-impl".to_string(),
+            desc: "()Ljava/lang/String;".to_string(),
+            interface: false,
+        }
+    );
+    assert!(matches!(
+        insns[param_ifnull + 2],
+        Insn::Jump { op: 0xa7, .. }
+    ));
+    assert_eq!(insns[param_ifnull + 3], &Insn::Op(0x57)); // pop
+    assert_eq!(insns[param_ifnull + 4], &Insn::Op(0x01)); // aconst_null
+    let pop_node_idx = nullable_inlined
+        .nodes
+        .iter()
+        .position(|n| matches!(n, Node::Insn(Insn::Op(0x57))))
+        .expect("param pop present");
+    assert_eq!(
+        nullable_inlined.nodes[pop_node_idx - 1],
+        Node::Label(param_null_label)
+    );
+
+    // Result coercion after body:
+    // dup; ifnull L_null; invokestatic Name.box-impl; goto L_done; [L_null:] pop; aconst_null
+    let (ret_ifnull, _) = ifnull_positions[1];
+    assert_eq!(insns[ret_ifnull - 1], &Insn::Op(0x59)); // dup
+    assert_eq!(
+        insns[ret_ifnull + 1],
+        &Insn::Method {
+            op: 0xb8,
+            owner: "Name".to_string(),
+            name: "box-impl".to_string(),
+            desc: "(Ljava/lang/String;)LName;".to_string(),
+            interface: false,
+        }
+    );
+    assert!(matches!(insns[ret_ifnull + 2], Insn::Jump { op: 0xa7, .. }));
+    assert_eq!(insns[ret_ifnull + 3], &Insn::Op(0x57)); // pop
+    assert_eq!(insns[ret_ifnull + 4], &Insn::Op(0x01)); // aconst_null
+
+    let non_null_inlined = inline(
+        &callee,
+        &parameters,
+        &[build_lambda(false)],
+        false,
+        0,
+        &Default::default(),
+        InliningContext {
+            lines: &mut OwnLines,
+            classes: &NoClasses,
+            objects: &mut NoObjects,
+            enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
+            scopes: None,
+            keep_finally_markers: false,
+        },
+    )
+    .expect("non-null value-class lambda inlines");
+    assert!(
+        !non_null_inlined
+            .instructions()
+            .any(|insn| matches!(insn, Insn::Jump { op: 0xc6, .. } | Insn::Op(0x01))),
+        "non-null value-class coercion must not emit null guards"
+    );
+    assert!(non_null_inlined.instructions().any(|insn| {
+        matches!(
+            insn,
+            Insn::Method { op: 0xb6, owner, name, .. } if owner == "Name" && name == "unbox-impl"
+        )
+    }));
+    assert!(non_null_inlined.instructions().any(|insn| {
+        matches!(
+            insn,
+            Insn::Method { op: 0xb8, owner, name, .. } if owner == "Name" && name == "box-impl"
+        )
+    }));
 }
