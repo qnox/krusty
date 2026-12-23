@@ -10,6 +10,31 @@ use crate::libraries::FnKind;
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{type_name, Ty};
 
+/// A generic `kotlin.collections` function with the parameter types its declaration states.
+#[derive(Clone, Debug)]
+pub struct ListFunction {
+    pub function: ExternalCallableId,
+    pub parameters: Vec<Ty>,
+}
+
+impl ListFunction {
+    /// The parameter types with the function's one type parameter bound to `element`.
+    pub fn instantiated(&self, element: Ty) -> Vec<Ty> {
+        let mut names = crate::fx_hash::HashSet::default();
+        for parameter in &self.parameters {
+            crate::types::collect_type_parameters(*parameter, &mut names);
+        }
+        let bindings = names
+            .into_iter()
+            .map(|name| (crate::types::TyParamName::from(name), element))
+            .collect::<crate::fx_hash::HashMap<_, _>>();
+        self.parameters
+            .iter()
+            .map(|parameter| crate::types::ty_subst(*parameter, &bindings))
+            .collect()
+    }
+}
+
 /// The declarations a lowered `typeOf` calls.
 #[derive(Clone, Debug)]
 pub struct KTypeConstruction {
@@ -18,11 +43,11 @@ pub struct KTypeConstruction {
     /// `KTypeProjection(KVariance?, KType?)`.
     pub projection: RuntimeConstruction,
     /// `kotlin.collections.emptyList<T>()`.
-    pub empty_list: ExternalCallableId,
+    pub empty_list: ListFunction,
     /// `kotlin.collections.listOf<T>(element: T)`.
-    pub single_list: ExternalCallableId,
+    pub single_list: ListFunction,
     /// `kotlin.collections.listOf<T>(vararg elements: T)`.
-    pub list: ExternalCallableId,
+    pub list: ListFunction,
 }
 
 pub(crate) fn selected(source: &dyn SymbolSource) -> Option<KTypeConstruction> {
@@ -86,7 +111,7 @@ fn list_function(
     source: &dyn SymbolSource,
     name: &str,
     shape: impl Fn(&[Ty]) -> bool,
-) -> Option<ExternalCallableId> {
+) -> Option<ListFunction> {
     let symbols = source.symbols(
         SymbolNamespace::Package(type_name("kotlin/collections")),
         name,
@@ -100,5 +125,8 @@ fn list_function(
     let (Some(function), None) = (matching.next(), matching.next()) else {
         return None;
     };
-    function.callable.external_identity
+    Some(ListFunction {
+        function: function.callable.external_identity?,
+        parameters: function.semantic_params().to_vec(),
+    })
 }
