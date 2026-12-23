@@ -70,7 +70,12 @@ fn a_call_of_a_dependency_function_lowers_its_callee_into_the_unit() {
             crate::ir::IrExpr::Call {
                 callee: call_callee,
                 ..
-            } if let crate::ir::Callee::Local(callee) = &**call_callee => Some(*callee),
+            } if let crate::ir::Callee::Local {
+                function: callee, ..
+            } = &**call_callee =>
+            {
+                Some(*callee)
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -109,7 +114,7 @@ fn a_generic_local_call_publishes_its_declared_result() {
             matches!(
                 expression,
                 crate::ir::IrExpr::Call { callee, .. }
-                    if matches!(**callee, crate::ir::Callee::Local(function) if function == id)
+                    if matches!(**callee, crate::ir::Callee::Local { function, .. } if function == id)
             )
         })
         .expect("the call") as u32;
@@ -151,7 +156,12 @@ fn overlapping_roots_share_their_transitive_callee_when_selected_in_reverse_orde
             crate::ir::IrExpr::Call {
                 callee: call_callee,
                 ..
-            } if let crate::ir::Callee::Local(callee) = &**call_callee => Some(*callee),
+            } if let crate::ir::Callee::Local {
+                function: callee, ..
+            } = &**call_callee =>
+            {
+                Some(*callee)
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -867,6 +877,67 @@ fn a_proven_read_as_a_branch_result_narrows_as_source_does() {
         "scope {scope {val v1: String? = v0!: String?; return@Some(0) when[Ne.Structural(v1!: \
          String?, Null: Null): Boolean -> Cast<String>({ => v1!: String?}: String?): String, \
          else -> String(\"\"): String]: String: Nothing}: Nothing}"
+    );
+}
+
+#[test]
+fn an_ieee754_equality_reads_a_proven_non_null_operand_at_its_floating_point_type() {
+    let proven = || {
+        demo(
+            &[("f", &[T::Double, T::NullableDouble], T::Boolean)],
+            |_, body| {
+                let (a, b) = (body.param(0), body.param(1));
+                let equal = body.builtin(ieee754equals("Double"), vec![a, b], Some("EQEQ"));
+                let checked = body.param(1);
+                let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+                let absent = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
+                let condition = body.builtin(not(), vec![absent], Some("EXCLEQ"));
+                let otherwise = body.boolean(false);
+                let guarded = body.when_("IF", vec![(condition, equal)], otherwise, T::Boolean);
+                Some(vec![body.ret(guarded)])
+            },
+        )
+    };
+    assert_eq!(
+        lowered_f(&proven()),
+        "scope {scope {return@Some(0) when[Ne.Structural(v1!: Double?, Null: Null): Boolean -> \
+         Eq.Ieee754(v0!: Double, ImplicitCoercion<Double>(v1!: Double?): Double): Boolean, \
+         else -> Boolean(false): Boolean]: Boolean: Nothing}: Nothing}"
+    );
+}
+
+#[test]
+fn an_ieee754_equality_reads_an_operand_a_type_test_proved() {
+    let demo = demo(
+        &[("f", &[T::Double, T::NullableAny], T::Boolean)],
+        |_, body| {
+            let (a, b) = (body.param(0), body.param(1));
+            let proved = body.type_operator(KlibIrTypeOperator::ImplicitCast, b, T::Double);
+            let equal = body.builtin(ieee754equals("Double"), vec![a, proved], Some("EQEQ"));
+            Some(vec![body.ret(equal)])
+        },
+    );
+    assert_eq!(
+        lowered_f(&demo),
+        "scope {scope {return@Some(0) Eq.Ieee754(v0!: Double, \
+         ImplicitCoercion<Double>(v1!: kotlin/Any?): Double): Boolean: Nothing}: Nothing}"
+    );
+}
+
+#[test]
+fn an_ieee754_equality_of_an_unproven_nullable_operand_declines() {
+    let demo = demo(
+        &[("f", &[T::Double, T::NullableDouble], T::Boolean)],
+        |_, body| {
+            let (a, b) = (body.param(0), body.param(1));
+            let equal = body.builtin(ieee754equals("Double"), vec![a, b], Some("EQEQ"));
+            Some(vec![body.ret(equal)])
+        },
+    );
+    let decline = demo.declined("f", &[]);
+    assert!(
+        decline.starts_with("the KLIB body of `demo.f`"),
+        "an operand no null test proves is not coerced to its non-null type: {decline}"
     );
 }
 

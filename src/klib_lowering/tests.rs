@@ -451,7 +451,7 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
             callee: call_callee,
             dispatch_receiver,
             args,
-        } if let Callee::Local(function) = &**call_callee => {
+        } if let Callee::Local { function, .. } = &**call_callee => {
             let receiver = dispatch_receiver.map_or(String::new(), |receiver| {
                 format!("{}.", render(ir, receiver))
             });
@@ -469,7 +469,10 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
             callee: call_callee,
             dispatch_receiver: None,
             args,
-        } if let Callee::LocalWithDefaults { function, defaults } = &**call_callee => {
+        } if let Callee::LocalWithDefaults {
+            function, defaults, ..
+        } = &**call_callee =>
+        {
             let args = args
                 .iter()
                 .map(|argument| render(ir, *argument))
@@ -484,7 +487,10 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
             callee: call_callee,
             dispatch_receiver: None,
             args,
-        } if let Callee::LocalWithDefaults { function, defaults } = &**call_callee => {
+        } if let Callee::LocalWithDefaults {
+            function, defaults, ..
+        } = &**call_callee =>
+        {
             let args = args
                 .iter()
                 .map(|argument| render(ir, *argument))

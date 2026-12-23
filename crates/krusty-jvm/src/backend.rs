@@ -103,6 +103,9 @@ pub(crate) struct BackendPassFacts {
     /// The `-jvm-default` mode, which decides the forwarders (and their bridges) a class writes for
     /// the interface defaults it inherits.
     jvm_default: crate::ir_emit::JvmDefaultMode,
+    /// The functions the JVM lowered compiler-generated members into, which emission writes with
+    /// the ordinary method emission.
+    generated_members: crate::generated_members::GeneratedMembers,
 }
 
 /// THE post-lowering, pre-emit JVM pass pipeline — the single definition every consumer (the real
@@ -601,6 +604,9 @@ fn run_backend_passes_after_plugins(
         &facts.override_results,
     )
     .map_err(|missing| SkipReason::MemberDispatch(missing.0))?;
+    // Every member's physical signature and name is final now: lower the members the JVM generates
+    // into IR functions, which emission writes like source ones.
+    facts.generated_members = crate::generated_members::GeneratedMembers::lower(ir);
     // Every type the emitter will test or cast against is final now: carry each referenced
     // classifier's checked role into the IR, where type operations read it.
     ir.publish_classifier_roles(classifiers);
@@ -1306,6 +1312,7 @@ impl JvmBackend {
                 default_call_operands: &pass_facts.default_call_operands,
                 sam_wrapper_realizations: &pass_facts.sam_wrapper_realizations,
                 local_delegate_access: &pass_facts.local_delegate_access,
+                generated_members: &pass_facts.generated_members,
             },
             &emit_opts,
             &run,
@@ -2596,7 +2603,7 @@ mod tests {
 
         let add_suspend_call = |ir: &mut IrFile| {
             let call = ir.add_expr(krusty::ir::IrExpr::Call {
-                callee: Box::new(krusty::ir::Callee::Local(target)),
+                callee: Box::new(krusty::ir::Callee::local(target)),
                 dispatch_receiver: None,
                 args: Vec::new(),
             });
