@@ -532,7 +532,7 @@ impl BodyLowering<'_, '_, '_> {
         defaults: &[u32],
         default_prefix_count: u32,
     ) -> Option<Result<Option<Value>, Unsupported>> {
-        if self.file.ir.class_id_by_name(internal).is_some() {
+        if self.file.lays_out_class(internal) {
             return None;
         }
         let identity = self
