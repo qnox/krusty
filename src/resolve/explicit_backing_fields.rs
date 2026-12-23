@@ -58,6 +58,27 @@ impl Checker<'_> {
         body_local_class: bool,
         properties: &mut [ScopedProperty],
     ) {
+        self.with_scoped_capture_identities(|checker| {
+            checker.check_explicit_backing_field_initializers_impl(
+                scope,
+                class,
+                declaration,
+                current_owner,
+                body_local_class,
+                properties,
+            );
+        });
+    }
+
+    fn check_explicit_backing_field_initializers_impl(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        class: &ClassDecl,
+        declaration: DeclId,
+        current_owner: Option<TypeName>,
+        body_local_class: bool,
+        properties: &mut [ScopedProperty],
+    ) {
         let field_scope = scope.child(ScopeKind::Block);
         let field_scope = &field_scope;
         for property in properties.iter() {
