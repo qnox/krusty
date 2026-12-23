@@ -2347,11 +2347,16 @@ impl BodyLowering<'_> {
                 .set_start_line_if_absent(selector_read, receiver_line);
             self.ir.set_source_line(selector_read, receiver_line);
         }
+        let selector_receiver_type = receiver_type.non_null().canonical_semantic();
         let selector_read = self.ir.add_expr(IrExpr::type_op(
             IrTypeOp::ImplicitCoercion,
             selector_read,
-            receiver_type.non_null().canonical_semantic(),
+            selector_receiver_type,
         ));
+        // The selector's receiver is the non-null read of the temporary; a reordered selector call
+        // spills it at this type.
+        self.ir
+            .set_logical_type(selector_read, selector_receiver_type);
         self.set_expression_state(receiver.value, LoweringState::Lowered(selector_read));
         // The selector reads the temporary, not the receiver expression: a constant receiver does
         // not make the selected operation intrinsic-const.

@@ -30,11 +30,7 @@ impl BodyLowering<'_> {
                 // An unboxing / reference-to-primitive smart cast (`Any -> Double`, `Int? -> Int`,
                 // `Any -> Nothing`) has a runtime cast or unbox and is spilled like `IrTypeOp::Cast`,
                 // whereas widening (`Int -> Int?`, `String -> Any?`) keeps `arg`'s placement.
-                let arg_ty = self
-                    .ir
-                    .physical_type(*arg)
-                    .or_else(|| self.ir.logical_type(*arg));
-                let unboxes_or_narrows = arg_ty.is_some_and(|ty| {
+                let unboxes_or_narrows = self.ir.carried_type(*arg).is_some_and(|ty| {
                     ty.is_reference()
                         && (!type_operand.is_reference() || type_operand.non_null() == Ty::Nothing)
                 });
@@ -145,15 +141,7 @@ impl BodyLowering<'_> {
             }
         }
         if preserve_evaluated_class {
-            if let Some(operand_ty) = self
-                .ir
-                .physical_type(value)
-                .or_else(|| self.ir.logical_type(value))
-                .or_else(|| match self.ir.expr(value) {
-                    IrExpr::TypeOp { type_operand, .. } => Some(*type_operand),
-                    _ => None,
-                })
-            {
+            if let Some(operand_ty) = self.ir.carried_type(value) {
                 if !operand_ty.is_reference()
                     && !matches!(operand_ty, Ty::Unit | Ty::Nothing | Ty::Error)
                     && parameter_ty.is_reference()

@@ -258,11 +258,16 @@ impl BodyLowering<'_> {
             return Ok(None);
         }
         let read = self.ir.add_expr(IrExpr::GetValue(local_index));
-        Ok(Some(self.ir.add_expr(IrExpr::type_op(
+        let selector_receiver_type = target.canonical_semantic();
+        let selector_read = self.ir.add_expr(IrExpr::type_op(
             IrTypeOp::ImplicitCoercion,
             read,
-            target.canonical_semantic(),
-        ))))
+            selector_receiver_type,
+        ));
+        // As FIR lowering records it: the selector's receiver is the non-null read of the temporary.
+        self.ir
+            .set_logical_type(selector_read, selector_receiver_type);
+        Ok(Some(selector_read))
     }
 
     /// The `null` proof the first of a compiler-generated `when`'s two branches gives its `else`:

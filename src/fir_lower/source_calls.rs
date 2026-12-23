@@ -1859,10 +1859,7 @@ impl BodyLowering<'_> {
             // Passed in place, a scalar receiver the declaration takes as a reference
             // (`Int?.inc()` on an `Int` value) is boxed here; when spilled as a reordered
             // operand, `spill_reordered_operand` keeps the unboxed temporary and boxes at replay.
-            let operand = self
-                .ir
-                .physical_type(receiver)
-                .or_else(|| self.ir.logical_type(receiver));
+            let operand = self.ir.carried_type(receiver);
             let receiver = self.direct_call_operand(receiver, specialized);
             if operand.is_some_and(|operand| !operand.is_reference()) && specialized.is_reference()
             {
