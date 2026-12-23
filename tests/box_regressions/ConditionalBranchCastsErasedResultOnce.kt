@@ -1,14 +1,16 @@
+fun <V : Any> lookup(values: Map<String, V>, key: String, fallback: V): V = values[key] ?: fallback
+
 fun pick(values: Map<String, String>, key: String, flag: Boolean): CharSequence =
-    if (flag) values.getOrDefault(key, "fallback") else "other"
+    if (flag) lookup(values, key, "fallback") else "other"
 
 fun pickNonNull(values: Map<String, String>, key: String, flag: String): CharSequence =
     if (flag == "z") values[key]!! else flag
 
 fun pickGuarded(values: Map<String, String>, key: String, fallback: String?): CharSequence =
-    if (fallback != null) values.getOrDefault(key, fallback) else "none"
+    if (fallback != null) lookup(values, key, fallback) else "none"
 
 fun pickOrNull(values: Map<String, String>, key: String, fallback: String?): CharSequence? =
-    if (fallback != null) values.getOrDefault(key, fallback) else null
+    if (fallback != null) lookup(values, key, fallback) else null
 
 fun box(): String {
     val values = hashMapOf("a" to "1")
