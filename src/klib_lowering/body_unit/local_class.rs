@@ -102,7 +102,6 @@ impl<'s> Linker<'_, 's> {
         {
             self.publish_class_type_parameters(
                 ir,
-                &prepared.key.module,
                 prepared.classifier,
                 prepared.init_header.type_parameters(),
             )?;
@@ -176,7 +175,7 @@ impl<'s> Linker<'_, 's> {
         }
         for member in prepared.members {
             let function = declare_function(ir, &member.header);
-            self.publish_continuation_member(ir, &prepared.key.module, function, &member)?;
+            self.publish_continuation_member(ir, function, &member)?;
             let declaration = match &member.signature {
                 KlibIrSignature::Public(signature) => {
                     Some(KlibDeclarationSignature::Public(signature.clone()))
@@ -500,17 +499,12 @@ impl<'s> Linker<'_, 's> {
             .iter()
             .any(|member| member.header.suspends())
         {
-            self.publish_class_type_parameters(
-                ir,
-                &prepared.key.module,
-                prepared.classifier,
-                &prepared.types,
-            )?;
+            self.publish_class_type_parameters(ir, prepared.classifier, &prepared.types)?;
         }
         ir.record_declared_class_self_type(prepared.classifier, prepared.self_type);
         for member in prepared.members {
             let function = declare_function(ir, &member.header);
-            self.publish_continuation_member(ir, &prepared.key.module, function, &member)?;
+            self.publish_continuation_member(ir, function, &member)?;
             ir.classes[class_id as usize].methods.push(function);
             ir.note_class_method(class_id, function);
             self.local_functions.insert(
@@ -581,7 +575,6 @@ impl<'s> Linker<'_, 's> {
     pub(super) fn publish_class_type_parameters(
         &self,
         ir: &mut IrFile,
-        module: &str,
         class: crate::types::TypeName,
         types: &super::super::klib_types::KlibTypeParameters,
     ) -> Result<(), KlibBodyDeclineReason> {
@@ -597,7 +590,7 @@ impl<'s> Linker<'_, 's> {
             .iter()
             .map(|name| {
                 super::super::function_lowering::continuation_type_parameter(types, name, |bound| {
-                    self.continuation_bound_is_interface(module, types, bound)
+                    self.continuation_bound_is_interface(bound)
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -617,7 +610,6 @@ impl<'s> Linker<'_, 's> {
     fn publish_continuation_member(
         &self,
         ir: &mut IrFile,
-        module: &str,
         function: FunId,
         member: &super::super::same_library_class::PreparedMember<'_>,
     ) -> Result<(), KlibBodyDeclineReason> {
@@ -630,7 +622,7 @@ impl<'s> Linker<'_, 's> {
                     super::super::function_lowering::continuation_type_parameter(
                         types,
                         name.as_str(),
-                        |bound| self.continuation_bound_is_interface(module, types, bound),
+                        |bound| self.continuation_bound_is_interface(bound),
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -648,48 +640,22 @@ impl<'s> Linker<'_, 's> {
         Ok(())
     }
 
+    /// Whether the continuation bound `name` is an interface: a declaration fact, answered by the
+    /// calling compilation's published classifier metadata for every bound, whichever library
+    /// declares it.
     fn continuation_bound_is_interface(
         &self,
-        module: &str,
-        types: &super::super::klib_types::KlibTypeParameters,
         name: TypeName,
     ) -> Result<bool, KlibBodyDeclineReason> {
-        use crate::klib_libraries::LocatedClass;
-        let missing = || {
-            KlibBodyDeclineReason::SignatureMismatch(format!(
-                "a continuation bound `{name:?}` has no exact serialized class declaration"
-            ))
-        };
-        // A bound a library whose bodies are not read declares (`Any` among them) is answered by
-        // its published metadata, as the provider answers for every other classifier.
-        let published = || {
-            self.sources
-                .declarations
-                .classifier(name)
-                .map(|record| record.is_interface())
-                .ok_or_else(missing)
-        };
-        let bodies = self.sources.bodies;
-        let class = match types.bound_classifier(name) {
-            None => return published(),
-            Some(KlibIrSignature::Public(signature)) => {
-                match bodies.public_class(module, signature) {
-                    LocatedClass::One(class) => class,
-                    LocatedClass::Missing => return published(),
-                    LocatedClass::Several => {
-                        return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
-                            "multiple libraries serialize continuation bound `{name:?}`"
-                        )));
-                    }
-                }
-            }
-            Some(signature) => bodies
-                .module_declared_class(module, signature)
-                .map(|(_, class)| class)
-                .ok_or_else(missing)?,
-        };
-        Ok(crate::metadata::semantic::class_kind(class.base.flags)
-            == crate::libraries::TypeKind::Interface)
+        self.sources
+            .declarations
+            .classifier(name)
+            .map(|record| record.is_interface())
+            .ok_or_else(|| {
+                KlibBodyDeclineReason::SignatureMismatch(format!(
+                    "a continuation bound `{name:?}` has no classifier declaration"
+                ))
+            })
     }
 
     pub(super) fn link_local_member(
