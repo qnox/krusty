@@ -2,8 +2,10 @@
 //! what the getter answers. kotlinc 2.2 serializes the smart cast of such a read as the bare
 //! getter call, with no `IMPLICIT_CAST`. The producer here is newer and serializes the cast, so
 //! each case rewrites the serialized trees of the producer's real library to carry the bare read
-//! (the producer's own `as String` stands for the smart cast of the properties that are not
-//! stable, which source cannot smart cast).
+//! (the producer's own `as Int` stands for the smart cast of the properties that are not
+//! stable, which source cannot smart cast). The property is an `Int?`: a nullable read of a
+//! reference class passes unchecked where its non-null type is expected, so only a primitive
+//! tells a proven read from an unproven one.
 
 use super::same_library_class::produce_library;
 use super::*;
@@ -13,23 +15,23 @@ use crate::metadata::klib_ir::{read_declaration_trees, KlibIrModuleTrees};
 const SOURCE: &str = r#"
 package fixture
 
-class Stable(val x: String?)
-class Mutable(var x: String?)
-class Custom(val seed: String?) {
-    val x: String? get() = seed
+class Stable(val x: Int?)
+class Mutable(var x: Int?)
+class Custom(val seed: Int?) {
+    val x: Int? get() = seed
 }
-class Delegated(val seed: String?) {
-    val x: String? by lazy { seed }
+class Delegated(val seed: Int?) {
+    val x: Int? by lazy { seed }
 }
-open class Overridable(open val x: String?)
+open class Overridable(open val x: Int?)
 
-fun sink(s: String): String = s
+fun sink(s: Int): Int = s
 
-fun readStable(c: Stable): String = if (c.x != null) sink(c.x) else ""
-fun readMutable(c: Mutable): String = if (c.x != null) sink(c.x as String) else ""
-fun readCustom(c: Custom): String = if (c.x != null) sink(c.x as String) else ""
-fun readDelegated(c: Delegated): String = if (c.x != null) sink(c.x as String) else ""
-fun readOverridable(c: Overridable): String = if (c.x != null) sink(c.x as String) else ""
+fun readStable(c: Stable): Int = if (c.x != null) sink(c.x) else 0
+fun readMutable(c: Mutable): Int = if (c.x != null) sink(c.x as Int) else 0
+fun readCustom(c: Custom): Int = if (c.x != null) sink(c.x as Int) else 0
+fun readDelegated(c: Delegated): Int = if (c.x != null) sink(c.x as Int) else 0
+fun readOverridable(c: Overridable): Int = if (c.x != null) sink(c.x as Int) else 0
 "#;
 
 /// The producer's trees with every cast of a read stripped to the bare read: the serialization of
