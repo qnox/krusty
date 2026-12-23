@@ -516,6 +516,7 @@ impl Checker<'_> {
                 .get(parameter)
                 .copied()
                 .unwrap_or(false);
+            self.record_inferred_lambda_result(argument, declared);
             let actual = if reopened.is_some() {
                 self.check_expected_operand(
                     scope,

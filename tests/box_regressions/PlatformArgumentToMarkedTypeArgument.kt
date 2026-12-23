@@ -36,10 +36,32 @@ fun <T> every(block: Scope.() -> T): Stub<T> = Stub()
 fun stub(request: Request): Stub<java.net.InetSocketAddress> =
     every { request.remoteAddress } returns java.net.InetSocketAddress.createUnresolved("unknown", 0)
 
+// The same call inside another lambda: the lambda's result is the type variable the call infers,
+// so its body is not checked against the solved non-null type either.
+fun nested(request: Request): Stub<java.net.InetSocketAddress> {
+    var result: Stub<java.net.InetSocketAddress>? = null
+    run {
+        result = every { request.remoteAddress } returns java.net.InetSocketAddress("10.0.0.1", 8080)
+    }
+    return result!!
+}
+
+fun nestedCall(request: Request): Stub<java.net.InetSocketAddress> {
+    var result: Stub<java.net.InetSocketAddress>? = null
+    run {
+        result = every { request.getRemoteAddress() } returns java.net.InetSocketAddress("10.0.0.1", 8080)
+    }
+    return result!!
+}
+
 fun box(): String {
     val request = object : Request {
         override fun getRemoteAddress() = java.net.InetSocketAddress.createUnresolved("a", 1)
     }
     val address = stub(request).value as java.net.InetSocketAddress
+    val nestedAddress = nested(request).value as java.net.InetSocketAddress
+    if (nestedAddress.port != 8080) return "FAIL nested ${nestedAddress.port}"
+    val nestedCallAddress = nestedCall(request).value as java.net.InetSocketAddress
+    if (nestedCallAddress.port != 8080) return "FAIL nestedCall ${nestedCallAddress.port}"
     return if (address.hostString == "unknown" && address.port == 0) "OK" else "FAIL ${address.hostString}"
 }
