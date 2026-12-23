@@ -144,7 +144,6 @@ module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[11:setUShortAt
 module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[11:toByteArray] member=9066543123725242054 mask=0
 module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[12:toUByteArray] member=11718232564903223263 mask=0
 module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[15:immutableBlobOf] member=3143324480924071126 mask=0
-module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[25:processUnhandledException] member=17523971183375129743 mask=0
 module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[31:terminateWithUnhandledException] member=17322365668526680910 mask=0
 module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[8:getIntAt] member=15061082021382402644 mask=0
 module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[8:setIntAt] member=7547316739067620315 mask=0
@@ -250,10 +249,8 @@ module=6:stdlib public package=3[6:kotlin,4:text,5:regex] declaration=1[24:getDe
 module=6:stdlib public package=3[6:kotlin,4:text,5:regex] declaration=1[25:getCanonicalClassInternal] member=3592724885948915691 mask=0
 module=6:stdlib public package=3[6:kotlin,4:text,5:regex] declaration=1[39:hasSingleCodepointDecompositionInternal] member=17672076246703043346 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[12:versionToken] member=13025634938854379709 mask=0
-module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[13:startInternal] member=2440428751785065787 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[15:executeInternal] member=10096362834220958049 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[16:waitForAnyFuture] member=5712883629044221548 mask=0
-module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[21:waitWorkerTermination] member=10311171996184752946 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[24:getActiveWorkersInternal] member=3019804756712243006 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[27:getPlatfromThreadIdInternal] member=3384985136431418974 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,7:runtime] declaration=2[2:GC,8:schedule] member=18202290275918702170 mask=0

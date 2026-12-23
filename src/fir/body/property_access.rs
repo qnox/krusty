@@ -125,7 +125,9 @@ pub enum FirPropertyReferenceTarget {
     /// calling the emitted `getter` on the instance the reference binds or is given, and
     /// written by calling the emitted `setter` when it has one.
     Emitted {
-        reflection_owner: ResolvedTy,
+        /// The class the property is a member of; `None` for a top-level property, which no
+        /// receiver reads.
+        reflection_owner: Option<ResolvedTy>,
         name: Box<str>,
         getter: crate::ir::FunId,
         setter: Option<crate::ir::FunId>,

@@ -115,6 +115,23 @@ external fun hostReferences(visit: (Counter, Counter?) -> Counter?): Int
 
 fun referenceCallback(): Int = hostReferences { first, second -> if (second == null) null else first }
 
+external fun hostCompose(transform: ((Int) -> Int) -> (Int) -> Int): Int
+
+fun composed(): Int = hostCompose { inner -> { value -> inner(value) * 2 } }
+
+fun hostFunctionText(): String {
+    var text = ""
+    hostCompose { inner ->
+        text = inner.toString().substringBefore('@')
+        inner
+    }
+    return text
+}
+
+external fun hostFactory(visit: (() -> (() -> Int)) -> Int): Int
+
+fun factory(): Int = hostFactory { make -> make()() + 1 }
+
 external fun hostNarrowCallback(visit: (Byte, Short) -> Int): Int
 
 fun narrowCallback(): Int = hostNarrowCallback { byte, short -> byte * 1000 + short }
