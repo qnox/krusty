@@ -1079,9 +1079,13 @@ fn select_among_overloads(
         let applicable = args.len() >= vararg_index
             && lp[..vararg_index].iter().zip(args).all(|(p, a)| {
                 let ty = a.ty();
-                fun_arg_matches(assign_src, p, &ty, a.is_lambda_literal())
-                    || semantic_arg_assignable(assign_src, p, &ty)
-                    || a.binds_result_to(assign_src, *p)
+                if let Some(fits) = a.lambda_literal_fits_function(assign_src, *p) {
+                    fits
+                } else {
+                    fun_arg_matches(assign_src, p, &ty, false)
+                        || semantic_arg_assignable(assign_src, p, &ty)
+                        || a.binds_result_to(assign_src, *p)
+                }
             })
             && args[vararg_index..].iter().all(|a| {
                 let ty = a.ty();
@@ -1846,16 +1850,14 @@ fn by_declaration_specificity<'a>(
     tied: Vec<&'a FunctionInfo>,
     arguments: usize,
 ) -> CandidateSelectionWithTies<&'a FunctionInfo> {
-    let Some(shapes) = tied
-        .iter()
-        .map(|candidate| super::declared_call_shape(candidate, arguments).map(Some))
-        .collect::<Option<Vec<_>>>()
-    else {
-        return CandidateSelectionWithTies::Ambiguous(tied);
-    };
-    match super::declaration_dominance_maxima(src, &shapes).as_slice() {
-        [selected] => CandidateSelectionWithTies::Selected(tied[*selected]),
-        _ => CandidateSelectionWithTies::Ambiguous(tied),
+    match super::declaration_specificity::unique_by_declaration_specificity(
+        src,
+        &tied,
+        |candidate| candidate,
+        arguments,
+    ) {
+        Some(selected) => CandidateSelectionWithTies::Selected(selected),
+        None => CandidateSelectionWithTies::Ambiguous(tied),
     }
 }
 
@@ -1997,6 +1999,9 @@ fn receiver_argument_fits(
     if arg.is_lambda_literal() && arg.ty() == Ty::Error {
         return untyped_lambda_pertinent(lib, src, *p);
     }
+    if let Some(fits) = arg.lambda_literal_fits_function(src, *p) {
+        return fits;
+    }
     let function_like_fits = || {
         arg.function_type()
             .filter(|function| *function != arg.ty())
@@ -2004,7 +2009,7 @@ fn receiver_argument_fits(
                 arg_fits_platform(lib, p, &function) || semantic_arg_assignable(src, p, &function)
             })
     };
-    sam || fun_arg_matches(src, p, &arg.ty(), arg.is_lambda_literal())
+    sam || fun_arg_matches(src, p, &arg.ty(), false)
         || semantic_arg_assignable(src, p, &arg.ty())
         || (arg.ty() == Ty::Null && p.non_null().is_ty_param())
         || function_like_fits()
@@ -2113,7 +2118,7 @@ fn instantiated_shape_selection<'a>(
             return CandidateSelectionWithTies::Selected(candidate);
         }
         CandidateSelectionWithTies::Ambiguous(candidates) => {
-            return CandidateSelectionWithTies::Ambiguous(candidates)
+            return by_declaration_specificity(src, candidates, args.len());
         }
         CandidateSelectionWithTies::None => {}
     }
@@ -2175,36 +2180,50 @@ fn instantiated_shape_selection<'a>(
 /// A lambda argument (`Ty::Fun`) matches a decoded function-typed parameter of the same arity.
 /// Providers must expose callable shape from metadata; source resolution never derives it from a
 /// runtime classifier's spelling.
-fn fun_arg_matches(src: &dyn SymbolSource, param: &Ty, arg: &Ty, lambda_literal: bool) -> bool {
+pub(super) fn fun_arg_matches(
+    src: &dyn SymbolSource,
+    param: &Ty,
+    arg: &Ty,
+    lambda_literal: bool,
+) -> bool {
     let Some(arg_arity) = arg.fun_arity() else {
         return false;
     };
-    let param = match param.kind() {
-        TyKind::Nullable(inner) => inner,
-        _ => *param,
-    };
+    let param = param.non_null();
     // A lambda literal declares only value parameters: `{ name -> }` fits `Scope.(String) -> Unit`,
-    // whose receiver and context parameters bind implicitly. A parameter type written on the
-    // lambda must still accept the value the function type passes there.
-    let declares_value_parameters = |param: Ty| match (param.kind(), arg.kind()) {
-        (TyKind::Fun(param), TyKind::Fun(lambda)) if lambda_literal => {
-            let implicit = param.context_count + usize::from(param.has_receiver);
-            !lambda.has_receiver
-                && lambda.context_count == 0
-                && param.params.len().saturating_sub(implicit) == lambda.params.len()
-                && param.params.iter().skip(implicit).zip(&lambda.params).all(
-                    |(passed, declared)| {
-                        matches!(*declared, Ty::Error)
-                            || passed.non_null().is_ty_param()
-                            || declared.non_null().is_ty_param()
-                            || resolution_subtype(src, *passed, *declared)
-                    },
-                )
-        }
-        _ => false,
-    };
-    (param.fun_arity().is_some_and(|pn| pn == arg_arity) || declares_value_parameters(param))
-        && fun_return_compatible(src, param, *arg, lambda_literal)
+    // whose receiver and context parameters bind implicitly. It must not match by raw total
+    // arity against a receiver/context function type with fewer value parameters (`{ a, b -> }`
+    // is not `Scope.(A) -> Unit`). Function values still convert by total arity.
+    if lambda_literal {
+        let (TyKind::Fun(param_sig), TyKind::Fun(lambda)) = (param.kind(), arg.kind()) else {
+            return false;
+        };
+        let implicit = if lambda.has_receiver || lambda.context_count > 0 {
+            if param_sig.has_receiver != lambda.has_receiver
+                || param_sig.context_count != lambda.context_count
+            {
+                return false;
+            }
+            0
+        } else {
+            param_sig.context_count + usize::from(param_sig.has_receiver)
+        };
+        return param_sig.params.len().saturating_sub(implicit) == lambda.params.len()
+            && param_sig
+                .params
+                .iter()
+                .skip(implicit)
+                .zip(&lambda.params)
+                .all(|(passed, declared)| {
+                    matches!(*declared, Ty::Error)
+                        || passed.non_null().is_ty_param()
+                        || declared.non_null().is_ty_param()
+                        || resolution_subtype(src, *passed, *declared)
+                })
+            && fun_return_compatible(src, param, *arg, true);
+    }
+    param.fun_arity().is_some_and(|pn| pn == arg_arity)
+        && fun_return_compatible(src, param, *arg, false)
 }
 
 /// A function-typed argument fits a function-typed parameter's RETURN. A parameter `(T) -> R` with a
@@ -2238,29 +2257,7 @@ pub(super) fn fun_return_compatible(
     if pr.non_null() == ar.non_null() {
         return true;
     }
-    // A CONCRETE REFERENCE return is covariant: a lambda whose body returns a SUBTYPE (`String`) fits a
-    // `(T) -> CharSequence` transform parameter (`joinToString`). Primitive returns stay INVARIANT — the
-    // `@OverloadResolutionByLambdaReturnType` families (`sumOf { Int } / { Double }`) differ only by their
-    // exact primitive return and must not cross-match.
-    if let (Some(p), Some(a)) = (
-        pr.non_null().kotlin_class_internal(),
-        ar.non_null().kotlin_class_internal(),
-    ) {
-        if pr.is_reference() && ar.is_reference() {
-            let compatible = resolution_subtype(src, Ty::obj_name(a), Ty::obj_name(p));
-            crate::trace_compiler!(
-                "resolve",
-                "function return covariance actual={} expected={} compatible={compatible} actual_supertypes={:?}",
-                a.render(),
-                p.render(),
-                src.classifier(a)
-                    .map(|classifier| classifier.supertypes.iter_rendered().collect::<Vec<_>>())
-                    .unwrap_or_default(),
-            );
-            return compatible;
-        }
-    }
-    false
+    semantic_arg_assignable(src, &pr, &ar)
 }
 
 #[cfg(test)]
@@ -2382,6 +2379,77 @@ mod tests {
             selected,
             CandidateSelectionWithTies::Selected(candidate)
                 if std::ptr::eq(candidate, &vararg)
+        ));
+    }
+
+    #[test]
+    fn lambda_literal_keeps_nested_formal_checks_strict_and_accepts_flexible_java_function() {
+        let formal_t = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let list_of_t = Ty::obj_args("kotlin/collections/List", &[formal_t]);
+        let param_nested = Ty::fun(vec![list_of_t], Ty::Unit);
+        let lambda_string = Ty::fun(vec![Ty::String], Ty::Unit);
+        assert!(!super::fun_arg_matches(
+            &crate::libraries::EmptySymbolSource,
+            &param_nested,
+            &lambda_string,
+            true,
+        ));
+
+        let ret_nested = Ty::fun(vec![], list_of_t);
+        let lambda_ret_string = Ty::fun(vec![], Ty::String);
+        assert!(!super::fun_arg_matches(
+            &crate::libraries::EmptySymbolSource,
+            &ret_nested,
+            &lambda_ret_string,
+            true,
+        ));
+
+        let flexible_java_fn0 = Ty::platform_nullable(Ty::fun(vec![], formal_t));
+        let lambda_ret_int = Ty::fun(vec![], Ty::Int);
+        assert!(super::fun_arg_matches(
+            &crate::libraries::EmptySymbolSource,
+            &flexible_java_fn0,
+            &lambda_ret_int,
+            true,
+        ));
+
+        let builder = Ty::obj("Builder");
+        let plain_two_arg_param = Ty::fun(vec![builder, Ty::Int], Ty::Unit);
+        let shaped_receiver_lambda =
+            Ty::fun_with_shape(vec![builder, Ty::Int], Ty::Unit, 0, true, false);
+        assert!(!super::fun_arg_matches(
+            &crate::libraries::EmptySymbolSource,
+            &plain_two_arg_param,
+            &shaped_receiver_lambda,
+            true,
+        ));
+
+        let receiver_param_with_flag =
+            Ty::fun_with_shape(vec![builder, Ty::Int], Ty::Unit, 0, true, false);
+        assert!(super::fun_arg_matches(
+            &crate::libraries::EmptySymbolSource,
+            &receiver_param_with_flag,
+            &shaped_receiver_lambda,
+            true,
+        ));
+
+        let unshaped_two_arg_lambda = Ty::fun(vec![Ty::Error, Ty::Error], Ty::Error);
+        assert!(!super::fun_arg_matches(
+            &crate::libraries::EmptySymbolSource,
+            &receiver_param_with_flag,
+            &unshaped_two_arg_lambda,
+            true,
+        ));
+
+        let config_int = Ty::obj_args("Config", &[Ty::Int]);
+        let config_t = Ty::obj_args("Config", &[formal_t]);
+        let param_config_int = Ty::fun(vec![config_int], Ty::Unit);
+        let lambda_rigid_config_t = Ty::fun(vec![config_t], Ty::Unit);
+        assert!(!super::fun_arg_matches(
+            &crate::libraries::EmptySymbolSource,
+            &param_config_int,
+            &lambda_rigid_config_t,
+            true,
         ));
     }
 }

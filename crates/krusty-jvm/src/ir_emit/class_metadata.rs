@@ -512,7 +512,18 @@ impl<'a> JvmClassRealization<'a> {
             PropertyOrigin::Declared(index) => self.declared_property(index, record),
             // A class `const val` is its static field, read inline through its `ConstantValue`.
             PropertyOrigin::Constant(static_id) => JvmPropertySignature {
-                field: Some(JvmFieldSignature::default()),
+                // The field's descriptor is recorded when it is not the property type's own: an
+                // unsigned constant is stored as its underlying integer.
+                field: Some(JvmFieldSignature {
+                    name: None,
+                    desc: Some(krusty::jvm::names::type_descriptor(jvm_value_ty(
+                        &ir.statics[static_id as usize].ty,
+                    )))
+                    .filter(|physical| {
+                        record.spellings.ret.actualized_expect
+                            || self.requires_field_signature(record.ty, physical)
+                    }),
+                }),
                 synthetic_method: property_marker_signature(
                     ir,
                     c,
@@ -575,7 +586,7 @@ impl<'a> JvmClassRealization<'a> {
                         .override_results
                         .boxes_member_property(c.fq_name, property_index as u32);
                     let result = if boxed {
-                        Ty::nullable(property.ty)
+                        jvm_value_ty(&Ty::nullable(property.ty))
                     } else {
                         declared_property_accessor_jvm(ir, c, property_index as u32, field)
                     };
@@ -605,7 +616,12 @@ impl<'a> JvmClassRealization<'a> {
                         && property.is_var
                         && !property.has_private_default_setter()
                         && !is_jvm_field(c, &property.name))
-                    .then(|| (default_setter, format!("({})V", desc(field.ty))))
+                    .then(|| {
+                        (
+                            default_setter,
+                            format!("({})V", desc(jvm_value_ty(&field.ty))),
+                        )
+                    })
                 })
             });
         // An annotation class's and an interface's properties have no field; a companion property
@@ -707,7 +723,7 @@ impl<'a> JvmClassRealization<'a> {
     /// The primary constructor's realization of the declared `params`.
     fn primary_constructor(&self, params: &[(String, Ty)]) -> JvmConstructorSignature {
         let (ir, c) = (self.ir, self.c);
-        let desc = |t: Ty| krusty::jvm::names::type_descriptor(t);
+        let desc = |t: Ty| krusty::jvm::names::type_descriptor(jvm_value_ty(&t));
         // A local class takes its captures in their physical order.
         let arguments = super::capture_order::physical(ir, c, c.ctor_args.iter().collect());
         // A value class's primary constructor is realized as the static `constructor-impl` returning

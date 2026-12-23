@@ -75,6 +75,7 @@ impl BodyLowering<'_> {
         let value = self.ir.add_expr(IrExpr::EnumEntry {
             classifier,
             name: name.into(),
+            self_receiver: None,
         });
         self.ir.set_logical_type(value, ty);
         Ok(value)
@@ -238,6 +239,7 @@ impl BodyLowering<'_> {
             args: vec![argument],
             params: vec![Ty::Int],
             ret: element,
+            owner: None,
         });
         let array = self.ir.add_expr(IrExpr::GetValue(array_slot));
         let position = self.ir.add_expr(IrExpr::GetValue(index_slot));
@@ -281,6 +283,61 @@ impl BodyLowering<'_> {
         constructor_type_arguments: u32,
         ty: Ty,
     ) -> Lowered<ExprId> {
+        let operands = self.constructor_operands(
+            access,
+            constructor_type_arguments,
+            ty,
+            super::ConstructorRole::Allocation,
+        )?;
+        self.construct(operands, ty)
+    }
+
+    pub(super) fn constructor_reference_call(
+        &mut self,
+        access: &KlibIrMemberAccess,
+        parameters: &[Ty],
+        ty: Ty,
+    ) -> Lowered<(ExprId, crate::ir::IrCallableReferenceTarget)> {
+        let operands =
+            self.constructor_operands(access, 0, ty, super::ConstructorRole::Allocation)?;
+        if operands.declaration.enclosing_instance
+            || operands.params.as_slice() != parameters
+            || !operands.defaults.is_empty()
+        {
+            return Err(mismatch(
+                "a constructor reference does not forward the selected constructor's parameters",
+            ));
+        }
+        let declaration = match (
+            operands.external_target,
+            operands.program,
+            operands.local_access,
+        ) {
+            (Some(declaration), None, None) => {
+                crate::ir::IrConstructorReferenceDeclaration::External(declaration)
+            }
+            (None, Some(declaration), None) => {
+                crate::ir::IrConstructorReferenceDeclaration::Module(declaration)
+            }
+            // A class private to its library has no declaration a provider publishes; its
+            // constructor is the one the construction itself selects by place.
+            (None, None, Some(access)) => crate::ir::IrConstructorReferenceDeclaration::Local(
+                super::super::same_library_class::construction_target(access),
+            ),
+            _ => {
+                return unsupported(
+                    "a constructor reference without a checked declaration identity",
+                )
+            }
+        };
+        let target = crate::ir::IrCallableReferenceTarget::Constructor {
+            classifier: operands.declaration.classifier,
+            declaration,
+        };
+        Ok((self.construct(operands, ty)?, target))
+    }
+
+    fn construct(&mut self, operands: ConstructorOperands, ty: Ty) -> Lowered<ExprId> {
         let ConstructorOperands {
             declaration,
             external_target,
@@ -291,12 +348,7 @@ impl BodyLowering<'_> {
             params,
             args,
             defaults,
-        } = self.constructor_operands(
-            access,
-            constructor_type_arguments,
-            ty,
-            super::ConstructorRole::Allocation,
-        )?;
+        } = operands;
         match declaration.semantic_role {
             Some(crate::types::SemanticCallRole::KotlinArrayAllocation) => {
                 // The allocated type is the constructed class's application: `Array<T>` with its

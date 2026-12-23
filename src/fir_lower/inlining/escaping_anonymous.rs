@@ -395,7 +395,12 @@ fn specialized_class(
         .site
         .caller_site
         .map(crate::ir::IrSiteClassName::anonymous_object);
-    copy.enclosure = expansion.site.caller.or(copy.enclosure);
+    let caller_enclosure = if expansion.site.caller_is_default {
+        super::super::default_enclosure(expansion.site.caller)
+    } else {
+        expansion.site.caller
+    };
+    copy.enclosure = caller_enclosure.or(copy.enclosure);
     copy.methods = cloned_methods.clone();
     // The copy's declared types are the template's, applied to this call's type arguments.
     let applied = |ty: Ty| ty_subst_keep_unbound(ty, expansion.bindings);

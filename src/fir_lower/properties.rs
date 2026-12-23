@@ -1757,6 +1757,7 @@ pub(super) fn add_accessor_function(ir: &mut IrFile, input: AccessorFunctionInpu
             value: None,
         })
     };
+    ir.callable_scopes.insert(body);
     let parameter_count = params.len();
     let function = ir.add_fun(IrFunction {
         name: name.clone(),
@@ -2342,6 +2343,7 @@ pub(super) fn accept_property_body(
             .declaration_header(property_declaration)
             .is_some_and(|header| header.flags.has(DeclarationFlags::SCRIPT_RESULT))
         && body_result_is_effect(&body);
+    let is_accessor = anchor.kind == DeclarationKind::Accessor;
     let lowered = lower_body_with_context(body, index, ir, local_callables)
         .map_err(FirFileLoweringFailure::Body)?;
     if !lowered.defaults.is_empty() {
@@ -2349,7 +2351,10 @@ pub(super) fn accept_property_body(
             property_declaration,
         ));
     }
-    let value = body_value(lowered.roots.into_vec(), origin, ir)?;
+    if is_accessor {
+        ir.callable_scopes.extend(lowered.root_block);
+    }
+    let value = body_value(lowered.roots.into_vec(), origin, ir, is_accessor)?;
     let setter_exit = setter_exit.and_then(|exit| match exit {
         super::UnitReturnLine::ClosingBrace(line) => {
             Some(crate::ir::UnitBodyExit::ClosingBrace(line))
@@ -2483,7 +2488,7 @@ pub(super) fn accept_inline_accessor_template(
         return Err(FirFileLoweringFailure::ResultTypeMismatch(declaration));
     }
     ir.callable_scopes.extend(lowered.root_block);
-    let value = body_value(lowered.roots.into_vec(), Some(origin), ir)?;
+    let value = body_value(lowered.roots.into_vec(), Some(origin), ir, true)?;
     let line = returns_value.then(|| ir.source_line(value)).flatten();
     let returned = ir.add_expr(IrExpr::Return(returns_value.then_some(value)));
     if let Some(line) = line {
@@ -2506,6 +2511,7 @@ pub(super) fn accept_inline_accessor_template(
             value: None,
         })
     };
+    ir.callable_scopes.insert(body);
     ir.callable_scopes.insert(body);
     ir.functions[function as usize].body = Some(body);
     if ir
@@ -2544,6 +2550,7 @@ fn body_value(
     mut roots: Vec<crate::ir::ExprId>,
     origin: Option<crate::fir::OriginId>,
     ir: &mut IrFile,
+    callable_scope: bool,
 ) -> Result<crate::ir::ExprId, FirFileLoweringFailure> {
     let value = roots.pop().ok_or(FirFileLoweringFailure::Body(
         super::FirLoweringFailure::MissingBodyResult {
@@ -2558,6 +2565,9 @@ fn body_value(
         stmts: roots,
         value: Some(value),
     });
+    if callable_scope {
+        ir.callable_scopes.insert(block);
+    }
     if let Some(cause) = origin {
         for raw in first..ir.exprs.len() {
             ir.fir_origins.insert(

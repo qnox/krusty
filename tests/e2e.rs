@@ -48,6 +48,9 @@ mod reference_wasm_program;
 #[path = "common/target_diagnostics.rs"]
 mod target_diagnostics_support;
 
+#[path = "common/program_files.rs"]
+mod program_files_support;
+
 mod common {
     pub use super::bytecode_comparison_support::*;
     pub use super::class_calls_support::*;
@@ -62,9 +65,11 @@ mod common {
         kotlin_native_multimodule_outcome_with, FragmentCompilation, NativeModulesOutcome,
     };
     pub use super::native_klib_consumer_support::{
-        klib_tool_output, kotlin_native_cinterop, kotlinc_native_friend_program_against,
-        kotlinc_native_library, kotlinc_native_program_against,
+        klib_tool_output, kotlin_native_cinterop, kotlinc_native_fragment_library,
+        kotlinc_native_friend_program_against, kotlinc_native_library,
+        kotlinc_native_program_against, LibraryFragment,
     };
+    pub use super::program_files_support::program_file;
     pub use super::reference_box_support::*;
     pub use super::reference_compiler_support::*;
     pub use super::reference_targets_support::*;

@@ -122,28 +122,7 @@ fn a_suspend_lambda_with_a_unit_receiver_matches_kotlinc() {
 
 // A lambda too wide for a numbered function type is no class of its own, but it is named where
 // it nests, beside its enclosing lambda's class, and never takes a sibling lambda's name.
-const WIDE: &str = "import kotlin.coroutines.*\n\
-object Done : Continuation<Unit> {\n\
-    override val context: CoroutineContext = EmptyCoroutineContext\n\
-    override fun resumeWith(result: Result<Unit>) { result.getOrThrow() }\n\
-}\n\
-fun builder(c: suspend () -> Unit) {\n\
-    c.startCoroutine(Done)\n\
-}\n\
-suspend fun wide(c: suspend (Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int,\n\
-    Int, Int, Int, Int, Int, Int, Int, Int, String) -> String): String =\n\
-    c(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, \"O\")\n\
-suspend fun narrow(c: suspend (String) -> String): String = c(\"K\")\n\
-fun box(): String {\n\
-    var res = \"\"\n\
-    builder {\n\
-        res += wide { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, s -> s }\n\
-    }\n\
-    builder {\n\
-        res += narrow { s -> s }\n\
-    }\n\
-    return if (res == \"OK\") \"OK\" else res\n\
-}\n";
+const WIDE: &str = include_str!("box_regressions/aWideLambdaBesideASuspendLambdaClassRuns.kt");
 
 #[test]
 fn a_wide_lambda_and_its_siblings_get_kotlincs_class_names() {
@@ -171,11 +150,6 @@ fn a_wide_lambda_and_its_siblings_get_kotlincs_class_names() {
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn a_wide_lambda_beside_a_suspend_lambda_class_runs() {
-    common::expect_box_ok_with_stdlib(WIDE, "WideRun");
 }
 
 #[test]

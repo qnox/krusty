@@ -65,7 +65,11 @@ fn separated(body: &Body, instruction: NodeId) -> bool {
         match body.list.node(node) {
             Node::Insn(_) => return false,
             Node::Line { .. } => return true,
-            Node::Label(label) if body.kept_by_process_labels(*label) => return true,
+            Node::Label(label)
+                if body.kept_by_process_labels(*label) || body.is_unnamed_label(*label) =>
+            {
+                return true
+            }
             Node::Label(_) => previous = body.list.prev(node),
         }
     }

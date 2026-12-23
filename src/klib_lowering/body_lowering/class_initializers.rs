@@ -62,33 +62,44 @@ impl<'a> BodyLowering<'a> {
                 secondary.default_parameters = omitted;
             }
         }
-        let mut stmts = Vec::new();
-        for step in &plan.steps {
-            let statement = match step {
-                InitializationStep::Field { index, value } => {
-                    let receiver = self.read(
-                        &plan
-                            .header
-                            .class
-                            .this_receiver
-                            .as_ref()
-                            .expect("the plan authenticated its instance receiver")
-                            .base
-                            .symbol,
-                    )?;
-                    self.initializer_store(
-                        &plan.field_declarations[*index as usize].base.symbol,
-                        receiver,
-                        *value,
-                    )?
-                }
-                InitializationStep::Block(statements) => self.block(statements)?,
-            };
-            stmts.push(statement);
-        }
+        let stmts = self.initialization_statements(&plan.steps, |lowering, index, value| {
+            let receiver = lowering.read(
+                &plan
+                    .header
+                    .class
+                    .this_receiver
+                    .as_ref()
+                    .expect("the plan authenticated its instance receiver")
+                    .base
+                    .symbol,
+            )?;
+            lowering.initializer_store(
+                &plan.field_declarations[index as usize].base.symbol,
+                receiver,
+                value,
+            )
+        })?;
         let body = self.ir.add_expr(IrExpr::Block { stmts, value: None });
         self.ir.callable_scopes.insert(body);
         Ok(body)
+    }
+
+    /// The statements of initialization `steps`, in order: an anonymous initializer lowers as its
+    /// statement list, and a field's initializer as the store `store` makes of it into field
+    /// `index`. A class and an object literal share this one lowering of their steps.
+    pub(in super::super) fn initialization_statements(
+        &mut self,
+        steps: &[InitializationStep<'_>],
+        mut store: impl FnMut(&mut Self, u32, KlibIrExprId) -> Lowered<ExprId>,
+    ) -> Lowered<Vec<ExprId>> {
+        let mut stmts = Vec::with_capacity(steps.len());
+        for step in steps {
+            stmts.push(match step {
+                InitializationStep::Field { index, value } => store(self, *index, *value)?,
+                InitializationStep::Block(statements) => self.block(statements)?,
+            });
+        }
+        Ok(stmts)
     }
 
     /// The arguments of each constant of the materialized enum `class`, in declaration order,
@@ -225,22 +236,40 @@ impl<'a> BodyLowering<'a> {
                 plan.declaring,
                 plan.receiver_ty,
                 &plan.fields,
+                plan.value,
             ),
         );
         self = self.reading_outer_instance(plan.class, plan.outer);
         // The superclass constructor's arguments read the constructor's values, which this
         // initialization's frame numbers as the constructor does.
         if !plan.superclass_arguments.is_empty() {
-            let arguments = plan
-                .superclass_arguments
-                .iter()
-                .map(|&argument| self.expression(argument))
-                .collect::<Lowered<Vec<_>>>()?;
+            let params = self.ir.classes[plan.class as usize]
+                .super_ctor_params
+                .clone();
+            let mut arguments = Vec::with_capacity(plan.superclass_arguments.len());
+            let mut omitted = Vec::new();
+            for (ordinal, (argument, &ty)) in
+                plan.superclass_arguments.iter().zip(&params).enumerate()
+            {
+                arguments.push(match *argument {
+                    Some(argument) => self.expression(argument)?,
+                    None => self.omitted_argument(ordinal, ty, &mut omitted),
+                });
+            }
+            let classifier = self.ir.classes[plan.class as usize].fq_name_id();
             self.ir.classes[plan.class as usize].super_args = arguments;
+            if !omitted.is_empty() {
+                self.ir
+                    .super_constructor_default_arguments
+                    .insert(classifier, omitted);
+            }
         }
         let mut stmts = Vec::new();
         for step in &plan.steps {
             let statement = match step {
+                // A value class's box stores the value its construction receives: only its
+                // initializer blocks run.
+                InitializationStep::Field { .. } if plan.value => continue,
                 InitializationStep::Field { index, value } => {
                     let receiver = self.read(plan.receiver_symbol)?;
                     self.initializer_store(plan.fields[*index as usize].symbol, receiver, *value)?
@@ -265,9 +294,39 @@ impl<'a> BodyLowering<'a> {
             member.receiver,
             &member.fields,
             member.properties.clone(),
+            member.value,
         ));
         self.reading_outer_instance(member.class, member.outer)
             .designating_within(member.enclosing.clone())
+    }
+
+    /// The enclosing receiver a member of an inner class hands to a closure or an object literal
+    /// when it captures `symbol`, the outer class's `this`, which the member reads from its
+    /// outer-instance field: that field's type and the receiver it captures as. `None` when
+    /// `symbol` is not that outer instance.
+    pub(in super::super) fn outer_instance_capture(
+        &self,
+        symbol: &KlibIrSymbol,
+    ) -> Lowered<Option<(Ty, crate::ir::IrCapturedReceiver)>> {
+        let Some(field) = self
+            .captures
+            .get(symbol)
+            .copied()
+            .filter(|field| field.outer_instance)
+        else {
+            return Ok(None);
+        };
+        let ty = self.ir.classes[field.class as usize].fields[field.index as usize].ty;
+        let classifier = ty
+            .kotlin_class_internal()
+            .ok_or_else(|| mismatch("an outer instance has no declared classifier"))?;
+        Ok(Some((
+            ty,
+            crate::ir::IrCapturedReceiver::Enclosing {
+                owner: None,
+                classifier,
+            },
+        )))
     }
 
     /// An inner class's bodies read the outer class's `this` from the field its constructor

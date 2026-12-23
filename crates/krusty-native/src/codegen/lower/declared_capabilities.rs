@@ -41,37 +41,6 @@ pub(super) fn implemented_dependencies(
     owners
 }
 
-/// Collection representation shapes this file puts a class of its own behind.
-pub(super) fn implemented_collections(
-    ir: &IrFile,
-    classifiers: &dyn krusty::backend::BackendClassifierSource,
-) -> krusty::fx_hash::HashSet<super::super::super::intrinsics::CollectionShape> {
-    let mut shapes = krusty::fx_hash::HashSet::default();
-    for edge in ir.function_overrides.values().flatten() {
-        if matches!(
-            edge.overridden,
-            krusty::fir::ResolvedFunctionOverrideTarget::External(_)
-        ) {
-            shapes.extend(classifier_shapes::collection_shape(
-                classifiers,
-                edge.overridden_owner,
-            ));
-        }
-    }
-    for edge in ir.property_overrides.values().flatten() {
-        if matches!(
-            edge.overridden,
-            krusty::fir::ResolvedPropertyOverrideTarget::External(_)
-        ) {
-            shapes.extend(classifier_shapes::collection_shape(
-                classifiers,
-                edge.overridden_owner,
-            ));
-        }
-    }
-    shapes
-}
-
 /// Whether an object declared here could stand behind a `Comparable<T>` receiver.
 pub(super) fn declares_its_own_comparable(ir: &IrFile) -> bool {
     let named = |class: &krusty::ir::IrClass| {

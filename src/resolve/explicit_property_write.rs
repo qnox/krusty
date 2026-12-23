@@ -407,9 +407,11 @@ impl Checker<'_> {
             self.value_diagnostic_span(site.value, site.value_ty),
             "assignment",
         );
+        let type_arguments = self.selected_member_extension_type_arguments(&property);
         self.stmt_lowers.insert(
             site.stmt,
             StmtLowering::MemberExtensionPropertyWrite {
+                type_arguments,
                 stable_declaration: property.stable_declaration,
                 setter: property.setter.map(Box::new),
                 dispatch_receiver: self.implicit_receiver_selection(property.dispatch_receiver),

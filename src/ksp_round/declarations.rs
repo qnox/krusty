@@ -835,8 +835,9 @@ impl Source<'_> {
         }
         let written = class.primary_ctor_lines.decl_line != 0;
         let visibility = class
-            .primary_ctor_visibility_span
-            .map(|_| class.primary_ctor_visibility);
+            .primary_ctor_modifiers
+            .visibility_span
+            .map(|_| class.primary_ctor_modifiers.visibility);
         let annotations = self.published_annotations(
             subject,
             class.primary_ctor_annotations.iter().flatten(),

@@ -314,22 +314,20 @@ pub(super) fn finalize_local_superclass_captures(
             .iter()
             .enumerate()
             .filter_map(|(parameter, supply)| {
-                let (owner, field) = match *supply {
-                    // A capture handed on to a local superclass is stored: the field its
-                    // parameter fills is the one that can hold a shared cell.
-                    SuperCaptureSupply::PrefixParameter(slot) => (
-                        class as u32,
-                        ir.classes[class]
-                            .ctor_args
-                            .get(slot as usize)?
-                            .field_index?,
-                    ),
-                    SuperCaptureSupply::EnclosingField(read) => (read.class, read.field),
-                };
-                ir.shared_class_capture_fields
-                    .get(&(owner, field))
-                    .copied()
-                    .map(|element| (parameter as u32, element))
+                let element = match *supply {
+                    // A capture handed on to a local superclass may stay fieldless on this class
+                    // or fill a shared backing field.
+                    SuperCaptureSupply::PrefixParameter(slot) => ir
+                        .constructor_shared_cell_element(
+                            class as crate::ir::ClassId,
+                            slot as usize,
+                        ),
+                    SuperCaptureSupply::EnclosingField(read) => ir
+                        .shared_class_capture_fields
+                        .get(&(read.class, read.field))
+                        .copied(),
+                }?;
+                Some((parameter as u32, element))
             })
             .collect::<Vec<_>>();
         let arguments: Vec<crate::ir::ExprId> = supplies
@@ -621,6 +619,14 @@ pub(super) fn finalize_constructors(
         let mut parameters = declared_parameters;
         let outer_shift = u32::from(outer_receiver.is_some());
         if let Some((outer_receiver, outer_parameter)) = outer_receiver.zip(outer_parameter) {
+            if constructor.ordinal == 0 {
+                let super_call_line = ir.classes[constructor.class as usize]
+                    .primary_ctor_lines
+                    .super_call_line;
+                if super_call_line != 0 && ir.source_line(outer_receiver).is_none() {
+                    ir.set_source_line(outer_receiver, super_call_line);
+                }
+            }
             arguments.insert(0, outer_receiver);
             parameters.insert(0, outer_parameter);
         }
@@ -808,10 +814,7 @@ fn checked_delegation_capture_prefix(
                 declaration,
             ));
         }
-        if let Some(element) = argument
-            .field_index
-            .and_then(|field| ir.shared_class_capture_fields.get(&(owner, field)).copied())
-        {
+        if let Some(element) = ir.constructor_shared_cell_element(owner, parameter) {
             shared.push((
                 u32::try_from(parameter)
                     .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?,
