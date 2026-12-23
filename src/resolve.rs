@@ -36362,7 +36362,7 @@ impl<'a> Checker<'a> {
         let result_constraint = expectation
             .fixed_result()
             .map_or(LambdaResultConstraint::CallOwned, |result| {
-                self.lambda_result_constraint(result, expectation.result_bounded)
+                self.lambda_result_constraint(scope, arg, result, expectation.result_bounded)
             });
         if !expectation.context_types.is_empty() || expectation.receiver.is_some() {
             self.check_lambda_with_implicit_receivers_and_return_labeled(

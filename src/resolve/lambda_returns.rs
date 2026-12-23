@@ -1018,29 +1018,55 @@ impl Checker<'_> {
                 signature,
                 specialized_params: &signature.params,
                 has_receiver,
-                result_constraint: self.lambda_result_constraint(signature.ret, bounded),
+                result_constraint: self.lambda_result_constraint(
+                    scope,
+                    lambda,
+                    signature.ret,
+                    bounded,
+                ),
             },
             label,
         )
     }
 
     /// The constraint a lambda's result takes under `result`. A result that only the call's
-    /// expected type bounded stays a bound, as kotlinc 2.5 has it; kotlinc through 2.4 commits the
-    /// body's result to that bound.
+    /// expected type bounded stays a bound, as kotlinc 2.5 has it. Through 2.4 kotlinc commits
+    /// the body's result to that bound only when the result is a bare name that the expected
+    /// type itself resolves; every other bounded result keeps the lambda's own type there too.
     pub(super) fn lambda_result_constraint(
         &self,
+        scope: &CheckerScope<'_>,
+        lambda: ExprId,
         result: Ty,
         bounded: bool,
     ) -> LambdaResultConstraint {
-        let keeps_bound = !self
+        let commits = self
             .file
             .language
             .reference
-            .has(crate::kotlin_version::Quirk::LambdaResultCommitsToExpectedBound);
-        if bounded && keeps_bound {
+            .has(crate::kotlin_version::Quirk::LambdaResultCommitsToExpectedBound)
+            && self.lambda_result_is_resolved_from(scope, lambda, result);
+        if bounded && !commits {
             LambdaResultConstraint::Bounded(result)
         } else {
             LambdaResultConstraint::Fixed(result)
+        }
+    }
+
+    /// Whether the lambda's result expression is a bare name that only `expected` resolves.
+    fn lambda_result_is_resolved_from(
+        &self,
+        scope: &CheckerScope<'_>,
+        lambda: ExprId,
+        expected: Ty,
+    ) -> bool {
+        let Expr::Lambda { body, .. } = self.file.expr(lambda) else {
+            return false;
+        };
+        let result = super::conditional_branch::branch_value_expression(self.file, *body);
+        match self.file.expr(result) {
+            Expr::Name(name) => self.context_sensitive_name_matches(scope, name, expected),
+            _ => false,
         }
     }
 }

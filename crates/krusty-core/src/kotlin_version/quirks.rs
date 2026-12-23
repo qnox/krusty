@@ -186,8 +186,9 @@ macro_rules! quirks {
 }
 
 quirks! {
-    /// A lambda result that only the call's expected type bounds is committed to that bound, so
-    /// the body's value is cast to it, through Kotlin 2.4; 2.5 keeps the body's own result type.
+    /// A lambda result that is a bare name only the call's expected type resolves is committed to
+    /// that bound, so the body's value is cast to it, through Kotlin 2.4; 2.5 keeps the body's own
+    /// result type. Every other bounded result keeps its own type on both.
     LambdaResultCommitsToExpectedBound {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
