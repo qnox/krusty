@@ -2169,6 +2169,30 @@ fn native_official_dependency_interface_call_leaving_defaults_runs_the_default_e
     );
 }
 
+/// A library body tests for a class private to its file and reads a member of it without
+/// constructing it: the class is lowered whole, so every member's callees are reached.
+#[test]
+fn native_official_dependency_reads_member_of_private_class_it_does_not_construct() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyReadsMemberOfPrivateClassItDoesNotConstruct.kt"
+        ),
+        "DependencyBodyReadsMemberOfPrivateClassItDoesNotConstruct",
+    );
+}
+
+/// A library body calls an abstract member of a class private to its file: the member is a slot of
+/// the class's own dispatch table, which no provider declares.
+#[test]
+fn native_official_dependency_calls_abstract_member_of_private_class() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyCallsAbstractMemberOfPrivateClass.kt"
+        ),
+        "DependencyBodyCallsAbstractMemberOfPrivateClass",
+    );
+}
+
 /// A library body tests for a sealed interface private to its file and calls a member of it.
 #[test]
 fn native_official_dependency_uses_private_sealed_interface() {
