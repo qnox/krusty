@@ -2441,12 +2441,7 @@ fn class_formals(
             return Err(mismatch("a non-public class repeats a type parameter"));
         }
     }
-    for (((&formal, &variance), declared), parameter) in
-        formals.iter().zip(&variances).zip(&bounds).zip(parameters)
-    {
-        for (&id, &bound) in parameter.supertypes.iter().zip(declared) {
-            types.record_bound_classifier(arena, id, bound);
-        }
+    for ((&formal, &variance), declared) in formals.iter().zip(&variances).zip(&bounds) {
         if !types.record_bounds(formal, declared.clone())
             || !types.record_variance(formal, variance)
         {
