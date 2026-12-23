@@ -253,6 +253,43 @@ impl Emitter<'_> {
         true
     }
 
+    /// Whether `declaration` is an inline lambda's receiver bound to a plain local of a value
+    /// class. kotlinc passes the local's own slot for the generic parameter and stores it into
+    /// the receiver through the coercion the inliner erases, so the load carries no line of its
+    /// own: the line starts at the store.
+    fn loads_value_class_local_receiver(&self, declaration: ExprId, initializer: ExprId) -> bool {
+        let IrExpr::Variable { ty, .. } = *self.ir.expr(declaration) else {
+            return false;
+        };
+        // A value class over a reference is typed by its carrier here; the checked type of the
+        // initializer still names the class.
+        let is_value_class = |ty: Ty| {
+            !ty.is_nullable()
+                && (ty.is_unsigned_array()
+                    || ty
+                        .obj_internal()
+                        .is_some_and(|name| self.ir.is_value_class_name(name)))
+        };
+        matches!(
+            self.ir.debug_local_provenance(declaration),
+            Some(krusty::ir::IrDebugLocalProvenance::InlineLambdaReceiver { .. })
+        ) && (is_value_class(ty)
+            || self
+                .ir
+                .logical_type(initializer)
+                .is_some_and(|logical| is_value_class(logical.canonical_semantic())))
+            && self.plain_local_operand(initializer)
+    }
+
+    /// [`Self::loads_value_class_local_receiver`] for the receiver variable `declaration`.
+    pub(super) fn receiver_stores_value_class_local(&self, declaration: ExprId) -> bool {
+        matches!(
+            *self.ir.expr(declaration),
+            IrExpr::Variable { init: Some(initializer), .. }
+                if self.loads_value_class_local_receiver(declaration, initializer)
+        )
+    }
+
     /// kotlinc gives a receiver that a block reads more than once its slot before the temporaries
     /// its operand allocates (a vararg array, say), when that operand asserts an extension
     /// receiver not null. Record which of `stmts`' operand bindings that applies to, so
@@ -277,6 +314,30 @@ impl Emitter<'_> {
                 self.receivers_reserved_ahead.insert(statement);
             }
         }
+    }
+
+    /// The slot a default lambda's parameter shares with the operand it stores again inside the
+    /// lambda's frame: kotlinc loads and stores the one local (`aload_2; astore_2`), the frame
+    /// naming it. The declaration reads exactly the value whose slot it takes.
+    fn default_lambda_parameter_slot(
+        &self,
+        declaration: ExprId,
+        initializer: Option<ExprId>,
+        slot_ty: Ty,
+    ) -> Option<u16> {
+        if !matches!(
+            self.ir.debug_local_provenance(declaration),
+            Some(IrDebugLocalProvenance::DefaultLambdaParameter { .. })
+        ) {
+            return None;
+        }
+        let IrExpr::GetValue(stored) = self.ir.expr(initializer?) else {
+            return None;
+        };
+        self.slots
+            .get(stored)
+            .filter(|(_, existing)| *existing == slot_ty)
+            .map(|(slot, _)| *slot)
     }
 
     pub(super) fn emit_local_variable(
@@ -346,7 +407,8 @@ impl Emitter<'_> {
             .filter(|(_, existing)| {
                 *existing == slot_ty || (is_reference(*existing) && is_reference(slot_ty))
             })
-            .map(|(slot, _)| slot);
+            .map(|(slot, _)| slot)
+            .or_else(|| self.default_lambda_parameter_slot(declaration, initializer, slot_ty));
         // Reserve source declarations and argument-order holders before evaluating the initializer.
         // kotlinc's frame does the same, so an initializer's temporary occupies the next slot
         // rather than the variable's. An expanded callable's formal binding instead starts after
@@ -359,15 +421,31 @@ impl Emitter<'_> {
         // folding declares the inner receiver's temporary first and keeps it until the chain
         // ends, so this one takes the slot above it.
         let chained_receiver = self.is_chained_receiver(index);
+        let is_elvis_temporary = self.ir.elvis_temporaries.contains_key(&declaration);
+        let over_safe_call = initializer.is_some_and(|initializer| {
+            matches!(
+                self.ir.expr(initializer),
+                IrExpr::Block { value: Some(guard), .. } if self.ir.null_guards.contains(guard)
+            )
+        });
+        let enter_slot = |emitter: &mut Self| {
+            if holds_operand {
+                emitter
+                    .frame
+                    .enter(super::frame_map::FrameKey::CallOperand(index), slot_ty)
+            } else if is_elvis_temporary && !over_safe_call {
+                let slot = emitter
+                    .frame
+                    .enter_without_peak(super::frame_map::FrameKey::Value(index), slot_ty);
+                emitter.slots.insert(index, (slot, slot_ty));
+                emitter.unassigned_values.insert(index);
+                slot
+            } else {
+                emitter.enter_unassigned_value(index, slot_ty, false)
+            }
+        };
         let entered = reused.or_else(|| {
-            (!chained_receiver && (!holds_operand || holds_evaluation)).then(|| {
-                if holds_operand {
-                    self.frame
-                        .enter(super::frame_map::FrameKey::CallOperand(index), slot_ty)
-                } else {
-                    self.enter_unassigned_value(index, slot_ty, false)
-                }
-            })
+            (!chained_receiver && (!holds_operand || holds_evaluation)).then(|| enter_slot(self))
         });
 
         if let Some(cell) = initializer.and_then(|value| self.stored_shared_cell(value)) {
@@ -386,12 +464,7 @@ impl Emitter<'_> {
             // mark to do it.
             // An elvis over a safe call shares that call's null test and declares no temporary of
             // its own.
-            let over_safe_call = matches!(
-                self.ir.expr(initializer),
-                IrExpr::Block { value: Some(guard), .. } if self.ir.null_guards.contains(guard)
-            );
-            let inside_condition = guard.is_some()
-                || self.ir.elvis_temporaries.contains_key(&declaration) && !over_safe_call;
+            let inside_condition = guard.is_some() || is_elvis_temporary && !over_safe_call;
             let materialize = |emitter: &mut Self, code: &mut CodeBuilder| {
                 emitter.materialize_initializer(
                     declaration,
@@ -404,7 +477,7 @@ impl Emitter<'_> {
             };
             if inside_condition {
                 self.in_condition(|emitter| materialize(emitter, code));
-            } else if over_safe_call && self.ir.elvis_temporaries.contains_key(&declaration) {
+            } else if over_safe_call && is_elvis_temporary {
                 let outer = self
                     .inside_folded_elvis_safe_call
                     .replace(super::slot_words(slot_ty));
@@ -620,7 +693,21 @@ impl Emitter<'_> {
                                         produced
                                     }
                                 }
-                                None => self.emit_consumed_operand(initializer, code),
+                                None => {
+                                    let value_class_receiver = self
+                                        .loads_value_class_local_receiver(declaration, initializer);
+                                    let saved = self.operand_lines.suppress_unsigned_local_line;
+                                    self.operand_lines.suppress_unsigned_local_line |=
+                                        value_class_receiver;
+                                    let source = self.emit_consumed_operand(initializer, code);
+                                    self.operand_lines.suppress_unsigned_local_line = saved;
+                                    if let Some((block, line)) =
+                                        self.operand_lines.value_class_receiver_line.take()
+                                    {
+                                        self.mark_expression_line(block, line, code);
+                                    }
+                                    source
+                                }
                             },
                         },
                     };

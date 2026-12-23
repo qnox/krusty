@@ -199,6 +199,49 @@ impl Ty {
         }
     }
 
+    /// The captures this type mentions with the projection each stands for, in order of first
+    /// appearance and without repeating an identity.
+    pub fn captures_in_order(self, found: &mut Vec<(CaptureId, Ty)>) {
+        match self.kind() {
+            TyKind::Captured(id, bounds) => {
+                if !found.iter().any(|(known, _)| *known == id) {
+                    found.push((id, bounds.projection));
+                }
+            }
+            TyKind::Obj(_, arguments) => {
+                for argument in arguments.iter() {
+                    argument.captures_in_order(found);
+                }
+            }
+            TyKind::Fun(signature) => {
+                for parameter in signature.params.iter() {
+                    parameter.captures_in_order(found);
+                }
+                signature.ret.captures_in_order(found);
+            }
+            TyKind::Nullable(inner)
+            | TyKind::PlatformNullable(inner)
+            | TyKind::MutabilityFlexible(inner)
+            | TyKind::DefinitelyNotNull(inner)
+            | TyKind::InProjection(inner)
+            | TyKind::OutProjection(inner)
+            | TyKind::StarProjection(inner)
+            | TyKind::RawProjection(inner) => inner.captures_in_order(found),
+            TyKind::Intersection(parts) => {
+                for part in parts.iter() {
+                    part.captures_in_order(found);
+                }
+            }
+            TyKind::Unit
+            | TyKind::Null
+            | TyKind::Nothing
+            | TyKind::Error
+            | TyKind::Pending
+            | TyKind::TyParam(..)
+            | TyKind::Var(..) => {}
+        }
+    }
+
     /// Whether a capture occurs anywhere in this type.
     pub fn mentions_capture(self) -> bool {
         match self.kind() {

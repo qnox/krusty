@@ -44,3 +44,15 @@ fn bridge_results_are_cast_like_kotlinc() {
         .unwrap_or_else(|diff| panic!("{class} differs from kotlinc: {diff}"));
     }
 }
+
+#[test]
+fn bridge_parameters_skip_object_checkcast_like_kotlinc() {
+    common::byte_diff_against_kotlinc_cp(
+        "BridgeParameterToErasedSuperclass",
+        include_str!("box_regressions/bridgeParameterToErasedSuperclass.kt"),
+        "ErasedDiamond",
+        &[common::stdlib_jar()],
+    )
+    .expect("reference kotlinc is provisioned")
+    .unwrap_or_else(|diff| panic!("ErasedDiamond differs from kotlinc: {diff}"));
+}

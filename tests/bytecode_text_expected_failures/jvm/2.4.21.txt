@@ -15,7 +15,6 @@ checkcast/kt53465.kt
 companion/inlineFunctionObjectCompanionPropertyAccess.kt
 constants/inlineUnsignedIntConstant.kt
 constructors/localPrimaryDefaults.kt
-coroutines/nonLocalReturn.kt
 coroutines/stateMachine/kt25893.kt
 coroutines/stateMachine/withTypeParameter.kt
 enum/enumEntriesIntrinsicForJava.kt
@@ -42,9 +41,6 @@ forLoop/forInRangeWithUpperBoundMinus1/set.kt
 forLoop/forInRangeWithUpperBoundMinus1/shortArray.kt
 forLoop/forInRangeWithUpperBoundMinus1/string.kt
 forLoop/unsigned/forInConstBoundUnsignedRange.kt
-forLoop/unsigned/forInUnsignedArrayWithIndex.kt
-ieee754/smartCastsForDouble.kt
-ieee754/smartCastsForFloat.kt
 inaccessibleTypeInArray.kt
 inline/noFakeVariableForInlineOnlyFun.kt
 inlineClasses/boxingForNonLocalAndLabeledReturnsOfInlineClasses.kt
@@ -71,7 +67,6 @@ properties/lateinit/companionObjectFromLambda.kt
 properties/openDataClass.kt
 statements/ifSingleBranch.kt
 storeStackBeforeInline/arrayConstructor.kt
-storeStackBeforeInline/withLambda.kt
 stringOperations/concatDynamic.kt
 stringOperations/concatDynamicSpecialSymbols.kt
 stringOperations/concatDynamicUnit.kt

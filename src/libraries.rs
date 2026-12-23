@@ -54,6 +54,7 @@ mod property_producer;
 mod provider_override;
 mod resolved_symbols;
 mod result_nullability;
+pub use crate::contracts::Contract;
 pub use declared_callable_table::DeclaredCallableTable;
 pub use resolved_symbols::{Callables, ClassifierFacet, ResolvedSymbols};
 mod runtime_exception;
@@ -123,6 +124,7 @@ pub use platform_contract::{
 pub use property_accessor_role::{PropertyAccessorCandidate, PropertyAccessorRole};
 pub use property_producer::PropertyProducer;
 pub use provider_override::ProviderOverrideSlot;
+pub(crate) use result_nullability::declared_nonnull_return;
 pub use result_nullability::{ResultEnhancement, ReturnInfo};
 pub use runtime_exception::{
     null_assertion_message_is_absent, RuntimeExceptionKind, RuntimeExceptionLayout,

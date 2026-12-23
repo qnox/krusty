@@ -4,7 +4,6 @@
 # Regenerate both exact inventories with KRUSTY_BLESS_BOX_EXPECTATIONS=1 on a full local
 # native-klib run. The lists only shrink.
 annotations/instances/AnnotationInstantiationWithArray.kt
-annotations/instances/annotationFromStdlib.kt
 annotations/instances/annotationInstancesEmptyDefaultLowered.kt
 annotations/instances/inInlineFunction.kt
 annotations/instances/multimoduleTypeParams.kt
@@ -24,7 +23,6 @@ boxing/kt84727_if.kt
 bridges/internalMethodOverrideInFriendModule.kt
 bridges/internalMethodOverrideMultipleInheritance.kt
 bridges/internalMethodOverridePublishedApi.kt
-bridges/special.kt
 bridges/test19.kt
 bridges/test22.kt
 bridges/test23.kt
@@ -35,7 +33,6 @@ casts/kt80795.kt
 classes/kt2566_2.kt
 collections/clashWithInternalMapMethod.kt
 collections/inheritFromAbstractMutableListInt.kt
-compileKotlinAgainstKotlin/inlineClasses/suspendFunWithDefaultMangling.kt
 compileKotlinAgainstKotlin/interfaceDelegationAndBridgesProcessing.kt
 compileKotlinAgainstKotlin/jvm8/defaults/enable/superPropAccess.kt
 compileKotlinAgainstKotlin/jvm8/defaults/enable/superPropAccessFromInterface.kt
@@ -99,7 +96,6 @@ inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/dnnInValue.kt
-inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
 inlineEvaluationOrder/inlineFunctionAsParameterOfQualifiedCall.kt
 innerClass/inheritanceMultipleModules1.kt
 innerClass/multipleModules.kt
@@ -125,7 +121,6 @@ nothingValue/nothingValueException.kt
 operatorConventions/kt44647.kt
 primitiveTypes/equalsHashCodeToString.kt
 primitiveTypes/kt3517.kt
-primitiveTypes/numberToChar/abstractMethodInSuperinterface.kt
 privateConstructors/inline.kt
 properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/eagerInitializationGlobal2.kt
@@ -157,10 +152,8 @@ sam/constructors/sameWrapperClass2.kt
 secondaryConstructors/enums.kt
 secondaryConstructors/innerClassesInheritance.kt
 secondaryConstructors/localClasses.kt
-specialBuiltins/bridgeNotEmptyMap.kt
 specialBuiltins/bridges.kt
 specialBuiltins/enumAsOrdinaled.kt
-specialBuiltins/notEmptyMap.kt
 specialBuiltins/throwableComplex.kt
 strings/kt2592.kt
 strings/kt3571.kt

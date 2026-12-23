@@ -708,7 +708,8 @@ fn declaring_member_order(ir: &IrFile, function: &u32) -> Option<u32> {
     let function_order = own_position(&site.path)
         .and_then(|position| ir.lifting_sequences.get(sequence)?.get(&position))
         .and_then(|entry| match entry.container? {
-            krusty::ir::IrEnclosure::Function(member) => {
+            krusty::ir::IrEnclosure::Function(member)
+            | krusty::ir::IrEnclosure::DefaultFunction(member) => {
                 ir.facts(member).source_order.as_ref().copied()
             }
             _ => None,

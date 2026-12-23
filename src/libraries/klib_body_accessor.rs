@@ -27,6 +27,11 @@ pub struct KlibBodyAccessor {
 }
 
 impl KlibBodyAccessor {
+    /// The normalized name of the property this accessor reads or writes.
+    pub fn property_name(&self) -> &str {
+        &self.name
+    }
+
     /// Whether the accessor is its property's setter rather than its getter.
     pub fn is_setter(&self) -> bool {
         self.role == KlibAccessorRole::Setter

@@ -90,7 +90,7 @@ pub(super) fn emit_lambda_class(
             .ty_at(&lambda.function_type, Wildcards::Supertype)
             .map(|function| format!("L{superclass};{function}")),
     };
-    let mut cw = new_writer_generic(&class, signature.as_deref(), superclass, opts);
+    let mut cw = new_registered_writer_generic(env, &class, signature.as_deref(), superclass, opts);
     if let Some(signature) = &signature {
         cw.set_signature(signature);
     }
@@ -102,10 +102,7 @@ pub(super) fn emit_lambda_class(
     // A class built in a lambda whose every use an inline call spliced has no method of that
     // lambda around it: it is enclosed by the scope the lambda is written in, as kotlinc encloses
     // a class declared in `suspendCoroutine`'s block by the `invokeSuspend` it was spliced into.
-    let enclosure = match (
-        class_enclosure(ir, env.override_results, c, facade),
-        c.enclosure,
-    ) {
+    let enclosure = match (env.inner_classes.enclosure_of(c).cloned(), c.enclosure) {
         (Some(_), Some(krusty::ir::IrEnclosure::Function(function)))
             if ir.lambda_origins.contains_key(&function)
                 && super::lambda_implementation_placement::standalone_method_is_elided(
@@ -117,10 +114,6 @@ pub(super) fn emit_lambda_class(
         (enclosure, _) => enclosure,
     };
     if let Some((owner, method)) = enclosure {
-        let method = lambda
-            .default_stub_owner
-            .map(|function| super::method_defaults::default_stub_method(ir, function, &owner))
-            .or(method);
         super::enclosure::write_enclosure(&mut cw, &owner, method.as_ref());
     }
     let origin = lambda.inline_origin.then(|| {
@@ -135,7 +128,6 @@ pub(super) fn emit_lambda_class(
     });
     let regenerated_inline_class = origin.as_ref().is_some_and(|origin| origin.regenerated);
     let replaced_declaration_enclosure = origin.and_then(|origin| origin.declaration_enclosure);
-    env.inner_classes.register(&mut cw);
     match &lambda.sam {
         Some(target) => cw.add_interface(&target.classifier.render()),
         None => cw.add_interface(&jvm_function_interface(arity)),

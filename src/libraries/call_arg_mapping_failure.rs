@@ -45,23 +45,30 @@ impl CallArgMappingError {
 }
 
 impl CallArgMappingError {
-    /// The diagnostic kotlinc reports for this error.
-    pub(crate) fn finding(&self) -> crate::diag::Finding {
+    /// The diagnostic kotlinc reports for this error. `callee` is the declaration the call was
+    /// mapped against, which `TOO_MANY_ARGUMENTS` quotes; it is `None` only for a callee whose
+    /// parameter names are unavailable, which has no declaration to render.
+    pub(crate) fn finding(&self, callee: Option<&str>) -> crate::diag::Finding {
         match self {
-            Self::NoParameterNamed { name, .. } => {
-                format!("no parameter with name '{name}' found.").into()
+            Self::NoParameterNamed { name, .. } => crate::diag::NamedMessage {
+                name: crate::diag::names::NAMED_PARAMETER_NOT_FOUND,
+                message: format!("No parameter with name '{name}' found."),
             }
-            Self::AlreadyPassed { .. } => {
-                "argument already passed for this parameter.".to_string().into()
+            .into(),
+            Self::AlreadyPassed { .. } => crate::diag::NamedMessage {
+                name: crate::diag::names::ARGUMENT_PASSED_TWICE,
+                message: "Argument already passed for this parameter.".to_owned(),
             }
+            .into(),
             Self::PositionalAfterNamed { .. } => {
                 "mixing named and positional arguments is not allowed unless the order of the arguments matches the order of the parameters."
                     .to_string()
                     .into()
             }
-            Self::TooManyArguments { expected, .. } => {
-                format!("too many arguments: expected at most {expected}").into()
-            }
+            Self::TooManyArguments { expected, .. } => match callee {
+                Some(callee) => crate::diagnostic_wording::too_many_arguments(callee).into(),
+                None => format!("too many arguments: expected at most {expected}").into(),
+            },
             Self::TrailingLambdaOnVararg { .. } => {
                 "passing value as a vararg is allowed only inside a parenthesized argument list."
                     .to_string()
