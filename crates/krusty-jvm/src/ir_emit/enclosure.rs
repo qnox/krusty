@@ -188,31 +188,44 @@ pub(crate) fn in_inline_function_scope(ir: &IrFile, class: &krusty::ir::IrClass)
     enclosing_functions(ir, class.enclosure).any(|(function, _)| ir.inline_fns.contains(&function))
 }
 
+/// What an outward walk from an enclosure continues through at a lambda's implementation function,
+/// which no class owns.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LambdaImplementation {
+    /// It ends the walk: the question is which function encloses a class for `EnclosingMethod` and
+    /// coroutine ownership, and a lambda's body is not a scope of its own for that.
+    EndsWalk,
+    /// It continues at the scope its literal is written in: the question is which function's
+    /// code a declaration inside the lambda belongs to.
+    ContinuesAtLiteral,
+}
+
 /// The functions whose bodies `enclosure` lies in, innermost first, each with the class it is a
-/// member of. A lambda, constructor, initializer or classifier passes through to the scope it is
-/// written in; a class member continues with its class's own enclosure. The walk ends at the file,
-/// at a top-level function, or at an accessor the file does not realize.
+/// member of: the enclosing functions for `EnclosingMethod` and coroutine ownership. A lambda,
+/// constructor, initializer or classifier passes through to the scope it is written in; a class
+/// member continues with its class's own enclosure. The walk ends at the file, at a top-level
+/// function, at a lambda's implementation function, or at an accessor the file does not realize.
 pub(crate) fn enclosing_functions(
     ir: &IrFile,
     enclosure: Option<krusty::ir::IrEnclosure>,
 ) -> impl Iterator<Item = (krusty::ir::FunId, Option<TypeName>)> + '_ {
-    enclosing_functions_in(ir, enclosure, false)
+    walk_enclosing_functions(ir, enclosure, LambdaImplementation::EndsWalk)
 }
 
-/// [`enclosing_functions`] that also continues from a lambda's implementation function, which no
-/// class owns, to the scope its literal is written in. What a declaration inside a lambda inherits
-/// from the inline function the lambda is written in asks for this walk.
-pub(crate) fn enclosing_functions_through_lambdas(
+/// [`enclosing_functions`] that also continues from a lambda's implementation function to the
+/// scope its literal is written in: the functions whose code a declaration inside a lambda is,
+/// which is what it inherits from an inline function the lambda is written in.
+pub(crate) fn enclosing_functions_with_literal_code(
     ir: &IrFile,
     enclosure: Option<krusty::ir::IrEnclosure>,
 ) -> impl Iterator<Item = (krusty::ir::FunId, Option<TypeName>)> + '_ {
-    enclosing_functions_in(ir, enclosure, true)
+    walk_enclosing_functions(ir, enclosure, LambdaImplementation::ContinuesAtLiteral)
 }
 
-fn enclosing_functions_in(
+fn walk_enclosing_functions(
     ir: &IrFile,
     mut enclosure: Option<krusty::ir::IrEnclosure>,
-    through_lambdas: bool,
+    lambda_implementation: LambdaImplementation,
 ) -> impl Iterator<Item = (krusty::ir::FunId, Option<TypeName>)> + '_ {
     use krusty::ir::IrEnclosure;
     std::iter::from_fn(move || loop {
@@ -224,7 +237,7 @@ fn enclosing_functions_in(
                 realized_property_accessor(ir, property, setter)?
             }
             IrEnclosure::Lambda(function) => {
-                enclosure = ir.lambda_enclosures.get(&function).copied();
+                enclosure = ir.lambda_written_in(function);
                 continue;
             }
             IrEnclosure::Constructor { class, .. }
@@ -236,22 +249,21 @@ fn enclosing_functions_in(
             }
             IrEnclosure::File => return None,
         };
-        let owner = ir.functions[function as usize]
-            .dispatch_receiver
-            .or_else(|| {
-                ir.classes
-                    .iter()
-                    .find(|class| class.methods.contains(&function))
-                    .map(|class| class.fq_name)
-            });
-        // A lambda's implementation function that no class owns is code of the scope the lambda
-        // is written in.
-        if owner.is_none() && through_lambdas {
-            if let Some(&written_in) = ir.lambda_enclosures.get(&function) {
+        let declaring_class = ir
+            .classes
+            .iter()
+            .find(|class| class.methods.contains(&function));
+        if declaring_class.is_none()
+            && lambda_implementation == LambdaImplementation::ContinuesAtLiteral
+        {
+            if let Some(written_in) = ir.lambda_written_in(function) {
                 enclosure = Some(written_in);
                 continue;
             }
         }
+        let owner = ir.functions[function as usize]
+            .dispatch_receiver
+            .or_else(|| declaring_class.map(|class| class.fq_name));
         enclosure = owner.and_then(|owner| {
             ir.classes
                 .iter()
@@ -302,7 +314,7 @@ pub(crate) fn scope_enclosure(
         krusty::ir::IrEnclosure::Lambda(function) => scope_enclosure(
             ir,
             override_results,
-            *ir.lambda_enclosures.get(&function)?,
+            ir.lambda_written_in(function)?,
             facade,
         ),
         krusty::ir::IrEnclosure::PropertyAccessor {

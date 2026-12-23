@@ -50,7 +50,7 @@ pub(super) fn lambda_class_xi(
     ir: &krusty::ir::IrFile,
     enclosure: Option<krusty::ir::IrEnclosure>,
 ) -> i32 {
-    let in_inline_function = super::enclosure::enclosing_functions_through_lambdas(ir, enclosure)
+    let in_inline_function = super::enclosure::enclosing_functions_with_literal_code(ir, enclosure)
         .any(|(function, _)| ir.inline_fns.contains(&function));
     if !in_inline_function {
         synthetic_class_xi(SYNTHETIC_LOCAL)
@@ -75,7 +75,7 @@ pub(crate) fn inline_class_is_public(
             .reference
             .has(krusty::kotlin_version::Quirk::JvmPrivateInlineScopePublishesGeneratedClass)
             || in_public_inline_scope(ir, enclosure)
-            || !super::enclosure::enclosing_functions_through_lambdas(ir, enclosure)
+            || !super::enclosure::enclosing_functions_with_literal_code(ir, enclosure)
                 .any(|(function, _)| ir.inline_fns.contains(&function)))
 }
 
@@ -133,15 +133,17 @@ pub(super) fn in_public_inline_scope(
     ir: &krusty::ir::IrFile,
     enclosure: Option<krusty::ir::IrEnclosure>,
 ) -> bool {
-    super::enclosure::enclosing_functions_through_lambdas(ir, enclosure).any(|(function, owner)| {
-        ir.inline_fns.contains(&function)
-            && !ir.method_visibility(function).is_private()
-            && owner.is_none_or(|owner| {
-                !ir.class_visibilities
-                    .get(&owner)
-                    .is_some_and(|visibility| visibility.is_private())
-            })
-    })
+    super::enclosure::enclosing_functions_with_literal_code(ir, enclosure).any(
+        |(function, owner)| {
+            ir.inline_fns.contains(&function)
+                && !ir.method_visibility(function).is_private()
+                && owner.is_none_or(|owner| {
+                    !ir.class_visibilities
+                        .get(&owner)
+                        .is_some_and(|visibility| visibility.is_private())
+                })
+        },
+    )
 }
 
 /// `@Metadata.xi` of a `k=3` synthetic class: the IR flags with the class's normalized visibility

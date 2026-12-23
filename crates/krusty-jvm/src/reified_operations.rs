@@ -332,7 +332,7 @@ fn outer_class(ir: &IrFile, class: ClassId) -> Option<ClassId> {
     loop {
         match enclosure? {
             IrEnclosure::Lambda(function) => {
-                enclosure = ir.lambda_enclosures.get(&function).copied();
+                enclosure = ir.lambda_written_in(function);
             }
             IrEnclosure::Constructor { class, .. }
             | IrEnclosure::DefaultConstructor { class, .. }
