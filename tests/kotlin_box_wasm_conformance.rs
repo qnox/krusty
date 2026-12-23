@@ -1298,6 +1298,27 @@ fn wasm_library_template_folds_constants_of_other_types_runs() {
 }
 
 #[test]
+fn wasm_library_returns_a_set_of_an_anonymous_object_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyReturnsSetOfAnonymousObject.kt");
+    let stem = "DependencyReturnsSetOfAnonymousObject";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the anonymous object set module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library set of an anonymous object on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn wasm_library_reads_the_name_of_a_function_reference_runs() {
     let source =
         include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt");
@@ -1313,6 +1334,27 @@ fn wasm_library_reads_the_name_of_a_function_reference_runs() {
             lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
             Outcome::Pass,
             "a library read of a function reference name on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_library_compares_a_smart_cast_floating_point_operand_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodyComparesSmartCastFloatingPoint.kt");
+    let stem = "DependencyBodyComparesSmartCastFloatingPoint";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the smart-cast floating-point module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library comparison of a smart-cast floating-point operand on {}",
             target.name()
         );
     }
@@ -3478,4 +3520,40 @@ fn wasm_library_references_a_private_nested_class_constructor_runs() {
             target.name()
         );
     }
+}
+
+#[test]
+fn wasm_js_reference_round_trip_preserves_kotlin_values() {
+    let source = include_str!("wasm_regressions/jsReferenceRoundTrip.kt");
+    let stem = "wasmJsReferenceRoundTrip";
+    let lane = WasmLane {
+        target: WasmTarget::Js,
+    };
+    if !focused_wasm_lane_available(&lane, stem) {
+        return;
+    }
+    let work = crate::common::scratch_dir().expect("allocate the Wasm reference fixture directory");
+    let path = work.join(format!("{stem}.kt"));
+    std::fs::write(
+        &path,
+        format!("{source}\nfun main() {{ println(box()) }}\n"),
+    )
+    .expect("write the reference source");
+    let reference = crate::reference_wasm_program::run_wasm_reference_program(
+        krusty::compilation_target::CompilationTarget::WasmJs,
+        &work,
+        &[path],
+    )
+    .expect("the Kotlin/Wasm reference compiler is provisioned")
+    .expect("run the Kotlin/Wasm reference program");
+    assert_eq!(reference, "OK\n");
+
+    let outcome = lane.compile_and_run(
+        &work,
+        stem,
+        &[(format!("{stem}.kt"), source.to_owned())],
+        source,
+    );
+    assert_eq!(outcome, Outcome::Pass);
+    std::fs::remove_dir_all(work).expect("remove the Wasm reference fixture directory");
 }

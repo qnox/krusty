@@ -677,6 +677,7 @@ impl BodyLowering<'_> {
                 lhs,
                 rhs,
                 zero_divisor,
+                source_operator,
             } => {
                 let lhs = self.expression(*lhs)?;
                 match operation {
@@ -714,6 +715,7 @@ impl BodyLowering<'_> {
                             rhs,
                             expression.ty.get(),
                             *zero_divisor,
+                            *source_operator,
                         )
                     }
                 }
@@ -2810,13 +2812,14 @@ impl BodyLowering<'_> {
         rhs: ExprId,
         result: Ty,
         zero_divisor: Option<crate::ir::ZeroDivisorCheck>,
+        source_operator: bool,
     ) -> ExprId {
         let op = lower_binary_operation(operation);
         if op.yields_boolean() {
             self.ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs))
         } else {
             self.ir
-                .add_checked_arithmetic(op, lhs, rhs, result, zero_divisor)
+                .add_checked_arithmetic(op, lhs, rhs, result, zero_divisor, source_operator)
         }
     }
 
