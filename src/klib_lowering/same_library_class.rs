@@ -545,6 +545,44 @@ pub(super) fn classifier_name(module: &str, signature: &KlibIrSignature) -> Opti
     )
 }
 
+/// The direct supertypes a library declares for its non-public class `name`, read from the class
+/// the library serializes at the file-local signature `name` identifies. `None` when no library
+/// serializes such a class; an error when one does and its hierarchy is not one the lowering
+/// admits, so a class that fails authentication is never read as an unrelated one.
+pub(crate) fn declared_supertypes(
+    bodies: &KlibDeclarationBodies,
+    name: TypeName,
+) -> Result<Option<Vec<TypeName>>, KlibBodyDeclineReason> {
+    for module in bodies.module_names() {
+        let Some((arena, class)) = bodies.module_local_class_where(module, |signature| {
+            classifier_name(module, signature) == Some(name)
+        }) else {
+            continue;
+        };
+        let resolve = |signature: &KlibIrSignature| classifier(bodies, module, signature);
+        let outer = if crate::metadata::semantic::class_is_inner(class.base.flags) {
+            Some(arena.enclosing_class(class).ok_or_else(|| {
+                KlibBodyDeclineReason::SignatureMismatch(
+                    "an inner class is not a member of a class".to_string(),
+                )
+            })?)
+        } else {
+            None
+        };
+        let formals = class_formals(arena, class, outer, &resolve)?;
+        let headers =
+            authenticate_supertypes(bodies, module, arena, class, &formals.types, &resolve)?;
+        return Ok(Some(
+            headers
+                .supertypes
+                .iter()
+                .filter_map(|ty| ty.non_null().obj_internal())
+                .collect(),
+        ));
+    }
+    Ok(None)
+}
+
 /// The classifier `module` itself declares at `signature`, when that declaration is a class.
 pub(super) fn classifier(
     bodies: &KlibDeclarationBodies,

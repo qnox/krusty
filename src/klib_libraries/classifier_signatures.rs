@@ -106,6 +106,7 @@ impl LoadedClassifier {
                     .map(|constructor| constructor.declaration.visibility)
             }),
             compiled_constructors: self.compiled_constructors.clone(),
+            struct_type: None,
         }
     }
 

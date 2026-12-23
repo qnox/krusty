@@ -472,6 +472,7 @@ pub(super) fn emit_program<B: Backend>(
                 uses: &[],
                 anchor,
                 runtime: &[&text.realizations[0], &text.realizations[1]],
+                bound_objects: &[],
             },
             &last.symbols,
             backend,
