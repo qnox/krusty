@@ -1160,6 +1160,29 @@ fn wasm_library_references_a_suspend_function_runs() {
     }
 }
 
+/// A library body reads a file-private property that is delegated.
+#[test]
+fn wasm_library_reads_a_file_private_delegated_property() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyReadsAFilePrivateDelegatedProperty.kt"
+    );
+    let stem = "DependencyBodyReadsAFilePrivateDelegatedProperty";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library body reading a file-private delegated property on {}",
+            target.name()
+        );
+    }
+}
+
 /// A library body references a suspend member another library's class overrides.
 #[test]
 fn wasm_library_references_a_suspend_member_another_library_overrides() {
