@@ -54,6 +54,17 @@ pub struct IrPackageFunction {
     pub signature_span: crate::diag::Span,
     /// Each value parameter's whole source range, in declaration order.
     pub parameter_spans: Box<[crate::diag::Span]>,
+    /// Present when the function is declared `external`.
+    pub external: Option<IrExternalDeclaration>,
+}
+
+/// What an `external` package function declares for the target that realizes its host binding:
+/// the annotations written on the function and on its file. The target consumes these compact
+/// facts to choose its external calling representation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IrExternalDeclaration {
+    pub annotations: Box<[super::IrHeaderAnnotation]>,
+    pub file_annotations: Box<[TypeName]>,
 }
 
 /// Backend-neutral package-property declaration metadata. The checked property table retains its

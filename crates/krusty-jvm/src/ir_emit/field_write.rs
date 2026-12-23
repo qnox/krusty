@@ -306,7 +306,7 @@ mod tests {
 
         let argument = ir.add_expr(IrExpr::GetValue(0));
         let receiver = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(pass)),
+            callee: Box::new(Callee::local(pass)),
             dispatch_receiver: None,
             args: vec![argument],
         });

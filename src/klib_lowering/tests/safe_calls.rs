@@ -195,6 +195,97 @@ fn a_selector_reading_its_proven_temporary_without_a_cast_lowers_as_the_cast_one
     );
 }
 
+/// A source that declares `kotlin.String` as an ordinary class and `demo.Duration` as a value class.
+struct DeclaredClasses;
+
+impl crate::symbol_source::SymbolSource for DeclaredClasses {
+    fn classifier(
+        &self,
+        internal: crate::types::TypeName,
+    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        let mut class = crate::libraries::LibraryType::declaration_header();
+        class.value_underlying = internal
+            .matches("demo/Duration")
+            .then_some(crate::types::Ty::Long);
+        (internal.matches("kotlin/String") || internal.matches("demo/Duration"))
+            .then(|| std::sync::Arc::new(class))
+    }
+}
+
+/// A source that declares no classifier.
+struct UndeclaredClasses;
+
+impl crate::symbol_source::SymbolSource for UndeclaredClasses {}
+
+/// A producer plugin serializes a read of a nullable value of a class held as a reference where the
+/// non-null type is expected with no cast, and kotlinc-native passes the reference on unchecked
+/// (the LLVM IR of `ComposableSingletons$CompositionKt` calls `Composer.shouldExecute` on the loaded
+/// `Composer?`): the bare read lowers as the smart cast does. A primitive keeps declining, because
+/// its nullable and non-null values differ in representation, and so does a classifier the
+/// declarations do not describe.
+#[test]
+fn a_nullable_read_of_a_reference_class_lowers_as_its_smart_cast() {
+    let lowered = |cast: bool| {
+        let demo = demo(&[("f", &[T::NullableString], T::String)], move |_, body| {
+            let value = body.param(0);
+            let (variable, symbol) = body.var(T::NullableString, value);
+            let read = body.get(&symbol, T::NullableString);
+            let read = if cast {
+                body.type_operator(KlibIrTypeOperator::ImplicitCast, read, T::String)
+            } else {
+                read
+            };
+            Some(vec![variable, body.ret(read)])
+        });
+        let mut unit = DependencyBodyUnit::default();
+        let function = unit
+            .lower_function_with_declarations(
+                demo.callable("f"),
+                &demo.bodies,
+                &demo.callees(&[]),
+                crate::klib_libraries::KlibIntrinsicFacts::empty(),
+                &Default::default(),
+                &DeclaredClasses,
+            )
+            .unwrap();
+        validated(unit.ir());
+        lowered_body(&unit, function)
+    };
+    assert_eq!(lowered(false), lowered(true));
+
+    let undeclared = demo(&[("f", &[T::NullableString], T::String)], |_, body| {
+        let value = body.param(0);
+        let (variable, symbol) = body.var(T::NullableString, value);
+        let read = body.get(&symbol, T::NullableString);
+        Some(vec![variable, body.ret(read)])
+    });
+    let primitive = demo(&[("f", &[T::NullableInt], T::Int)], |_, body| {
+        let value = body.param(0);
+        let (variable, symbol) = body.var(T::NullableInt, value);
+        let read = body.get(&symbol, T::NullableInt);
+        Some(vec![variable, body.ret(read)])
+    });
+    for (label, case) in [("undeclared", undeclared), ("primitive", primitive)] {
+        let mut unit = DependencyBodyUnit::default();
+        let decline = unit
+            .lower_function_with_declarations(
+                case.callable("f"),
+                &case.bodies,
+                &case.callees(&[]),
+                crate::klib_libraries::KlibIntrinsicFacts::empty(),
+                &Default::default(),
+                &UndeclaredClasses,
+            )
+            .map(|_| ())
+            .expect_err(label);
+        assert_eq!(
+            decline.to_string(),
+            "the KLIB body of `demo.f` (it converts a value implicitly)",
+            "{label}"
+        );
+    }
+}
+
 /// `a != null`, as kotlinc serializes it: the negation of the `EQEQ` null comparison.
 fn non_null_test(body: &mut Body) -> KlibIrExprId {
     let read = body.param(0);

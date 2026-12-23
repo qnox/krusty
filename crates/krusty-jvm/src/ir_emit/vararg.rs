@@ -673,7 +673,10 @@ mod tests {
 
     fn erased_generic_call(ir: &mut IrFile, fizz: u32, arg: u32) -> u32 {
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(fizz)),
+            callee: Box::new(Callee::Local {
+                function: fizz,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: None,
             args: vec![arg],
         });

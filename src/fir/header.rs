@@ -817,6 +817,7 @@ fn extract_file_stub_inventory(
             visibility: function.visibility,
             flags: DeclarationFlags::default()
                 .with(DeclarationFlags::INLINE, function.is_inline())
+                .with(DeclarationFlags::EXTERNAL, function.is_external())
                 .with(DeclarationFlags::FINAL, function.is_final())
                 .with(DeclarationFlags::OPEN, function.is_open())
                 .with(DeclarationFlags::OVERRIDE, function.is_override())
