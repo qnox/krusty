@@ -15,6 +15,11 @@ use crate::types::TypeName;
 pub struct TargetCallFacts<'a> {
     /// The external callees of the file that are exactly `kotlinx.cinterop.typeOf`.
     pub type_of_targets: &'a [ExternalCallableId],
+    /// The dependency properties of the file that are exactly `kotlin.reflect.KType.arguments`.
+    pub ktype_arguments_targets: &'a [crate::fir::ExternalPropertyId],
+    /// The stdlib constructor that builds a `KType`'s `arguments` from variance codes and types,
+    /// selected once by exact signature; absent where the platform's stdlib declares no such class.
+    pub projection_list: Option<&'a crate::ir::IrRuntimeConstruction>,
     pub classifiers: &'a dyn BackendClassifierSource,
 }
 
@@ -71,4 +76,51 @@ pub fn type_of_targets(ir: &IrFile, provider: &dyn SemanticPlatform) -> Vec<Exte
         }
     }
     targets
+}
+
+/// The dependency properties `ir` reads that are exactly `kotlin.reflect.KType.arguments`.
+pub fn ktype_arguments_targets(
+    ir: &IrFile,
+    provider: &dyn SemanticPlatform,
+) -> Vec<crate::fir::ExternalPropertyId> {
+    let mut seen = HashSet::default();
+    let mut targets = Vec::new();
+    for expression in &ir.exprs {
+        let IrExpr::Checked(operation) = expression else {
+            continue;
+        };
+        let crate::ir::IrCheckedOperation::ExternalPropertyRead { target, .. } = &**operation
+        else {
+            continue;
+        };
+        if !seen.insert(*target) {
+            continue;
+        }
+        let Some(property) = provider.external_property(*target) else {
+            continue;
+        };
+        let reads_arguments = &*property.name == "arguments"
+            && provider
+                .external_callable(property.getter)
+                .and_then(|getter| getter.declaration_owner)
+                == Some(crate::types::SemanticCallableOwner::Classifier(
+                    crate::types::type_name("kotlin/reflect/KType"),
+                ));
+        if reads_arguments {
+            targets.push(*target);
+        }
+    }
+    targets
+}
+
+/// The stdlib constructor that builds a `KType`'s `arguments`, as a file-level runtime
+/// construction, when the platform declares it.
+pub fn projection_list(provider: &dyn SemanticPlatform) -> Option<crate::ir::IrRuntimeConstruction> {
+    crate::resolve::selected_ktype_projection_list(provider).map(|construction| {
+        crate::ir::IrRuntimeConstruction {
+            classifier: construction.classifier,
+            constructor: construction.constructor,
+            parameters: construction.parameters.to_vec(),
+        }
+    })
 }

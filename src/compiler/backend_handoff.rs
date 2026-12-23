@@ -337,10 +337,15 @@ pub(super) fn prepare_common_ir(
     .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     if let Some(calls) = preparation.target_calls {
         let type_of_targets = crate::backend::target_calls::type_of_targets(&file.ir, provider);
+        let ktype_arguments_targets =
+            crate::backend::target_calls::ktype_arguments_targets(&file.ir, provider);
+        let projection_list = crate::backend::target_calls::projection_list(provider);
         (calls.realize)(
             &mut file.ir,
             &crate::backend::target_calls::TargetCallFacts {
                 type_of_targets: &type_of_targets,
+                ktype_arguments_targets: &ktype_arguments_targets,
+                projection_list: projection_list.as_ref(),
                 classifiers: &file.classifiers,
             },
         )

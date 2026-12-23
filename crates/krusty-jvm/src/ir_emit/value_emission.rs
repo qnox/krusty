@@ -983,6 +983,9 @@ impl super::Emitter<'_> {
                             "CoroutineContext intrinsic must be realized by the CPS pass before emit"
                         )
                     }
+                    krusty::ir::IrIntrinsic::KTypeArguments { .. } => {
+                        unreachable!("only a target that stores a type's arguments builds this read")
+                    }
                     // kotlinc's string concatenation renders a value-class operand through the
                     // class's own `toString-impl`, not the `toString()` intrinsic an explicit call
                     // selects.

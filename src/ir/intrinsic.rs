@@ -102,6 +102,22 @@ pub enum IrIntrinsic {
     GeneratedPropertyArrayToString {
         ty: Ty,
     },
+    /// One of the two arrays a target that stores a `KType`'s arguments as variance codes and types
+    /// hands to the stdlib's `KTypeProjectionList(IntArray, Array<KType?>)`, read off the operand
+    /// `KType` ([`crate::backend::target_calls::KTypeArgumentsRead`]).
+    KTypeArguments {
+        part: IrKTypeArgumentsPart,
+    },
+}
+
+/// Which array of a `KType`'s stored arguments an [`IrIntrinsic::KTypeArguments`] reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IrKTypeArgumentsPart {
+    /// The `IntArray` of variance codes (`-1` star, `0` invariant, `1` in, `2` out), as the
+    /// stdlib's `KVarianceMapper` reads them.
+    Variances,
+    /// The `Array<KType?>` of argument types, `null` for a star projection.
+    Types,
 }
 
 impl IrIntrinsic {

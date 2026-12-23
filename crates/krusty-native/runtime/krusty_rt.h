@@ -1334,6 +1334,8 @@ KRef kt_ktype_parameter_name(KRef self);
 KRef kt_ktype_parameter_upper_bounds(KRef self);
 kt_boolean kt_ktype_parameter_is_reified(KRef self);
 KRef kt_ktype_classifier(KRef self);
+KRef kt_ktype_argument_variances(KRef self);
+KRef kt_ktype_argument_types(KRef self);
 kt_boolean kt_ktype_is_marked_nullable(KRef self);
 
 /* `Double.toString`/`Float.toString`: the shortest decimal that reads back as exactly this value,
