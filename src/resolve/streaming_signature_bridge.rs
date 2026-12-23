@@ -551,17 +551,6 @@ impl ProductionSignatureSemantics<'_> {
         self.record_source_finding_at(owner, (file, span), report.into(), None)
     }
 
-    fn record_unresolved_reference_at(
-        &self,
-        declaration: crate::fir::DeclarationId,
-        source: crate::fir::SourceFileId,
-        span: Span,
-        spelling: &str,
-    ) -> crate::fir::DiagnosticId {
-        let report = crate::diagnostic_wording::unresolved_reference(spelling);
-        self.record_source_finding_at(declaration, (source.raw(), span), report.into(), None)
-    }
-
     fn record_top_level_context_call_failure(
         &self,
         scope: crate::fir::SignatureScope,
@@ -765,7 +754,7 @@ impl ProductionSignatureSemantics<'_> {
         source: crate::fir::SourceFileId,
         span: Span,
         identity: crate::diag::DiagnosticIdentity,
-        message: String,
+        finding: impl Into<crate::diag::Finding>,
     ) -> crate::fir::DiagnosticId {
         let file = source.raw();
         let mut diagnostics = self.diagnostics.borrow_mut();
@@ -779,7 +768,7 @@ impl ProductionSignatureSemantics<'_> {
             declaration,
             file,
             span,
-            message,
+            finding.into(),
             identity,
         ));
         crate::fir::DiagnosticId::from_raw(diagnostics.len() as u32)
@@ -3711,18 +3700,12 @@ pub(crate) fn finalized_streamed_signature_index(
             .filter(|d| source_supertypes.get(d.supertype as usize) != Some(&Ty::Error))
             .map(|delegation| {
                 let interface = *source_supertypes.get(delegation.supertype as usize)?;
-                let source = match delegation.source {
-                    crate::fir::HeaderInterfaceDelegateSource::ConstructorParameter(parameter) => {
-                        crate::fir::ResolvedInterfaceDelegateSource::ConstructorParameter(parameter)
-                    }
-                    crate::fir::HeaderInterfaceDelegateSource::ConstructorProperty(parameter) => {
-                        crate::fir::ResolvedInterfaceDelegateSource::ConstructorProperty(parameter)
-                    }
-                    crate::fir::HeaderInterfaceDelegateSource::ConstructorBodyInitializer => {
-                        crate::fir::ResolvedInterfaceDelegateSource::ConstructorBodyInitializer
-                    }
-                };
-                Some((interface, source))
+                Some(
+                    super::interface_delegation::InterfaceDelegationInput::from_header(
+                        interface,
+                        *delegation,
+                    ),
+                )
             })
             .collect::<Option<Vec<_>>>();
         let Some(interface_delegations) = interface_delegations else {

@@ -978,6 +978,34 @@ fn wasm_official_dependency_interface_default_accessor_dispatches() {
     );
 }
 
+fn run_with_oracle_and_official_producer(source: &str, stem: &str) {
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    run_against_official_producer(source, stem);
+}
+
+/// An official producer's library class overrides a member of another class of the same library and
+/// calls a final member of that base through `super`.
+#[test]
+fn wasm_official_dependency_library_class_calls_super_of_final_member() {
+    run_with_oracle_and_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodySuperCallsMethodOfLibraryClass.kt"),
+        "DependencyBodySuperCallsMethodOfLibraryClass",
+    );
+}
+
+/// An official producer's library class overrides an open member of another class of the same
+/// library and calls both that open member and a final member through `super`.
+#[test]
+fn wasm_official_dependency_library_class_calls_super_of_open_and_final_members() {
+    run_with_oracle_and_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodySuperCallsOpenAndFinalMembersOfLibraryClass.kt"
+        ),
+        "DependencyBodySuperCallsOpenAndFinalMembersOfLibraryClass",
+    );
+}
+
 /// Kotlin/Wasm 2.0.0 writes negated range membership as a negation of positive membership.
 #[test]
 fn wasm_legacy_dependency_negates_a_positive_membership_call() {
@@ -1036,6 +1064,27 @@ fn wasm_legacy_dependency_negates_a_positive_membership_call() {
     assert_eq!(run.stderr.as_slice(), b"");
     assert_eq!(run.stdout.as_slice(), reference.as_bytes());
     std::fs::remove_dir_all(work).expect("remove the membership fixture directory");
+}
+
+/// A library body calls an override and leaves out arguments an interface member declares.
+#[test]
+fn wasm_library_override_of_an_interface_member_takes_its_defaults() {
+    let source = include_str!("box_regressions/multimodule/DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults.kt");
+    let stem = "DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library body calling an override of an interface member on {}",
+            target.name()
+        );
+    }
 }
 
 /// Kotlin/Wasm 2.3.20 retains safe-call wrappers around receivers already smart-cast to non-null.
@@ -1106,6 +1155,27 @@ fn wasm_library_references_a_suspend_function_runs() {
             lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
             Outcome::Pass,
             "a library reference to a suspend function on {}",
+            target.name()
+        );
+    }
+}
+
+/// A library body references a suspend member another library's class overrides.
+#[test]
+fn wasm_library_references_a_suspend_member_another_library_overrides() {
+    let source = include_str!("box_regressions/multimodule/DependencyBodyReferencesASuspendMemberAnotherLibraryOverrides.kt");
+    let stem = "DependencyBodyReferencesASuspendMemberAnotherLibraryOverrides";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library body referencing a suspend member another library overrides on {}",
             target.name()
         );
     }

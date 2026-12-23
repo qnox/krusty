@@ -37,6 +37,8 @@ mod class_capture_discovery;
 mod file_check;
 use file_check::{CheckerDeclarationIndex, IndexedFileCheck};
 mod class_names;
+mod diagnostic_function;
+use diagnostic_function::DiagnosticFunction;
 mod common_supertype;
 use class_capture_discovery::*;
 mod argument_mapping_site;
@@ -230,6 +232,7 @@ use provider_constructor_selection::{
 mod script_receivers;
 pub(crate) use delegated_properties::DelegateGetValueTarget;
 mod call_argument_position;
+mod checkers;
 mod contract_declarations;
 mod contract_effects;
 mod declaration_rendering;
@@ -237,6 +240,7 @@ mod declaration_rules;
 mod declaration_usage;
 mod dependency_platform;
 mod deprecation_phase;
+mod expression_rules;
 mod java_class_property_reference;
 use deprecation_phase::DeprecationNames;
 mod classifier_access_diagnostics;
@@ -293,6 +297,7 @@ mod inner_constructor_calls;
 mod member_call_bindings;
 mod member_slot_calls;
 mod nested_producer_bindings;
+mod postponed_producer_round;
 mod selected_extension_slots;
 mod tailrec_calls;
 mod try_expression;
@@ -460,8 +465,8 @@ mod selected_result_aliases;
 mod selected_result_publication;
 pub(crate) use selected_argument_commitment::SelectedArgumentCommitment;
 use selected_argument_commitment::{
-    indexed_operator_argument_parameters, indexed_operator_argument_slots, SelectedArgumentBinding,
-    SelectedParameters,
+    indexed_operator_argument_parameters, indexed_operator_argument_slots, CalleeDeclaration,
+    CalleeSignature, SelectedArgumentBinding, SelectedParameters,
 };
 mod erased_overload_keys;
 mod signature_collection;
@@ -4948,7 +4953,12 @@ impl<'a> Checker<'a> {
                     args,
                     arg_tys: &argument_types,
                 },
-                SelectedParameters::new(&shape.params, &shape.params, site_params.as_deref()),
+                SelectedParameters::new(
+                    CalleeDeclaration::Function(&selected.info),
+                    &shape.params,
+                    &shape.params,
+                    site_params.as_deref(),
+                ),
                 &shape.call_sig,
                 None,
             ) {
@@ -6136,7 +6146,12 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys,
             },
-            SelectedParameters::new(&params, &params, None),
+            SelectedParameters::new(
+                CalleeDeclaration::member(&fi.name, &fi),
+                &params,
+                &params,
+                None,
+            ),
             &cs,
             None,
         ) {
@@ -6685,6 +6700,12 @@ impl<'a> Checker<'a> {
         let expected = expected
             .filter(|expected| *expected != Ty::Error)
             .map(Ty::non_null);
+        // With the feature off, `[…]` outside an annotation is an array literal whatever it is
+        // expected to be: its elements build an array, and a mismatch with the expectation is the
+        // ordinary one. The expression checks report the literal itself.
+        if self.file.language.unsupported_collection_literals.is_some() {
+            return self.check_disabled_collection_literal(scope, call, args, span, expected);
+        }
         let Some(expected) = self.collection_literal_expectation(call, span, expected) else {
             return Ty::Error;
         };
@@ -6693,24 +6714,8 @@ impl<'a> Checker<'a> {
         // classifier rather than from the provisional parser spelling. Primitive and unsigned
         // arrays use their specialized vararg operation; `Array<T>` uses the reference one.
         if let Some((expected, element)) = expected.zip(expected.and_then(Ty::array_elem)) {
-            let kind = if expected.is_reference_array() {
-                crate::synthetics::SyntheticKind::ReferenceVararg
-            } else {
-                crate::synthetics::SyntheticKind::PrimitiveVararg(element)
-            };
-            let Some(result) = self.check_array_builtin(
-                scope,
-                call,
-                ArrayBuiltin::of(kind),
-                args,
-                span,
-                Some(element),
-            ) else {
-                return Ty::Error;
-            };
-            self.expr_lowers
-                .insert(call, ExprLowering::CompilerSynthetic(kind));
-            return result;
+            let kind = expression_rules::ArrayVarargKind::from_expected(expected, element);
+            return self.check_array_literal(scope, call, kind, args, span, Some(element));
         }
 
         let classifier = expected.and_then(Ty::kotlin_class_internal);
@@ -6816,7 +6821,12 @@ impl<'a> Checker<'a> {
                         args,
                         arg_tys: &argument_types,
                     },
-                    SelectedParameters::new(&shape.params, &shape.params, site_params.as_deref()),
+                    SelectedParameters::new(
+                        CalleeDeclaration::Function(&selected),
+                        &shape.params,
+                        &shape.params,
+                        site_params.as_deref(),
+                    ),
                     &shape.call_sig,
                     None,
                 ) {
@@ -7823,7 +7833,7 @@ impl<'a> Checker<'a> {
                                         args,
                                         arg_tys: &arg_tys,
                                     },
-                                    SelectedParameters::new(&m.params, &m.params, None),
+                                    SelectedParameters::of_member(&name, &m),
                                     &m.call_sig,
                                     None,
                                 ) {
@@ -7899,7 +7909,7 @@ impl<'a> Checker<'a> {
                                     args,
                                     arg_tys: &arg_tys,
                                 },
-                                SelectedParameters::new(&member.params, &member.params, None),
+                                SelectedParameters::of_member(&name, &member),
                                 &member.call_sig,
                                 None,
                             ) {
@@ -8095,6 +8105,7 @@ impl<'a> Checker<'a> {
                                 arg_tys: &arg_tys,
                             },
                             SelectedParameters::new(
+                                CalleeDeclaration::Function(&selected),
                                 &shape.params,
                                 &shape.declared_params(&selected.semantic_signature().params),
                                 None,
@@ -10131,9 +10142,8 @@ impl<'a> Checker<'a> {
                     let parameters = known_argument_parameters.as_deref();
                     self.record_call_reference_type_variable_inputs(args, signature, parameters);
                 }
-                // EXPLICIT type arguments (`build<C> { … }`): they bind the callee's formals ahead
-                // of any argument unification, so the lambda shape's receiver/params substitute to
-                // the written types instead of the formals' bounds.
+                // EXPLICIT type arguments (`build<C> { … }`) bind the callee's formals ahead of any
+                // argument unification: the lambda shape substitutes the written types, not bounds.
                 let explicit_type_args = self.resolved_explicit_type_args(scope, call);
                 let untyped_lambda_call = |partial| UntypedLambdaCall {
                     args,
@@ -10186,6 +10196,7 @@ impl<'a> Checker<'a> {
                     .map(|partial| {
                         self.receiverless_lambda_shape(
                             scope,
+                            call,
                             lambda_shape_family,
                             &fname,
                             untyped_lambda_call(partial),
@@ -12733,7 +12744,18 @@ impl<'a> Checker<'a> {
                                 },
                                 trailing_lambda,
                             ) {
-                                self.report_call_arg_mapping_error(call, args, error);
+                                let callee = DiagnosticFunction::of_signature(
+                                    &fname,
+                                    signature,
+                                    context_count,
+                                )
+                                .declaration();
+                                self.report_call_arg_mapping_error(
+                                    call,
+                                    args,
+                                    error,
+                                    callee.as_deref(),
+                                );
                                 return Ty::Error;
                             }
                         }
@@ -21122,11 +21144,11 @@ fun use() {
         // Rejected: unknown parameter name.
         err_contains(
             "fun f(a: Int): Int = a\nfun g(): Int = f(z = 1)",
-            "no parameter with name 'z' found.",
+            "No parameter with name 'z' found.",
         );
         err_contains(
             "fun f(a: Int): Int = a\nfun g(): Int = f(a = 1, a = 2)",
-            "argument already passed for this parameter.",
+            "Argument already passed for this parameter.",
         );
     }
 
@@ -24232,19 +24254,6 @@ pub(crate) fn check_signature_default_declarations_at_with_index(
             streamed_cache: None,
         })
     })
-}
-
-#[derive(Clone)]
-struct DiagnosticFunction<'a> {
-    name: &'a str,
-    params: &'a [Ty],
-    param_names: &'a [String],
-    param_defaults: &'a [bool],
-    required: usize,
-    vararg_index: Option<usize>,
-    context_count: usize,
-    ret: Ty,
-    source_display: Option<String>,
 }
 
 struct InapplicableTopLevelCall<'a> {
@@ -27519,7 +27528,8 @@ impl<'a> Checker<'a> {
         ) {
             self.report_function_arity(call, function, args);
         } else {
-            self.report_call_arg_mapping_error(call, args, failure);
+            let callee = function.source_display.as_deref();
+            self.report_call_arg_mapping_error(call, args, failure, callee);
         }
     }
 
@@ -27768,6 +27778,7 @@ impl<'a> Checker<'a> {
                         arg_tys,
                     },
                     SelectedParameters::new(
+                        CalleeDeclaration::Function(&selected),
                         &shape.params,
                         &declared_params,
                         site_params.as_deref(),
@@ -33119,8 +33130,7 @@ impl<'a> Checker<'a> {
             required,
             vararg_index,
             context_count,
-            ret,
-            source_display,
+            ..
         } = function;
         let context_count = context_count.min(params.len());
         let value_count = params.len() - context_count;
@@ -33154,49 +33164,13 @@ impl<'a> Checker<'a> {
             }
         }
         if !vararg && got > value_count {
-            if let Some(display) = source_display.as_deref() {
-                self.diags
-                    .report_error(span, crate::diagnostic_wording::too_many_arguments(display));
+            if let Some(display) = function.declaration() {
+                self.diags.report_error(
+                    span,
+                    crate::diagnostic_wording::too_many_arguments(&display),
+                );
                 return;
             }
-        }
-        if !vararg && got > value_count && names_complete {
-            let render_params = |start: usize, end: usize| {
-                param_names[start..end]
-                    .iter()
-                    .zip(&params[start..end])
-                    .enumerate()
-                    .map(|(offset, (parameter, ty))| {
-                        let index = start + offset;
-                        let default = if param_defaults.get(index).copied().unwrap_or(false) {
-                            " = ..."
-                        } else {
-                            ""
-                        };
-                        let vararg = if vararg_index == Some(index) {
-                            "vararg "
-                        } else {
-                            ""
-                        };
-                        format!("{vararg}{parameter}: {}{default}", ty.source_name())
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            let context = if context_count == 0 {
-                String::new()
-            } else {
-                format!("context({}) ", render_params(0, context_count))
-            };
-            let values = render_params(context_count, params.len());
-            self.diags.report_error(
-                span,
-                crate::diagnostic_wording::too_many_arguments(&format!(
-                    "{context}fun {name}({values}): {}",
-                    ret.source_name()
-                )),
-            );
-            return;
         }
         self.diags.error(
             span,
@@ -37225,7 +37199,7 @@ impl<'a> Checker<'a> {
         if let Some(miss) = self.unresolved_type_segments.get(&(r.span.lo, r.span.hi)) {
             match miss {
                 crate::symbol_resolver::ClassifierMiss::Unresolved(segment) => {
-                    let report = unresolved_reference(segment);
+                    let report = crate::diagnostic_wording::unresolved_type_reference(segment);
                     self.diags.report_error(r.span, report);
                 }
                 crate::symbol_resolver::ClassifierMiss::Ambiguous(candidates) => {
@@ -41313,7 +41287,12 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys,
             },
-            SelectedParameters::new(&shape.params, &declared_params, site_params.as_deref()),
+            SelectedParameters::new(
+                CalleeDeclaration::Function(&selected.info),
+                &shape.params,
+                &declared_params,
+                site_params.as_deref(),
+            ),
             &shape.call_sig,
             None,
         ) {
@@ -41812,86 +41791,33 @@ impl<'a> Checker<'a> {
             kind,
             initializer_label,
         } = builtin;
-        let argument_names = self.file.call_arg_names.get(&call.0);
-        let whole_array_arguments = args
-            .iter()
-            .enumerate()
-            .map(|(index, &argument)| {
-                self.file.is_spread_arg(argument)
-                    || argument_names
-                        .and_then(|names| names.get(index))
-                        .is_some_and(Option::is_some)
-            })
-            .collect::<Vec<_>>();
-        for (&argument, &whole_array) in args.iter().zip(&whole_array_arguments) {
-            if whole_array && !self.file.is_spread_arg(argument) {
-                self.resolved_whole_array_vararg_args.insert(argument);
+        match kind {
+            SyntheticKind::ReferenceVararg => {
+                return Some(self.check_vararg_array_builtin(
+                    scope,
+                    call,
+                    expression_rules::ArrayVarargKind::Reference,
+                    args,
+                    span,
+                    element_hint,
+                ));
             }
+            SyntheticKind::PrimitiveVararg(elem) => {
+                return Some(self.check_vararg_array_builtin(
+                    scope,
+                    call,
+                    expression_rules::ArrayVarargKind::Primitive(elem),
+                    args,
+                    span,
+                    element_hint,
+                ));
+            }
+            _ => {}
         }
         // `Array<out Bound>` / `Array<in Bound>` constrains the produced array (and bounds a spread
         // array) but does not select its invariant element type. Infer that type from the arguments,
         // then let the enclosing assignability check validate `Array<T>` against the projection.
-        let raw_hint = element_hint;
-        let element_hint = raw_hint.filter(|element| element.projection_inner().is_none());
-        if let SyntheticKind::PrimitiveVararg(elem) = kind {
-            for (&argument, &whole_array) in args.iter().zip(&whole_array_arguments) {
-                let expected = if whole_array { Ty::array(elem) } else { elem };
-                let actual = self.expr_expected(scope, argument, expected);
-                self.expect_assignable(expected, actual, self.span(argument), "array element");
-            }
-            return Some(Ty::array(elem));
-        }
-        if kind == SyntheticKind::ReferenceVararg {
-            // An explicit type argument (`arrayOf<Byte>(1)`) or contextual `Array<T>` expectation fixes
-            // the element type; otherwise infer it as the common type of the arguments.
-            let mut elem: Option<Ty> = element_hint;
-            let arg_tys = args
-                .iter()
-                .zip(&whole_array_arguments)
-                .map(|(&argument, &whole_array)| {
-                    if !whole_array {
-                        return match element_hint {
-                            Some(expected) => self.expr_expected(scope, argument, expected),
-                            None => self.expr(scope, argument),
-                        };
-                    }
-                    self.reference_array_spread_element(scope, argument, raw_hint)
-                })
-                .collect::<Vec<_>>();
-            self.commit_checked_single_vararg_arguments(
-                scope,
-                call,
-                args,
-                &arg_tys,
-                &whole_array_arguments,
-            );
-            if element_hint.is_none() {
-                for &t in &arg_tys {
-                    elem = Some(match elem {
-                        Some(prev) => self.join(prev, t, span),
-                        None => t,
-                    });
-                }
-            }
-            if let Some(e) = elem {
-                for (&argument, &actual) in args.iter().zip(&arg_tys) {
-                    self.expect_assignable(e, actual, self.span(argument), "array element");
-                }
-            }
-            match elem {
-                // `arrayOf` always produces the semantic reference-array type `Array<T>`. Whether
-                // `T` needs a wrapper, value-class carrier, or another physical representation is
-                // exclusively a backend decision and cannot make a source element inapplicable.
-                Some(e) => return Some(Ty::obj_args("kotlin/Array", &[e])),
-                None => {
-                    self.diags.error(
-                        span,
-                        "krusty: empty arrayOf() needs an explicit type (unsupported)".to_string(),
-                    );
-                    return Some(Ty::Error);
-                }
-            }
-        }
+        let element_hint = element_hint.filter(|element| element.projection_inner().is_none());
         // Size constructor: `IntArray(n)`, or `IntArray(n, init)` where `init` is any expression
         // assignable to `(Int) -> Element`. Lambda literals and callable references are not different
         // call shapes; both receive the selected initializer parameter type here.
@@ -42122,15 +42048,20 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys: &arg_tys,
             },
-            SelectedParameters::new(&visible_params, &declared_params, None)
-                .with_callback_declarations(
-                    selected
-                        .member
-                        .declared_params
-                        .as_deref()
-                        .filter(|params| params.len() == semantic_params.len())
-                        .map(|params| (params, shape.parameter_indices.as_slice())),
-                ),
+            SelectedParameters::new(
+                CalleeDeclaration::member(&selected.member.name, &selected.member),
+                &visible_params,
+                &declared_params,
+                None,
+            )
+            .with_callback_declarations(
+                selected
+                    .member
+                    .declared_params
+                    .as_deref()
+                    .filter(|params| params.len() == semantic_params.len())
+                    .map(|params| (params, shape.parameter_indices.as_slice())),
+            ),
             &shape.call_sig,
             None,
         );
@@ -42986,6 +42917,7 @@ impl<'a> Checker<'a> {
                 arg_tys: &arg_tys,
             },
             SelectedParameters::new(
+                CalleeDeclaration::Constructor(member),
                 &contextual.params,
                 &contextual.declared_params(declared.unwrap_or(&member.params)),
                 None,

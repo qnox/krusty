@@ -276,7 +276,7 @@ pub(super) fn declarations(
                 Some(declaring)
             })
         {
-            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
             state.pending.extend(
                 emitted
                     .callables
@@ -338,7 +338,7 @@ pub(super) fn declarations(
                     state.private_member_classes.push(class.clone());
                 }
             }
-            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
             state.pending.extend(
                 emitted
                     .callables
@@ -359,7 +359,7 @@ pub(super) fn declarations(
         if (bodies.is_library_private(&identity) || unpublished_internal)
             && !externals.contains_key(&identity)
         {
-            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
             state.pending.extend(
                 emitted
                     .callables
@@ -411,7 +411,7 @@ pub(super) fn declarations(
             match platform.external_callable_by_dependency(&identity) {
                 Some(declaration) => declaration,
                 None if raw_header_capability && known_target.is_none() && !known_callable => {
-                    let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+                    let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
                     state.pending.extend(
                         emitted
                             .callables
@@ -685,21 +685,25 @@ pub(super) fn declarations(
         {
             return Err(format!("a transitive KLIB body has no supported ordinary declaration contract: {identity:?}"));
         }
+        // A member of an ordinary class is called on an instance one of the constructors that
+        // initialize the class created, which materializes the class. A call of a member no
+        // program instance can receive, such as one read after a type test of a class nothing
+        // constructs, still names the class, so its materialization is as much a dependency as
+        // the member's own body.
+        if let Some(class) = selected.class_contract().filter(|class| {
+            !class.is_value
+                && !class.declares_instances()
+                && selected.kind() == ExternalCallableKind::Member
+                && !represented_final_member
+                && (emits_body || !member)
+        }) {
+            state.pending.extend(
+                ordinary_class_constructors(platform, bodies, &facts, class)?
+                    .into_iter()
+                    .map(|constructor| (constructor, None)),
+            );
+        }
         if emits_body {
-            // A member of an ordinary class is called on an instance one of the constructors
-            // that initialize the class created, which materializes the class.
-            if let Some(class) = selected.class_contract().filter(|class| {
-                !class.is_value
-                    && !class.declares_instances()
-                    && selected.kind() == ExternalCallableKind::Member
-                    && !represented_final_member
-            }) {
-                state.pending.extend(
-                    ordinary_class_constructors(platform, bodies, &facts, class)?
-                        .into_iter()
-                        .map(|constructor| (constructor, None)),
-                );
-            }
             // A member of a value class materializes the class, whose boxed instances dispatch to
             // its overrides.
             if selected.class_contract().is_some_and(|class| {
@@ -722,7 +726,7 @@ pub(super) fn declarations(
             if let Some(class) = member_object(platform, &identity) {
                 walk_declared_instances(platform, bodies, &facts, class, &mut state)?;
             }
-            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
             // A local class's superclass delegation links its constructor in the delegation role,
             // which the closure decides as the unit's linker does.
             for delegation in &emitted.superclass_delegations {
@@ -765,7 +769,7 @@ pub(super) fn declarations(
             selected.kind() == ExternalCallableKind::Member
                 && bodies.function_has_body(&identity) == Some(false),
         ) {
-            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
             state.pending.extend(
                 emitted
                     .callables
@@ -773,6 +777,29 @@ pub(super) fn declarations(
                     .cloned()
                     .map(|callee| (callee, Some(class.clone()))),
             );
+        }
+        // A call of an abstract member of an ordinary class dispatches through the class's table,
+        // which the unit numbers once it materializes the class, though the program constructs
+        // none of its subclasses: the class's own constructors root it, as a member with a body
+        // does.
+        if !emits_body
+            && selected.kind() == ExternalCallableKind::Member
+            && bodies.function(&identity).is_some_and(|(_, function)| {
+                crate::metadata::semantic::declaration_modality(function.base.flags)
+                    == crate::metadata::semantic::KotlinModality::Abstract
+            })
+        {
+            if let Some(class) = selected.class_contract().filter(|class| {
+                class.kind == crate::libraries::TypeKind::Class
+                    && !class.is_value
+                    && class.emits_members()
+            }) {
+                state.pending.extend(
+                    ordinary_class_constructors(platform, bodies, &facts, class)?
+                        .into_iter()
+                        .map(|constructor| (constructor, None)),
+                );
+            }
         }
         if !state
             .declarations
@@ -1514,7 +1541,7 @@ pub(super) fn read_object_initializations(
             .constructor_initialization_objects(identity, bodies)
             .map_err(|reason| format!("an invalid class initialization: {reason:?}"))?
     } else {
-        bodies.emitted_body_objects(identity, crate::klib_lowering::EMITTED_CALL_FORMS)
+        bodies.emitted_body_objects(identity, crate::klib_lowering::EMITTED_CALL_FORMS)?
     };
     let mut edges = Vec::new();
     for class in objects

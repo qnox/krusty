@@ -261,13 +261,8 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 &read_objects,
             ) {
                 Ok(facts) => facts,
-                Err(identity) => {
-                    diags.internal_error(
-                        Span::new(0, 0),
-                        format!(
-                            "internal error: checked KLIB body graph has no exact member facts for {identity:?}"
-                        ),
-                    );
+                Err(error) => {
+                    diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
                     return Vec::new();
                 }
             };
@@ -1552,7 +1547,16 @@ fn prepare_bodyless_externals(
                 }
             }
         } else {
-            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            let emitted = match crate::klib_lowering::emitted_body(bodies, &identity) {
+                Ok(emitted) => emitted,
+                Err(reason) => {
+                    prep.diags.internal_error(
+                        Span::new(0, 0),
+                        format!("internal error: invalid KLIB body {identity:?}: {reason}"),
+                    );
+                    return false;
+                }
+            };
             // A local class's superclass delegation links its constructor in the delegation
             // role, which this walk decides as the unit's linker does.
             for delegation in &emitted.superclass_delegations {
@@ -1873,6 +1877,12 @@ impl BodylessExternalPreparation<'_, '_> {
                     .internal_error(Span::new(0, 0), format!("internal error: {error}"));
                 return false;
             }
+        }
+        // An abstract member of a non-public interface of its own library has no provider
+        // declaration: the unit installs the interface with that member, which every call of it
+        // dispatches through.
+        if self.bodies.is_library_private(&callee) {
+            return true;
         }
         // An abstract member has no body on any target: a call of it dispatches through its
         // receiver to the override the receiver's class supplies, as a source call does.

@@ -43,6 +43,8 @@ mod bridge_emission;
 mod builtin_member_emission;
 mod bytecode_inline_call;
 mod call_operands;
+mod call_result_types;
+mod callee_inner_descriptors;
 pub(crate) mod capture_order;
 mod captured_storage;
 mod checked_facts;
@@ -204,7 +206,9 @@ use class_pool_seed::{
     seed_enum_constructor_locals, seed_plain_constructor_locals, seed_plain_constructor_tail,
     seed_value_class_method_locals, seed_value_ctor_after_members, PlainClassPoolSeed,
 };
-pub(super) use enclosure::{class_enclosure, property_accessor_function, scope_enclosure};
+pub(super) use enclosure::{
+    class_enclosure, property_accessor_function, scope_enclosure, RealizedEnclosure,
+};
 use primary_constructor_parameters::{
     primary_ctor_parameter_fields, primary_ctor_source_parameters,
 };
@@ -1714,7 +1718,6 @@ fn start_regenerated_anonymous_source_map(
 fn retain_declaration_enclosure(
     ir: &IrFile,
     class_id: ClassId,
-    facade: &str,
     env: &EmitEnv,
     writer: &mut krusty::jvm::classfile::ClassWriter,
 ) {
@@ -1724,13 +1727,11 @@ fn retain_declaration_enclosure(
     let Some(source) = ir.classes.get(specialization.source as usize) else {
         return;
     };
-    let Some((owner, method)) =
-        enclosure::class_enclosure(ir, env.override_results, source, facade)
-    else {
+    let Some((owner, method)) = env.inner_classes.enclosure_of(source) else {
         return;
     };
     if let Some((name, descriptor)) = method {
-        writer.retain_replaced_enclosing_method(&owner, &name, &descriptor);
+        writer.retain_replaced_enclosing_method(owner, name, descriptor);
     }
 }
 
@@ -1787,7 +1788,7 @@ fn emit_class(
     // A LOCAL or ANONYMOUS class carries kotlinc's `EnclosingMethod` attribute: without it
     // reflection reads the class as top-level and `simpleName` reports the whole `owner$Local` name.
     // Lowering records the exact semantic scope; the backend realizes its owner and descriptor.
-    enclosure::enclose_class(ir, env, c, facade, &mut cw);
+    enclosure::enclose_class(env, c, &mut cw);
     if ir.specialized_anonymous_classes.contains_key(&class_id) {
         start_regenerated_anonymous_source_map(ir, class_id, &mut cw);
     } else {
@@ -1818,7 +1819,7 @@ fn emit_class(
     // ahead of the pool seeding below.
     supertype_markers::add_interfaces(&mut cw, ir, c);
     if ir.specialized_anonymous_classes.contains_key(&class_id) {
-        retain_declaration_enclosure(ir, class_id, facade, env, &mut cw);
+        retain_declaration_enclosure(ir, class_id, env, &mut cw);
     }
     // Seed the constant pool in kotlinc's interning order for a plain property class that will carry a
     // computed `@Metadata` + debug tables — so the emitted class is byte-identical, not just
@@ -2178,13 +2179,8 @@ fn emit_class(
             // A named object's remaining initializers run in `<clinit>`; only its delegates are
             // stored here, as per-instance fields.
             let initializer = c.init_body.filter(|_| !static_storage(ir, c));
-            let mut initializer_rest = c
-                .init_body
-                .map(|body| e.emit_interface_delegation_initializers(class_id, body, &mut ctor))
-                .unwrap_or_default();
-            if static_storage(ir, c) {
-                initializer_rest.clear();
-            }
+            let initializer_rest =
+                e.emit_interface_delegation_initializers(class_id, &mut ctor, &mut ctor_lines);
             // Store this class's own primary-constructor parameter fields: each `val`/`var` param's arg is
             // stored to its field (the property fields are `fields[0..]` in declaration order among params);
             // a plain param is skipped (it stays a local for the initializer body). `is_field` flags come
@@ -3507,7 +3503,9 @@ fn emit_placed_method(
     // A body kept for inlining stays as codegen wrote it, its suspension markers included.
     let marked = placement.is_for_inline_copy()
         || crate::suspend_inline_functions::keeps_marked_body(ir, fid);
-    e.keeps_marked_body = marked;
+    // Only the `$$forInline` copy skips kotlinc's optimizer: a function only ever inlined is an
+    // ordinary method with its markers, whose temporaries the optimizer folds.
+    e.keeps_marked_body = placement.is_for_inline_copy();
     e.record_locals = function_debug::body_records_locals(ir, fid, transformed.is_some());
     if instance {
         let receiver = e.frame.enter(FrameKey::Receiver, Ty::obj(owner));
@@ -4057,6 +4055,7 @@ struct Emitter<'a> {
     ir: &'a IrFile,
     cw: &'a mut ClassWriter,
     override_results: &'a crate::override_results::OverrideResults,
+    dependency_callables: &'a krusty::backend::CheckedBackendCallables,
     /// The narrow bytecode provider — lets the emitter read a cross-module `inline fun`'s compiled
     /// body (`bodies.body`) to splice it at the call site (the bytecode inliner).
     bodies: &'a dyn MethodBodies,
@@ -4091,7 +4090,7 @@ struct Emitter<'a> {
     /// This method is `inline`, so each copy of a `finally` is bracketed by
     /// `InlineMarker.finallyStart`/`finallyEnd`.
     finally_markers: bool,
-    /// The body is kept for inlining with its suspension markers, so kotlinc's optimizer never
+    /// The body is a `$$forInline` copy with its suspension markers, so kotlinc's optimizer never
     /// folds its temporaries and each one stays a written `store`/`load` pair.
     keeps_marked_body: bool,
     /// How many `finally` bodies are currently being emitted. The marker argument is one more
@@ -4304,6 +4303,7 @@ impl<'a> Emitter<'a> {
             ir,
             cw,
             override_results: env.override_results,
+            dependency_callables: env.dependency_callables,
             bodies: env.bodies,
             run: env.run,
             jvm_default: env.jvm_default,
@@ -4768,7 +4768,7 @@ impl<'a> Emitter<'a> {
     }
 
     fn completes_bottom_value(&self, expression: u32) -> bool {
-        !self.in_default_argument || self.ir.is_inline_copy(expression)
+        self.bottom_value_completes_at(expression)
     }
 
     /// Realize `IrExpr::PropertyRead` — the one place that decides what reading a Kotlin property
@@ -4777,103 +4777,8 @@ impl<'a> Emitter<'a> {
     /// and says whether it takes a receiver. A class this compilation is still emitting has no class file
     /// to ask, so it falls back to the JVM convention kotlinc itself follows: `get<Name>()`.
     fn emit_property_read(&mut self, operation: PropertyOperation<'_>, code: &mut CodeBuilder) {
-        use krusty::jvm::inline::PropertyAccess;
-        let receiver_ty = operation.receiver.map(|receiver| self.value_ty(receiver));
-        let receiver_class = self.ir.dispatch_classes.get(&operation.expression).copied();
-        let selected = self
-            .ir
-            .property_selected_accessors
-            .get(&operation.expression);
-        let stamped = self
-            .ir
-            .property_accessor_jvm_realizations
-            .get(&operation.expression);
-        // Resolution records a declaration type independently of where the owner was found. A JVM
-        // realization stamp is more specific (notably for a value-class-mangled accessor); otherwise
-        // the semantic declaration type supplies the descriptor and the node's logical type remains
-        // the value consumed by the surrounding expression.
-        let physical = stamped
-            .map(|(_, physical)| physical)
-            .or_else(|| selected.map(|(_, physical)| physical))
-            .or_else(|| {
-                self.ir
-                    .property_declaration_types
-                    .get(&operation.expression)
-            });
-        let declaration_ty = *physical.unwrap_or(operation.ty);
-        if let Some(realization) = self.property_realizations.get(operation.expression) {
-            let selected_accessor = selected.map(|(name, _)| name.as_str());
-            let access =
-                self.realized_property_read_access(&operation, realization, selected_accessor);
-            if let Some(mut access) = access {
-                self.retarget_explicit_backing_read(&operation, &mut access);
-                return self.emit_realized_property_read(&operation, access, code);
-            }
-        }
-        krusty::trace_compiler!(
-            "emit",
-            "property read owner={} name={} receiver={receiver_ty:?} declaration={:?}",
-            operation.owner,
-            operation.name,
-            declaration_ty,
-        );
-        if let Some(access) = self
-            .ir
-            .property_external_accessors
-            .get(&operation.expression)
-            .and_then(|accessor| self.bodies.external_property_access(*accessor))
-        {
-            return self.emit_realized_property_read(&operation, access, code);
-        }
-        // A source declaration from this compilation supplies the invocation shape; a checker-selected
-        // spelling refines only its otherwise-conventional accessor name.
-        if let Some(mut access) = self.declared_property_read_access(
-            operation.owner,
-            operation.name,
-            None,
-            selected.map(|(name, _)| name.as_str()),
-            operation.interface,
-            receiver_class,
-        ) {
-            self.retarget_explicit_backing_read(&operation, &mut access);
-            return self.emit_realized_property_read(&operation, access, code);
-        }
-        // A loaded classfile supplies the authoritative JVM realization, including static value-class
-        // accessors. The selected spelling intentionally carries no duplicate invocation shape.
-        if let Some(access) = self
-            .bodies
-            .property_read_access(operation.owner, operation.name)
-        {
-            return self.emit_realized_property_read(&operation, access, code);
-        }
-        let access = PropertyAccess::Accessor {
-            is_private: false,
-            owner: operation.owner,
-            // A sibling source class has no classfile in `bodies`, so this is the only realization
-            // that cannot read the exact JVM accessor spelling from a declaration. Exact selected
-            // spellings returned above; an unstamped ordinary property keeps Kotlin's convention.
-            name: stamped
-                .map(|(name, _)| name.clone())
-                .or_else(|| selected.map(|(name, _)| name.clone()))
-                .unwrap_or_else(|| krusty::names::property_getter_name(operation.name)),
-            // Keep the logical type on the node; the call boundary uses the JVM realization when
-            // present, otherwise the declaration type. That prevents calling generic `getA(): Object`
-            // as `getA(): A`, or mangled `getId-…(): String` as `getId-…(): Id`.
-            descriptor: method_descriptor(
-                &[],
-                ir_ty_to_jvm(&crate::annotation_kclass::annotation_member_read_type(
-                    self.classifiers,
-                    operation.owner,
-                    stored_value_ty(*physical.unwrap_or(operation.ty)),
-                )),
-            ),
-            is_static: false,
-            // Resolution carries source-module shape because a sibling class is not in `bodies`.
-            is_interface: operation.interface
-                || self.bodies.owner_is_interface_name(operation.owner),
-            static_receiver: None,
-        };
-        self.emit_realized_property_read(&operation, access, code)
+        let access = self.select_property_read_access(&operation);
+        self.emit_realized_property_read(&operation, access, code);
     }
 
     /// Realize `IrExpr::PropertyWrite` — the write analogue of [`Self::emit_property_read`], and the same
@@ -4975,15 +4880,11 @@ impl<'a> Emitter<'a> {
                 code,
             );
         } else if let Some(receiver) = operation.receiver {
-            let receiver_ty = accessor_receiver_ty(&access, access_owner);
             if writes_static_field {
-                if self.static_property_write_evaluates_receiver(operation.expression) {
-                    // Unlike a read through a static `@JvmField` qualifier, a write evaluates its
-                    // explicit receiver even when companion lookup retargeted storage to the outer.
-                    self.emit_value(receiver, code);
-                    code.pop();
-                }
+                let rule = self.static_field_receiver_rule(&operation, true);
+                self.emit_static_field_receiver(receiver, access_owner, rule, code);
             } else {
+                let receiver_ty = accessor_receiver_ty(&access, access_owner);
                 self.emit_property_receiver(
                     receiver,
                     property_access::PropertyOwners {
@@ -5344,7 +5245,7 @@ impl<'a> Emitter<'a> {
             e,
             false,
             &|id| self.completes_bottom_value(id),
-            &|_, _| false,
+            &|id, node| self.diverges_via_nothing_field_accessor(id, node),
         )
     }
 
@@ -5356,7 +5257,7 @@ impl<'a> Emitter<'a> {
             e,
             true,
             &|id| self.completes_bottom_value(id),
-            &|_, _| false,
+            &|id, node| self.diverges_via_nothing_field_accessor(id, node),
         )
     }
 
@@ -5738,54 +5639,7 @@ fn numeric_cmp_int_category(lt: Ty, rt: Ty) -> bool {
     !matches!(lt, Ty::Long | Ty::ULong | Ty::Double | Ty::Float)
 }
 
-/// Normalize a call's return JVM-type: a Kotlin `Nothing` is carried as an object whose JVM mapping is
-/// `java/lang/Void` (the descriptor the front end emits for it). Collapse that to the `Ty::Nothing`
-/// bottom variant so `diverges`/`value_ty_of_when` see the call never returns — a `Static`/`Virtual`
-/// callee already gets this from its `)Ljava/lang/Void;` descriptor; a `Local`/`CrossFile`/method callee
-/// reads the IR `ret` directly and needs the same normalization (else a `Nothing`-returning call's value
-/// is wrongly merged/popped, e.g. an `exit()` branch of an `if` ⇒ inconsistent stackmap frames).
-/// Whether an IR return type is the NON-nullable bottom type `Nothing` (so a call to it never returns and
-/// must be terminated). A `Nothing?` return is NULLABLE — it can yield `null` (`fun f(): Nothing? { … return
-/// null … }`) — and must NOT be treated as diverging; the JVM descriptor erases the `?` (both are `Void`),
-/// so the nullability is checked on the IR type before it is erased by `ir_ty_to_jvm`.
-fn ret_is_nothing(ret: &Ty) -> bool {
-    !ret.is_nullable() && norm_nothing(ir_ty_to_jvm(ret)) == Ty::Nothing
-}
-
-/// Exact JVM stack effect of a call result described by a semantic IR return. `Nothing` has no
-/// language value, but its method descriptor returns `java/lang/Void` and therefore contributes one
-/// physical word until the enclosing bottom-completion wrapper discards it.
-fn physical_call_result_words(ret: Ty) -> i32 {
-    if ret_is_nothing(&ret) {
-        1
-    } else {
-        slot_words(ret) as i32
-    }
-}
-
-/// The JVM `Ty` a call to a function with IR return `ret` leaves on the stack: the `Ty::Nothing` bottom
-/// for a NON-nullable `Nothing` return (no value — the call diverges), else the erased reference/value
-/// type. A `Nothing?` return is a real nullable reference (`Void`, 1 slot) that yields `null`, so it must
-/// NOT collapse to `Nothing` (that would mis-size discards and mis-flag it as diverging).
-fn call_ret_ty(ret: &Ty) -> Ty {
-    if ret_is_nothing(ret) {
-        Ty::Nothing
-    } else {
-        ir_ty_to_jvm(ret)
-    }
-}
-
-fn norm_nothing(t: Ty) -> Ty {
-    match t.kind() {
-        TyKind::Obj(n, _)
-            if krusty::jvm::jvm_class_map::type_name_maps_to_jvm_internal(n, "java/lang/Void") =>
-        {
-            Ty::Nothing
-        }
-        _ => t,
-    }
-}
-
+use call_result_types::{call_ret_ty, physical_call_result_words};
 pub use krusty::jvm::physical_type::ir_ty_to_jvm;
 
 /// The JVM element type of an array given its whole array type. `ir_ty_to_jvm` already maps

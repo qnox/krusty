@@ -458,16 +458,38 @@ impl Emitter<'_> {
     }
 
     /// The null check a non-null cast of `arg`, emitted at `physical_arg`, writes.
-    pub(super) fn non_null_cast_check(&self, arg: ExprId, physical_arg: Ty) -> NonNullCastCheck {
+    pub(super) fn non_null_cast_check(
+        &self,
+        cast: ExprId,
+        arg: ExprId,
+        physical_arg: Ty,
+    ) -> NonNullCastCheck {
         if physical_arg.is_jvm_scalar() || self.semantic_non_null(arg) {
             NonNullCastCheck::Unchecked
         } else if self.ir.binding_read_stability.get(&arg) == Some(&IrBindingStability::Stable)
             && matches!(self.ir.expr(arg), IrExpr::GetValue(_))
+            && !self.operand_narrowing_changes_class(cast, physical_arg)
         {
             NonNullCastCheck::Reread
         } else {
             NonNullCastCheck::Temporary
         }
+    }
+
+    /// Whether flow narrowed the operand of the written cast `cast` to a type of another run-time
+    /// class than the one it is stored as. kotlinc then keeps the implicit cast on the operand, so
+    /// the null check reads a snapshot; a narrowing within one class (`List<String>?` to
+    /// `MutableList<*>`) leaves a plain read of the binding.
+    fn operand_narrowing_changes_class(&self, cast: ExprId, physical_arg: Ty) -> bool {
+        let IrExpr::TypeOp {
+            narrowed_operand: Some(narrowed),
+            ..
+        } = self.ir.expr(cast)
+        else {
+            return false;
+        };
+        krusty::jvm::names::instanceof_internal_name(*narrowed)
+            != krusty::jvm::names::instanceof_internal_name(physical_arg)
     }
 
     fn emit_type_intrinsic_call(&mut self, call: &IntrinsicCall, code: &mut CodeBuilder) {
@@ -522,7 +544,7 @@ impl Emitter<'_> {
         // Checked IR facts suppress a guard before its message/method constants are interned.
         // Facts that arise only in emitted control flow remain the responsibility of the finished
         // classfile CFG pass.
-        let check = self.non_null_cast_check(arg, physical_arg);
+        let check = self.non_null_cast_check(expression, arg, physical_arg);
         if check != NonNullCastCheck::Unchecked {
             let reread = check == NonNullCastCheck::Reread;
             // kotlinc binds the operand to a temporary that the check and the cast both read, and
@@ -1144,6 +1166,62 @@ mod tests {
     use krusty::ir::{IrExpr, IrFile, IrFunction, IrTypeOp};
     use krusty::jvm::classreader::read_method_code;
     use krusty::types::{type_name, Ty};
+
+    fn emit_coerced_cell_bytecode(target: Ty) -> Vec<u8> {
+        let mut ir = IrFile::default();
+        let holder = ir.add_expr(IrExpr::GetValue(0));
+        let cell_read = ir.add_expr(IrExpr::RefGet {
+            holder,
+            elem: Ty::nullable(Ty::String),
+        });
+        let coerced = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            cell_read,
+            target,
+        ));
+        let returned = ir.add_expr(IrExpr::Return(Some(coerced)));
+        ir.add_fun(IrFunction {
+            name: "read".into(),
+            params: vec![Ty::obj("kotlin/jvm/internal/Ref$ObjectRef")],
+            ret: target,
+            body: Some(returned),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![None],
+        });
+        let run = EmitRun::default();
+        let classes = emit_for_test(&ir, "TestKt", &run).expect("emitted class");
+        let (_, bytes) = classes
+            .iter()
+            .find(|(name, _)| name == "TestKt")
+            .expect("facade class");
+        let desc = format!(
+            "(Lkotlin/jvm/internal/Ref$ObjectRef;){}",
+            crate::ir_emit::declaration_types::ir_type_desc(&target)
+        );
+        krusty::jvm::classreader::read_method_code(bytes, "read", &desc)
+            .expect("read code")
+            .code
+    }
+
+    #[test]
+    fn shared_reference_cell_coerced_to_any_emits_no_checkcast() {
+        let code = emit_coerced_cell_bytecode(Ty::nullable(Ty::obj("kotlin/Any")));
+        assert!(
+            !code.contains(&0xc0),
+            "widening Ref$ObjectRef<String?> to Any? must not emit checkcast: {code:?}"
+        );
+    }
+
+    #[test]
+    fn shared_reference_cell_coerced_to_supertype_emits_only_one_checkcast() {
+        let code = emit_coerced_cell_bytecode(Ty::nullable(Ty::obj("java/lang/CharSequence")));
+        let casts = code.iter().filter(|&&op| op == 0xc0).count();
+        assert_eq!(
+            casts, 1,
+            "widening Ref$ObjectRef<String?> to CharSequence? should cast once: {code:?}"
+        );
+    }
 
     #[test]
     fn written_cast_emits_checkcast_and_lets_redundant_pass_keep_this_and_prune_param() {

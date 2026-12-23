@@ -8,33 +8,73 @@ use krusty::ir::{ClassId, IrCtorParameterProvenance, IrExpr};
 use krusty::jvm::classfile::{ClassWriter, CodeBuilder};
 
 impl Emitter<'_> {
+    fn constructor_capture_slot(
+        &self,
+        receiver: u32,
+        class: ClassId,
+        index: u32,
+    ) -> Option<(u16, krusty::types::Ty)> {
+        if self.constructor_initializer_class != Some(class)
+            || !matches!(self.ir.expr(receiver), IrExpr::GetValue(0))
+        {
+            return None;
+        }
+        let class_decl = &self.ir.classes[class as usize];
+        let capture = class_decl.ctor_args.iter().position(|argument| {
+            argument.provenance == IrCtorParameterProvenance::Capture
+                && argument.field_index == Some(index)
+        })?;
+        self.slots.get(&(capture as u32 + 1)).copied()
+    }
+
+    pub(super) fn field_read_invokes_accessor(
+        &self,
+        receiver: u32,
+        class: ClassId,
+        index: u32,
+    ) -> bool {
+        if self
+            .constructor_capture_slot(receiver, class, index)
+            .is_some()
+        {
+            return false;
+        }
+        let reader = (!self.export_private_calls)
+            .then_some(self.static_owner)
+            .flatten();
+        let planned = self.run.static_accessor_plan.borrow();
+        static_accessors::cross_class_backing_field_accessor_shape(
+            self.ir,
+            self.run,
+            &planned,
+            reader,
+            static_accessors::BackingFieldAccess {
+                class,
+                field: index,
+                write: false,
+            },
+        )
+        .is_some()
+    }
+
     pub(super) fn emit_get_field(
         &mut self,
+        expression: u32,
         receiver: u32,
         class: ClassId,
         index: u32,
         code: &mut CodeBuilder,
     ) {
-        let class_decl = &self.ir.classes[class as usize];
         // The constructor still owns the original captured value when an initializer constructs
         // another closure or local class. Reads of this receiver's capture use that parameter
         // even when a member also needs the same value stored in the field.
-        if self.constructor_initializer_class == Some(class)
-            && matches!(self.ir.expr(receiver), IrExpr::GetValue(0))
-        {
-            let capture = class_decl.ctor_args.iter().position(|argument| {
-                argument.provenance == IrCtorParameterProvenance::Capture
-                    && argument.field_index == Some(index)
-            });
-            if let Some((slot, ty)) = capture
-                .and_then(|parameter| self.slots.get(&(parameter as u32 + 1)))
-                .copied()
-            {
-                super::load(ty, slot, code);
-                return;
-            }
+        if let Some((slot, ty)) = self.constructor_capture_slot(receiver, class, index) {
+            super::load(ty, slot, code);
+            return;
         }
+        let class_decl = &self.ir.classes[class as usize];
         let field = &class_decl.fields[index as usize];
+        let field_semantic_ty = field.ty;
         let source_name = field.name.clone();
         let name = instance_field_jvm_name(self.ir, self.run, class_decl, index as usize);
         let field_ty = jvm_value_ty(&field.ty);
@@ -60,8 +100,15 @@ impl Emitter<'_> {
             )
         };
         if let Some(method) = method {
+            let baseline = code.stack_height();
             self.emit_value(receiver, code);
             code.invokestatic(method, 1, slot_words(field_ty) as i32);
+            if super::bottom_values::is_non_null_nothing(field_semantic_ty)
+                && self.completes_bottom_value(expression)
+            {
+                super::bottom_values::finish(self.cw, code, baseline, true);
+                return;
+            }
         } else if field_in_static_storage(self.ir, class_decl, index as usize) {
             // A static-storage object field has no instance operand. Evaluate a non-trivial
             // receiver only for its effects.
