@@ -32,7 +32,7 @@ mod shared_trees;
 mod struct_members;
 mod target_intrinsics;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::language_version::LanguageVersion;
 use crate::metadata::semantic::KotlinPackage;
