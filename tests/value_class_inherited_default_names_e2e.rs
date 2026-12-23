@@ -12,19 +12,7 @@
 
 use super::common;
 
-const SOURCE: &str = r#"@JvmInline
-value class Count(val value: Int)
-
-interface Parser {
-    fun rep(n: Count): String = if (n.value == 1) "rep1" else "rep?"
-}
-
-interface ByteParser : Parser
-
-class Concrete : ByteParser
-
-fun box(): String = if (Concrete().rep(Count(1)) == "rep1") "OK" else "fail"
-"#;
+const SOURCE: &str = include_str!("box_regressions/aCallReachesTheInheritedDefault.kt");
 
 // Separate from the generic regression above: this pins the stdlib metadata boundary. `UInt` has
 // a JVM-native carrier, but its checked declaration must still publish that it is a value class so
@@ -66,7 +54,10 @@ fn before_metadata(disassembly: &str) -> &str {
 }
 
 fn assert_matches_kotlinc(class: &str) {
-    let pair = common::ModuleClassPair::compile(&[("Parser.kt", SOURCE)], class);
+    let pair = common::ModuleClassPair::compile(
+        &[("Parser.kt", &common::portable_sources::for_jvm(SOURCE))],
+        class,
+    );
     assert_eq!(
         before_metadata(&disassembled(&pair.krusty)),
         before_metadata(&disassembled(&pair.kotlinc))
@@ -81,11 +72,6 @@ fn a_sub_interface_forwards_the_default_under_its_hashed_name() {
 #[test]
 fn an_implementing_class_forwards_the_default_under_its_hashed_name() {
     assert_matches_kotlinc("Concrete");
-}
-
-#[test]
-fn a_call_reaches_the_inherited_default() {
-    common::expect_box_ok_with_stdlib(SOURCE, "InheritedDefaultNames");
 }
 
 #[test]

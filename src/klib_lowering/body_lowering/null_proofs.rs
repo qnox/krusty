@@ -128,6 +128,37 @@ impl BodyLowering<'_> {
         let KlibIrExprKind::GetValue { symbol, .. } = &self.arena.expr(read).kind else {
             return None;
         };
+        // A compiler temporary that names a stable value (a `when` subject) is read as that value,
+        // so its test proves the value itself.
+        if let Some((_, initializer)) = self.compiler_alias(symbol) {
+            return self.tested_value_proof(initializer, mutable);
+        }
+        self.stable_value_proof(symbol, mutable)
+    }
+
+    /// The proofs a closure or local function body inherits from the code enclosing it: those of
+    /// stable values, a parameter or an immutable local, whose smart cast no assignment can end,
+    /// so it holds in a nested declaration as it does where the test was made. Every other proof
+    /// is a fact of the enclosing flow and ends at the declaration's frame.
+    pub(super) fn inherited_null_proofs(&self) -> crate::fx_hash::HashSet<NullProvenRead> {
+        self.null_proven
+            .iter()
+            .filter_map(|proof| match proof {
+                NullProvenRead::Value(symbol) | NullProvenRead::SafeCallReceiver(symbol) => {
+                    self.stable_value_proof(symbol, false)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The proof for the value `symbol`, when it is stable (a parameter or an immutable local) or,
+    /// with `mutable`, a `var` no nested declaration captures.
+    pub(super) fn stable_value_proof(
+        &self,
+        symbol: &crate::metadata::klib_ir::KlibIrSymbol,
+        mutable: bool,
+    ) -> Option<NullProvenRead> {
         if self.cell_element(symbol).is_some() {
             return None;
         }
@@ -140,6 +171,45 @@ impl BodyLowering<'_> {
             && local.is_some_and(|local| local.mutable && local.ty.is_nullable() && !local.shared)
             && !self.nested_reads.contains(symbol);
         (stable || unwritten_var).then(|| NullProvenRead::Value(symbol.clone()))
+    }
+
+    /// The proof `statement` leaves for the rest of its block when it stores a non-null value to
+    /// a local declared nullable: a declaration with a non-null initializer, or an assignment of
+    /// a non-null value. kotlinc narrows such a local to the stored type, and a compiler plugin
+    /// relies on it where it serializes the bare read (Compose declares its `$composer` as
+    /// `Composer?` and initializes it from the non-null `startRestartGroup()`).
+    ///
+    /// A mutable local qualifies as it does for [`Self::region_condition_proofs`]: no nested
+    /// declaration captures it, and the block drops the proof before any later statement that
+    /// stores to it ([`Self::suspend_written_proofs`]).
+    pub(super) fn stored_value_proofs(&self, statement: &KlibIrStatement) -> Vec<NullProvenRead> {
+        let (symbol, stored) = match statement {
+            KlibIrStatement::Variable(variable) => {
+                let variable = self.arena.variable(*variable);
+                let Some(initializer) = variable.initializer else {
+                    return Vec::new();
+                };
+                (&variable.base.symbol, initializer)
+            }
+            KlibIrStatement::Expression(expression) => match &self.arena.expr(*expression).kind {
+                KlibIrExprKind::SetValue { symbol, value, .. } => (symbol, *value),
+                _ => return Vec::new(),
+            },
+            _ => return Vec::new(),
+        };
+        let Some(local) = self.locals.get(symbol) else {
+            return Vec::new();
+        };
+        let stored_non_null = self
+            .arena
+            .expr(stored)
+            .ty
+            .and_then(|ty| self.semantic(ty).ok())
+            .is_some_and(|ty| !ty.is_nullable() && !Self::is_type_parameter(ty));
+        if !local.ty.is_nullable() || !stored_non_null {
+            return Vec::new();
+        }
+        self.stable_value_proof(symbol, true).into_iter().collect()
     }
 
     /// Whether lowering `statements` can store to the value `symbol`.
@@ -222,6 +292,31 @@ impl BodyLowering<'_> {
         }
     }
 
+    /// The reads the contract of the call `expression` proves non-null for the code after
+    /// it: `requireNotNull(value)` declares `returns() implies (value != null)`, so once it
+    /// returns, kotlinc serializes the later smart-cast reads of `value` as bare reads.
+    fn contract_proofs(&self, expression: KlibIrExprId) -> Vec<NullProvenRead> {
+        let KlibIrExprKind::Call {
+            access,
+            super_qualifier: None,
+        } = &self.arena.expr(expression).kind
+        else {
+            return Vec::new();
+        };
+        let KlibIrSignature::Public(callee) = &access.symbol.signature else {
+            return Vec::new();
+        };
+        let Ok(positions) = self.linker.non_null_after_return(callee) else {
+            return Vec::new();
+        };
+        let arguments = super::calls::arguments(access);
+        positions
+            .into_iter()
+            .filter_map(|position| arguments.get(position).copied().flatten())
+            .filter_map(|read| self.tested_value_proof(read, false))
+            .collect()
+    }
+
     /// The reads that `statement` proves non-null for the rest of its block: the conditions of the
     /// leading branches of an `if` that leave the block are false once control gets past it.
     pub(super) fn exit_guard_proofs(&self, statement: &KlibIrStatement) -> Vec<NullProvenRead> {
@@ -235,6 +330,10 @@ impl BodyLowering<'_> {
         } = &self.arena.expr(id).kind
         {
             id = *argument;
+        }
+        let contract = self.contract_proofs(id);
+        if !contract.is_empty() {
+            return contract;
         }
         let KlibIrExprKind::When {
             branches,

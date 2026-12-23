@@ -586,6 +586,31 @@ fn superclass_method_bridges(
         // A bridge carries the overridden declaration's signature, so kotlinc names its parameters
         // after that declaration's, not the override's.
         let mut parameter_identities = edge.overridden_parameter_identities.clone();
+        // A compiler plugin appends the same generated parameters to a declaration and to its
+        // override (Compose's composer and `$changed`), so they belong to both signatures and make
+        // no difference between them.
+        if let Some(function) = own_fid.filter(|function| {
+            ir.plugin_extended_signatures.contains(function)
+                && concrete_params.len() > declared_parameters.len()
+        }) {
+            let generated = concrete_params.len() - declared_parameters.len();
+            base_params.extend(
+                concrete_params[concrete_params.len() - generated..]
+                    .iter()
+                    .copied()
+                    .map(bridge_erasure),
+            );
+            declared_parameters
+                .extend_from_slice(&concrete_params[concrete_params.len() - generated..]);
+            if let Some(facts) = ir.facts(function).params.as_ref() {
+                parameter_identities.extend(
+                    facts.identities[facts.identities.len().saturating_sub(generated)..]
+                        .iter()
+                        .filter_map(|identity| identity.source_name.clone())
+                        .map(|name| krusty::fir::ResolvedParameterIdentity::Source(name.into())),
+                );
+            }
+        }
         let suspend_function_supertype =
             krusty::libraries::function_classifiers::classifier(edge.overridden_owner)
                 .is_some_and(|function| function.is_suspend() && !function.is_reflective());
@@ -655,14 +680,16 @@ fn superclass_method_bridges(
         let internal_name_bridge = sees_internal
             && overridden_internal
             && !function_target_is_internal(ir, callables, edge.implementation)?;
+        // A Kotlin superclass that already overrides the member published its final special
+        // bridge. This override still needs an erased bridge when that bridge's descriptor
+        // differs (`Object remove(int)` beside the inherited `final int remove(int)`); the
+        // identical descriptor is dropped once the superclass's final methods are known.
         let special = matches!(
             edge.overridden,
             krusty::fir::ResolvedFunctionOverrideTarget::External(_)
         ) && bridge_name != edge.name
-            && !overridden_internal;
-        if special && edge.has_kotlin_superclass_override {
-            continue;
-        }
+            && !overridden_internal
+            && !edge.has_kotlin_superclass_override;
         if bridge_name != target_name
             && inherited::inherits_final_special_bridge(
                 ir,
@@ -955,14 +982,9 @@ fn property_bridges(
         {
             continue;
         }
-        let getter_special = matches!(
-            edge.overridden,
-            krusty::fir::ResolvedPropertyOverrideTarget::External(_)
-        ) && bridge_getter != source_getter
-            && !overridden_getter_internal;
-        if getter_special && edge.has_kotlin_superclass_override {
-            continue;
-        }
+        // A Kotlin superclass that already overrides the getter owns its final special bridge;
+        // this class keeps only an erased bridge whose descriptor is not that final method, which
+        // the inherited-bridge pass decides.
         let bridge_descriptor = method_descriptor(
             &declared_receiver.into_iter().collect::<Vec<_>>(),
             bridge_erasure(getter_results.declared),

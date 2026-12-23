@@ -5,23 +5,12 @@
 
 use super::common;
 
-const SRC: &str = "class Slot<T : Any>(val held: T?)\n\
-    @JvmInline value class Count(val n: Int)\n\
-    @JvmInline value class Text(val string: String)\n\
-    fun count(x: Count?) = Slot(x)\n\
-    fun text(x: Text?) = Slot(x)\n\
-    fun readCount(s: Slot<Count>): Count? = s.held\n\
-    fun readText(s: Slot<Text>): Text? = s.held\n\
-    fun box(): String {\n\
-    \x20   if (readCount(count(null)) != null || readText(text(null)) != null) return \"fail null\"\n\
-    \x20   if (readCount(count(Count(1)))?.n != 1) return \"fail count\"\n\
-    \x20   return if (readText(text(Text(\"a\")))?.string == \"a\") \"OK\" else \"fail text\"\n\
-    }\n";
+const SRC: &str = include_str!("box_regressions/genericSlotReadsRun.kt");
 
 fn assert_same_instructions(method: &str) {
     let built = common::compare_with_kotlinc_plugin(
         "GenericSlot",
-        SRC,
+        &common::portable_sources::for_jvm(SRC),
         "GenericSlotKt",
         &[common::stdlib_jar()],
         "25",
@@ -44,9 +33,4 @@ fn a_generic_slot_read_narrows_a_boxed_nullable_value_class() {
 #[test]
 fn a_generic_slot_read_unboxes_a_carrier_nullable_value_class_null_safely() {
     assert_same_instructions("public static final java.lang.String readText(Slot<Text>)");
-}
-
-#[test]
-fn generic_slot_reads_run() {
-    common::expect_box_same_as_kotlinc(SRC, "ValueClassGenericSlotRead");
 }

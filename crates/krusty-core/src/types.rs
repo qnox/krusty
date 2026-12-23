@@ -570,7 +570,7 @@ impl Ty {
                 formal_bound,
                 Ty::Nothing,
             ),
-            TyKind::OutProjection(upper) => (projection, upper, Ty::Nothing),
+            TyKind::OutProjection(up) => (projection, Ty::out_upper(up, formal_bound), Ty::Nothing),
             TyKind::InProjection(lower) => (projection, formal_bound, lower),
             _ => return projection,
         };
@@ -1586,8 +1586,23 @@ impl Ty {
                 .collect::<Vec<_>>()
                 .join(" & "),
             // kotlinc words a capture by its projection alone; the identity stays in `name`.
-            TyKind::Captured(_, bounds) => {
-                format!("CapturedType({})", render(bounds.projection))
+            // Captures of one projection that a single diagnostic tells apart are numbered in
+            // order of appearance across `context`, as kotlinc numbers them.
+            TyKind::Captured(id, bounds) => {
+                let mut mentioned = Vec::new();
+                for ty in context {
+                    ty.captures_in_order(&mut mentioned);
+                }
+                let same = mentioned
+                    .iter()
+                    .filter(|(_, projection)| *projection == bounds.projection)
+                    .map(|(known, _)| *known)
+                    .collect::<Vec<_>>();
+                let name = format!("CapturedType({})", render(bounds.projection));
+                match same.iter().position(|known| *known == id) {
+                    Some(position) if same.len() > 1 => format!("{name}#{}", position + 1),
+                    _ => name,
+                }
             }
             // A call's variable is never published; a diagnostic about one is worded by the formal
             // it stands for.
@@ -2550,6 +2565,19 @@ mod tests {
         );
         assert_eq!(Ty::array(Ty::Int).array_read_elem(), Some(Ty::Int));
         assert_eq!(Ty::array(Ty::String).array_read_elem(), Some(Ty::String));
+    }
+
+    #[test]
+    fn a_whole_array_for_a_vararg_is_read_through_its_element() {
+        let string = Ty::String;
+        let expected = Ty::spread_array(string);
+        assert_eq!(Ty::array(string).vararg_whole_array_expectation(), expected);
+        assert_eq!(expected.vararg_whole_array_expectation(), expected);
+        // A primitive array keeps its declared type: it has no projected form.
+        assert_eq!(
+            Ty::obj("kotlin/IntArray").vararg_whole_array_expectation(),
+            Ty::obj("kotlin/IntArray")
+        );
     }
 
     #[test]

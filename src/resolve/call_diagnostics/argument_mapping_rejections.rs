@@ -89,12 +89,10 @@ impl Checker<'_> {
                     ),
                 ),
             );
-            self.report_argument_mapping_errors(
-                &site,
-                args,
-                failure,
-                shared_member_mapping_finding,
-            );
+            let declaration = self.mapping_candidate_display(name, candidate);
+            self.report_argument_mapping_errors(&site, args, failure, |error| {
+                error.finding(Some(&declaration))
+            });
             return true;
         }
         self.report_callable_arg_mapping_error(
@@ -132,12 +130,7 @@ impl Checker<'_> {
             let mut detail = format!("\n\n{display}:");
             for error in &failure.errors {
                 use std::fmt::Write as _;
-                let mut reason = match error {
-                    CallArgMappingError::TooManyArguments { .. } => {
-                        format!("Too many arguments for '{display}'.")
-                    }
-                    _ => error.finding().message,
-                };
+                let mut reason = error.finding(Some(&display)).message;
                 if let Some(first) = reason.get_mut(..1) {
                     first.make_ascii_uppercase();
                 }
@@ -158,7 +151,7 @@ impl Checker<'_> {
         );
     }
 
-    fn mapping_candidate_display(
+    pub(in crate::resolve) fn mapping_candidate_display(
         &self,
         name: &str,
         candidate: &crate::libraries::FunctionInfo,
@@ -169,22 +162,5 @@ impl Checker<'_> {
             .then(|| self.module_source_display(candidate, candidate.callable.ret))
             .flatten()
             .unwrap_or_else(|| Self::callable_candidate_display(name, candidate))
-    }
-}
-
-fn shared_member_mapping_finding(error: &CallArgMappingError) -> crate::diag::Finding {
-    use crate::diag::names;
-    match error {
-        CallArgMappingError::AlreadyPassed { .. } => crate::diag::NamedMessage {
-            name: names::ARGUMENT_PASSED_TWICE,
-            message: "Argument already passed for this parameter.".to_owned(),
-        }
-        .into(),
-        CallArgMappingError::NoParameterNamed { name, .. } => crate::diag::NamedMessage {
-            name: names::NAMED_PARAMETER_NOT_FOUND,
-            message: format!("No parameter with name '{name}' found."),
-        }
-        .into(),
-        _ => error.finding(),
     }
 }

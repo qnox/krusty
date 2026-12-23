@@ -102,6 +102,30 @@ fun box(): String {
 }
 ";
 
+/// Sibling inline calls whose `try` saves the operand stack each get their own local: kotlinc's
+/// `LocalVariablesManager` never hands a saved-stack local to a later call in the same method.
+#[test]
+fn sibling_reified_catches_save_the_stack_in_distinct_locals() {
+    let source = "package catches\n\
+        inline fun <reified E : Throwable> evalCatch(block: () -> Nothing): String {\n\
+        \x20   return try {\n\
+        \x20       try { block() } catch (ignore: E) { }\n\
+        \x20       \"Y\"\n\
+        \x20   } catch (throwable: Throwable) { \"N\" }\n\
+        }\n\
+        fun box(): String = evalCatch<IllegalStateException> { throw Throwable() } +\n\
+        \x20   evalCatch<IllegalStateException> { throw Throwable() } +\n\
+        \x20   evalCatch<IllegalStateException> { throw Throwable() }\n";
+    common::byte_diff_against_kotlinc_cp(
+        "SiblingReifiedCatches",
+        source,
+        "catches/SiblingReifiedCatchesKt",
+        &[common::stdlib_jar()],
+    )
+    .expect("reference kotlinc is provisioned")
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
 #[test]
 fn a_classpath_reified_catch_specializes_forwarding_and_defaults() {
     assert_eq!(

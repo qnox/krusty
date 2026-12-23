@@ -52,8 +52,8 @@ pub use serialized_references::{
     KlibReferenceBinding, KlibReferenceBindings, KlibReferenceDispatch, KlibReferenceOrigin,
 };
 pub(crate) use target_intrinsics::{
-    ir_string_annotation, is_runtime_entry_ir, names_annotation, runtime_entry_symbol,
-    runtime_export_symbol, wasm_import,
+    ir_string_annotation, is_native_memory_access_ir, is_runtime_entry_ir, names_annotation,
+    runtime_entry_symbol, runtime_export_symbol, wasm_import,
 };
 pub use target_intrinsics::{KlibIntrinsicCallable, KlibIntrinsicFacts};
 
@@ -489,6 +489,17 @@ impl SymbolSource for KlibLibraries {
 
     fn runtime_export_roots(&self) -> Vec<crate::libraries::KlibDependencyCallable> {
         self.bodies.runtime_exports(&self.runtime_exports)
+    }
+
+    fn klib_overridden_callables(
+        &self,
+        identity: &crate::libraries::KlibDependencyCallable,
+    ) -> Vec<crate::libraries::KlibDependencyCallable> {
+        self.bodies
+            .overridden_callables(identity)
+            .into_iter()
+            .map(|overridden| self.bodies.linked(overridden))
+            .collect()
     }
 
     fn is_platform_stdlib_dependency(

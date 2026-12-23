@@ -63,10 +63,16 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         // A discarded `Unit` is no code at all, so it marks no line either.
-        if !matches!(node, IrExpr::UnitInstance)
-            && crate::line_numbers::marks_line_at_start(self.ir, expression)
-        {
-            self.mark_expression_start(expression, code);
+        if !matches!(node, IrExpr::UnitInstance) {
+            if crate::line_numbers::marks_line_at_start(self.ir, expression) {
+                self.mark_expression_start(expression, code);
+            } else if crate::line_numbers::marks_line_before_operands(
+                self.ir,
+                self.default_call_operands,
+                expression,
+            ) {
+                self.mark_line_before_operands(expression, code);
+            }
         }
         self.mark_suspend_call_line(expression, code);
         if self.emit_discarded_safe_call(expression, node, code) {
@@ -103,6 +109,13 @@ impl Emitter<'_> {
         // leaves a value another branch does not. A block ending in one runs as a statement block,
         // which discards that `when` the same way. A discarded `Unit` is nothing at all.
         if !self.machine_suspensions.contains_key(&expression) {
+            if let Some(operand) = self.ir.negated_operand(expression) {
+                self.emit_discarded_boolean_operand(operand, code);
+                return;
+            }
+            if self.emit_discarded_short_circuit(expression, code) {
+                return;
+            }
             match node {
                 // A copied inline body's terminal `Unit` carries its mapped closing line on a
                 // `nop`, even though the value itself is not materialized.
@@ -171,6 +184,22 @@ impl Emitter<'_> {
                     self.emit_statement_block(*arg, stmts, value, code);
                     return;
                 }
+                // A block coerced to a wider type, discarded: its own trailing value is discarded
+                // inside the block, before its locals end, as kotlinc coerces the value where the
+                // block produces it.
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } if matches!(self.ir.expr(*arg), IrExpr::Block { .. })
+                    && !self.is_transformed_block(*arg)
+                    && !self.ir.safe_calls.contains(arg)
+                    && !self.ir.is_inline_result_boundary(*arg)
+                    && !self.diverges(*arg) =>
+                {
+                    self.emit_discarding(*arg, code);
+                    return;
+                }
                 // A property assignment is `Unit` even when the Java setter returns the receiver
                 // or another value. That coercion is also a declaration-result coercion, and it
                 // carries no physical type: `value_ty` names the language result (`kotlin/Long`
@@ -183,6 +212,10 @@ impl Emitter<'_> {
                     type_operand,
                     ..
                 } if *type_operand == krusty::types::Ty::Unit && !self.diverges(*arg) => {
+                    if self.is_discarded_boolean_expression(*arg) {
+                        self.emit_discarding(*arg, code);
+                        return;
+                    }
                     // A carried inline result is already on the stack at the landing. Reading it
                     // consumes that resident value and does not change the tracked height, so the
                     // pop is the landing itself: the load stayed before the jump.
@@ -244,6 +277,58 @@ impl Emitter<'_> {
                 }
                 IrExpr::LateinitCheck { operand, name } => {
                     self.emit_lateinit_local_read(*operand, name, true, code);
+                    return;
+                }
+                IrExpr::PrimitiveBinOp { op, .. } | IrExpr::Equality { op, .. }
+                    if matches!(
+                        op,
+                        krusty::ir::IrBinOp::Lt
+                            | krusty::ir::IrBinOp::Le
+                            | krusty::ir::IrBinOp::Gt
+                            | krusty::ir::IrBinOp::Ge
+                            | krusty::ir::IrBinOp::Eq
+                            | krusty::ir::IrBinOp::Ne
+                            | krusty::ir::IrBinOp::RefEq
+                            | krusty::ir::IrBinOp::RefNe
+                    ) =>
+                {
+                    self.emit_discarded_comparison(expression, code);
+                    return;
+                }
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::NotInstanceOf,
+                    arg,
+                    type_operand,
+                    ..
+                } => {
+                    self.emit_type_operation(
+                        expression,
+                        krusty::ir::IrTypeOp::InstanceOf,
+                        *arg,
+                        *type_operand,
+                        code,
+                    );
+                    if !self.diverges(expression) && !code.is_dead() {
+                        code.pop();
+                    }
+                    return;
+                }
+                IrExpr::ReifiedTypeOp {
+                    op: krusty::ir::IrTypeOp::NotInstanceOf,
+                    arg,
+                    name,
+                    erased,
+                } => {
+                    let instance_of = IrExpr::ReifiedTypeOp {
+                        op: krusty::ir::IrTypeOp::InstanceOf,
+                        arg: *arg,
+                        name: name.clone(),
+                        erased: *erased,
+                    };
+                    self.emit_value_node_after_operand_marks(expression, &instance_of, code);
+                    if !self.diverges(expression) && !code.is_dead() {
+                        code.pop();
+                    }
                     return;
                 }
                 _ => {}
@@ -316,6 +401,60 @@ impl Emitter<'_> {
 }
 
 impl Emitter<'_> {
+    fn is_discarded_boolean_expression(&self, expression: u32) -> bool {
+        if self.machine_suspensions.contains_key(&expression) {
+            return false;
+        }
+        if self.ir.negated_operand(expression).is_some()
+            || self.ir.short_circuits.contains_key(&expression)
+        {
+            return true;
+        }
+        match self.ir.expr(expression) {
+            IrExpr::PrimitiveBinOp { op, .. } | IrExpr::Equality { op, .. } => matches!(
+                op,
+                krusty::ir::IrBinOp::Lt
+                    | krusty::ir::IrBinOp::Le
+                    | krusty::ir::IrBinOp::Gt
+                    | krusty::ir::IrBinOp::Ge
+                    | krusty::ir::IrBinOp::Eq
+                    | krusty::ir::IrBinOp::Ne
+                    | krusty::ir::IrBinOp::RefEq
+                    | krusty::ir::IrBinOp::RefNe
+            ),
+            IrExpr::TypeOp {
+                op: krusty::ir::IrTypeOp::NotInstanceOf,
+                ..
+            }
+            | IrExpr::ReifiedTypeOp {
+                op: krusty::ir::IrTypeOp::NotInstanceOf,
+                ..
+            } => true,
+            _ => false,
+        }
+    }
+
+    pub(super) fn emit_discarded_boolean_operand(&mut self, operand: u32, code: &mut CodeBuilder) {
+        if !self.ir.short_circuits.contains_key(&operand)
+            && matches!(
+                self.ir.expr(operand),
+                IrExpr::Block { .. } | IrExpr::When { .. } | IrExpr::Try { .. }
+            )
+        {
+            let before = code.stack_height();
+            self.emit_value(operand, code);
+            if !self.diverges(operand) && !code.is_dead() {
+                match code.stack_height() - before {
+                    2 => code.pop2(),
+                    1 => code.pop(),
+                    _ => {}
+                }
+            }
+            return;
+        }
+        self.emit_discarding(operand, code);
+    }
+
     /// Kotlin's polymorphic signature lowering propagates a discarded result through its
     /// contributing expressions. A typed branch join still receives `Unit` from a void call.
     fn with_unit_polymorphic_results(&mut self, expression: u32, emit: impl FnOnce(&mut Self)) {
@@ -429,5 +568,312 @@ pub(super) fn discard(t: Ty, code: &mut CodeBuilder) {
         2 => code.pop2(),
         1 => code.pop(),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ir_emit::invariant_tests::emit_for_test;
+    use crate::ir_emit::EmitRun;
+    use krusty::ir::{
+        Callee, EqualityMode, IrBinOp, IrConst, IrExpr, IrFile, IrFunction, IrShortCircuitKind,
+        IrTypeOp, IrWhenOrigin,
+    };
+    use krusty::jvm::class_node::ClassNode;
+    use krusty::jvm::method_node::Insn;
+    use krusty::types::Ty;
+
+    const POP: u8 = 0x57;
+    const POP2: u8 = 0x58;
+    const RETURN: u8 = 0xb1;
+    const LCMP: u8 = 0x94;
+    const FCMPG: u8 = 0x96;
+    const DCMPG: u8 = 0x98;
+    const IFEQ: u8 = 0x99;
+    const IFNE: u8 = 0x9a;
+
+    fn add_discard_test_fn(ir: &mut IrFile, name: &str, params: Vec<Ty>, stmt: krusty::ir::ExprId) {
+        let unit = ir.add_expr(IrExpr::UnitInstance);
+        let body = ir.add_expr(IrExpr::Block {
+            stmts: vec![stmt],
+            value: Some(unit),
+        });
+        ir.add_fun(IrFunction {
+            name: name.into(),
+            params,
+            ret: Ty::Unit,
+            body: Some(body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+    }
+
+    fn emitted_insns(ir: &IrFile, method_name: &str) -> Vec<Insn> {
+        let run = EmitRun::default();
+        let classes = emit_for_test(ir, "TestKt", &run)
+            .unwrap_or_else(|| panic!("emission failed: {:?}", run.emit_error()));
+        let (_, bytes) = classes
+            .iter()
+            .find(|(name, _)| name == "TestKt")
+            .expect("TestKt class");
+        let parsed = ClassNode::read_for_comparison(bytes).expect("valid classfile");
+        parsed
+            .methods
+            .iter()
+            .find(|m| m.name == method_name)
+            .and_then(|m| m.code.as_ref())
+            .expect("method code")
+            .instructions()
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn discarded_negation_comparison_and_not_instanceof_avoid_redundant_branches() {
+        let mut ir = IrFile::default();
+
+        // Helper returning Boolean: fun flag(): Boolean
+        let flag_body = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+        let flag_fn = ir.add_fun(IrFunction {
+            name: "flag".into(),
+            params: vec![],
+            ret: Ty::Boolean,
+            body: Some(flag_body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        let int_body = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
+        let int_fn = ir.add_fun(IrFunction {
+            name: "nextInt".into(),
+            params: vec![],
+            ret: Ty::Int,
+            body: Some(int_body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        let long_body = ir.add_expr(IrExpr::Const(IrConst::Long(1)));
+        let long_fn = ir.add_fun(IrFunction {
+            name: "nextLong".into(),
+            params: vec![],
+            ret: Ty::Long,
+            body: Some(long_body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+
+        // 1. `!flag()`
+        let c1 = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Local(flag_fn)),
+            dispatch_receiver: None,
+            args: vec![],
+        });
+        let n1 = ir.add_negation(c1);
+        add_discard_test_fn(&mut ir, "discardNegatedCall", vec![], n1);
+
+        // 2. `a !is String`
+        let obj = ir.add_expr(IrExpr::GetValue(0));
+        let not_is = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::NotInstanceOf,
+            obj,
+            Ty::obj("java/lang/String"),
+        ));
+        add_discard_test_fn(
+            &mut ir,
+            "discardNotInstanceOf",
+            vec![Ty::obj("java/lang/Object")],
+            not_is,
+        );
+
+        // 3. Local `a < b` (elided via pop-backward) vs call `nextInt() < nextInt()` and `nextLong() == nextLong()`.
+        let i0 = ir.add_expr(IrExpr::GetValue(0));
+        let i1 = ir.add_expr(IrExpr::GetValue(1));
+        let int_lt_local = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Lt, i0, i1));
+        add_discard_test_fn(
+            &mut ir,
+            "discardLocalIntLt",
+            vec![Ty::Int, Ty::Int],
+            int_lt_local,
+        );
+
+        let ic0 = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Local(int_fn)),
+            dispatch_receiver: None,
+            args: vec![],
+        });
+        let ic1 = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Local(int_fn)),
+            dispatch_receiver: None,
+            args: vec![],
+        });
+        let int_lt = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Lt, ic0, ic1));
+        add_discard_test_fn(&mut ir, "discardCallIntLt", vec![], int_lt);
+
+        let lc0 = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Local(long_fn)),
+            dispatch_receiver: None,
+            args: vec![],
+        });
+        let lc1 = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Local(long_fn)),
+            dispatch_receiver: None,
+            args: vec![],
+        });
+        let long_eq = ir.add_expr(IrExpr::Equality {
+            op: IrBinOp::Eq,
+            mode: EqualityMode::Primitive,
+            lhs: lc0,
+            rhs: lc1,
+        });
+        add_discard_test_fn(&mut ir, "discardCallLongEq", vec![], long_eq);
+
+        // 4. `s === null` and `s != other`
+        let s0 = ir.add_expr(IrExpr::GetValue(0));
+        let null_c = ir.add_expr(IrExpr::Const(IrConst::Null));
+        let ref_null = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::RefEq, s0, null_c));
+        add_discard_test_fn(
+            &mut ir,
+            "discardRefNull",
+            vec![Ty::nullable(Ty::obj("java/lang/Object"))],
+            ref_null,
+        );
+
+        let o0 = ir.add_expr(IrExpr::GetValue(0));
+        let o1 = ir.add_expr(IrExpr::GetValue(1));
+        let obj_ne = ir.add_expr(IrExpr::Equality {
+            op: IrBinOp::Ne,
+            mode: EqualityMode::Structural,
+            lhs: o0,
+            rhs: o1,
+        });
+        add_discard_test_fn(
+            &mut ir,
+            "discardObjNe",
+            vec![Ty::obj("java/lang/Object"), Ty::obj("java/lang/Object")],
+            obj_ne,
+        );
+
+        // 5. `!(flag() && flag())`
+        let c_first = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Local(flag_fn)),
+            dispatch_receiver: None,
+            args: vec![],
+        });
+        let c_second = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Local(flag_fn)),
+            dispatch_receiver: None,
+            args: vec![],
+        });
+        let f_const = ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
+        let and_when = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(c_first), c_second), (None, f_const)],
+            origin: IrWhenOrigin::Synthesized,
+        });
+        ir.short_circuits.insert(and_when, IrShortCircuitKind::And);
+        let neg_and = ir.add_negation(and_when);
+        add_discard_test_fn(&mut ir, "discardNegatedAnd", vec![], neg_and);
+
+        // 6. `d1 == d2` and `d1 != d2` keep `dcmpg; ifne` without materializing negation.
+        let d0 = ir.add_expr(IrExpr::GetValue(0));
+        let d1 = ir.add_expr(IrExpr::GetValue(1));
+        let dbl_eq = ir.add_expr(IrExpr::Equality {
+            op: IrBinOp::Eq,
+            mode: EqualityMode::Ieee754,
+            lhs: d0,
+            rhs: d1,
+        });
+        add_discard_test_fn(
+            &mut ir,
+            "discardDoubleEq",
+            vec![Ty::Double, Ty::Double],
+            dbl_eq,
+        );
+
+        let d2 = ir.add_expr(IrExpr::GetValue(0));
+        let d3 = ir.add_expr(IrExpr::GetValue(1));
+        let dbl_ne = ir.add_expr(IrExpr::Equality {
+            op: IrBinOp::Ne,
+            mode: EqualityMode::Ieee754,
+            lhs: d2,
+            rhs: d3,
+        });
+        add_discard_test_fn(
+            &mut ir,
+            "discardDoubleNe",
+            vec![Ty::Double, Ty::Double],
+            dbl_ne,
+        );
+
+        let neg_call_insns = emitted_insns(&ir, "discardNegatedCall");
+        assert!(neg_call_insns
+            .iter()
+            .all(|insn| !matches!(insn, Insn::Jump { .. })));
+        assert!(neg_call_insns.contains(&Insn::Op(POP)));
+
+        let not_is_insns = emitted_insns(&ir, "discardNotInstanceOf");
+        assert!(not_is_insns
+            .iter()
+            .all(|insn| !matches!(insn, Insn::Jump { .. })));
+        assert!(not_is_insns.contains(&Insn::Op(POP)));
+
+        assert_eq!(emitted_insns(&ir, "discardLocalIntLt"), [Insn::Op(RETURN)]);
+
+        let int_lt_insns = emitted_insns(&ir, "discardCallIntLt");
+        assert!(int_lt_insns
+            .iter()
+            .all(|insn| !matches!(insn, Insn::Jump { .. })));
+        assert_eq!(
+            int_lt_insns.iter().filter(|i| **i == Insn::Op(POP)).count(),
+            2
+        );
+
+        let long_eq_insns = emitted_insns(&ir, "discardCallLongEq");
+        assert!(long_eq_insns
+            .iter()
+            .all(|insn| !matches!(insn, Insn::Jump { .. }) && *insn != Insn::Op(LCMP)));
+        assert_eq!(
+            long_eq_insns
+                .iter()
+                .filter(|i| **i == Insn::Op(POP2))
+                .count(),
+            2
+        );
+
+        // Local ref null check is eliminated completely by pop-backward (`aload_0; pop` -> `return`).
+        assert_eq!(emitted_insns(&ir, "discardRefNull"), [Insn::Op(RETURN)]);
+
+        let obj_ne_insns = emitted_insns(&ir, "discardObjNe");
+        assert!(obj_ne_insns
+            .iter()
+            .all(|insn| !matches!(insn, Insn::Jump { .. })));
+        assert!(obj_ne_insns.contains(&Insn::Op(POP)));
+
+        let neg_and_insns = emitted_insns(&ir, "discardNegatedAnd");
+        let jumps: Vec<u8> = neg_and_insns
+            .iter()
+            .filter_map(|insn| match insn {
+                Insn::Jump { op, .. } => Some(*op),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(jumps, [IFEQ]);
+        assert!(neg_and_insns.contains(&Insn::Op(POP)));
+
+        let dbl_eq_insns = emitted_insns(&ir, "discardDoubleEq");
+        let dbl_ne_insns = emitted_insns(&ir, "discardDoubleNe");
+        assert_eq!(dbl_eq_insns, dbl_ne_insns);
+        assert!(dbl_ne_insns.contains(&Insn::Op(DCMPG)));
+        assert!(!dbl_ne_insns.contains(&Insn::Op(FCMPG)));
+        let ne_jumps: Vec<u8> = dbl_ne_insns
+            .iter()
+            .filter_map(|insn| match insn {
+                Insn::Jump { op, .. } => Some(*op),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ne_jumps, [IFNE]);
     }
 }

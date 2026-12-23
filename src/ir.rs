@@ -30,23 +30,8 @@ pub type ExprId = u32;
 pub type FunId = u32;
 pub type ClassId = u32;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum IrNodeOrigin {
-    Fir(crate::fir::OriginId),
-    Synthetic {
-        cause: crate::fir::OriginId,
-        kind: crate::fir::SyntheticOriginKind,
-    },
-}
-
-impl IrNodeOrigin {
-    /// The checked FIR origin this node was lowered from, or was generated for.
-    pub fn fir_origin(self) -> crate::fir::OriginId {
-        match self {
-            Self::Fir(origin) | Self::Synthetic { cause: origin, .. } => origin,
-        }
-    }
-}
+mod origin;
+pub use origin::IrNodeOrigin;
 
 mod annotations;
 mod bindings;
@@ -59,12 +44,14 @@ mod checked_types;
 mod class_activation;
 mod companion_blocks;
 mod compiled_inline_calls;
+mod unit_only_scaffolding;
 pub use compiled_inline_calls::{CompiledInlineOperands, SameModuleInlining};
 mod constants;
 mod constructors;
 mod default_arguments;
 mod endless_loops;
 mod enum_switch_whens;
+mod shared_cell_aliases;
 pub mod version_overloads;
 pub use enum_switch_whens::EnumSwitchWhen;
 mod declared_hierarchy;
@@ -76,7 +63,9 @@ mod fresh_values;
 mod host_imports;
 pub use host_imports::IrHostImport;
 mod js_externals;
-pub use js_externals::{IrJsExternal, IrJsExternalOperation, IrJsExternalType};
+pub use js_externals::{
+    IrJsExternal, IrJsExternalCallback, IrJsExternalOperation, IrJsExternalType,
+};
 mod expect_actualization;
 pub(crate) use expect_actualization::actualized_classifier_identities;
 mod expression_copy;
@@ -153,9 +142,9 @@ mod reproduced_plugin_defects;
 mod sam_function_value_adapter;
 mod sam_target;
 mod type_tests;
-pub(crate) use type_tests::admits_null_at_runtime;
 #[cfg(test)]
 pub(crate) use type_tests::settled_instance_answer;
+pub(crate) use type_tests::{admits_null_at_runtime, SafeCastShape};
 mod source_debug;
 pub(crate) use source_debug::SourceDebug;
 mod static_properties;
@@ -189,7 +178,10 @@ pub use bridges::{
     Bridge, BridgeAccessorRole, BridgeKind, BridgeParameter, BridgePropertyImplementation,
     CollectionBarrierCheck, CollectionBarrierParameter, CollectionBarrierPlan,
 };
-pub use callee::{Callee, IrCallOperator, IrSuperCallKind, IrVirtualTarget, ValueClassAdapter};
+pub use callee::{
+    Callee, DependencySupportEntry, IrCallOperator, IrDelegatedForwarder, IrSuperCallKind,
+    IrVirtualTarget, ValueClassAdapter,
+};
 pub use catches::IrCatch;
 pub use class_activation::{IrActivationTriggers, IrClassActivation, IrClassActivationStep};
 pub use companion_blocks::{IrCompanionBlockProperty, IrCompanionBlocks, IrStaticPlacement};
@@ -415,6 +407,9 @@ pub struct IrAnnotationConstruction {
     /// evaluated at every construction that omits that element, so it has theirs, and none when no
     /// construction in this source uses that default.
     pub scopes: Vec<Option<TypeName>>,
+    /// Whether this construction came from an external dependency annotation rather than a module
+    /// declaration whose selected constructor is recorded in `module_constructions.selected`.
+    pub external: bool,
 }
 
 /// kotlinc's `WithIndexLoopHeader` over a counted loop: each iteration binds the index, steps the
@@ -539,6 +534,13 @@ pub enum IrExpr {
         /// A cast whose operand type and target erase to one classifier, as the checker planned:
         /// it changes only type arguments or nullability. `false` for every other operation.
         same_erased_upper_bound: bool,
+        /// A coercion whose operand type is already a subtype of the target, as the checker
+        /// proved: it reads the operand's value as it is.
+        upcast: bool,
+        /// The type flow narrowed a written cast's operand read to, when the checker proved one:
+        /// kotlinc keeps that implicit cast as the operand, and a backend whose representation
+        /// changes with it snapshots the operand for the null check instead of reading it again.
+        narrowed_operand: Option<Ty>,
         /// The parameter names the cast target's function types were written with, recorded by
         /// the checker for the `null cannot be cast` message. `None` when none was written.
         parameter_names: Option<Box<CastParameterNames>>,
@@ -737,11 +739,11 @@ pub enum IrExpr {
         receiver: ExprId,
         args: Vec<Option<ExprId>>,
     },
-    /// Read a checked enum entry constant. Classifier plus declaration-owned entry name is the
-    /// backend-neutral semantic identity; a target chooses its physical representation.
+    /// Read a checked enum entry constant; `self_receiver` preserves a direct enclosing receiver.
     EnumEntry {
         classifier: TypeName,
         name: Box<str>,
+        self_receiver: Option<ExprId>,
     },
     /// Read a static field holding a singleton instance (Kotlin IR's `IrGetObjectValue`):
     /// `getstatic <owner>.<field>:L<ty>;`. An `object`'s `INSTANCE` (`owner == ty`), or a
@@ -1058,6 +1060,8 @@ pub struct IrCtorArg {
 pub enum IrEnclosure {
     /// A function body, or a local function's own function.
     Function(FunId),
+    /// A function's default-argument stub (`$default`).
+    DefaultFunction(FunId),
     /// The body of an `@IntroducedAt` overload of an inline function: its own method, named like
     /// the function and taking the parameters the overload keeps. `wrapper` indexes the function's
     /// [`FunctionFacts::version_wrappers`].
@@ -1076,6 +1080,9 @@ pub enum IrEnclosure {
     /// A source constructor. `ordinal == 0` is the primary declaration and later ordinals are
     /// secondary declarations in source order. Its physical descriptor remains backend-owned.
     Constructor { class: ClassId, ordinal: u32 },
+    /// A constructor's default-argument synthetic overload (`ordinal == 0` primary, `> 0`
+    /// secondary). Its physical descriptor remains backend-owned.
+    DefaultConstructor { class: ClassId, ordinal: u32 },
     /// A top-level property initializer: the file itself.
     File,
     /// A classifier's property initializer or `init` block.
@@ -1181,6 +1188,9 @@ pub struct IrClass {
     /// before this class's own parameters (an inner `U` is id 1 when outer `T` is id 0).
     pub captured_type_params: Vec<String>,
     pub supertypes: Vec<Ty>,
+    /// How many of the interfaces among [`Self::supertypes`] the declaration lists before its
+    /// superclass. kotlinc orders inherited fake overrides by supertype declaration order.
+    pub interfaces_before_superclass: u32,
     /// Instance fields. The first `ctor_param_count` are the primary-constructor parameters (stored
     /// directly from args, in order); any after them are class-body properties initialized by `init_body`.
     /// The properties this class declares — the DECLARATION, alongside the backing `fields` that store
@@ -1477,6 +1487,21 @@ pub enum InlineLambdaPlacement {
     Invoked,
     /// The body hands it to an object it constructs, whose method runs the lambda's body.
     Retained,
+    /// The body does both: the lambda's body runs in the caller's frame at each invoke and again
+    /// in the method of the object, each as its own copy, as kotlinc's inliner splices it.
+    InvokedAndRetained,
+}
+
+impl InlineLambdaPlacement {
+    /// The lambda's body runs in the caller's frame.
+    pub fn runs_in_frame(self) -> bool {
+        matches!(self, Self::Invoked | Self::InvokedAndRetained)
+    }
+
+    /// The lambda's body runs in the method of an object the callee constructs.
+    pub fn runs_in_object(self) -> bool {
+        matches!(self, Self::Retained | Self::InvokedAndRetained)
+    }
 }
 
 /// One lowered source file (`IrFile`) — its arenas. Index-based, bulk-freeable.
@@ -1518,6 +1543,16 @@ pub struct IrFile {
     /// `NullPointerException`. [`IrFile::record_klib_checks`] decides it for the file's
     /// compilation; the KLIB backends realize it and never ask the profile.
     pub null_receiver_is_unchecked: IrKlibChecks<bool>,
+    /// Where `==` asks a non-nullable left operand for its `equals` without testing it, as
+    /// kotlinc-native does ([`crate::kotlin_version::Quirk::NativeEqualityReceiverIsNotChecked`]),
+    /// instead of comparing `null` safely as the JVM does. Recorded with
+    /// [`Self::null_receiver_is_unchecked`].
+    pub equality_receiver_is_unchecked: IrKlibChecks<bool>,
+    /// Where the KLIB kotlinc fails compiling a call of a function whose type parameter has a
+    /// primitive class bound after an interface bound
+    /// ([`crate::kotlin_version::Quirk::PrimitiveBoundAfterInterfaceBoundCrashes`]); the backends
+    /// reproduce that failure.
+    pub primitive_bound_crashes: IrKlibChecks<bool>,
     /// Checked file-level annotation applications. These are declaration metadata, not syntax;
     /// backend plugins consume their folded values without retaining or reopening the source AST.
     pub file_annotations: DeclarationAnnotations,

@@ -180,6 +180,8 @@ pub(super) struct DescriptorShape<'s> {
     /// Where the collector finds this type's references.
     pub(super) reference_offsets: &'s [u32],
     pub(super) vtable: &'s [FuncId],
+    /// The symbol the vtable is published under; `None` keeps it local.
+    pub(super) vtable_symbol: Option<&'s str>,
     /// Indexed by interface member number; empty for a type implementing no interface of the
     /// program.
     pub(super) itable: &'s [FuncId],
@@ -406,7 +408,10 @@ impl<'a> FileLowering<'a> {
                 let id = self.declare_slot_function(
                     &slot,
                     &owners,
-                    &format!("kt_declared_bridge_{target}_{target_slot}"),
+                    &match target_slot {
+                        Some(slot) => format!("kt_declared_bridge_{target}_{slot}"),
+                        None => format!("kt_declared_bridge_{target}_direct"),
+                    },
                     &params,
                     *result,
                 )?;
@@ -598,6 +603,7 @@ impl<'a> FileLowering<'a> {
             instance_size,
             reference_offsets,
             vtable,
+            vtable_symbol,
             itable,
             function_invokes,
             instantiable,
@@ -626,7 +632,7 @@ impl<'a> FileLowering<'a> {
             Some(id)
         };
 
-        let table = self.declare_local_data(&format!("kt_vtable_{base}"), false)?;
+        let table = self.declare_vtable_data(vtable_symbol, base)?;
         let mut description = DataDescription::new();
         description.define(vec![0; vtable.len() * 8].into_boxed_slice());
         description.set_align(8);
@@ -945,6 +951,11 @@ impl<'a> FileLowering<'a> {
             {
                 self.import_data("kt_type_enum")?
             }
+            (None, None)
+                if super::classifier_shapes::is_number(self.ir.classes[class as usize].fq_name) =>
+            {
+                self.import_data("kt_type_number")?
+            }
             (None, None) => {
                 let parent = self.ir.classes[class as usize].superclass;
                 match model::external_base(parent) {
@@ -1020,6 +1031,7 @@ impl<'a> FileLowering<'a> {
                 instance_size: layout.instance_size,
                 reference_offsets: &layout.reference_offsets,
                 vtable: &vtable,
+                vtable_symbol: self.carried_pointed_vtable_symbol(class).as_deref(),
                 itable: &itable,
                 function_invokes: &function_invokes,
                 instantiable,
@@ -1481,10 +1493,14 @@ impl<'a> FileLowering<'a> {
         {
             let forwarded = super::super::super::captures::carried_parameters(self.ir, *target);
             let forwarded_ret = self.ir.functions[*target as usize].ret;
+            let bridge_target = match *target_slot {
+                Some(slot) => super::object_entries::BridgeTarget::Slot(slot),
+                None => super::object_entries::BridgeTarget::Function(*target),
+            };
             return self.define_converting_bridge(
                 (parameters, *result),
                 (&forwarded, forwarded_ret),
-                super::object_entries::BridgeTarget::Slot(*target_slot),
+                bridge_target,
                 &[],
                 &format!("bridge to `{}`", self.ir.functions[*target as usize].name),
                 id,
@@ -1566,7 +1582,14 @@ impl<'a> FileLowering<'a> {
                 if body.terminated {
                     return Ok(());
                 }
-                body.builder.ins().return_(&[value]);
+                match value {
+                    Some(value) => {
+                        body.builder.ins().return_(&[value]);
+                    }
+                    None => {
+                        body.builder.ins().return_(&[]);
+                    }
+                }
                 body.terminate();
                 Ok(())
             })
@@ -1854,8 +1877,11 @@ impl<'a> FileLowering<'a> {
                         index,
                         argument.ty,
                     );
-                    let Some(value) =
-                        body.convert(params[index + 1], Some(argument_type), field_type)?
+                    let Some(value) = body.convert(
+                        params[index + 1],
+                        Some(super::parameter_slot(argument_type)),
+                        field_type,
+                    )?
                     else {
                         return Err("a `Unit` field".into());
                     };
@@ -2089,12 +2115,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return self.unsigned_storage_read(receiver, ty);
         }
         if let Some(value) = self.frame_field_read(receiver, class, index, ty)? {
-            return Ok(Some(value));
+            return Ok(value);
         }
         let Some(object) = self.receiver(receiver)? else {
             return Ok(None);
         };
-        self.load_field(object, class, index, ty).map(Some)
+        self.load_field(object, class, index, ty)
     }
 
     /// Whether `receiver` is the unboxed occurrence of the selected value class.
@@ -2128,7 +2154,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         class: ClassId,
         index: u32,
         ty: Ty,
-    ) -> Result<Value, Unsupported> {
+    ) -> Result<Option<Value>, Unsupported> {
         let offset = self.file.model.layout(class).fields[index as usize].offset as i32;
         let stored = model::field_storage_ty(self.file.values, self.file.ir, class, index)?;
         let clif = self
@@ -2151,7 +2177,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         class: ClassId,
         index: u32,
         ty: Ty,
-    ) -> Result<Value, Unsupported> {
+    ) -> Result<Option<Value>, Unsupported> {
         let stored = model::field_storage_ty(self.file.values, self.file.ir, class, index)?;
         let field = &self.file.ir.classes[class as usize].fields[index as usize];
         if field.is_lateinit() {
@@ -2159,11 +2185,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.lateinit_guard(value, &name)?;
         }
         if stored == ty {
-            return Ok(value);
+            return Ok(Some(value));
         }
-        Ok(self
-            .convert(value, Some(stored), ty)?
-            .expect("a field is never `Unit`"))
+        self.convert(value, Some(stored), ty)
     }
 
     /// The RAW value of a `lateinit` field, behind `::prop.isInitialized`.
@@ -2187,12 +2211,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return Ok(None);
         }
         let offset = self.file.model.layout(class).fields[index as usize].offset as i32;
-        let ty = captures::physical_ty(
-            self.file.ir,
-            class,
-            index,
-            self.file.ir.classes[class as usize].fields[index as usize].ty,
-        );
+        let ty = model::field_storage_ty(self.file.values, self.file.ir, class, index)?;
         let clif = self.carrier(ty).clif().expect("fields are never `Unit`");
         // The RAW load, not `load_field`: that one carries the guard this is asking about.
         Ok(Some(self.builder.ins().load(
@@ -2449,7 +2468,22 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if function.dispatch_receiver.is_none() {
             return Err(declined!("a class-static call (`{}`)", function.name));
         }
-        if self.file.model.is_direct(fid) {
+        // A value class is final and its receiver may be a runtime view that carries no table of
+        // the class: its members are called directly, never through a table.
+        if self.file.ir.classes[class as usize].is_value {
+            return self.value_method_call(class, fid, receiver, &arguments);
+        }
+        if let Some(realized) =
+            self.class_or_runtime_member(class, class, fid, receiver, &arguments)
+        {
+            return realized;
+        }
+        // A private interface member reaches no implementor's table: it is the member itself
+        // that runs.
+        if self.file.model.is_direct(fid)
+            || (self.file.ir.classes[class as usize].is_interface
+                && self.file.ir.method_visibility(fid) == krusty::types::Visibility::Private)
+        {
             return self.direct_method_call(fid, receiver, &arguments);
         }
         let key = model::function_key(self.file.ir, class, fid);
@@ -2469,6 +2503,37 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return Ok(None);
         }
         self.dispatch_through(object, slot, &params, ret, &arguments)
+    }
+
+    /// A call of a member of a value class: the member takes the VALUE as its receiver, and the
+    /// receiver operand, a reference, is the class's box, whose value is read back out of it.
+    fn value_method_call(
+        &mut self,
+        class: ClassId,
+        fid: FunId,
+        receiver: u32,
+        args: &[u32],
+    ) -> Result<Option<Value>, Unsupported> {
+        let Some(id) = self.file.functions[fid as usize] else {
+            return Err(declined!(
+                "a direct call of the abstract method `{}`",
+                self.file.ir.functions[fid as usize].name
+            ));
+        };
+        let params = super::super::super::captures::carried_parameters(self.file.ir, fid);
+        let Some(object) = self.receiver(receiver)? else {
+            return Ok(None);
+        };
+        let classifier = self.file.ir.classes[class as usize].fq_name;
+        let value = self.unbox_value(object, classifier)?;
+        let mut arguments = vec![value];
+        arguments.extend(self.arguments(args, &params)?);
+        if self.terminated {
+            return Ok(None);
+        }
+        let func_ref = self.func_ref(id);
+        let call = self.emit_call(func_ref, &arguments)?;
+        Ok(self.builder.inst_results(call).first().copied())
     }
 
     /// A call of a method its class's table does not dispatch: a member of a dependency class
@@ -2520,7 +2585,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return Ok(None);
         };
         self.null_check(object)?;
-        self.load_field(object, class, field, ty).map(Some)
+        self.load_field(object, class, field, ty)
     }
 
     /// The class an enclosing-instance edge leaves and the field holding its outer instance.
@@ -2547,32 +2612,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.checked_property_layout(self.file.ir.local_property_layouts.get(target))
     }
 
-    /// Whether this file holds a layout for `target` at `operation`: the property of a class it
-    /// declares, or of a copy it realizes of another file's local class.
-    pub(super) fn has_property_layout_at(
-        &self,
-        operation: krusty::ir::ExprId,
-        target: &krusty::fir::PropertyId,
-    ) -> bool {
-        self.file
-            .ir
-            .property_layout_at(operation, *target)
-            .is_ok_and(|layout| layout.is_some())
-    }
-
-    pub(super) fn checked_property_at(
-        &self,
-        operation: krusty::ir::ExprId,
-        target: &krusty::fir::PropertyId,
-    ) -> Result<CheckedProperty, Unsupported> {
-        let layout = self
-            .file
-            .ir
-            .property_layout_at(operation, *target)
-            .map_err(|_| "a malformed property specialization".to_owned())?;
-        self.checked_property_layout(layout.as_ref())
-    }
-
     fn checked_property_layout(
         &self,
         layout: Option<&krusty::ir::IrLocalPropertyLayout>,
@@ -2590,56 +2629,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             None => Err("a property with no recorded realization".into()),
         }
-    }
-
-    pub(super) fn property_read(
-        &mut self,
-        class: ClassId,
-        index: usize,
-        receiver: Option<u32>,
-    ) -> Result<Option<Value>, Unsupported> {
-        let Some(receiver) = receiver else {
-            let name = &self.file.ir.classes[class as usize].properties[index].name;
-            return Err(declined!("a receiver-less read of `{name}`"));
-        };
-        // A member of a value class receives the VALUE as `this`. Reading one of that class's
-        // properties therefore must not turn the value into an object merely because ordinary
-        // property dispatch starts from an object receiver.
-        let classifier = self.file.ir.classes[class as usize].fq_name;
-        if self.unboxed_value_receiver(receiver, classifier) {
-            let Some(value) = self.coerce(receiver, Ty::obj_name(classifier))? else {
-                return Ok(None);
-            };
-            return self.value_property_read_of(class, index, value);
-        }
-        if let Some(field) = self.file.ir.classes[class as usize].properties[index].backing_field {
-            let ty = self.file.ir.classes[class as usize].fields[field as usize].ty;
-            if let Some(value) = self.frame_field_read(receiver, class, field, ty)? {
-                return Ok(Some(value));
-            }
-        }
-        let Some(object) = self.receiver(receiver)? else {
-            return Ok(None);
-        };
-        self.property_read_of(class, index, object)
-    }
-
-    /// Read a value-class property when its receiver is already the unboxed value.
-    ///
-    /// A declared getter is an ordinary member whose Native signature takes that value directly.
-    /// The primary property without a getter is the value itself, converted from the declaration's
-    /// storage type to the property's checked result type. Virtual/interface reads do not arrive
-    /// here: their selected property belongs to the interface rather than to this value class and
-    /// continue through the boxed dispatch path.
-    fn value_property_read_of(
-        &mut self,
-        class: ClassId,
-        index: usize,
-        value: Value,
-    ) -> Result<Option<Value>, Unsupported> {
-        Ok(self
-            .value_property_read_typed(class, index, value)?
-            .map(|(value, _)| value))
     }
 
     /// [`Self::value_property_read_of`], with the type the produced value is carried at.
@@ -2772,34 +2761,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             Some(_) => property.ty,
             None => self.file.ir.classes[class as usize].fields[field as usize].ty,
         };
-        self.load_field(object, class, field, ty)
-            .map(|value| Some((value, ty)))
-    }
-
-    pub(super) fn property_write(
-        &mut self,
-        class: ClassId,
-        index: usize,
-        receiver: Option<u32>,
-        value: u32,
-    ) -> Result<(), Unsupported> {
-        let Some(receiver) = receiver else {
-            let name = &self.file.ir.classes[class as usize].properties[index].name;
-            return Err(declined!("a receiver-less write of `{name}`"));
-        };
-        let target_ty = self.written_property_ty(class, index)?;
-        let Some(object) = self.receiver(receiver)? else {
-            return Ok(());
-        };
-        let value = self.coerce(value, target_ty)?;
-        if self.terminated {
-            return Ok(());
-        }
-        let Some(value) = value else {
-            let name = &self.file.ir.classes[class as usize].properties[index].name;
-            return Err(declined!("a `Unit` value assigned to `{name}`"));
-        };
-        self.property_write_of(class, index, object, value)
+        Ok(self
+            .load_field(object, class, field, ty)?
+            .map(|value| (value, ty)))
     }
 
     /// The carrier a write of one of a class's properties must produce: the property's own type

@@ -36,7 +36,6 @@ mod frame_objects;
 mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
-use declared_capabilities::implemented_collections;
 pub use declared_capabilities::ProgramDeclarations;
 mod atomic_accesses;
 mod functions;
@@ -347,6 +346,7 @@ pub fn lower_file(
         static_classes: HashMap::default(),
         comdat_objects: Vec::new(),
         nominal_descriptors: HashMap::default(),
+        address_box_descriptors: HashMap::default(),
         strings: HashMap::default(),
         string_objects: HashMap::default(),
         classes: Vec::new(),
@@ -364,7 +364,6 @@ pub fn lower_file(
         reference_ordinals: 0,
         dependency_properties,
         dependency_property_skips: HashMap::default(),
-        implemented_collections: implemented_collections(ir, classifiers),
         // Filled once the class model can be consulted: which classes are walkable is which ones
         // a thunk could be emitted for, and only the model knows that.
         unwalkable_collections: krusty::fx_hash::HashSet::default(),
@@ -594,6 +593,8 @@ struct FileLowering<'a> {
     comdat_objects: Vec<DataId>,
     /// The nominal descriptors of dependency classifiers this file asked about, by identity.
     nominal_descriptors: HashMap<krusty::backend::KlibClassIdentity, DataId>,
+    address_box_descriptors:
+        HashMap<krusty::backend::KlibClassIdentity, nominal_descriptors::AddressBoxType>,
     /// String literal data, deduplicated by content.
     strings: HashMap<Vec<u8>, DataId>,
     /// The interned string OBJECT for each distinct literal text — one slot per text, filled on
@@ -633,14 +634,6 @@ struct FileLowering<'a> {
     /// A receiver typed by one of these may be an object of the program's rather than one the
     /// runtime made, and the tables that answer a dependency member answer only for the runtime's.
     implemented_dependencies: krusty::fx_hash::HashSet<krusty::types::TypeName>,
-    /// The collection SHAPES this file declares a class of its own behind.
-    ///
-    /// A receiver typed by one of those goes to the runtime's own dispatch, which knows only the
-    /// collections this runtime MAKES — a range and a list. An object of the program's own behind
-    /// that type would have its vtable read for an entry it does not have, so a receiver of a
-    /// shape listed here declines by name instead of being answered wrongly. A receiver of any
-    /// OTHER shape is answered as usual; see [`implemented_collections`].
-    implemented_collections: krusty::fx_hash::HashSet<super::super::intrinsics::CollectionShape>,
     /// Accessors synthesized for each dependency-property reference, keyed by expression site.
     dependency_properties:
         &'a krusty::fx_hash::HashMap<u32, super::super::dependency_references::DependencyProperty>,
@@ -1523,8 +1516,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             IrExpr::Variable {
                 index, ty, init, ..
             } => {
-                let ty = match init.map(|init| self.file.ir.expr(init)) {
-                    Some(IrExpr::RefNew { .. }) => any(),
+                let ty = match init {
+                    Some(init) if self.file.ir.shared_cell_element(init).is_some() => any(),
                     _ => self
                         .file
                         .ir
@@ -1663,33 +1656,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     ..
                 } = &**checked_op =>
             {
-                if extension_receiver.is_some() || !context_arguments.is_empty() {
-                    self.receiver_property(
-                        target,
-                        *dispatch_receiver,
-                        *extension_receiver,
-                        context_arguments,
-                        Some(*value),
-                    )?;
-                    return Ok(());
-                }
-                // A property declared in another file of the module has no layout here; its
-                // declaring file exports the entry points of one shared plan. A copy of its
-                // class this file realizes keeps the property's layout, and its own storage.
-                if self.file.is_imported_property(target)
-                    && !self.has_property_layout_at(id, target)
-                {
-                    return self.module_property_write(target, *dispatch_receiver, &[], *value);
-                }
-                match self.checked_property_at(id, target) {
-                    Ok(objects::CheckedProperty::Member(class, index)) => {
-                        self.property_write(class, index, *dispatch_receiver, *value)?
-                    }
-                    Ok(objects::CheckedProperty::TopLevel) => {
-                        self.top_level_write(target, *value)?;
-                    }
-                    Err(reason) => return Err(reason),
-                }
+                self.imported_property(
+                    target,
+                    *dispatch_receiver,
+                    *extension_receiver,
+                    context_arguments,
+                    Some(*value),
+                )?;
             }
             _ => {
                 self.expression(id)?;
@@ -2034,7 +2007,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 }
             }
             IrExpr::When { branches, .. } => {
-                let result = self.checked_type(id);
+                let result = self.file.ir.when_result_type(id);
                 let exhaustive = self.file.ir.whens.exhaustive.contains_key(&id);
                 self.when(&branches, result, exhaustive)
             }
@@ -2058,7 +2031,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         | IrTypeOp::NotInstanceOf
                         | IrTypeOp::Cast
                         | IrTypeOp::CastNonNull
-                ) && self.is_unresolved_reified_operation(id, type_operand)
+                ) && self.is_unresolved_reified_operation(type_operand)
                 {
                     // The operand precedes kotlinc's reified-operation marker, keeping its effects.
                     let _ = self.expression(arg)?;
@@ -2182,9 +2155,15 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // an enum another file declares, whose constants live there. A constant, `values()`,
             // `valueOf` and `entries` are each reached through the entry the declaring file
             // exports.
-            IrExpr::EnumEntry { classifier, name } => {
-                self.dependency_enum_constant(classifier, &name)
-            }
+            IrExpr::EnumEntry {
+                self_receiver: Some(receiver),
+                ..
+            } => self.expression(receiver),
+            IrExpr::EnumEntry {
+                classifier,
+                name,
+                self_receiver: None,
+            } => self.dependency_enum_constant(classifier, &name),
             IrExpr::EnumValues { classifier } => self.dependency_enum_member(
                 classifier,
                 krusty::backend::enums::StaticMember::Values,
@@ -2491,27 +2470,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     ..
                 } = &**checked_op =>
             {
-                if extension_receiver.is_some() || !context_arguments.is_empty() {
-                    return self.receiver_property(
-                        target,
-                        *dispatch_receiver,
-                        *extension_receiver,
-                        context_arguments,
-                        None,
-                    );
-                }
-                if self.file.is_imported_property(target)
-                    && !self.has_property_layout_at(id, target)
-                {
-                    return self.module_property_read(target, *dispatch_receiver, &[]);
-                }
-                match self.checked_property_at(id, target) {
-                    Ok(objects::CheckedProperty::Member(class, index)) => {
-                        self.property_read(class, index, *dispatch_receiver)
-                    }
-                    Ok(objects::CheckedProperty::TopLevel) => self.top_level_read(target),
-                    Err(reason) => Err(reason),
-                }
+                self.imported_property(
+                    target,
+                    *dispatch_receiver,
+                    *extension_receiver,
+                    context_arguments,
+                    None,
+                )
             }
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::PropertyReference { .. } = &**checked_op =>
@@ -2522,7 +2487,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             IrExpr::LocalPropertyReference(_) => self.local_property_reference(id),
             IrExpr::KClassLiteral {
                 classifier, value, ..
-            } => self.class_literal(id, classifier, value),
+            } => self.class_literal(classifier, value),
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::RangeConstruction {
                     operation,
@@ -2844,6 +2809,7 @@ fn callee_kind(callee: &Callee) -> &'static str {
         | Callee::ModuleWithDefaults { .. }
         | Callee::ModuleDefaultEntry { .. }
         | Callee::ModuleConstructorDefaultEntry { .. } => "same-module",
+        Callee::DependencySupportEntry { .. } => "dependency-support",
         Callee::External { .. } => "dependency",
         Callee::Static { .. } => "static",
         Callee::Virtual { .. } => "virtual",

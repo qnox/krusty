@@ -137,11 +137,17 @@ pub(super) fn is_string_builder(internal: TypeName) -> bool {
 /// The classes the runtime makes whose members runtime functions realize, each with the descriptor
 /// its instances carry. An instance stands behind every interface its class implements, where no
 /// class of the program recorded an implementation for a call through that interface to reach.
-pub(super) fn runtime_member_classes() -> [(TypeName, &'static str); 1] {
-    [(
-        krusty::types::type_name("kotlin/text/StringBuilder"),
-        "kt_type_string_builder",
-    )]
+pub(super) fn runtime_member_classes() -> [(TypeName, &'static str); 2] {
+    [
+        (
+            krusty::types::type_name("kotlin/text/StringBuilder"),
+            "kt_type_string_builder",
+        ),
+        (
+            krusty::types::type_name("kotlin/collections/HashMap$EntryRef"),
+            "kt_type_map_entry_ref",
+        ),
+    ]
 }
 
 /// The descriptor and element representation of each integral range the runtime builds.
@@ -555,7 +561,7 @@ pub(super) fn function_type_descriptor(
                 function_check_descriptor(TypeCheckRole::FunctionOfArity(physical))
             })
         }
-        ClassifierRole::MappedCollection(_) => None,
+        ClassifierRole::MappedCollection(_) | ClassifierRole::ExternalInterface => None,
     }
 }
 
@@ -616,9 +622,8 @@ fn runtime_interface_descriptors(
             Some(ClassifierRole::FunctionOfArity(arity)) => {
                 function_check_descriptor(TypeCheckRole::FunctionOfArity(arity))
             }
-            Some(ClassifierRole::SuspendFunctionOfArity(_)) | None => {
-                standard_interface_descriptor(internal)
-            }
+            Some(ClassifierRole::SuspendFunctionOfArity(_) | ClassifierRole::ExternalInterface)
+            | None => standard_interface_descriptor(internal),
         }
     }
 
@@ -811,8 +816,18 @@ impl<'a> FileLowering<'a> {
                 self.walkable_classes.insert(name, shape);
             }
         }
-        let mut record = |owner: &TypeName, overridden| {
+        let mut record = |owner: &TypeName, overridden: TypeName| {
             if self.walkable_classes.contains_key(owner) {
+                return;
+            }
+            // An abstract class is never an object of its own: the concrete class below it that
+            // answers the abstract members is the one the runtime walks, and it is judged by its
+            // own overrides.
+            if self
+                .ir
+                .class_id_by_name(*owner)
+                .is_some_and(|id| self.ir.classes[id as usize].is_abstract)
+            {
                 return;
             }
             self.unwalkable_collections
@@ -848,20 +863,6 @@ impl<'a> FileLowering<'a> {
     pub(super) fn implements_unwalkable_collection_of(&self, ty: Ty) -> bool {
         self.collection_shape_of(ty)
             .is_some_and(|shape| self.unwalkable_collections.contains(&shape))
-    }
-
-    pub(super) fn implements_collection_of(&self, ty: Ty) -> bool {
-        // `ArrayList`, `HashMap` and `HashSet` are the runtime's own objects. A file that also
-        // implements `Collection` cannot put one of its classes behind those final types, so a
-        // receiver statically typed as one of them still has the runtime representation. The
-        // interface (`List`, `MutableCollection`) keeps the shape check: an object of the file
-        // can stand behind it.
-        let internal = ty.non_null().obj_internal();
-        if internal.is_some_and(|name| standard_collection_implementation(name).is_some()) {
-            return false;
-        }
-        self.collection_shape_of(ty)
-            .is_some_and(|shape| self.implemented_collections.contains(&shape))
     }
 }
 

@@ -43,6 +43,8 @@ pub(crate) struct OverrideResults {
     /// `MutableCollection.remove` overrides whose `int`-carried parameter is boxed on the JVM.
     pub(super) collection_boxed_parameters:
         crate::collection_boxed_parameters::CollectionBoxedParameters,
+    /// The interfaces whose `$default` stubs are statics of their `$DefaultImpls` holder.
+    pub(super) default_stub_holders: crate::default_stub_holders::DefaultStubHolders,
 }
 
 /// Whether a declaration result of `ty` maps to an unboxed JVM scalar of its own. An unsigned type
