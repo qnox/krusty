@@ -163,6 +163,16 @@ impl<'a> FileLowering<'a> {
         {
             return self.import_data(runtime.descriptor).map(Some);
         }
+        // `kotlin.Number` is laid out from the stdlib KLIB for subclass vtables, while its runtime
+        // marker `kt_type_number` is the shared ancestor of both laid-out `Number` subclasses and
+        // boxed primitives. Type checks and `Number::class` must therefore name `kt_type_number`
+        // even when `kotlin.Number` has a published layout.
+        if target
+            .obj_internal()
+            .is_some_and(super::classifier_shapes::is_number)
+        {
+            return self.import_data("kt_type_number").map(Some);
+        }
         if let Some(descriptor) = self.declared_class_descriptor(target) {
             return Ok(Some(descriptor));
         }
@@ -228,15 +238,6 @@ impl<'a> FileLowering<'a> {
             Ty::UShort => "kt_type_ushort",
             Ty::UInt => "kt_type_uint",
             Ty::ULong => "kt_type_ulong",
-            // Kotlin's two built-in supertypes of the value types. Neither has instances of its
-            // own, so each is a descriptor the boxes point at — which is why naming one here is
-            // enough for `is` and needs nothing at the site.
-            _ if target
-                .obj_internal()
-                .is_some_and(super::classifier_shapes::is_number) =>
-            {
-                "kt_type_number"
-            }
             // `Unit` reaches a type check spelled as the object it is rather than as the carrier
             // `Ty::Unit` names, and it is one type either way.
             _ if target

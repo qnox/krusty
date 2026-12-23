@@ -265,9 +265,7 @@ pub(super) fn record_checked_klib_dependency_facts(
         represented,
         read_objects,
     )
-    .map_err(|identity| {
-        format!("checked KLIB body graph has no exact member facts for {identity:?}")
-    })?;
+    .map_err(|error| error.to_string())?;
     callables
         .record_klib_dependency_facts(checked)
         .map_err(|identity| {
