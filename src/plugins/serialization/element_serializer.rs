@@ -881,7 +881,6 @@ fn emit_constructed_standard_serializer(
     serializer: TypeName,
     arguments: Vec<ElementSerializerPlan>,
 ) -> ExprId {
-    let arity = arguments.len();
     let arguments = arguments
         .into_iter()
         .map(|argument| {
@@ -891,18 +890,13 @@ fn emit_constructed_standard_serializer(
         .collect();
     // Constructed directly, not obtained from the `BuiltinSerializersKt` factory that returns the
     // same value. kotlinc's plugin emits the runtime serializer construction itself.
-    ir.add_expr(IrExpr::New {
-        internal: serializer,
-        args: arguments,
-        ctor_params: Some(vec![class_ty(KSERIALIZER_FQ); arity]),
-        declared_params: None,
-        ctor_desc: Some(
-            format!("({})V", "Lkotlinx/serialization/KSerializer;".repeat(arity)).into_boxed_str(),
-        ),
-        external_target: None,
-        defaults: Box::new([]),
-        default_prefix_count: 0,
-    })
+    let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
+    super::runtime_bindings::SerializationRuntime::construct(
+        ir,
+        serializer,
+        runtime.standard_constructor(serializer),
+        arguments,
+    )
 }
 
 /// kotlinc passes every serializer operand of a serializer factory (a constructed standard
@@ -950,9 +944,12 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
                 type_argument: true,
             });
             let serializer = emit_narrowed_argument(ir, *serializer);
-            ir.new_external(
-                "kotlinx/serialization/internal/ReferenceArraySerializer",
-                "(Lkotlin/reflect/KClass;Lkotlinx/serialization/KSerializer;)V",
+            let class_name = type_name(super::runtime_bindings::REFERENCE_ARRAY_SERIALIZER);
+            let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
+            super::runtime_bindings::SerializationRuntime::construct(
+                ir,
+                class_name,
+                runtime.standard_constructor(class_name),
                 vec![class, serializer],
             )
         }

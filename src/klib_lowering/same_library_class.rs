@@ -156,6 +156,7 @@ pub(super) enum LocalLink<'a> {
 
 /// One member function, declared before its body is lowered so an initializer can call it.
 pub(super) struct PreparedMember<'a> {
+    pub(super) function: &'a KlibIrFunction,
     pub(super) signature: KlibIrSignature,
     pub(super) symbol: &'a KlibIrSymbol,
     pub(super) statements: &'a [KlibIrStatement],
@@ -229,68 +230,6 @@ pub(super) fn substitute_applied_signature(
             .collect(),
         crate::types::ty_subst_applied_arguments(result, &bindings),
     ))
-}
-
-/// What an override edge is resolved against: the body's module and producer graph, the provider's
-/// declarations, and how the body's own bindings answer.
-#[derive(Clone, Copy)]
-pub(super) struct OverrideLookup<'a> {
-    pub(super) module: &'a str,
-    pub(super) declarations: &'a dyn crate::symbol_source::SymbolSource,
-    pub(super) bodies: &'a KlibDeclarationBodies,
-    pub(super) applied_supertype: &'a dyn Fn(Ty, TypeName) -> Option<Ty>,
-    /// The declaration a prepared reference of the body binds the edge's signature to.
-    pub(super) prepared_origin:
-        &'a dyn Fn(
-            &crate::libraries::KlibDeclarationSignature,
-        ) -> Result<Option<KlibDependencyCallable>, KlibBodyDeclineReason>,
-}
-
-/// The exact declarations a lexical class member overrides through its serialized symbols.
-pub(super) fn declared_override_closure(
-    symbols: &[KlibIrSymbol],
-    supertypes: &[Ty],
-    property: bool,
-    lookup: &OverrideLookup<'_>,
-) -> Result<Vec<MemberOverride>, KlibBodyDeclineReason> {
-    let OverrideLookup {
-        module,
-        declarations,
-        bodies,
-        applied_supertype,
-        prepared_origin,
-    } = *lookup;
-    let mut seen = crate::fx_hash::HashSet::default();
-    let mut records = Vec::new();
-    for symbol in symbols {
-        if !matches!(
-            symbol.signature,
-            KlibIrSignature::Public(_) | KlibIrSignature::Accessor(_)
-        ) {
-            continue;
-        }
-        let edge = crate::klib_libraries::member_signature(&symbol.signature)
-            .expect("a public member or accessor has a declaration signature");
-        // A body that holds a prepared reference to the declaration binds it there; any other
-        // edge is the declaration the producer published under that signature.
-        let closure = match prepared_origin(&edge)? {
-            Some(identity) => bodies.overridden_closure_of(identity),
-            None => bodies.serialized_overridden_closure(module, &edge),
-        }
-        .map_err(mismatch)?;
-        for identity in closure {
-            if seen.insert(identity.clone()) {
-                records.extend(declared_override(
-                    identity,
-                    declarations,
-                    supertypes,
-                    property,
-                    applied_supertype,
-                )?);
-            }
-        }
-    }
-    Ok(records)
 }
 
 /// The override edge of an object member to the declaration `identity`, which the producer
@@ -1321,6 +1260,7 @@ fn prepare_abstract_member<'a>(
         installed: installed_overrides,
     } = member_overrides(function, scope)?;
     Ok(PreparedMember {
+        function,
         signature: function.base.symbol.signature.clone(),
         symbol: &function.base.symbol,
         statements,
@@ -2060,6 +2000,7 @@ fn prepare_member<'a>(
         installed: installed_overrides,
     } = member_overrides(function, scope)?;
     Ok(PreparedMember {
+        function,
         signature: function.base.symbol.signature.clone(),
         symbol: &function.base.symbol,
         statements,

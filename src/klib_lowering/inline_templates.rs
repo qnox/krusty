@@ -869,39 +869,60 @@ impl CallLinker for TemplateCalls<'_, '_> {
 
     fn dependency_overrides(
         &self,
-        symbols: &[crate::metadata::klib_ir::KlibIrSymbol],
-        supertypes: &[Ty],
+        symbol: &crate::metadata::klib_ir::KlibIrSymbol,
+        supertypes: &[crate::types::Ty],
+        declared_supertypes: &[crate::metadata::id_signature::KlibPublicIdSignature],
         property: bool,
     ) -> Result<Vec<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
-        super::same_library_class::declared_override_closure(
-            symbols,
-            supertypes,
-            property,
-            &super::same_library_class::OverrideLookup {
-                module: self.module,
-                declarations: self.callees.source,
-                bodies: self.callees.declarations,
-                applied_supertype: &|sub, owner| self.applied_supertype(sub, owner),
-                prepared_origin: &|signature| match self
-                    .callees
-                    .references
-                    .get(self.module, signature)
-                {
-                    KlibReferenceOrigin::Exact(binding) => Ok(Some(binding.declaration)),
-                    KlibReferenceOrigin::Missing => Ok(None),
-                    KlibReferenceOrigin::Ambiguous => {
-                        let KlibDeclarationSignature::Public(callee) = signature else {
-                            return Err(KlibBodyDeclineReason::SignatureMismatch(
-                                "an object literal overrides an ambiguous accessor".to_owned(),
-                            ));
-                        };
-                        Err(KlibBodyDeclineReason::AmbiguousCalleeOrigin(Box::new(
-                            callee.clone(),
-                        )))
-                    }
-                },
-            },
-        )
+        use crate::metadata::id_signature::KlibDeclarationSignature;
+        use crate::metadata::klib_ir::KlibIrSignature;
+        let signature = match &symbol.signature {
+            KlibIrSignature::Public(public) => KlibDeclarationSignature::Public(public.clone()),
+            KlibIrSignature::Accessor(accessor) => {
+                KlibDeclarationSignature::Accessor(accessor.clone())
+            }
+            KlibIrSignature::FileLocal { .. } | KlibIrSignature::TypeParameter { .. } => {
+                return Ok(Vec::new())
+            }
+        };
+        let ambiguous = || {
+            let KlibDeclarationSignature::Public(callee) = &signature else {
+                return KlibBodyDeclineReason::SignatureMismatch(
+                    "an object literal overrides an ambiguous accessor".to_owned(),
+                );
+            };
+            KlibBodyDeclineReason::AmbiguousCalleeOrigin(Box::new(callee.clone()))
+        };
+        // An override symbol is the declaration itself, not a call: a declaration the producer
+        // serialized, or a fake override that stands for each declaration its class inherits.
+        // The prepared reference index only records calls, and resolves a fake override it
+        // records to the one declaration that call reaches, so it answers only when the
+        // declarations of the symbol are not found.
+        let mut identities = self
+            .callees
+            .declarations
+            .inherited_declarations(self.module, &signature, declared_supertypes)
+            .map_err(|()| ambiguous())?;
+        match self.callees.references.get(self.module, &signature) {
+            KlibReferenceOrigin::Exact(binding) if !identities.contains(&binding.declaration) => {
+                identities.push(binding.declaration)
+            }
+            KlibReferenceOrigin::Ambiguous => return Err(ambiguous()),
+            _ => {}
+        }
+        let mut overrides = Vec::new();
+        for identity in identities {
+            if let Some(record) = super::same_library_class::declared_override(
+                identity,
+                self.callees.source,
+                supertypes,
+                property,
+                &|sub, owner| self.applied_supertype(sub, owner),
+            )? {
+                overrides.push(record);
+            }
+        }
+        Ok(overrides)
     }
 
     fn is_interface(&self, name: crate::types::TypeName) -> Result<bool, KlibBodyDeclineReason> {
@@ -920,6 +941,10 @@ impl CallLinker for TemplateCalls<'_, '_> {
 
     fn same_erased_upper_bound(&self, operand: Ty, target: Ty) -> bool {
         crate::erased_upper_bound::same_erased_upper_bound(self.callees.source, operand, target)
+    }
+
+    fn held_as_reference(&self, ty: Ty) -> bool {
+        super::type_evidence::held_as_reference(self.callees.source, ty)
     }
 
     fn constructor_bound(&self, parameters: &KlibTypeParameters, argument: Ty, bound: Ty) -> bool {

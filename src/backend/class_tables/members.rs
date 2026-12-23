@@ -11,6 +11,18 @@ use super::module_interfaces::ModuleInterfaces;
 use super::{AccessorRole, SlotKey, Unsupported};
 
 /// The fixed `kotlin.Any` slot named by one exact checked override edge.
+/// Whether a member this unit adds to a class an earlier unit laid out is called directly, by its
+/// own symbol. The earlier unit's table holds none of the members added here, so only a member no
+/// subclass can override may skip it: the members of a final class. An open or abstract class's
+/// added member keeps the ordinary slot path, which a call through a subclass's override needs.
+pub(crate) fn is_added_to_a_final_earlier_unit_class(class: &IrClass) -> bool {
+    class.ownership == crate::ir::ClassOwnership::EarlierUnit
+        && !class.is_open
+        && !class.is_abstract
+        && !class.is_interface
+        && !class.is_sealed
+}
+
 pub(crate) fn any_slot(role: Option<crate::types::SemanticCallRole>) -> Option<u32> {
     match role {
         Some(crate::types::SemanticCallRole::KotlinAnyEquals) => Some(0),

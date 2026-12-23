@@ -22,7 +22,7 @@ use krusty::fx_hash::HashMap;
 use krusty::backend::class_tables::module_interfaces::ModuleInterfaces;
 use krusty::backend::class_tables::module_slots::{carried, PlanKey};
 use krusty::backend::class_tables::planned_itable::InterfaceEntry;
-use krusty::backend::class_tables::{function_key, Slot, SlotKey};
+use krusty::backend::class_tables::{function_key, Slot};
 use krusty::backend::interface_identity::{member_identity, property_member_identity};
 use krusty::backend::{BackendCallableFact, CheckedBackendCallables, DependencyExportSignatures};
 use krusty::fir::{
@@ -1412,11 +1412,14 @@ impl FileRecorder<'_, '_, '_> {
         let (placed, slot) = match interface_number {
             Some(number) => (numbered.get(&number).cloned(), None),
             None => {
-                let key = if setter {
-                    SlotKey::Setter(edge.overridden)
+                // The slot is the one of the declaration the accessor realizes, which an edge
+                // for each further declaration it overrides shares.
+                let role = if setter {
+                    krusty::backend::class_tables::AccessorRole::Setter
                 } else {
-                    SlotKey::Getter(edge.overridden)
+                    krusty::backend::class_tables::AccessorRole::Getter
                 };
+                let key = role.key(edge.implementation);
                 match self.classes.tables.slot(owner, &key) {
                     Some(slot) => (Some(self.slot_function(slot)?), Some(slot)),
                     None => (None, None),

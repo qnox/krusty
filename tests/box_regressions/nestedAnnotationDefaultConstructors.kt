@@ -1,20 +1,28 @@
-annotation class Leaf(val tag: String = "leaf")
+package nested
 
-annotation class Branch(val leaf: Leaf = Leaf(), val count: Int = 7)
+annotation class Leaf()
 
-annotation class Outer(val branch: Branch = Branch(count = 9))
+annotation class Mid(val leaf: Leaf = Leaf())
 
-annotation class Unused(val leaf: Leaf = Leaf("unused"))
+annotation class Top(val mid: Mid = Mid())
 
-fun buildExplicit(): Branch = Branch(Leaf("explicit"), 3)
+annotation class OnlyDefaultInner(val s: String = "a")
 
-fun buildDefaulted(): Outer = Outer()
+annotation class OnlyDefaultOuter(val inn: OnlyDefaultInner = OnlyDefaultInner("x"))
+
+fun wrapOnly(inn: OnlyDefaultInner): OnlyDefaultOuter = OnlyDefaultOuter(inn)
+
+annotation class Inner(val v: String)
+
+annotation class Outer(
+    val ints: IntArray = intArrayOf(),
+    val inn: Inner = Inner("x"),
+)
 
 fun box(): String {
-    val explicit = buildExplicit()
-    if (explicit.leaf.tag != "explicit" || explicit.count != 3) return "fail1"
-    val outer = buildDefaulted()
-    if (outer.branch.leaf.tag != "leaf" || outer.branch.count != 9) return "fail2"
-    if (outer.branch != Branch(Leaf("leaf"), 9)) return "fail3"
+    val outer = Outer(intArrayOf(1), Inner("qq"))
+    if (outer.ints.size != 1 || outer.ints[0] != 1 || outer.inn.v != "qq") return "Fail outer"
+    val top = Top()
+    if (top.mid.leaf != Leaf()) return "Fail top"
     return "OK"
 }

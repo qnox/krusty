@@ -325,7 +325,7 @@ fn realized_parents(
 ) -> Option<Vec<EnclosingDeclaration>> {
     let mut named = None;
     while let Some(IrEnclosure::Lambda(function)) = enclosure {
-        enclosure = ir.lambda_enclosures.get(&function).copied();
+        enclosure = ir.lambda_written_in(function);
     }
     if let Some(IrEnclosure::Function(function) | IrEnclosure::DefaultFunction(function)) =
         enclosure
