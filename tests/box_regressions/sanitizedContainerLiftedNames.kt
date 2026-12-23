@@ -1,3 +1,6 @@
+// TARGET_BACKEND: JVM_IR
+// PLATFORM-SPECIFIC: `@` and `#` in backticked identifiers are rejected by Native/Wasm, and this test pins JVM identifier sanitization and shared lifted-callable container numbering.
+
 fun `test @`(): () -> () -> String = { { "O" } }
 fun `test #`(): () -> () -> String = { { "K" } }
 
