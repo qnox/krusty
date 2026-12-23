@@ -67,6 +67,27 @@ fn member_sites(
                             sibling: u32::try_from(sibling).ok()?,
                         })
                     };
+                    // A constructor has no name: kotlinc points at the primary one's signature or
+                    // at the whole declaration of a secondary one, and spells it `<init>`.
+                    if let Some(span) = class.primary_constructor_signature_span {
+                        if let Some(stable) =
+                            identity(class.span, crate::fir::DeclarationKind::Constructor, 0)
+                        {
+                            sites.insert(stable, site(span, Some(owner_name), "<init>"));
+                        }
+                    }
+                    for (index, constructor) in class.secondary_ctors.iter().enumerate() {
+                        if let Some(stable) = identity(
+                            constructor.span,
+                            crate::fir::DeclarationKind::Constructor,
+                            index + 1,
+                        ) {
+                            sites.insert(
+                                stable,
+                                site(constructor.declaration_span, Some(owner_name), "<init>"),
+                            );
+                        }
+                    }
                     for (sibling, function) in class.methods.iter().enumerate() {
                         if let Some(stable) = identity(
                             function.span,

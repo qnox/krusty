@@ -2799,3 +2799,21 @@ fn an_expect_member_with_several_compatible_actuals_is_named_ambiguous_actuals()
         &["AMBIGUOUS_ACTUALS"],
     );
 }
+
+/// A constructor has no name: the reference compiler points at the primary constructor's signature
+/// and spells the declaration `<init>`.
+#[test]
+fn an_expect_constructor_with_several_compatible_actuals_is_named_ambiguous_actuals() {
+    assert_named_identical(
+        named_fragment_reports(
+            "NamedAmbiguousActualConstructors",
+            "expect class Foo(value: Int)\n",
+            "actual typealias Foo = FooImpl\n",
+            &[(
+                "FooImpl.java",
+                "public class FooImpl {\n    public FooImpl(int value) {}\n    public FooImpl(Integer value) {}\n}\n",
+            )],
+        ),
+        &["AMBIGUOUS_ACTUALS"],
+    );
+}
