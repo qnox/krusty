@@ -1,3 +1,4 @@
+// KOTLINC_VERSION: [2.5.0,)
 fun box(): String {
     if ("0x1.8p1".toDouble() != 3.0) return "double"
     if ("0x1p-1022".toDouble() != Double.MIN_VALUE * 4503599627370496.0) return "double min normal"
