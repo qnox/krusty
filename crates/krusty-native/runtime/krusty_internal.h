@@ -130,6 +130,9 @@ extern KThread *kt_running;
 /* The same for the calling thread, whose name is its own. Only the holder calls it. */
 void kt_end_on_uncaught_current(void);
 
+/* The end of the process for an exception that left a function C called. */
+void kt_end_on_uncaught_callback(void);
+
 /* The thread ended: its workers (`krusty_workers.c`) end with it. */
 void kt_workers_thread_ended(KThread *thread);
 

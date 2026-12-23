@@ -1166,3 +1166,66 @@ fn a_source_mem_scoped_allocates_and_reads_native_memory() {
         "`memScoped {{ alloc<IntVar>() }}` allocates, writes and reads native memory"
     );
 }
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop.staticCFunction` and `platform.posix` exist only in the
+// Kotlin/Native stdlib and platform libraries.
+const STATIC_C_FUNCTION_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.posix.*
+
+fun worker(data: COpaquePointer?): COpaquePointer? {
+    val total = data!!.reinterpret<IntVar>()
+    total.pointed.value = total.pointed.value + 40
+    return null
+}
+
+fun box(): String {
+    val total = nativeHeap.alloc<IntVar>()
+    val thread = nativeHeap.alloc<ULongVar>()
+    total.value = 2
+    if (pthread_create(thread.ptr, null, staticCFunction { data ->
+            val cell = data!!.reinterpret<IntVar>()
+            cell.pointed.value = cell.pointed.value * 10
+            null
+        }, total.ptr) != 0) return \"create\"
+    pthread_join(thread.value, null)
+    if (total.value != 20) return \"lambda: ${total.value}\"
+    if (pthread_create(thread.ptr, null, staticCFunction(::worker), total.ptr) != 0) return \"create\"
+    pthread_join(thread.value, null)
+    val result = total.value
+    nativeHeap.free(total)
+    nativeHeap.free(thread)
+    return if (result == 60) \"OK\" else \"reference: $result\"
+}
+";
+
+#[test]
+fn a_source_hands_c_a_static_c_function_from_a_lambda_and_from_a_function_reference() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", STATIC_C_FUNCTION_CONSUMER),
+        "OK\n"
+    );
+    let posix = krusty_posix(&scratch.0);
+    let objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(posix)],
+        STATIC_C_FUNCTION_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`pthread_create` runs the entry of a lambda and of `::worker` as C calls it"
+    );
+}

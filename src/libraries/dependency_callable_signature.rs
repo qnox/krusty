@@ -93,6 +93,33 @@ impl DependencyCallableSignature<'_> {
             && signature.declaration().segments() == ["getPointerSize"]
     }
 
+    /// `kotlinx.cinterop.staticCFunction(function: FunctionN<…>): CPointer<CFunction<FunctionN<…>>>`,
+    /// which a Kotlin/Native build answers with the address of a C-callable entry for `function`.
+    /// Every arity is its own declaration; each takes exactly the one function.
+    pub fn is_static_c_function(self) -> bool {
+        let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
+            return false;
+        };
+        let [function] = self.parameters else {
+            return false;
+        };
+        self.owner == SemanticCallableOwner::Package(type_name("kotlinx/cinterop"))
+            && self.name == "staticCFunction"
+            && self.kind == ExternalCallableKind::TopLevel
+            && !function.is_nullable()
+            && matches!(
+                function.kind(),
+                TyKind::Fun(signature) if !signature.suspend && !signature.has_receiver
+            )
+            && !self.result.is_nullable()
+            && self
+                .result
+                .nominal_classifier()
+                .is_some_and(|class| class.matches("kotlinx/cinterop/CPointer"))
+            && signature.package().segments() == ["kotlinx", "cinterop"]
+            && signature.declaration().segments() == ["staticCFunction"]
+    }
+
     /// `kotlinx.cinterop.typeOf<T>(): CVariable.Type`, which a Kotlin/Native build answers with
     /// the companion object of `T`.
     pub fn is_cvariable_type_of(self) -> bool {

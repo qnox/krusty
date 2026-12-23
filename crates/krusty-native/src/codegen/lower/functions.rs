@@ -39,7 +39,7 @@ pub(super) enum ReferenceIdentity {
 /// of values to carry, and `obj::method`'s bound receiver is simply the first of those. Common
 /// lowering has already synthesized the adapter that calls the referenced function, so a reference
 /// is a lambda whose body someone else wrote.
-struct Site {
+pub(super) struct Site {
     impl_fn: u32,
     captures: Vec<u32>,
     /// The `fun interface` this lambda was converted to, when it was. A SAM conversion is still a
@@ -59,8 +59,21 @@ struct Site {
     context_captures: usize,
 }
 
+impl Site {
+    pub(super) fn captures(&self) -> &[u32] {
+        &self.captures
+    }
+
+    pub(super) fn implementation(&self) -> u32 {
+        self.impl_fn
+    }
+}
+
 /// The site an expression creates, or `None` when it creates none.
-fn closure_site(file: &FileLowering<'_>, expr: &IrExpr) -> Option<Result<Site, Unsupported>> {
+pub(super) fn closure_site(
+    file: &FileLowering<'_>,
+    expr: &IrExpr,
+) -> Option<Result<Site, Unsupported>> {
     match expr {
         // The declared arity is deliberately not read here: the implementation function's own
         // parameters are the source of truth, and a suspend lambda's body carries a continuation
