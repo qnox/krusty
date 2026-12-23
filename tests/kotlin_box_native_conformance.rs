@@ -1864,6 +1864,15 @@ fn native_official_dependency_loops_over_stepped_range() {
     );
 }
 
+/// A library body returns a range value, so counted-loop preparation leaves its construction.
+#[test]
+fn native_official_dependency_returns_a_range_value() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyReturnsARangeValue.kt"),
+        "DependencyBodyReturnsARangeValue",
+    );
+}
+
 /// A library body constructs a class private to its file that extends a standard library class.
 #[test]
 fn native_official_dependency_constructs_private_class_extending_library_class() {
