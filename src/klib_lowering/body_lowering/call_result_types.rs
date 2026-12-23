@@ -127,7 +127,7 @@ fn writes_formal_arguments_as_one_representation(
 }
 
 /// The argument at `index` of the result `owner<..., T?, ...>` over a receiver whose argument there
-/// is projected out, as the shared capture approximation writes it in that classifier's slot. The
+/// is projected out, as a library's signature text writes it in that classifier's slot. The
 /// receiver argument's capture stands for the type parameter `formal` that `applied`, the argument
 /// the call applies to `T?`, was solved from.
 fn approximated_nullable_capture(
@@ -142,6 +142,14 @@ fn approximated_nullable_capture(
         Ty::out_projection(applied_arguments.get(index)?.non_null()),
         formal.ty_param_bound()?,
     );
+    // An invariant formal holding the nullable form of a capture of `out X` admits exactly what
+    // the capture admits, which is nothing but null: kotlinc writes it `in Nothing?` in a
+    // library's signature text, not the `out Any?` its upper bound would read as. That is the
+    // answer for a library body's call result only; the frontend types the same shape by the
+    // shared approximation, which `kotlinc` keeps for source.
+    if variance(owner, index) == TypeVariance::Invariant {
+        return Some(Ty::in_projection(Ty::nullable(Ty::Nothing)));
+    }
     let mut arguments = applied_arguments.to_vec();
     arguments[index] = Ty::nullable(capture);
     let approximated =
