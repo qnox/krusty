@@ -159,6 +159,10 @@ impl Emitter<'_> {
                     || self.retains_declaration_result_slot(expression, call, slot)
         ) || matches!(
             self.erased_reference_result(expression),
+            Some(ErasedResult::OverriddenCall { key, .. })
+                if matches!(self.ir.expr(key), IrExpr::NotNullAssert { .. })
+        ) || matches!(
+            self.erased_reference_result(expression),
             Some(ErasedResult::BlockValue {
                 inner: ErasedBlockValue::Invocation,
                 ..
@@ -312,7 +316,12 @@ impl Emitter<'_> {
             }
             Some(ErasedResult::OverriddenCall { key, slot }) => {
                 let inserted = self.erased_results.insert(key);
-                self.emit_value(expression, code);
+                if key == expression || !matches!(self.ir.expr(key), IrExpr::NotNullAssert { .. }) {
+                    self.emit_value(expression, code);
+                } else {
+                    // The coercion over a checked result is the consumer's to make.
+                    self.emit_deferred_coercion(expression, key, code);
+                }
                 if inserted {
                     self.erased_results.remove(&key);
                 }
@@ -446,6 +455,15 @@ impl Emitter<'_> {
                         return self.erased_reference_result(*arg);
                     }
                 }
+                // A checked call result stays in the slot its check read.
+                if matches!(self.ir.expr(*arg), IrExpr::NotNullAssert { .. }) {
+                    if let Some(ErasedResult::OverriddenCall { key, slot }) =
+                        self.erased_reference_result(*arg)
+                    {
+                        return narrows(slot, *type_operand)
+                            .then_some(ErasedResult::OverriddenCall { key, slot });
+                    }
+                }
                 // Keep the declaration-side erasure until the consumer chooses its physical type.
                 // This is not limited to `Object`: `T : Comparable<T>` arrives as `Comparable`.
                 // A String-only consumer casts that slot once to `String`; a consumer of the bound
@@ -486,6 +504,15 @@ impl Emitter<'_> {
                 }
                 narrows(slot, *type_operand).then_some(ErasedResult::Coerced { call: *arg, slot })
             }
+            // `!!` checks a call's erased result in the slot that holds it; a consumer that needs
+            // a narrower type casts the checked value, as it casts the call's own result.
+            IrExpr::NotNullAssert { operand, .. } => match self.erased_reference_result(*operand) {
+                Some(ErasedResult::Coerced { slot, .. }) => Some(ErasedResult::OverriddenCall {
+                    key: expression,
+                    slot,
+                }),
+                _ => None,
+            },
             krusty::ir::IrExpr::InvokeFunction { ret, .. } => {
                 (!matches!(*ret, Ty::Unit | Ty::Nothing)
                     && narrows(Ty::obj("java/lang/Object"), *ret))
