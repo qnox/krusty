@@ -142,9 +142,9 @@ mod reproduced_plugin_defects;
 mod sam_function_value_adapter;
 mod sam_target;
 mod type_tests;
-pub(crate) use type_tests::admits_null_at_runtime;
 #[cfg(test)]
 pub(crate) use type_tests::settled_instance_answer;
+pub(crate) use type_tests::{admits_null_at_runtime, SafeCastShape};
 mod source_debug;
 pub(crate) use source_debug::SourceDebug;
 mod static_properties;
@@ -537,6 +537,10 @@ pub enum IrExpr {
         /// A coercion whose operand type is already a subtype of the target, as the checker
         /// proved: it reads the operand's value as it is.
         upcast: bool,
+        /// The type flow narrowed a written cast's operand read to, when the checker proved one:
+        /// kotlinc keeps that implicit cast as the operand, and a backend whose representation
+        /// changes with it snapshots the operand for the null check instead of reading it again.
+        narrowed_operand: Option<Ty>,
         /// The parameter names the cast target's function types were written with, recorded by
         /// the checker for the `null cannot be cast` message. `None` when none was written.
         parameter_names: Option<Box<CastParameterNames>>,
@@ -1483,6 +1487,21 @@ pub enum InlineLambdaPlacement {
     Invoked,
     /// The body hands it to an object it constructs, whose method runs the lambda's body.
     Retained,
+    /// The body does both: the lambda's body runs in the caller's frame at each invoke and again
+    /// in the method of the object, each as its own copy, as kotlinc's inliner splices it.
+    InvokedAndRetained,
+}
+
+impl InlineLambdaPlacement {
+    /// The lambda's body runs in the caller's frame.
+    pub fn runs_in_frame(self) -> bool {
+        matches!(self, Self::Invoked | Self::InvokedAndRetained)
+    }
+
+    /// The lambda's body runs in the method of an object the callee constructs.
+    pub fn runs_in_object(self) -> bool {
+        matches!(self, Self::Retained | Self::InvokedAndRetained)
+    }
 }
 
 /// One lowered source file (`IrFile`) — its arenas. Index-based, bulk-freeable.

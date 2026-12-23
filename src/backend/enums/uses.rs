@@ -24,7 +24,7 @@ pub(super) fn rewrite(ir: &mut IrFile, realized: &HashMap<TypeName, Realized>) {
 
 /// Every root a use can sit under, before any realization: each emitted body, each default, and
 /// each enum constant's arguments. An orphan or inline-template node sits under none of them.
-pub(in super::super) fn emitted_use_roots(ir: &IrFile) -> Vec<ExprId> {
+pub fn emitted_use_roots(ir: &IrFile) -> Vec<ExprId> {
     let mut roots = roots(ir);
     roots.extend(entry_arguments(ir));
     roots

@@ -88,21 +88,41 @@ pub(super) fn unmarked_actuals(
     headers: &StreamedHeaderModule,
     pairs: &[ActualizedDeclarationPair],
 ) -> Vec<DeclarationId> {
-    // Only a TOP-LEVEL implementation can be reported this way: the `actual` a member writes is
-    // recorded on the member itself, which compact headers do not carry a flag for, so a member
-    // pair says nothing about its modifier here.
+    // A top-level implementation, or a constructor of an `actual` classifier, that answers an
+    // `expect` without writing `actual`. A constructor of a classifier that did not itself write
+    // `actual` (the target of an `actual typealias`) is that classifier's own and claims nothing.
+    let writes_actual = |declaration: DeclarationId| {
+        headers
+            .stub(declaration)
+            .is_some_and(|stub| stub.flags.has(DeclarationFlags::ACTUAL))
+    };
     pairs
         .iter()
         .filter(|pair| {
-            headers
-                .declarations
-                .anchor(pair.actual)
-                .is_some_and(|anchor| anchor.owner.is_none())
-                && headers
-                    .stubs
-                    .iter()
-                    .find(|stub| stub.id == pair.actual)
-                    .is_some_and(|stub| !stub.flags.has(DeclarationFlags::ACTUAL))
+            let Some(anchor) = headers.declarations.anchor(pair.actual) else {
+                return false;
+            };
+            match (anchor.owner, anchor.kind) {
+                (None, _) => headers
+                    .stub(pair.actual)
+                    .is_some_and(|stub| !stub.flags.has(DeclarationFlags::ACTUAL)),
+                (Some(owner), DeclarationKind::Constructor) => {
+                    // An annotation or value class's primary constructor is its parameter list:
+                    // kotlinc reports a missing `actual` on each parameter property instead, and
+                    // an annotation constructor pairs with an `expect` of another parameter count.
+                    writes_actual(owner)
+                        && headers.stub(owner).is_some_and(|stub| {
+                            !stub.flags.has(DeclarationFlags::ANNOTATION_CLASS)
+                                && !stub.flags.has(DeclarationFlags::VALUE_KEYWORD)
+                        })
+                        && headers
+                            .stub(pair.actual)
+                            .is_some_and(|stub| !stub.flags.has(DeclarationFlags::ACTUAL))
+                }
+                // A member's `actual` is recorded on the member itself, and no member check
+                // reads it yet.
+                (Some(_), _) => false,
+            }
         })
         .map(|pair| pair.actual)
         .collect()

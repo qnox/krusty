@@ -220,3 +220,62 @@ fn strict_current_binding_does_not_retry_the_valid_declaration_by_name_or_role()
         )]
     );
 }
+
+#[test]
+fn scoped_capture_identities_restore_counter_and_receivers_after_inner_region() {
+    let mut diagnostics = crate::diag::DiagSink::new();
+    let tokens = crate::lexer::lex("", &mut diagnostics);
+    let file = crate::parser::parse("", &tokens, &mut diagnostics);
+    let symbols = SymbolTable::default();
+    let mut checker = make_checker(&file, 0, None, &symbols, &mut diagnostics);
+    let root = CheckerScope::root();
+    let outer_scope = root.child(ScopeKind::Block);
+    let outer_role = crate::resolve::ReceiverDeclarationRole::Extension(Span::new(1, 5));
+    checker.declare(&outer_scope, "outer", Ty::String, false);
+    let outer_lexical = checker
+        .lookup(&outer_scope, "outer")
+        .and_then(|local| local.lexical_capture_identity);
+    let outer_receiver = checker.implicit_receiver_capture_id(false, Some(outer_role));
+    assert_eq!(outer_lexical, Some(0));
+    assert_eq!(outer_receiver, Some(0));
+
+    let first_inner_result = checker.with_scoped_capture_identities(|checker| {
+        let inner = outer_scope.child(ScopeKind::Block);
+        checker.declare(&inner, "skipped", Ty::Int, false);
+        checker.declare(&inner, "nested", Ty::Int, false);
+        let role = crate::resolve::ReceiverDeclarationRole::Extension(Span::new(10, 14));
+        let lex = checker
+            .lookup(&inner, "nested")
+            .and_then(|local| local.lexical_capture_identity);
+        let recv = checker.implicit_receiver_capture_id(false, Some(role));
+        (lex, recv)
+    });
+    assert_eq!(first_inner_result, (Some(2), Some(1)));
+
+    // An independent region later starts from the exact same restored baseline,
+    // while keeping outer lexical and receiver identities intact.
+    let second_inner_result = checker.with_scoped_capture_identities(|checker| {
+        let inner = outer_scope.child(ScopeKind::Block);
+        checker.declare(&inner, "second", Ty::Int, false);
+        let role = crate::resolve::ReceiverDeclarationRole::Extension(Span::new(20, 24));
+        let lex = checker
+            .lookup(&inner, "second")
+            .and_then(|local| local.lexical_capture_identity);
+        let recv = checker.implicit_receiver_capture_id(false, Some(role));
+        let preserved_outer_recv = checker.implicit_receiver_capture_id(false, Some(outer_role));
+        (lex, recv, preserved_outer_recv)
+    });
+    assert_eq!(second_inner_result, (Some(1), Some(1), Some(0)));
+    assert_eq!(
+        checker.implicit_receiver_capture_id(false, Some(outer_role)),
+        Some(0)
+    );
+    checker.declare(&outer_scope, "after", Ty::String, false);
+    assert_eq!(
+        checker
+            .lookup(&outer_scope, "after")
+            .and_then(|local| local.lexical_capture_identity),
+        Some(1)
+    );
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+}

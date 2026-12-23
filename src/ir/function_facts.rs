@@ -84,6 +84,10 @@ pub struct FunctionFacts {
     /// lambda's body, which names the lambda's function or [`IrEnclosure::Lambda`], is nested in.
     /// Every lambda has one except a literal with no enclosing scope.
     pub written_in: Option<super::IrEnclosure>,
+    /// Whether this static function stands for a member of a class the target realizes: it takes
+    /// the member's dispatch receiver as its first parameter, so a call of the member reaches it
+    /// with the receiver ahead of the arguments.
+    pub forwards_receiver: bool,
 }
 
 impl FunctionFacts {
@@ -111,6 +115,7 @@ impl FunctionFacts {
         );
         self.debug_locals |= source.debug_locals;
         self.inlined_by_callee |= source.inlined_by_callee;
+        self.forwards_receiver |= source.forwards_receiver;
     }
 }
 

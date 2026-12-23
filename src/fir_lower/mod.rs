@@ -87,6 +87,7 @@ mod safe_call_equality;
 mod sam_conversions;
 #[cfg(test)]
 mod sam_target_tests;
+mod shared_cells;
 mod sink;
 mod source_calls;
 mod statement;
@@ -112,7 +113,7 @@ pub(crate) use source_calls::{
 };
 
 use crate::fir::{BodyOwnerId, FirBody, FirExprId, FirStatementId, ResolvedModuleIndex};
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{ExprId, IrExpr, IrFile, IrNodeOrigin, IrTypeOp};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -263,7 +264,7 @@ pub(crate) fn lower_body_with_context(
 ) -> Result<LoweredFirBody, FirLoweringFailure> {
     let owner = body.owner();
     ir.source_line_count = ir.source_line_count.max(body.source_line_count());
-    local_callables::record_lifting_sites(&body, index, ir);
+    local_callables::record_lifting_sites(&body, index, ir)?;
     interface_delegation::record_delegate_calls(&body, ir);
     #[cfg(feature = "trace")]
     body_trace::trace_checked_body(&body, index);
@@ -294,7 +295,7 @@ pub(crate) fn lower_body_with_context(
         lowering.constants = constant_evaluation::ConstantEvaluation::for_const_initializer();
     }
     let root_is_default = body.is_default_fragment();
-    lowering.expansion_enclosure = root_enclosure(index, lowering.ir, declaration);
+    lowering.expansion_enclosure = root_enclosure(index, lowering.ir, declaration)?;
     lowering.allows_empty_inline_caller_name = matches!(
         lowering.expansion_enclosure,
         Some(
@@ -451,6 +452,7 @@ struct BodyLowering<'a> {
     /// so an argument keeps its provenance however an inline expansion stages it.
     crossinline_reads: HashMap<ExprId, u32>,
     implicit_receiver_capture_slots: Vec<(crate::fir::FirImplicitReceiverCapture, u32)>,
+    direct_inlined_lambdas: HashSet<FirExprId>,
     shared_locals: HashMap<crate::fir::LocalValueId, crate::fir::ResolvedTy>,
     /// Checked source-binding reassignment facts, inventoried before expression lowering so every
     /// declaration form has the same answer independent of lowering order.
@@ -500,6 +502,10 @@ struct BodyLowering<'a> {
     /// `Unit`: its implementation returns nothing, as the interface method does, rather than the
     /// `Unit` value a function type's `invoke` returns.
     unit_method_lambda: Option<FirExprId>,
+    /// Unnamed compiler temporaries whose constant initializers fold into their reads.
+    folded_constant_temporaries: HashMap<crate::fir::LocalValueId, ExprId>,
+    /// Statement identities of those folded temporaries, omitted from their enclosing block.
+    folded_temporary_statements: HashSet<FirStatementId>,
 }
 
 /// The block a body's executable root evaluates, through the implicit conversions checking put on
@@ -567,15 +573,17 @@ fn is_declared_when_subject_block(
 }
 
 /// The declaration whose executable scope owns a root body or default-argument fragment.
-fn root_enclosure(
+pub(super) fn root_enclosure(
     index: &ResolvedModuleIndex,
     ir: &IrFile,
     declaration: crate::fir::DeclarationId,
-) -> Option<crate::ir::IrEnclosure> {
+) -> Result<Option<crate::ir::IrEnclosure>, FirLoweringFailure> {
     use crate::fir::DeclarationKind;
     let classifier = || initialized_class(index, ir, declaration);
-    let anchor = index.declaration_anchor(declaration)?;
-    match anchor.kind {
+    let Some(anchor) = index.declaration_anchor(declaration) else {
+        return Ok(None);
+    };
+    Ok(match anchor.kind {
         DeclarationKind::Function => index
             .callable_for_declaration(declaration)
             .and_then(|callable| ir.checked_callable_functions.get(&callable.id))
@@ -586,8 +594,12 @@ fn root_enclosure(
             }),
         ),
         DeclarationKind::Accessor => {
-            let property_declaration = anchor.owner?;
-            let property = index.property_for_declaration(property_declaration)?;
+            let Some(property_declaration) = anchor.owner else {
+                return Ok(None);
+            };
+            let Some(property) = index.property_for_declaration(property_declaration) else {
+                return Ok(None);
+            };
             match anchor.sibling {
                 0 => Some(crate::ir::IrEnclosure::PropertyAccessor {
                     property,
@@ -600,13 +612,30 @@ fn root_enclosure(
                 _ => None,
             }
         }
-        DeclarationKind::Constructor => Some(crate::ir::IrEnclosure::Constructor {
-            class: classifier()?,
-            ordinal: anchor.sibling,
-        }),
+        DeclarationKind::Constructor => {
+            classifier().map(|class| crate::ir::IrEnclosure::Constructor {
+                class,
+                ordinal: anchor.sibling,
+            })
+        }
         DeclarationKind::Initializer => classifier().map(crate::ir::IrEnclosure::ClassInitializer),
+        DeclarationKind::EnumEntry => {
+            if index.enum_entry_has_body(declaration) {
+                let class = ir
+                    .checked_enum_entry_classes
+                    .get(&declaration)
+                    .copied()
+                    .ok_or(FirLoweringFailure::MissingEnumEntryClass(declaration))?;
+                Some(crate::ir::IrEnclosure::ClassInitializer(class))
+            } else {
+                anchor
+                    .owner
+                    .and_then(|owner| initialized_class(index, ir, owner))
+                    .map(crate::ir::IrEnclosure::Classifier)
+            }
+        }
         _ => None,
-    }
+    })
 }
 
 fn default_enclosure(enclosure: Option<crate::ir::IrEnclosure>) -> Option<crate::ir::IrEnclosure> {
@@ -739,6 +768,9 @@ struct CaptureSlot {
     slot: u32,
     ty: crate::fir::ResolvedTy,
     shared_cell: bool,
+    /// The capture belongs to a directly-inlined lambda whose enclosing body kept this mutable
+    /// binding out of a shared cell, so writes update `slot` directly instead of `Ref$*`.
+    direct_mutable: bool,
     /// The captured declaration is a `val` or a parameter, which no code can reassign.
     stable: bool,
     /// When the captured declaration is a `crossinline` parameter: its value slot in the inline
@@ -779,6 +811,8 @@ impl<'a> BodyLowering<'a> {
             published_local_callables,
         } = scopes;
         let first_expression = ir.exprs.len();
+        let direct_inlined_lambdas = shared_cells::direct_inlined_lambdas(body);
+        let shared_locals = shared_cells::shared_locals_for_body(body, &direct_inlined_lambdas);
         let context_parameter_count = u32::try_from(body.context_receiver_types().len())
             .expect("too many FIR context parameters");
         let context_value_count = body.context_value_count();
@@ -833,7 +867,8 @@ impl<'a> BodyLowering<'a> {
             capture_slots,
             crossinline_reads: HashMap::default(),
             implicit_receiver_capture_slots,
-            shared_locals: directly_shared_locals(body),
+            direct_inlined_lambdas,
+            shared_locals,
             binding_stability: binding_stability::inventory(body),
             local_class_captures: HashMap::default(),
             local_callable_scopes,
@@ -855,6 +890,8 @@ impl<'a> BodyLowering<'a> {
             operand_bound_calls: HashMap::default(),
             first_expression,
             unit_method_lambda: None,
+            folded_constant_temporaries: HashMap::default(),
+            folded_temporary_statements: HashSet::default(),
         }
     }
 
@@ -1123,60 +1160,6 @@ fn lower_captured_receiver(
             }
         }
     }
-}
-
-fn directly_shared_locals(
-    body: &FirBody,
-) -> HashMap<crate::fir::LocalValueId, crate::fir::ResolvedTy> {
-    let mut shared = HashMap::default();
-    let add = |shared: &mut HashMap<_, _>, nested: &FirBody| {
-        for capture in nested
-            .captures()
-            .iter()
-            .filter(|capture| capture.enclosing_depth == 0 && capture.shared_cell)
-        {
-            if let Some(source) = capture.source.value() {
-                shared.insert(source, capture.ty);
-            }
-        }
-    };
-    let add_class = |shared: &mut HashMap<_, _>, captures: &[crate::fir::FirLocalClassCapture]| {
-        for capture in captures.iter().filter(|capture| capture.shared_cell) {
-            if let crate::fir::FirLocalClassCaptureSource::Value(source) = &capture.source {
-                shared.insert(*source, capture.ty);
-            }
-        }
-    };
-    for raw in 0..body.statement_count() {
-        let statement = crate::fir::FirStatementId::from_raw(
-            u32::try_from(raw).expect("too many FIR statements"),
-        );
-        if let Some(crate::fir::FirStatementKind::LocalFunction { body, .. }) =
-            body.statement(statement).map(|statement| &statement.kind)
-        {
-            add(&mut shared, body);
-        }
-        if let Some(crate::fir::FirStatementKind::LocalDeclaration { captures, .. }) =
-            body.statement(statement).map(|statement| &statement.kind)
-        {
-            add_class(&mut shared, captures);
-        }
-    }
-    for raw in 0..body.expression_count() {
-        let expression =
-            crate::fir::FirExprId::from_raw(u32::try_from(raw).expect("too many FIR expressions"));
-        if let Some(crate::fir::FirExprKind::Lambda { body, .. }) =
-            body.expr(expression).map(|expression| &expression.kind)
-        {
-            add(&mut shared, body);
-        }
-        if let Some(crate::fir::FirExprKind::AnonymousObject(object)) =
-            body.expr(expression).map(|expression| &expression.kind)
-        {
-            add_class(&mut shared, &object.captures);
-        }
-    }
-    shared
 }
 
 /// How a callable's body is returned, beyond its checked result.
