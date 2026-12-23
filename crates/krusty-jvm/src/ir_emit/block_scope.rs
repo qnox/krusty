@@ -540,8 +540,8 @@ impl Emitter<'_> {
             }
             lambda_returned = self.return_from_spliced_lambda(stmts, code);
             self.close_scope_locals(code, false);
-            if let Some((source, target)) = deferred_call_result_cast.take() {
-                self.coerce_reference_on_stack(source, target, code);
+            if let Some(cast) = deferred_call_result_cast.take() {
+                self.finish_result_cast(cast, code);
             }
             if function_bracket {
                 // The caller's stack is back before the caller's line resumes
@@ -616,7 +616,25 @@ impl Emitter<'_> {
         block: u32,
         value: u32,
         code: &mut CodeBuilder,
-    ) -> Option<(Ty, Ty)> {
+    ) -> Option<PendingResultCast> {
+        if self.ir.callable_scopes.contains(&block)
+            || self.ir.external_inline_expansions.contains(&block)
+            || self.ir.is_inline_copy(block)
+            || self.ir.external_frame_closes.contains_key(&block)
+            || self.erased_results.contains(&value)
+        {
+            return None;
+        }
+        // A suspension point the coroutine transformer closes leaves its erased result; the
+        // declared result's cast follows the block's locals, where the resumption paths join.
+        if self.erased_suspension_point(value) == Some(value) {
+            let result = self.transformed_result(value)?;
+            if super::jvm_declared_ty(&result).is_jvm_scalar() || self.is_transformed_block(value) {
+                return None;
+            }
+            self.emit_erased_suspension(value, code);
+            return Some(PendingResultCast::Suspension(result));
+        }
         let IrExpr::TypeOp {
             op: krusty::ir::IrTypeOp::ImplicitCoercion,
             arg,
@@ -627,22 +645,40 @@ impl Emitter<'_> {
             return None;
         };
         let target = krusty::types::stored_value_ty(type_operand);
-        if self.ir.callable_scopes.contains(&block)
-            || self.ir.external_inline_expansions.contains(&block)
-            || self.ir.is_inline_copy(block)
-            || self.ir.external_frame_closes.contains_key(&block)
-            || !self.is_call_result_boundary(value, arg)
+        if self.inline_coercions.is_deferred(value) || !super::ir_ty_to_jvm(&target).is_reference()
+        {
+            return None;
+        }
+        if self.erased_suspension_point(value) == Some(arg) {
+            let result = self.transformed_result(arg)?;
+            if super::jvm_declared_ty(&result).is_jvm_scalar()
+                || super::jvm_declared_ty(&result) != super::ir_ty_to_jvm(&target)
+            {
+                return None;
+            }
+            self.emit_erased_suspension(value, code);
+            return Some(PendingResultCast::Suspension(result));
+        }
+        if !self.is_call_result_boundary(value, arg)
             || self.diverges(arg)
             || self.transformed_result(arg).is_some()
-            || self.erased_results.contains(&value)
-            || self.inline_coercions.is_deferred(value)
-            || !super::ir_ty_to_jvm(&target).is_reference()
         {
             return None;
         }
         let before = code.stack_height();
         self.emit_value(arg, code);
-        (code.stack_height() - before == 1).then(|| (Ty::obj("java/lang/Object"), target))
+        (code.stack_height() - before == 1).then(|| PendingResultCast::Call(target))
+    }
+
+    fn finish_result_cast(&mut self, cast: PendingResultCast, code: &mut CodeBuilder) {
+        match cast {
+            PendingResultCast::Call(target) => {
+                self.coerce_reference_on_stack(Ty::obj("java/lang/Object"), target, code);
+            }
+            PendingResultCast::Suspension(result) => {
+                self.coerce_erased_suspension_result(result, code);
+            }
+        }
     }
 
     /// The active safe-call selector may retain result coercions around its copied inline body.
@@ -2774,4 +2810,12 @@ fn jump_to_next(code: &mut CodeBuilder) {
     let end = code.new_label();
     code.goto(end);
     code.bind(end);
+}
+
+/// The narrowing of a block's trailing call result that waits for the block's locals to end.
+enum PendingResultCast {
+    /// An ordinary call's erased `Object` result, narrowed to this type.
+    Call(Ty),
+    /// A suspension point's erased result, narrowed to the callee's declared result.
+    Suspension(Ty),
 }
