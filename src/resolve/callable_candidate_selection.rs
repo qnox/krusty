@@ -1597,31 +1597,24 @@ impl Checker<'_> {
         }
         // A producer argument its parameter's class cannot be reached from makes the candidate
         // a misfit, kept only when it is the sole kind: a lone one still reports the mismatch.
-        if applicable
-            .iter()
-            .any(|candidate| !unreachable_results.contains(&candidate.2))
-        {
-            applicable.retain(|candidate| !unreachable_results.contains(&candidate.2));
-        }
+        call_applicability::retain_preferred(&mut applicable, |candidate| {
+            !unreachable_results.contains(&candidate.2)
+        });
         // kotlinc ranks a candidate that takes a callable reference only by discarding its
         // result (Unit adaptation) below one that takes the reference as it is.
-        if applicable
-            .iter()
-            .any(|candidate| !discarded_reference_results.contains(&candidate.2))
-        {
-            applicable.retain(|candidate| !discarded_reference_results.contains(&candidate.2));
-        }
+        call_applicability::retain_preferred(&mut applicable, |candidate| {
+            !discarded_reference_results.contains(&candidate.2)
+        });
         // kotlinc ranks a visibility error below every resolved candidate, on any tower rung: an
         // invisible candidate leaves the call to a visible one and is reported, or silenced by a
         // `@Suppress`, only when nothing visible applies. The invisible candidates then compete as
         // one group across scope levels (see `site_tower_rank`).
-        if applicable.iter().any(|(_, _, _, _, _, candidate, _, _)| {
-            self.candidate_visible(candidate, extension_receiver)
-        }) {
-            applicable.retain(|(_, _, _, _, _, candidate, _, _)| {
+        call_applicability::retain_preferred(
+            &mut applicable,
+            |(_, _, _, _, _, candidate, _, _)| {
                 self.candidate_visible(candidate, extension_receiver)
-            });
-        }
+            },
+        );
         // One scope holds every member of the receiver; a nearer declaration hides a farther one
         // only when it occupies the same override input slot (the family still lists an override
         // beside what it overrides), so an overload inherited from a farther supertype keeps
@@ -1688,12 +1681,10 @@ impl Checker<'_> {
                 .annotations
                 .contains(&low_priority_annotation)
         };
-        if applicable
-            .iter()
-            .any(|(_, _, _, _, _, candidate, _, _)| ordinary_priority(candidate))
-        {
-            applicable.retain(|(_, _, _, _, _, candidate, _, _)| ordinary_priority(candidate));
-        }
+        call_applicability::retain_preferred(
+            &mut applicable,
+            |(_, _, _, _, _, candidate, _, _)| ordinary_priority(candidate),
+        );
         call_applicability::retain_eager_fits(self.file, &mut applicable, |c| {
             !misfits.contains(&c.2)
         });
@@ -1703,22 +1694,16 @@ impl Checker<'_> {
         if has_context {
             applicable.retain(|(_, _, _, missing_context, _, _, _, _)| !missing_context);
         }
-        if applicable
-            .iter()
-            .any(|(_, _, index, ..)| !sam_converted.contains(index))
-        {
-            applicable.retain(|(_, _, index, ..)| !sam_converted.contains(index));
-        }
-        if applicable.iter().any(|(_, _, _, _, _, candidate, _, _)| {
-            candidate.kind == crate::libraries::FnKind::Member
-        }) {
-            // A conversion-free candidate beats one that needs lambda-to-SAM adaptation. Among
-            // candidates with the same adaptation cost, an applicable member keeps receiver-tower
-            // precedence over extensions.
-            applicable.retain(|(_, _, _, _, _, candidate, _, _)| {
-                candidate.kind == crate::libraries::FnKind::Member
-            });
-        }
+        call_applicability::retain_preferred(&mut applicable, |(_, _, index, ..)| {
+            !sam_converted.contains(index)
+        });
+        // A conversion-free candidate beats one that needs lambda-to-SAM adaptation. Among
+        // candidates with the same adaptation cost, an applicable member keeps receiver-tower
+        // precedence over extensions.
+        call_applicability::retain_preferred(
+            &mut applicable,
+            |(_, _, _, _, _, candidate, _, _)| candidate.kind == crate::libraries::FnKind::Member,
+        );
         let best = applicable
             .iter()
             .filter(|(_, _, _, missing_context, _, _, _, _)| !has_context || !*missing_context)
