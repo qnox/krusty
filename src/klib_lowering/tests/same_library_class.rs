@@ -509,6 +509,44 @@ fn a_body_constructs_a_non_public_class_of_its_own_library() {
 }
 
 #[test]
+fn a_file_private_class_binds_to_the_name_its_provider_publishes() {
+    let Some((_directory, libraries)) = produce_library(
+        "providername",
+        "package fixture\nprivate class Hidden(val value: Int)\nfun make(value: Int): Int = Hidden(value).value\n",
+    ) else {
+        return;
+    };
+    let bodies = libraries.declaration_bodies();
+    let module = bodies
+        .module_names()
+        .find(|module| *module == "providername")
+        .expect("the produced library is a body module");
+    let (_, class) = bodies
+        .module_local_class_where(module, |signature| {
+            matches!(signature, KlibIrSignature::FileLocal { .. })
+        })
+        .expect("the one class private to its file");
+    let signature = class.base.symbol.signature.clone();
+    // The same-library binding names the class by its file and slot, which no provider
+    // publishes; a constructor header authenticated against its provider needs the qualified
+    // name the provider does.
+    assert_eq!(
+        super::super::same_library_class::classifier(bodies, module, &signature),
+        Ok(Some(
+            super::super::same_library_class::classifier_name(module, &signature).unwrap()
+        ))
+    );
+    assert_eq!(
+        super::super::private_signature_classes::provider_name(bodies, module, &signature),
+        Some(crate::types::type_name("fixture/Hidden"))
+    );
+    assert_eq!(
+        super::super::private_signature_classes::provider_name(bodies, "other", &signature),
+        None
+    );
+}
+
+#[test]
 fn a_non_public_class_of_another_library_stays_refused() {
     let (facts, caller) = selected_demo_module("demo", &[MAKE], &["make"], |_, body| {
         let constructed = hidden_construction(body);

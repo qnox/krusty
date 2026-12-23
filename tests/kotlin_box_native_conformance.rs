@@ -1498,6 +1498,18 @@ fn native_official_dependency_builds_an_object_literal_through_a_private_setup_r
     );
 }
 
+/// A library member constructs a class private to its enclosing class whose constructor takes
+/// another such class.
+#[test]
+fn native_official_dependency_constructs_a_private_class_taking_a_private_class_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyConstructsPrivateClassTakingPrivateClass.kt"
+        ),
+        "DependencyConstructsPrivateClassTakingPrivateClass",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //
