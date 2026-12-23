@@ -2703,6 +2703,7 @@ mod tests {
             annotations: Box::new([]),
             signature_polymorphic: false,
             contract: None,
+            klib_compiled_function_parameters: None,
         };
 
         assert!(super::is_array_clone(
