@@ -189,7 +189,6 @@ contextParameters/kt53551.kt
 contextParameters/kt58476.kt
 contextParameters/kt65953.kt
 contextParameters/kt66368.kt
-contextParameters/propertyCompoundAssignment.kt
 contextParameters/suspendContextParemetersWithExtension.kt
 contextParameters/suspendContextualWithExtension.kt
 contracts/kt45236.kt
@@ -689,7 +688,6 @@ lambda/lambda_kt80285.kt
 lateinit/innerIsInitialized.kt
 lateinit/isInitialized.kt
 lateinit/localNotInitialized.kt
-lazyCodegen/safeAssignComplex.kt
 localClass/localFunctionInLocalClass.kt
 localClasses/capturingInDefaultConstructorParameter.kt
 localClasses/closureWithSelfInstantiation.kt
@@ -958,7 +956,6 @@ typealias/localTypeAliases.kt
 typealias/nestedTypeAliasesAndTypeArguments.kt
 typealias/typeAliasInAnonymousObjectType.kt
 unit/kt4265.kt
-unit/kt56723.kt
 unitConversion/unitConversionWithKotlinSam.kt
 unitConversion/unitConversionWithSamSubtype.kt
 unsignedTypes/forEachIndexedInListOfUInts.kt
