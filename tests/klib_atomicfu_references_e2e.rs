@@ -43,6 +43,8 @@ const WHEN_SUBJECT_PROOF: &str =
     include_str!("box_regressions/multimodule/DependencyWhenSubjectProvesNonNull.kt");
 const CAPTURED_POSTFIX: &str =
     include_str!("box_regressions/multimodule/DependencyPostfixIncrementOfACapturedVar.kt");
+const STAR_INTERSECTION: &str =
+    include_str!("box_regressions/multimodule/DependencyCallsThroughAStarOfIntersectionBounds.kt");
 const PRIVATE_BOUND: &str =
     include_str!("box_regressions/multimodule/DependencyInlineBoundOfAPrivateNestedClassifier.kt");
 const FUNCTION_REFERENCE_NAME: &str =
@@ -186,6 +188,18 @@ fn a_dependency_when_subject_proves_a_parameter_non_null() {
 #[test]
 fn a_dependency_post_increments_a_captured_variable() {
     atomicfu_consumer_runs(CAPTURED_POSTFIX, &["-Xklib-ir-inliner=disabled"]);
+}
+
+/// A library member calls through a star whose type parameter has several upper bounds.
+#[test]
+fn a_dependency_calls_through_a_star_of_intersection_bounds() {
+    atomicfu_consumer_runs(STAR_INTERSECTION, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_calls_through_a_star_of_intersection_bounds() {
+    atomicfu_consumer_runs(STAR_INTERSECTION, &["-Xklib-ir-inliner=disabled"]);
 }
 
 /// A library inline member bounded by a nested interface of a private sealed interface.
