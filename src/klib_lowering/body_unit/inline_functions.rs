@@ -1122,7 +1122,6 @@ fn suspension_lambda(ir: &IrFile, site: ExprId) -> Option<(FunId, &[ExprId], &[E
     Some((*impl_fn, captures, args))
 }
 
-
 /// Whether a lambda the expansion keeps captures the frame's slot. A lambda body has its own
 /// slots. A lambda handed to an inline function's inlined parameter is expanded in place, so what
 /// it captures is read from the frame there and does not make the slot a value; one a published,
