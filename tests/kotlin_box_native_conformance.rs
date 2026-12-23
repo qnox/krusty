@@ -673,6 +673,18 @@ fn native_library_interface_private_member_called_by_a_default_runs() {
     );
 }
 
+/// A library body references the invocation its function-typed class inherits from the function
+/// supertype.
+#[test]
+fn native_official_dependency_references_an_inherited_function_invocation_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/dependencyReferencesInheritedFunctionInvocation.kt"
+        ),
+        "dependencyReferencesInheritedFunctionInvocation",
+    );
+}
+
 #[test]
 fn native_library_object_literal_reads_a_lazy_delegated_property() {
     run_native_against_official_producer(
