@@ -21,6 +21,7 @@ use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::metadata::semantic::{class_kind, KotlinModality};
 use crate::types::Ty;
 
+#[derive(Clone)]
 pub(super) enum InitializationStep<'a> {
     Field { index: u32, value: KlibIrExprId },
     Block(&'a [KlibIrStatement]),
@@ -704,17 +705,10 @@ fn own_delegation_from<'a, 'b>(
     {
         return Ok(None);
     }
-    let Some(KlibIrBody::Block(statements)) = &header.function.body else {
-        return Ok(None);
-    };
-    let Some((KlibIrStatement::Expression(delegate), statements)) = statements.split_first() else {
-        return Err(mismatch("a secondary constructor does not delegate"));
-    };
-    let KlibIrExprKind::DelegatingConstructorCall(access) = &header.arena.expr(*delegate).kind
+    let Some((access, statements)) =
+        super::constructor_calls::secondary_body(header.arena, header.function)?
     else {
-        return Err(mismatch(
-            "a secondary constructor does not delegate before its own statements",
-        ));
+        return Ok(None);
     };
     // A delegation to a superclass keeps the boundary.
     let Some(target_signature) = constructor_of_same_class(access, primary_signature) else {

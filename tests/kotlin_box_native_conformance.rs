@@ -627,6 +627,19 @@ fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
 }
 
 #[test]
+fn native_library_private_class_of_secondary_constructors_only_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/dependencyPrivateSecondaryOnlyConstructors.kt");
+    super::box_reference_classes::checked_box(source, "DependencyPrivateSecondaryOnlyConstructors")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyPrivateSecondaryOnlyConstructors"),
+        Outcome::Pass,
+        "each secondary constructor of a private class must delegate to the superclass and run its initializers"
+    );
+}
+
+#[test]
 fn native_library_interface_private_member_called_by_a_default_runs() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyInterfacePrivateMemberCalledByDefault.kt"
@@ -1454,6 +1467,16 @@ fn native_official_dependency_bound_adapter_binds_the_extension_receiver_runs() 
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyBoundAdapterOverExtensionReceiver.kt"),
         "DependencyBoundAdapterOverExtensionReceiver",
+    );
+}
+
+/// A library body constructs a class private to its library file with only the leading arguments:
+/// the construction reaches the constructor's default entry.
+#[test]
+fn native_official_dependency_construction_leaving_defaults_runs_the_default_entry() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyConstructsClassLeavingDefaults.kt"),
+        "DependencyBodyConstructsClassLeavingDefaults",
     );
 }
 
