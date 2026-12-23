@@ -310,6 +310,9 @@ mod tests {
         let allowed = [
             "ast",
             "backend",
+            // The reporter every declaration check reports through; the JVM registers the checks
+            // that need its physical signatures with it and brings no facts of its own to core.
+            "checker_registry",
             // The JVM backend names the target it emits for.
             "compilation_target",
             "contracts",

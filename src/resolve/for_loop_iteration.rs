@@ -44,11 +44,9 @@ pub struct IterationPlans {
     /// The `IllegalArgumentException(String)` constructor a stepped counted loop throws with when
     /// its step is not positive (`HeaderInfoBuilder`'s `checkStepIsPositive`), selected once.
     step_failure: Option<RuntimeConstruction>,
-    /// `kotlin.CharSequence`'s own `length` and `get`, selected once a loop indexes a
-    /// `CharSequence`.
-    char_sequence: Option<CharSequenceIndexing>,
-    /// Each unsigned array's own `size` and `get(Int)`, selected once a loop indexes that array.
-    unsigned_arrays: HashMap<Ty, UnsignedArrayIndexing>,
+    /// The own size and `get(Int)` members of each receiver class a loop indexes
+    /// (`kotlin.CharSequence`, each unsigned array class), selected once per class.
+    indexed_members: HashMap<Ty, IndexedMemberPlan>,
     /// The `index` and `value` properties of `kotlin.collections.IndexedValue`, selected once a
     /// loop destructures a `withIndex()` call.
     indexed_value: Option<IndexedValueProperties>,
@@ -77,19 +75,12 @@ pub struct IndexedValueProperties {
     pub value: ExternalPropertyId,
 }
 
-/// The members kotlinc's `CharSequenceIterationHandler` indexes a `CharSequence` with: the
-/// `length` it compares the index with on every iteration and the `get(Int)` it reads each
-/// element with, both declared by `kotlin.CharSequence` itself whatever the receiver's class.
+/// The members kotlinc's `IndexedGetIterationHandler` and `CharSequenceIterationHandler` index a
+/// receiver with: the property that bounds the index (`length` of `kotlin.CharSequence`, `size` of
+/// an unsigned array class) and the `get(Int)` that reads each element, both declared by the
+/// indexed class itself whatever the receiver's own class.
 #[derive(Clone, Debug)]
-pub struct CharSequenceIndexing {
-    pub length: LoopMemberProperty,
-    pub get: Box<super::ResolvedCall>,
-}
-
-/// The members kotlinc's `IndexedGetIterationHandler` indexes an unsigned array with: its own
-/// `size` property (cached once before the loop) and its `operator fun get(Int)` member.
-#[derive(Clone, Debug)]
-pub struct UnsignedArrayIndexing {
+pub struct IndexedMemberPlan {
     pub size: LoopMemberProperty,
     pub get: Box<super::ResolvedCall>,
 }
@@ -119,19 +110,14 @@ impl IterationPlans {
         self.step_failure.as_ref()
     }
 
-    /// The selected `CharSequence.length` and `CharSequence.get`.
-    pub fn char_sequence(&self) -> Option<&CharSequenceIndexing> {
-        self.char_sequence.as_ref()
+    /// The selected size and `get` members of the indexed class `receiver`.
+    pub fn indexed_members(&self, receiver: Ty) -> Option<&IndexedMemberPlan> {
+        self.indexed_members.get(&receiver)
     }
 
     /// The operand type `withIndex()` call `call` was selected on.
     pub fn with_index_operand(&self, call: ExprId) -> Option<Ty> {
         self.with_index_operands.get(&call).copied()
-    }
-
-    /// The selected `size` and `get` of unsigned array class `array_ty`.
-    pub fn unsigned_array(&self, array_ty: Ty) -> Option<&UnsignedArrayIndexing> {
-        self.unsigned_arrays.get(&array_ty)
     }
 
     /// The selected `IndexedValue.index` and `IndexedValue.value`.
@@ -153,18 +139,15 @@ impl super::TypeInfo {
         self.iteration_plans.step_failure()
     }
 
-    pub fn char_sequence_indexing(&self) -> Option<&CharSequenceIndexing> {
-        self.iteration_plans.char_sequence()
+    /// The selected size and `get` members of the indexed class `receiver`
+    /// (`kotlin.CharSequence` or an unsigned array class).
+    pub fn indexed_members(&self, receiver: Ty) -> Option<&IndexedMemberPlan> {
+        self.iteration_plans.indexed_members(receiver)
     }
 
     /// The operand type `withIndex()` call `call` was selected on.
     pub fn with_index_operand(&self, call: ExprId) -> Option<Ty> {
         self.iteration_plans.with_index_operand(call)
-    }
-
-    /// The selected `size` and `get` for unsigned array class `array_ty`.
-    pub fn unsigned_array_indexing(&self, array_ty: Ty) -> Option<&UnsignedArrayIndexing> {
-        self.iteration_plans.unsigned_array(array_ty)
     }
 
     /// Whether the iterable's selected iterator is the standard `CharSequence.iterator`
@@ -250,14 +233,7 @@ impl SelectsExternalMembers for IndexedValueProperties {
     }
 }
 
-impl SelectsExternalMembers for CharSequenceIndexing {
-    fn selected_external_members(&self, record: &mut dyn FnMut(SelectedExternal)) {
-        self.length.selected_external_members(record);
-        self.get.selected_external_members(record);
-    }
-}
-
-impl SelectsExternalMembers for UnsignedArrayIndexing {
+impl SelectsExternalMembers for IndexedMemberPlan {
     fn selected_external_members(&self, record: &mut dyn FnMut(SelectedExternal)) {
         self.size.selected_external_members(record);
         self.get.selected_external_members(record);
@@ -806,35 +782,23 @@ impl Checker<'_> {
     /// file: the declarations kotlinc's `CharSequenceIterationHandler` takes from the class itself.
     /// A family that selects no single member leaves the loop iterating `IndexedValue`s.
     fn record_char_sequence_indexing(&mut self, char_sequence: Ty) {
-        if self.iteration_plans.char_sequence.is_some() {
+        if self
+            .iteration_plans
+            .indexed_members
+            .contains_key(&char_sequence)
+        {
             return;
         }
-        let Some(length) = self
-            .resolver()
-            .select_member_property(char_sequence, wk::CHAR_SEQUENCE_LENGTH)
-            .and_then(|selected| {
-                Some(LoopMemberProperty {
-                    property: selected.property?.getter.external_property_identity?,
-                    ty: selected.ty,
-                })
-            })
-            .filter(|length| length.ty == Ty::Int)
+        let Some(plan) =
+            self.indexed_member_plan(char_sequence, wk::CHAR_SEQUENCE_LENGTH, Ty::Char)
         else {
             return;
         };
-        let Some(get) = self.indexed_get(char_sequence, Ty::Char) else {
-            return;
-        };
-        crate::trace_compiler!(
-            "resolve",
-            "CharSequence indexed through {length:?} and {get:?}"
-        );
-        let indexing = CharSequenceIndexing {
-            length,
-            get: Box::new(get),
-        };
-        self.selected_external_members.record(&indexing);
-        self.iteration_plans.char_sequence = Some(indexing);
+        crate::trace_compiler!("resolve", "CharSequence indexed through {plan:?}");
+        self.selected_external_members.record(&plan);
+        self.iteration_plans
+            .indexed_members
+            .insert(char_sequence, plan);
     }
 
     /// Select `size` and `get(Int)` on unsigned array class `array_ty`, once per checked file,
@@ -842,29 +806,19 @@ impl Checker<'_> {
     /// `ULongArray`. An unsigned array class whose own members cannot be selected is a classpath
     /// without its standard library declarations, which is reported at the loop.
     fn record_unsigned_array_indexing(&mut self, span: Span, array_ty: Ty) {
-        if self.iteration_plans.unsigned_arrays.contains_key(&array_ty) {
+        if self.iteration_plans.indexed_members.contains_key(&array_ty) {
             return;
         }
         let selected = array_ty.array_elem().and_then(|element| {
-            let size = self
-                .resolver()
-                .select_member_property(array_ty, "size")
-                .and_then(|selected| {
-                    Some(LoopMemberProperty {
-                        property: selected.property?.getter.external_property_identity?,
-                        ty: selected.ty,
-                    })
+            self.indexed_member_plan(array_ty, "size", element)
+                .filter(|plan| {
+                    !matches!(
+                        plan.get.as_ref(),
+                        super::ResolvedCall::Member(resolved) if resolved.member.external_identity.is_none()
+                    )
                 })
-                .filter(|size| size.ty == Ty::Int)?;
-            let get = self.indexed_get(array_ty, element).filter(|get| {
-                !matches!(
-                    get,
-                    super::ResolvedCall::Member(resolved) if resolved.member.external_identity.is_none()
-                )
-            })?;
-            Some((size, get))
         });
-        let Some((size, get)) = selected else {
+        let Some(plan) = selected else {
             self.report_loop_error(
                 span,
                 format!(
@@ -877,16 +831,34 @@ impl Checker<'_> {
         };
         crate::trace_compiler!(
             "resolve",
-            "Unsigned array {array_ty:?} indexed through {size:?} and {get:?}"
+            "Unsigned array {array_ty:?} indexed through {plan:?}"
         );
-        let indexing = UnsignedArrayIndexing {
+        self.selected_external_members.record(&plan);
+        self.iteration_plans.indexed_members.insert(array_ty, plan);
+    }
+
+    /// The `Int` property `size_name` and the `get(Int): element` member `receiver` declares.
+    fn indexed_member_plan(
+        &self,
+        receiver: Ty,
+        size_name: &str,
+        element: Ty,
+    ) -> Option<IndexedMemberPlan> {
+        let size = self
+            .resolver()
+            .select_member_property(receiver, size_name)
+            .and_then(|selected| {
+                Some(LoopMemberProperty {
+                    property: selected.property?.getter.external_property_identity?,
+                    ty: selected.ty,
+                })
+            })
+            .filter(|size| size.ty == Ty::Int)?;
+        let get = self.indexed_get(receiver, element)?;
+        Some(IndexedMemberPlan {
             size,
             get: Box::new(get),
-        };
-        self.selected_external_members.record(&indexing);
-        self.iteration_plans
-            .unsigned_arrays
-            .insert(array_ty, indexing);
+        })
     }
 
     /// The member `operator fun get(index: Int)` of `receiver` returning `expected_element`,

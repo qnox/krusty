@@ -1666,9 +1666,9 @@ fn emit_selected(
 
 /// JVM shape of `access$get<X>$p` / `access$set<X>$p` that reads or writes a backing field
 /// directly. The call site and the accessor body share it, so the descriptor cannot drift.
-struct FieldAccessorShape {
-    name: String,
-    descriptor: String,
+pub(super) struct FieldAccessorShape {
+    pub(super) name: String,
+    pub(super) descriptor: String,
     internal: String,
     field_name: String,
     field_descriptor: String,
@@ -1724,11 +1724,9 @@ pub(super) struct BackingFieldAccess {
     pub(super) write: bool,
 }
 
-pub(super) fn cross_class_backing_field_method(
-    cw: &mut ClassWriter,
+pub(super) fn cross_class_backing_field_accessor_shape(
     ir: &IrFile,
     run: &EmitRun,
-    facade: &str,
     plan: &StaticAccessorPlan,
     reader: Option<StaticOwner>,
     BackingFieldAccess {
@@ -1736,7 +1734,7 @@ pub(super) fn cross_class_backing_field_method(
         field,
         write,
     }: BackingFieldAccess,
-) -> Option<u16> {
+) -> Option<(StaticOwner, FieldAccessorShape)> {
     let class_decl = ir.classes.get(class as usize)?;
     if reader == Some(StaticOwner::Class(class_decl.fq_name)) {
         return None;
@@ -1758,14 +1756,29 @@ pub(super) fn cross_class_backing_field_method(
     if !plan.declares(owner, accessor) {
         return None;
     }
-    let access = field_accessor_shape(ir, run, class, property, write)?;
+    Some((
+        owner,
+        field_accessor_shape(ir, run, class, property, write)?,
+    ))
+}
+
+pub(super) fn cross_class_backing_field_method(
+    cw: &mut ClassWriter,
+    ir: &IrFile,
+    run: &EmitRun,
+    facade: &str,
+    plan: &StaticAccessorPlan,
+    reader: Option<StaticOwner>,
+    access: BackingFieldAccess,
+) -> Option<u16> {
+    let (owner, shape) = cross_class_backing_field_accessor_shape(ir, run, plan, reader, access)?;
     Some(static_methodref(
         cw,
         ir,
         facade,
         owner,
-        &access.name,
-        &access.descriptor,
+        &shape.name,
+        &shape.descriptor,
     ))
 }
 

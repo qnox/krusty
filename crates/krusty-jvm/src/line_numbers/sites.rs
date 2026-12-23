@@ -42,6 +42,12 @@ pub(crate) fn visit_const(boolean: bool, lines: NodeLines) -> SiteMark {
     start(lines, boolean)
 }
 
+/// `visitConst` of a constant whose value is discarded: the line is marked, and the `nop` stands
+/// where kotlinc's optimizer removes the constant and its `pop`.
+pub(crate) fn visit_discarded_const(lines: NodeLines) -> SiteMark {
+    start(lines, true)
+}
+
 /// `visitWhen`: a `when` written in the source writes a `nop` on its line; every other `when`
 /// (an `if` included) marks its line and leaves that to the first branch instruction.
 pub(crate) fn visit_when(source: bool, lines: NodeLines) -> SiteMark {
@@ -61,7 +67,9 @@ pub(crate) fn visit_try(lines: NodeLines) -> SiteMark {
 
 #[cfg(test)]
 mod tests {
-    use super::{visit_break_continue, visit_const, visit_try, visit_when, NodeLines};
+    use super::{
+        visit_break_continue, visit_const, visit_discarded_const, visit_try, visit_when, NodeLines,
+    };
 
     const LINES: NodeLines = NodeLines {
         source_line: Some(7),
@@ -71,6 +79,7 @@ mod tests {
     fn only_a_boolean_const_a_source_when_and_a_jump_anchor_their_line_on_a_nop() {
         assert!(visit_const(true, LINES).nop_after);
         assert!(!visit_const(false, LINES).nop_after);
+        assert!(visit_discarded_const(LINES).nop_after);
         assert!(visit_when(true, LINES).nop_after);
         assert!(!visit_when(false, LINES).nop_after);
         assert!(visit_break_continue(LINES).nop_after);

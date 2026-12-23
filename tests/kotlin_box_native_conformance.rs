@@ -394,6 +394,36 @@ fn native_dependency_interface_aliases_join_by_identity() {
     );
 }
 
+fn assert_native_library_abi_case(source: &str, stem: &str, message: &str) {
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, stem),
+        Outcome::Pass,
+        "{message}"
+    );
+}
+
+#[test]
+fn native_library_class_calls_super_of_a_method_of_its_own_library() {
+    assert_native_library_abi_case(
+        include_str!("box_regressions/multimodule/DependencyBodySuperCallsMethodOfLibraryClass.kt"),
+        "DependencyBodySuperCallsMethodOfLibraryClass",
+        "a library class must call the base method of its own library through super",
+    );
+}
+
+#[test]
+fn native_library_class_calls_super_of_open_and_final_members_of_its_own_library() {
+    assert_native_library_abi_case(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodySuperCallsOpenAndFinalMembersOfLibraryClass.kt"
+        ),
+        "DependencyBodySuperCallsOpenAndFinalMembersOfLibraryClass",
+        "a library class must call open and final base members of its own library through super",
+    );
+}
+
 #[test]
 fn native_library_private_class_delegation_leaves_superclass_defaults() {
     let source =
@@ -1370,12 +1400,43 @@ fn native_official_dependency_post_increments_a_captured_variable_runs() {
     );
 }
 
+/// A library inline member bounded by a nested interface of a private sealed interface.
+#[test]
+fn native_official_dependency_inline_bound_of_a_private_nested_classifier_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyInlineBoundOfAPrivateNestedClassifier.kt"
+        ),
+        "DependencyInlineBoundOfAPrivateNestedClassifier",
+    );
+}
+
 /// A library body holds function references that kotlinc adapts to their expected function type.
 #[test]
 fn native_official_dependency_adapted_function_references_run() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyAdaptedFunctionReferences.kt"),
         "DependencyAdaptedFunctionReferences",
+    );
+}
+
+/// A library body adapts a reference bound to an extension function's receiver.
+#[test]
+fn native_official_dependency_bound_adapter_binds_the_extension_receiver_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBoundAdapterOverExtensionReceiver.kt"),
+        "DependencyBoundAdapterOverExtensionReceiver",
+    );
+}
+
+/// A library body calls an abstract member of an internal class of its own library.
+#[test]
+fn native_official_dependency_calls_an_abstract_member_of_an_internal_class_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyCallsAbstractMemberOfInternalClass.kt"
+        ),
+        "DependencyBodyCallsAbstractMemberOfInternalClass",
     );
 }
 
@@ -1707,42 +1768,62 @@ fn compile_native_against_official_producer(source: &str, stem: &str) {
         }
         return;
     };
-    let modules = krusty::conformance::split_modules(source).expect("the two-module program");
-    let [producer, consumer] = modules.as_slice() else {
+    let modules = krusty::conformance::split_modules(source).expect("the module program");
+    let Some((consumer, producers)) = modules.split_last() else {
         panic!("producer and consumer modules")
     };
-    assert_eq!(consumer.deps, std::slice::from_ref(&producer.name));
-    let [(producer_stem, producer_text)] = producer.files.as_slice() else {
-        panic!("one complete producer")
-    };
-    let work = super::common::scratch_dir().expect("official producer directory");
-    let producer_file = work.join(format!("{producer_stem}.kt"));
-    std::fs::write(&producer_file, producer_text).expect("write the producer source");
-    let Some((produced, library)) = crate::reference_invocation_support::run_reference(
-        krusty::compilation_target::CompilationTarget::Native,
-        &work,
-        &[producer_file],
-        &["-nopack".to_owned()],
-        false,
-    ) else {
-        if std::env::var_os("KRUSTY_REQUIRE_NATIVE_CONFORMANCE").is_some() {
-            panic!("KRUSTY_KOTLIN_NATIVE is required for the official producer");
+    let mut official = Vec::new();
+    for producer in producers {
+        let [(producer_stem, producer_text)] = producer.files.as_slice() else {
+            panic!("one complete producer")
+        };
+        let work = super::common::scratch_dir().expect("official producer directory");
+        let producer_file = work.join(format!("{producer_stem}.kt"));
+        std::fs::write(&producer_file, producer_text).expect("write the producer source");
+        let mut arguments = vec![
+            "-nopack".to_owned(),
+            "-module-name".to_owned(),
+            producer.name.clone(),
+        ];
+        for dependency in &producer.deps {
+            let (_, library): &(String, std::path::PathBuf) = official
+                .iter()
+                .find(|(name, _)| name == dependency)
+                .expect("a producer's dependencies precede it");
+            arguments.push("-l".to_owned());
+            arguments.push(library.display().to_string());
         }
-        return;
-    };
-    assert_eq!(produced.status, 0, "official producer: {}", produced.stderr);
+        let Some((produced, library)) = crate::reference_invocation_support::run_reference(
+            krusty::compilation_target::CompilationTarget::Native,
+            &work,
+            &[producer_file],
+            &arguments,
+            false,
+        ) else {
+            if std::env::var_os("KRUSTY_REQUIRE_NATIVE_CONFORMANCE").is_some() {
+                panic!("KRUSTY_KOTLIN_NATIVE is required for the official producer");
+            }
+            return;
+        };
+        assert_eq!(produced.status, 0, "official producer: {}", produced.stderr);
+        official.push((producer.name.clone(), library));
+    }
+    let work = super::common::scratch_dir().expect("official consumer directory");
     let stdlib = krusty::toolchain::kotlin_stdlib_klib(
         krusty::compilation_target::CompilationTarget::Native,
     )
     .expect("the Native stdlib KLIB");
+    let mut inputs_libraries = vec![krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
+        stdlib,
+        krusty::klib_libraries::KlibStdlibSemantics::Native,
+    )];
+    inputs_libraries.extend(
+        official
+            .into_iter()
+            .map(|(_, library)| krusty::klib_libraries::KlibLibraryInput::dependency(library)),
+    );
     let (libraries, native_imports) = krusty_native::NativeKlibInputs::open(
-        &[
-            krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
-                stdlib,
-                krusty::klib_libraries::KlibStdlibSemantics::Native,
-            ),
-            krusty::klib_libraries::KlibLibraryInput::dependency(library),
-        ],
+        &inputs_libraries,
         target,
         krusty::klib_libraries::KlibSignatureLink::default(),
     )
@@ -2905,5 +2986,83 @@ fn native_calls_a_member_a_library_class_inherits_by_interface_delegation() {
         ),
         Outcome::Pass,
         "a library class's delegated member must be callable from the consumer"
+    );
+}
+
+/// A library body of the `DependencyBodyReadsParameterAfterRequireNotNull` shape runs from its KLIB on Native.
+#[test]
+fn native_official_dependency_body_reads_parameter_after_require_not_null_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyReadsParameterAfterRequireNotNull.kt"
+        ),
+        "DependencyBodyReadsParameterAfterRequireNotNull",
+    );
+}
+
+/// A library body of the `DependencyBodyConstructsAnnotation` shape runs from its KLIB on Native.
+#[test]
+fn native_official_dependency_body_constructs_annotation_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyConstructsAnnotation.kt"),
+        "DependencyBodyConstructsAnnotation",
+    );
+}
+
+/// A library body of the `DependencyBodyReadsAnnotationProperty` shape runs from its KLIB on Native.
+#[test]
+fn native_official_dependency_body_reads_annotation_property_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyReadsAnnotationProperty.kt"),
+        "DependencyBodyReadsAnnotationProperty",
+    );
+}
+
+/// A library function passes a reference to a suspend function as a suspend function value.
+#[test]
+fn native_official_dependency_references_a_suspend_function_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyReferencesASuspendFunction.kt"),
+        "DependencyReferencesASuspendFunction",
+    );
+}
+
+/// A library body references a suspend member another library's class overrides.
+#[test]
+fn native_official_dependency_references_a_suspend_member_another_library_overrides() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyReferencesASuspendMemberAnotherLibraryOverrides.kt"),
+        "DependencyBodyReferencesASuspendMemberAnotherLibraryOverrides",
+    );
+}
+
+/// A library class implements a member of a class-private interface that an inline member calls.
+#[test]
+fn native_official_dependency_overrides_a_member_of_a_private_nested_interface_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyOverrideOfAPrivateNestedInterfaceMember.kt"
+        ),
+        "DependencyOverrideOfAPrivateNestedInterfaceMember",
+    );
+}
+
+/// A library calls a default body of an interface private to its enclosing class.
+#[test]
+fn native_official_dependency_calls_a_default_body_of_a_private_nested_interface_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyPrivateNestedInterfaceDefaultBody.kt"),
+        "DependencyPrivateNestedInterfaceDefaultBody",
+    );
+}
+
+/// A library member references the constructor of a class private to its enclosing class.
+#[test]
+fn a_native_library_references_a_private_nested_class_constructor() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyReferencesAPrivateNestedClassConstructor.kt"
+        ),
+        "DependencyReferencesAPrivateNestedClassConstructor",
     );
 }

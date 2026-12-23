@@ -198,7 +198,17 @@ impl Checker<'_> {
                         vararg: call_sig.vararg_index,
                     },
                 ) {
-                    self.report_call_arg_mapping_error(call, args, failure);
+                    let declaration =
+                        super::source_constructor_failure::constructor_declaration_display(
+                            &class_name,
+                            &ConstructorValueParameters {
+                                types: &params,
+                                names: &call_sig.param_names,
+                                defaults: &call_sig.param_defaults,
+                                vararg: call_sig.vararg_index,
+                            },
+                        );
+                    self.report_call_arg_mapping_error(call, args, failure, declaration.as_deref());
                 }
             }
             LibraryConstructorFailure::ArgumentContradictions(contradictions) => {
