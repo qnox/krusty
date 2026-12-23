@@ -734,6 +734,14 @@ impl FileRecorder<'_, '_, '_> {
                 }
                 (ValType::Ref { .. }, ValType::Ref { .. }) => {}
                 (left, right) if left == right => {}
+                // The member declares a scalar where the implementation takes a reference (a
+                // `T : Comparable<T>` parameter that the interface narrows to `Int`): the
+                // implementation reads the declared value's box.
+                (scalar, narrow) if *narrow == REFERENCE => {
+                    let ty = *declared.0.get(local - 1).ok_or_else(unadapted)?;
+                    adapters.boxed_parameters[local] =
+                        Some(self.box_of(ty, *scalar)?.ok_or_else(unadapted)?.adapter());
+                }
                 _ => return Err(unadapted()),
             }
         }
@@ -813,6 +821,7 @@ impl FileRecorder<'_, '_, '_> {
         if signature.0.len() != carried.0.len()
             || implemented != carried
             || adapters.parameters.len() != signature.0.len()
+            || adapters.boxed_parameters.len() != signature.0.len()
         {
             return Err(unadapted());
         }
@@ -860,6 +869,14 @@ impl FileRecorder<'_, '_, '_> {
                     }
                     unbox.emit_unbox(&mut code);
                 }
+                (scalar, ValType::Ref { .. }) => {
+                    let form = adapters.boxed_parameters[local].ok_or_else(unadapted)?;
+                    let scratch = form.needs_scratch().then(|| {
+                        locals.push(*scalar);
+                        (signature.0.len() + locals.len() - 1) as u32
+                    });
+                    form.emit_box(&mut code, scratch);
+                }
                 _ => return Err(unadapted()),
             }
         }
@@ -880,7 +897,7 @@ impl FileRecorder<'_, '_, '_> {
                 };
                 let scratch = form.needs_scratch().then(|| {
                     locals.push(*scalar);
-                    signature.0.len() as u32
+                    (signature.0.len() + locals.len() - 1) as u32
                 });
                 form.emit_box(&mut code, scratch);
             }

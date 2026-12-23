@@ -34,6 +34,9 @@ pub(super) type Placed = (u32, Signature);
 pub(super) struct SignatureAdapters {
     /// Indexed by physical parameter, including an empty receiver entry at index zero.
     pub(super) parameters: Vec<Option<BoxAdapter>>,
+    /// Indexed like `parameters`: the box of a scalar parameter the implementation takes as a
+    /// reference.
+    pub(super) boxed_parameters: Vec<Option<BoxAdapter>>,
     pub(super) result: Option<ResultAdapter>,
     /// What a collection special bridge answers when its argument is not the override's element.
     pub(super) rejection: Option<BridgeRejection>,
@@ -71,6 +74,7 @@ impl SignatureAdapters {
     pub(super) fn none(parameter_count: usize) -> Self {
         Self {
             parameters: vec![None; parameter_count],
+            boxed_parameters: vec![None; parameter_count],
             result: None,
             rejection: None,
             diverges: false,
