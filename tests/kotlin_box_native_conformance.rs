@@ -969,6 +969,38 @@ fn expect_native_klib_box(source: &str, stem: &str) {
     assert_eq!(outcome, Outcome::Pass, "{stem}");
 }
 
+/// PLATFORM-SPECIFIC: `kotlin.native.Platform` exists only on Native, so there is no JVM oracle.
+/// Its facts are private `external` functions the standard library binds to the runtime by
+/// `@GCUnsafeCall("Konan_Platform_*")`; `getAvailableProcessors` asks the environment first
+/// (`KOTLIN_NATIVE_AVAILABLE_PROCESSORS`, a `String?`) and the system after.
+#[test]
+fn native_platform_facts_come_from_the_runtime_entries() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.OsFamily
+import kotlin.native.Platform
+
+fun box(): String {
+    if (Platform.getAvailableProcessors() < 1) return "processors"
+    if (!Platform.isLittleEndian) return "endian"
+    if (Platform.osFamily != OsFamily.LINUX) return "os " + Platform.osFamily
+    return "OK"
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativePlatformFacts",
+        &[("nativePlatformFacts.kt".to_string(), SOURCE.to_string())],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativePlatformFacts");
+}
+
 /// The program of the worker termination tests: a worker queues a job, requests its termination,
 /// queues another, parks on its own queue and observes the future, the worker and the job log.
 /// The answers are the ones kotlinc-native's runtime gives (2.4.21).
