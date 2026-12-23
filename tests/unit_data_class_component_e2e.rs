@@ -49,41 +49,7 @@ fn assert_byte_identical_and_ok(stem: &str, source: &str, classes: &[&str]) {
 
 #[test]
 fn plain_nullable_generic_and_private_unit_data_class_components_match_kotlinc() {
-    let source = r#"
-data class Plain(val x: Unit)
-data class Nullable(val x: Unit?)
-data class Generic<T : Unit>(val x: T)
-data class GenericNull<T : Unit?>(val x: T)
-data class Priv(private val x: Unit) {
-    fun peek(): Boolean = component1() is Unit
-}
-
-fun <T : Unit> idUnitBound(x: T): T = x
-
-fun box(): String {
-    val p = Plain(Unit)
-    val (u) = p
-    p.component1()
-    val isUnit = p.component1() is Unit
-    val asAny: Any = p.component1()
-    val ref = Plain::component1
-
-    val n = Nullable(null)
-    val (un) = n
-
-    val g = Generic(Unit)
-    val (gu) = g
-    val gn = GenericNull<Unit?>(null)
-    val (gnu) = gn
-    val gi: Any = idUnitBound(Unit)
-
-    val priv = Priv(Unit)
-    val copied = p.copy(x = Unit)
-
-    val ok = isUnit && u == Unit && asAny == Unit && ref(p) == Unit && un == null && gu == Unit && gnu == null && gi == Unit && priv.peek() && copied == p
-    return if (ok) "OK" else "fail"
-}
-"#;
+    let source = include_str!("box_regressions/unitDataClassComponentVariants.kt");
     assert_byte_identical_and_ok(
         "UnitDataClassComponentVariants",
         source,
@@ -100,31 +66,7 @@ fun box(): String {
 
 #[test]
 fn unit_data_class_component_overriding_interfaces_matches_kotlinc() {
-    let source = r#"
-interface IAny {
-    operator fun component1(): Any
-}
-
-interface IUnit {
-    operator fun component1(): Unit
-}
-
-data class OverAny(val x: Unit) : IAny
-data class OverStr(val x: String) : IAny
-data class OverUnit(val x: Unit) : IUnit
-
-fun box(): String {
-    val oa: IAny = OverAny(Unit)
-    val os: IAny = OverStr("ok")
-    val ou: IUnit = OverUnit(Unit)
-    val (u1) = oa
-    val (u2) = ou
-    val (s1) = os
-    val (u3) = OverAny(Unit)
-    val (u4) = OverUnit(Unit)
-    return if (u1 == Unit && u2 == Unit && s1 == "ok" && u3 == Unit && u4 == Unit) "OK" else "fail"
-}
-"#;
+    let source = include_str!("box_regressions/unitDataClassComponentOverrides.kt");
     assert_byte_identical_and_ok(
         "UnitDataClassComponentOverrides",
         source,
@@ -141,28 +83,29 @@ fun box(): String {
 
 #[test]
 fn cross_module_unit_data_class_component_matches_kotlinc() {
-    let lib = [(
-        "Lib.kt",
-        r#"
-data class LibUnitBox(val x: Unit)
-data class LibGenericUnit<T : Unit>(val x: T)
-"#,
-    )];
-    let consumer = r#"
-fun box(): String {
-    val b = LibUnitBox(Unit)
-    val (u) = b
-    b.component1()
-    val asAny: Any = b.component1()
-    val g = LibGenericUnit(Unit)
-    val (gu) = g
-    return if (u == Unit && asAny == Unit && gu == Unit && b.copy() == b) "OK" else "fail"
-}
-"#;
+    let modules = krusty::conformance::split_modules(include_str!(
+        "box_regressions/multimodule/crossModuleUnitDataClassComponent.kt"
+    ))
+    .expect("two-module Unit data-class component regression");
+    let [lib_module, main_module] = modules.as_slice() else {
+        panic!("expected lib and main modules");
+    };
+    let [(lib_name, lib_source)] = lib_module.files.as_slice() else {
+        panic!("expected one library file");
+    };
+    let [(_, main_source)] = main_module.files.as_slice() else {
+        panic!("expected one consumer file");
+    };
+    let lib_file = if lib_name.ends_with(".kt") {
+        lib_name.clone()
+    } else {
+        format!("{lib_name}.kt")
+    };
+    let lib = [(lib_file.as_str(), lib_source.as_str())];
     assert_byte_identical_and_ok_with_deps(
         "CrossModuleUnitDataClassComponent",
         &lib,
-        consumer,
+        main_source,
         &["CrossModuleUnitDataClassComponentKt"],
     );
 }
