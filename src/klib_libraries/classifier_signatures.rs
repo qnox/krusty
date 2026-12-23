@@ -1,5 +1,8 @@
 //! Exact public `IdSignature`s of the classes a KLIB provider publishes, and of their members.
 
+use std::sync::Arc;
+
+use super::compiled_entries::CompiledEntries;
 use crate::fx_hash::{HashMap, HashSet};
 
 use super::declaration_signatures::{
@@ -9,7 +12,7 @@ use super::declaration_signatures::{
 use crate::fir::ResolvedParameterIdentity;
 use crate::libraries::{
     classifier_shape, constructor_parameter_identities, declared_nested_type_alias, AliasExpansion,
-    ClassTypeParameters, LibraryType, TypeKind,
+    ClassTypeParameters, CompiledConstructorEntry, KlibBodyClassContract, LibraryType, TypeKind,
 };
 use crate::metadata::id_signature::{
     constructor_signature, enum_class_member_signatures, metadata_class_signature,
@@ -49,6 +52,7 @@ pub(super) struct LoadedClassifier {
     /// before a private constructor leaves the published candidates. Empty for any other class.
     pub(super) value_class_components: Box<[String]>,
     pub(super) primary_constructor: Option<KlibPublicIdSignature>,
+    compiled_constructors: Arc<[CompiledConstructorEntry]>,
     pub(super) type_parameters: ClassTypeParameters,
     /// Whether this classifier's KLIB is a friend of the current compilation.
     pub(super) internal_friend: bool,
@@ -59,6 +63,10 @@ pub(super) struct LoadedClassifier {
     pub(super) private_constructors: Vec<LoadedConstructor>,
     /// Instance members and member extensions.
     pub(super) functions: Vec<LoadedFunction>,
+    /// The `external` functions private to the class, which its library's own bodies call by their
+    /// serialized identity (a private member the runtime implements). They name nothing in source:
+    /// only an exact dependency-identity join finds one.
+    pub(super) private_externals: Vec<LoadedFunction>,
     pub(super) properties: Vec<LoadedProperty>,
     /// Type aliases declared in this classifier's namespace.
     pub(super) type_aliases: Vec<AliasExpansion>,
@@ -70,11 +78,48 @@ pub(super) struct LoadedClassifier {
 }
 
 impl LoadedClassifier {
+    pub(super) fn body_contract(
+        &self,
+        classifier: TypeName,
+        module: String,
+    ) -> KlibBodyClassContract {
+        KlibBodyClassContract {
+            module,
+            signature: self.signature.clone(),
+            classifier,
+            parameters: self.type_parameters.klib_body_parameters(),
+            kind: self.shape.kind,
+            modality: self.modality,
+            is_value: self.is_value,
+            is_inner: self.shape.outer_instance.is_some(),
+            is_expect: self.expect,
+            is_external: self.is_external,
+            primary_constructor: self.primary_constructor.clone(),
+            primary_constructor_visibility: self.primary_constructor.as_ref().and_then(|primary| {
+                self.declared_constructors()
+                    .find(|constructor| constructor.signature == *primary)
+                    .map(|constructor| constructor.declaration.visibility)
+            }),
+            compiled_constructors: self.compiled_constructors.clone(),
+        }
+    }
+
     /// Every constructor the class declares: the published ones, then the private ones. A
     /// position in this order names one constructor for an exact dependency-identity join.
     pub(super) fn declared_constructors(&self) -> impl Iterator<Item = &LoadedConstructor> {
         self.constructors.iter().chain(&self.private_constructors)
     }
+}
+
+/// The library a package fragment's classes are loaded for.
+#[derive(Clone, Copy)]
+pub(super) struct ClassOrigin<'a> {
+    /// The declaring KLIB module, when the fragment came from an archive.
+    pub(super) module: Option<&'a str>,
+    /// The KLIB is a C-interop library.
+    pub(super) native_interop_library: bool,
+    /// The library's serialized functions, which pair a member with its compiled entry.
+    pub(super) compiled: &'a CompiledEntries,
 }
 
 /// Load every class of one package fragment whose package has exactly these segments.
@@ -90,9 +135,13 @@ pub(super) fn load_package_classes(
     declared: &mut HashSet<(Option<String>, KlibPublicIdSignature)>,
     internal_friend: bool,
     compiler_builtin_owner: bool,
-    module: Option<&str>,
-    native_interop_library: bool,
+    origin: ClassOrigin<'_>,
 ) -> Result<Vec<(TypeName, LoadedClassifier)>, KlibLibraryError> {
+    let ClassOrigin {
+        module,
+        native_interop_library,
+        compiled,
+    } = origin;
     let prefix = if package.is_empty() {
         String::new()
     } else {
@@ -193,12 +242,17 @@ pub(super) fn load_package_classes(
             .then(|| enum_class_member_signatures(inside, class.has_enum_entries))
             .transpose()
             .map_err(|error| unsignable(package, &local, error))?;
+        let compiled_constructors = compiled
+            .pair_constructors(inside, &class.constructors)
+            .map_err(|error| unsignable(package, &format!("{local}.<init>"), error.detail))?;
         let constructor_signatures = class
             .constructors
             .iter()
-            .map(|constructor| {
-                constructor_signature(inside, constructor)
-                    .map_err(|error| unsignable(package, &format!("{local}.<init>"), error))
+            .zip(&compiled_constructors)
+            .map(|(constructor, compiled)| match compiled {
+                Some(compiled) => Ok(compiled.signature.clone()),
+                None => constructor_signature(inside, constructor)
+                    .map_err(|error| unsignable(package, &format!("{local}.<init>"), error)),
             })
             .collect::<Result<Vec<_>, _>>()?;
 
@@ -256,10 +310,20 @@ pub(super) fn load_package_classes(
         }
         let mut functions = Vec::new();
         let mut associated_functions = Vec::new();
-        for declaration in std::mem::take(&mut class.functions) {
-            if declaration.visibility == Visibility::Private {
-                continue;
-            }
+        let mut private_externals = Vec::new();
+        // A private member is no candidate of its class: only its library's own bodies call
+        // one. An external one has no body to lower, so it is retained for the exact
+        // dependency-identity join that finds its realization.
+        let retained_functions: Vec<_> = std::mem::take(&mut class.functions)
+            .into_iter()
+            .filter(|declaration| {
+                declaration.visibility != Visibility::Private || declaration.is_external
+            })
+            .collect();
+        let entries =
+            super::declaration_signatures::pair_functions(inside, &retained_functions, compiled)?;
+        for (declaration, entry) in retained_functions.into_iter().zip(entries) {
+            let private = declaration.visibility == Visibility::Private;
             let path = format!("{local}.{}", declaration.name);
             let mut loaded = load_function(
                 inside,
@@ -267,10 +331,15 @@ pub(super) fn load_package_classes(
                 declaration,
                 Some(type_parameters.identities()),
                 internal_friend,
+                entry,
             )?;
             loaded.compiler_builtin_owner = compiler_builtin_owner;
             loaded.module = module.map(str::to_owned);
             if !declared.insert((module.map(str::to_owned), loaded.signature.clone())) {
+                continue;
+            }
+            if private {
+                private_externals.push(loaded);
                 continue;
             }
             if loaded.declaration.is_static {
@@ -292,6 +361,7 @@ pub(super) fn load_package_classes(
                 declaration,
                 Some(type_parameters.identities()),
                 internal_friend,
+                compiled,
             )?;
             loaded.compiler_builtin_owner = compiler_builtin_owner;
             loaded.module = module.map(str::to_owned);
@@ -326,11 +396,13 @@ pub(super) fn load_package_classes(
                 is_external: crate::metadata::semantic::class_is_external(class.metadata_flags),
                 value_class_components,
                 primary_constructor,
+                compiled_constructors: compiled_constructors.into_iter().flatten().collect(),
                 type_parameters,
                 internal_friend,
                 constructors,
                 private_constructors,
                 functions,
+                private_externals,
                 properties,
                 type_aliases,
                 associated_functions,

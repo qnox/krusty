@@ -12,7 +12,9 @@ use crate::libraries::{KlibBodyClassContract, KlibBodyClassParameters, TypeKind}
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::KlibIrMember;
 use crate::metadata::klib_ir::KlibIrSymbolKind;
-use crate::metadata::semantic::{class_is_inner, class_is_value, class_kind, declaration_modality};
+use crate::metadata::semantic::{
+    class_is_inner, class_is_value, class_kind, declaration_modality, declaration_visibility,
+};
 use crate::types::TypeName;
 
 /// The contract of the non-generic class `signature` that `module` serializes as `classifier`,
@@ -29,7 +31,7 @@ pub(crate) fn serialized_class_contract(
         return None;
     }
     let kind = class_kind(class.base.flags);
-    // A class that declares its own instances has one constructor, its private primary.
+    // A class that declares its own instances has one constructor, its primary.
     if kind != TypeKind::Object && kind != TypeKind::Enum {
         return None;
     }
@@ -41,12 +43,19 @@ pub(crate) fn serialized_class_contract(
             _ => None,
         })
         .filter(|function| function.constructor);
-    let primary_constructor = match (constructors.next(), constructors.next()) {
+    let primary = match (constructors.next(), constructors.next()) {
         (Some(constructor), None) => match &constructor.base.symbol.signature {
-            crate::metadata::klib_ir::KlibIrSignature::Public(primary) => Some(primary.clone()),
+            crate::metadata::klib_ir::KlibIrSignature::Public(primary) => Some((
+                primary.clone(),
+                declaration_visibility(constructor.base.flags),
+            )),
             _ => None,
         },
         _ => None,
+    };
+    let (primary_constructor, primary_constructor_visibility) = match primary {
+        Some((signature, visibility)) => (Some(signature), Some(visibility)),
+        None => (None, None),
     };
     Some(KlibBodyClassContract {
         module: module.to_owned(),
@@ -65,5 +74,7 @@ pub(crate) fn serialized_class_contract(
         is_expect: false,
         is_external: crate::metadata::semantic::class_is_external(class.base.flags),
         primary_constructor,
+        primary_constructor_visibility,
+        compiled_constructors: Default::default(),
     })
 }
