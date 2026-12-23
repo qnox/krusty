@@ -74,8 +74,8 @@ impl Checker<'_> {
         ty: Ty,
         mutable: bool,
     ) {
-        // An unnamed local binds nothing, and a generated one is no source declaration.
-        if name == "_" || name.starts_with('$') {
+        // An unnamed local binds nothing.
+        if name == "_" {
             return;
         }
         self.declaration_conflicts.record(
@@ -109,6 +109,10 @@ impl Checker<'_> {
         else {
             return;
         };
+        // A local the parser generated for a desugaring is no source declaration.
+        if self.file.generated_locals.contains(&statement) {
+            return;
+        }
         self.record_local_variable_declaration(scope.frame(), name, *name_span, ty, mutable);
     }
 

@@ -1765,6 +1765,9 @@ pub struct File {
     /// them as mutable locals, since their initialization is an ordinary store; the checker's
     /// definite-assignment analysis allows that store exactly once.
     pub deferred_val_declarations: crate::fx_hash::HashSet<StmtId>,
+    /// Local declarations the parser made for a desugaring (an inc/dec's receiver, value and
+    /// original). No source declares them, so no redeclaration conflict involves them.
+    pub generated_locals: crate::fx_hash::HashSet<StmtId>,
     /// Name of each NAMED annotation argument, keyed by that argument's own `ExprId`
     /// (`@Deprecated("gone", level = HIDDEN)` → the `HIDDEN` expression maps to `"level"`).
     /// Sparse: a positional argument has no entry. Annotation elements have defaults and may be
@@ -2061,6 +2064,7 @@ impl File {
         self.stmt_lines = Vec::new();
         self.assignment_target_lines = Default::default();
         self.deferred_val_declarations = Default::default();
+        self.generated_locals = Default::default();
         self.value_operator_spans = Default::default();
         self.when_subject_variables = Default::default();
         // Both return-label span tables are keyed by the arenas released here.

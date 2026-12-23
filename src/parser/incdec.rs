@@ -222,6 +222,7 @@ impl Parser<'_> {
             },
             start,
         );
+        self.file.generated_locals.insert(receiver_local);
         let receiver_read = self
             .file
             .add_expr(Expr::Name(RECEIVER.to_string()), target_span);
@@ -346,6 +347,7 @@ impl Parser<'_> {
             },
             start,
         );
+        self.file.generated_locals.insert(value_local);
         statements.push(value_local);
         let original = (!prefix).then(|| {
             let original_init = self
@@ -361,6 +363,7 @@ impl Parser<'_> {
                 },
                 start,
             );
+            self.file.generated_locals.insert(original);
             statements.push(original);
             original
         });
