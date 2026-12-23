@@ -443,7 +443,7 @@ fn fake_override_function_realization(
                     .function_overrides
                     .values()
                     .flatten()
-                    .filter(|edge| edge.implementation == current.into())
+                    .filter(|edge| edge.implementation == current)
                 {
                     pending.push(edge.overridden);
                     consider_candidate(
