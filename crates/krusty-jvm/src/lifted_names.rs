@@ -400,8 +400,9 @@ pub(super) fn enclosure_root(ir: &IrFile, enclosure: IrEnclosure) -> Option<krus
                 None => Some(function),
             },
         },
-        IrEnclosure::Lambda(lambda) => root_container(ir, lambda)
-            .or_else(|| enclosure_root(ir, *ir.lambda_enclosures.get(&lambda)?)),
+        IrEnclosure::Lambda(lambda) => {
+            root_container(ir, lambda).or_else(|| enclosure_root(ir, ir.lambda_written_in(lambda)?))
+        }
         _ => container_function(ir, enclosure),
     }
 }
