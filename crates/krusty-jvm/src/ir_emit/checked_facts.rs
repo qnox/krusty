@@ -38,6 +38,7 @@ pub(crate) struct CheckedEmitFacts<'a> {
     pub(crate) default_call_operands: &'a crate::default_call_operands::DefaultCallOperands,
     pub(crate) sam_wrapper_realizations: &'a crate::sam_wrappers::SamWrapperRealizations,
     pub(crate) local_delegate_access: &'a crate::local_delegate_accessors::HelperAccess,
+    pub(crate) generated_members: &'a crate::generated_members::GeneratedMembers,
 }
 
 impl<'a> CheckedEmitFacts<'a> {
@@ -91,6 +92,7 @@ impl<'a> CheckedEmitFacts<'a> {
             sam_wrapper_realizations: self.sam_wrapper_realizations,
             local_delegate_access: self.local_delegate_access,
             default_call_operands: self.default_call_operands,
+            generated_members: self.generated_members,
             nested_classifiers:
                 krusty::metadata::class_declarations::NestedClassifierInventory::new(ir),
             inner_classes,

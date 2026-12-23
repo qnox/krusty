@@ -32,7 +32,7 @@ use krusty::libraries::InlineKind;
 /// Carrying an `inline_body` does NOT make a lambda's body part of this frame: lowering attaches
 /// one wherever it can, including to the lambda of an ordinary function (`launch { … }`). Only the
 /// argument of an INLINE call can be spliced, so only there does the body belong to this frame.
-fn calls_an_inline_function(ir: &IrFile, expression: ExprId) -> bool {
+pub(crate) fn calls_an_inline_function(ir: &IrFile, expression: ExprId) -> bool {
     if ir.compiled_inline_call(expression).is_some() {
         return true;
     }
@@ -314,11 +314,21 @@ fn collect(
 /// else (a coercion, a block, an argument wrapper) passes its parent's answer on.
 fn operand_spliceable(ir: &IrFile, expression: ExprId, child: ExprId, spliceable: bool) -> bool {
     match &ir.exprs[expression as usize] {
-        IrExpr::Call { .. } => {
+        IrExpr::Call { .. } | IrExpr::MethodCall { .. } => {
             calls_an_inline_function(ir, expression)
                 && inline_parameter_arguments(ir, expression).contains(&child)
         }
         _ => spliceable,
+    }
+}
+
+/// The operands `call` passes its callee's parameters, a dispatch receiver excluded: a static or
+/// top-level call's arguments, and a member call's.
+pub(crate) fn call_arguments(ir: &IrFile, call: ExprId) -> Option<Vec<ExprId>> {
+    match &ir.exprs[call as usize] {
+        IrExpr::Call { args, .. } => Some(args.clone()),
+        IrExpr::MethodCall { args, .. } => args.iter().copied().collect(),
+        _ => None,
     }
 }
 
@@ -328,7 +338,7 @@ fn operand_spliceable(ir: &IrFile, expression: ExprId, child: ExprId, spliceable
 /// object it constructs, whose method runs the literal in its own frame: the only thing a function
 /// that is not itself suspend can do with one.
 fn inline_parameter_arguments(ir: &IrFile, call: ExprId) -> Vec<ExprId> {
-    let IrExpr::Call { args, .. } = &ir.exprs[call as usize] else {
+    let Some(args) = call_arguments(ir, call) else {
         return Vec::new();
     };
     let suspending_callee = ir.suspend_calls.contains_key(&call);
@@ -338,7 +348,8 @@ fn inline_parameter_arguments(ir: &IrFile, call: ExprId) -> Vec<ExprId> {
         .filter(|&(_, &argument)| {
             !is_suspend_literal(ir, argument)
                 || suspending_callee
-                    && recorded_placement(ir, argument) == Some(InlineLambdaPlacement::Invoked)
+                    && recorded_placement(ir, argument)
+                        .is_some_and(InlineLambdaPlacement::runs_in_frame)
         })
         .map(|(_, &argument)| argument)
         .collect()
@@ -440,11 +451,17 @@ impl HostedSearch<'_> {
             return Some(());
         }
         let operands = match &ir.exprs[expression as usize] {
-            IrExpr::Call { .. } if !calls_an_inline_function(ir, expression) => Host::None,
-            IrExpr::Call { .. } if places_literal_lambdas(ir, expression, self.suspend_set) => {
+            IrExpr::Call { .. } | IrExpr::MethodCall { .. }
+                if !calls_an_inline_function(ir, expression) =>
+            {
+                Host::None
+            }
+            IrExpr::Call { .. } | IrExpr::MethodCall { .. }
+                if places_literal_lambdas(ir, expression, self.suspend_set) =>
+            {
                 Host::Placed
             }
-            IrExpr::Call { .. } => Host::Other,
+            IrExpr::Call { .. } | IrExpr::MethodCall { .. } => Host::Other,
             _ => host,
         };
         // Only an argument bound to an inline parameter is placed; a `noinline` literal is a
@@ -477,10 +494,11 @@ impl HostedSearch<'_> {
 /// inlined from its compiled body ([`IrFile::compiled_inline_call`]) is one too: kotlinc's
 /// `IrSourceCompilerForInline` hands the method inliner that body, and the transformer then runs
 /// over the caller's inlined bytecode, so the machine takes the lambda's suspensions as the
-/// caller's own. A suspend callee is not inlined from its compiled body.
+/// caller's own. That holds of a suspend callee inlined from its compiled body too, whose
+/// own suspensions the transformer takes with the lambda's: the call is no state of its own.
 fn places_literal_lambdas(ir: &IrFile, call: ExprId, suspend_set: &HashSet<u32>) -> bool {
     if ir.compiled_inline_call(call).is_some() {
-        return !is_suspension_point(ir, call, suspend_set);
+        return true;
     }
     let reified = ir.reified_call_subst.contains_key(&call);
     if is_suspension_point(ir, call, suspend_set) {
