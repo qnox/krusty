@@ -331,9 +331,9 @@ impl Emitter<'_> {
             .iter()
             .enumerate()
             .filter(|&(lambda, _)| {
-                placements.as_ref().is_none_or(|placements| {
-                    placements[lambda] == krusty::ir::InlineLambdaPlacement::Invoked
-                })
+                placements
+                    .as_ref()
+                    .is_none_or(|placements| placements[lambda].runs_in_frame())
             })
             .map(|(_, &at)| args[at])
             .collect()

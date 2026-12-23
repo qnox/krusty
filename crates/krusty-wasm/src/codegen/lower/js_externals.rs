@@ -51,7 +51,11 @@ pub(super) fn define(
         module,
         runtime,
         source,
-        (function.ret, external.result),
+        ImportResult {
+            ty: function.ret,
+            crossing: external.result,
+            callbacks: &external.callbacks,
+        },
         function.params.len() as u32,
         &mut locals,
     )?;
@@ -73,6 +77,13 @@ pub(super) struct ImportCall {
     params: Vec<ValType>,
     crossings: Vec<Crossing>,
     code: Code,
+}
+
+/// The declared result of a JavaScript import and how it crosses.
+pub(super) struct ImportResult<'a> {
+    ty: Ty,
+    crossing: IrJsExternalType,
+    callbacks: &'a [IrJsExternalCallback],
 }
 
 impl ImportCall {
@@ -141,10 +152,15 @@ impl ImportCall {
         module: &mut Module,
         runtime: &mut Runtime,
         source: JsSource,
-        (ret, result_crossing): (Ty, IrJsExternalType),
+        result: ImportResult,
         first_local: u32,
         locals: &mut Vec<ValType>,
     ) -> Result<Code, Unsupported> {
+        let ImportResult {
+            ty: ret,
+            crossing: result_crossing,
+            callbacks,
+        } = result;
         let result_type = crossing_type(ret, result_crossing)?;
         let nullable_result = match result_crossing {
             IrJsExternalType::Kotlin(ty) if IrJsExternalType::is_nullable_scalar(ty) => Some((
@@ -164,6 +180,16 @@ impl ImportCall {
                 runtime.js_external_reference.define_export(module);
                 JsResult::Reference { nullable }
             }
+            IrJsExternalType::Function { nullable, callback } => JsResult::JsFunction {
+                adapter: function_value_export(
+                    module,
+                    runtime,
+                    ret,
+                    callbacks.get(callback as usize),
+                    callbacks,
+                )?,
+                nullable,
+            },
             _ => JsResult::Direct,
         };
         let import = module.declare();
@@ -496,9 +522,6 @@ fn define_function_value_entry(
     callbacks: &[IrJsExternalCallback],
 ) -> Result<u32, Unsupported> {
     let (params, ret) = (&signature.params[..], signature.ret);
-    if matches!(callback.result, IrJsExternalType::Function { .. }) {
-        return Err("a function value that a JavaScript function answers".into());
-    }
     let first_local = params.len() as u32 + 1;
     let mut locals = Vec::new();
     let mut call = ImportCall::default();
@@ -547,7 +570,11 @@ fn define_function_value_entry(
         module,
         runtime,
         JsSource::Inline("(callee, ...args) => callee(...args)".to_owned()),
-        (ret, callback.result),
+        ImportResult {
+            ty: ret,
+            crossing: callback.result,
+            callbacks,
+        },
         first_local,
         &mut locals,
     )?;
