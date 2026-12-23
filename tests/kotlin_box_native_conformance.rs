@@ -1116,6 +1116,52 @@ fun box(): String {
 }
 
 /// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle; the expected result is kotlinc-native's (2.4.21). Workers started one after the other
+/// each serve their own queue: a job runs on the worker it was given to, and waiting for the first
+/// to end does not wait on the thread serving the second.
+#[test]
+fn native_workers_started_together_each_serve_their_own_queue_and_end_independently() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.Worker
+
+fun box(): String {
+    val main = Worker.current
+    repeat(40) { round ->
+        val first = Worker.start()
+        val second = Worker.start()
+        val ranOnFirst = AtomicInt(-1)
+        val ranOnSecond = AtomicInt(-1)
+        first.executeAfter(0L) { ranOnFirst.value = Worker.current.id; main.executeAfter(0L) {} }
+        second.executeAfter(0L) { ranOnSecond.value = Worker.current.id; main.executeAfter(0L) {} }
+        while (ranOnFirst.value < 0 || ranOnSecond.value < 0) {
+            if (!main.park(5_000_000L, true)) return "round " + round + ": no answer"
+        }
+        if (ranOnFirst.value != first.id) return "round " + round + ": first job ran on " + ranOnFirst.value
+        if (ranOnSecond.value != second.id) return "round " + round + ": second job ran on " + ranOnSecond.value
+        first.requestTermination(true).result
+        second.requestTermination(true).result
+    }
+    return "OK"
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let stem = "native_workers_started_together_each_serve_their_own_queue_and_end_independently";
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        stem,
+        &[(format!("{stem}.kt"), SOURCE.to_string())],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "{stem}");
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
 /// oracle; the expected log is kotlinc-native's (2.4.21). A started worker keeps its name and ends
 /// when its termination job has run, even though it sat idle until then; the termination future
 /// is consumed once the worker is over, and a worker whose `errorReporting` is off discards the
