@@ -179,13 +179,10 @@ contextParameters/kt66368.kt
 contextParameters/suspendContextParemetersWithExtension.kt
 contextParameters/suspendContextualWithExtension.kt
 contracts/kt45236.kt
-contracts/listAppend.kt
 controlStructures/breakContinueInExpressions/inlineWithStack.kt
 controlStructures/breakContinueInExpressions/inlinedBreakContinue/continueInTryBlock.kt
 controlStructures/breakContinueInExpressions/inlinedBreakContinue/initializerBlock.kt
 controlStructures/breakContinueInExpressions/inlinedBreakContinue/lambdaPassedToInlineFunction.kt
-controlStructures/forArrayList.kt
-controlStructures/forArrayListMultiDecl.kt
 controlStructures/forInArray/forInDoubleArrayWithUpcast.kt
 controlStructures/forInArray/forInInlineClassArrayWithUpcast.kt
 controlStructures/kt2416.kt
@@ -403,8 +400,6 @@ enum/kt7257.kt
 enum/kt7257_anonObjectInit.kt
 enum/loop.kt
 enum/superCallInEnumLiteral.kt
-evaluate/doubleOperations.kt
-evaluate/floatOperations.kt
 evaluate/intrinsicConst/bitwiseOperations.kt
 evaluate/intrinsicConst/equals_after.kt
 evaluate/intrinsicConst/kCallableNameWithSideEffect.kt
@@ -413,9 +408,6 @@ evaluate/serialization/annotationOnTypeOnFakeOverride.kt
 evaluate/serialization/annotationSerialization.kt
 evaluate/serialization/nestedTypeAnnotation.kt
 evaluate/serialization/typeAnnotation.kt
-evaluate/stdlibConst.kt
-evaluate/stringConcatenation.kt
-evaluate/stringOperations.kt
 evaluate/ubyteOperations.kt
 evaluate/uintOperations.kt
 evaluate/ulongOperations.kt
