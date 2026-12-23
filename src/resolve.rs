@@ -22637,10 +22637,10 @@ fn member_extension_function_with(
     }
     let best = maximal
         .iter()
-        .map(|index| candidates[*index].score)
+        .map(|index| candidates[*index].score.rank)
         .max()
         .unwrap_or_default();
-    maximal.retain(|index| candidates[*index].score == best);
+    maximal.retain(|index| candidates[*index].score.rank == best);
     match maximal.as_slice() {
         [index] => MemberExtensionFunctionSelection::Selected(Box::new(candidates[*index].clone())),
         _ => MemberExtensionFunctionSelection::Ambiguous(
@@ -24366,7 +24366,7 @@ pub(crate) struct MemberExtensionFunctionCandidate {
     diagnostic_candidate: crate::libraries::FunctionInfo,
     priority: MemberExtensionPriority,
     dispatch_receiver: ImplicitReceiver,
-    score: (usize, std::cmp::Reverse<usize>, bool),
+    score: member_extension_selection::CandidateScore,
     physical_receiver: Ty,
     extension_receiver: Ty,
     /// Full semantic parameters (contexts first) and the source-visible subset.
