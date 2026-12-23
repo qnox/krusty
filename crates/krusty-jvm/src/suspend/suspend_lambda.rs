@@ -20,6 +20,7 @@ use super::cps::{
     SuspendLambdaParameters, TransformedMachine,
 };
 use super::cps_returns::ensure_fallthrough_return;
+use super::lambda_placement::recorded_placement;
 use super::{append_continuation, box_returns, continuation_ty, int_ty};
 use crate::lambda_classes::{site, suspend_site_requires_reification, Site};
 use krusty::fx_hash::HashSet;
@@ -663,7 +664,11 @@ fn builds_unrealized_suspend_lambda(ir: &IrFile, body: ExprId) -> bool {
                 ..
             } = &ir.exprs[expression as usize]
             {
-                if ir.suspend_funs.contains(impl_fn) {
+                // A lambda an inline call places in the object it constructs is realized in that
+                // object, as its member: no lifted function or continuation class stays here.
+                let retained = recorded_placement(ir, expression)
+                    .is_some_and(krusty::ir::InlineLambdaPlacement::runs_in_object);
+                if ir.suspend_funs.contains(impl_fn) && !retained {
                     return true;
                 }
                 pending.extend(inline_body.iter().copied());
