@@ -389,6 +389,17 @@ pub fn run_native_image(
     arguments: &[&std::ffi::OsStr],
     input: &[u8],
 ) -> Result<std::process::Output, NativeBox> {
+    run_native_image_in_environment(image, stem, arguments, input, &[])
+}
+
+/// [`run_native_image`] with exactly the variables `environment` names in the process environment.
+pub fn run_native_image_in_environment(
+    image: &[u8],
+    stem: &str,
+    arguments: &[&std::ffi::OsStr],
+    input: &[u8],
+    environment: &[(&str, &str)],
+) -> Result<std::process::Output, NativeBox> {
     use std::io::Write as _;
 
     let directory = std::env::temp_dir().join(format!(
@@ -414,6 +425,7 @@ pub fn run_native_image(
         std::process::Command::new(&executable)
             .args(arguments)
             .env_clear()
+            .envs(environment.iter().copied())
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped()),
