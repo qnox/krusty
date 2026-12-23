@@ -17,7 +17,6 @@ impl BodyLowering<'_, '_, '_> {
     /// `::class`, over a value or over a type.
     pub(super) fn class_literal(
         &mut self,
-        literal: u32,
         classifier: Option<Ty>,
         value: Option<u32>,
     ) -> Result<Option<Value>, Unsupported> {
@@ -40,7 +39,7 @@ impl BodyLowering<'_, '_, '_> {
             && self
                 .file
                 .ir
-                .is_reified_template_operation(self.scope, literal, ty.non_null())
+                .is_reified_template_operation(self.scope, ty.non_null())
         {
             return self.reified_direct_call_failure();
         }

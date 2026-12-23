@@ -40,6 +40,7 @@ fn a_cps_export_authenticates_the_source_signature_and_appended_continuation() {
 
     let target = ExternalCallableId::from_raw(19);
     let source = crate::ir::Callee::External {
+        delegated_forwarder: None,
         target,
         default_provider: None,
         params: vec![Ty::String],
@@ -50,6 +51,7 @@ fn a_cps_export_authenticates_the_source_signature_and_appended_continuation() {
         operator: None,
     };
     let physical = crate::ir::Callee::External {
+        delegated_forwarder: None,
         target,
         default_provider: None,
         params: vec![Ty::String, continuation],
@@ -72,6 +74,92 @@ fn a_cps_export_authenticates_the_source_signature_and_appended_continuation() {
     assert_eq!(
         DependencyFunctionSignature::from_ir(&ir, id, None),
         Err("a coroutine export whose CPS signature disagrees with its source declaration")
+    );
+}
+
+#[test]
+fn a_cps_export_authenticates_a_default_entry_call_while_virtual_frames_reject_defaults() {
+    let mut ir = IrFile::default();
+    let source_params = vec![Ty::String];
+    let source_result = Ty::Int;
+    let (continuation, completed) = crate::types::continuation_passing(source_result);
+    let id = function(&mut ir, vec![Ty::String, continuation], completed);
+    ir.suspend_declared_sigs
+        .insert(id, (source_params.clone(), source_result));
+
+    let cps_signature = DependencyFunctionSignature::from_ir(&ir, id, None).unwrap();
+    let non_cps_id = function(&mut ir, vec![Ty::String, continuation], completed);
+    let non_cps_signature = DependencyFunctionSignature::from_ir(&ir, non_cps_id, None).unwrap();
+
+    let target = ExternalCallableId::from_raw(19);
+    let provider = ExternalCallableId::from_raw(23);
+    let make_callee = |default_provider, params, ret, defaults| crate::ir::Callee::External {
+        target,
+        default_provider,
+        params,
+        ret,
+        substitutions: Vec::new(),
+        defaults,
+        extension_receiver_parameter: None,
+        operator: None,
+        delegated_forwarder: None,
+    };
+    let source = make_callee(Some(provider), vec![Ty::String], source_result, vec![0]);
+    let physical = make_callee(
+        Some(provider),
+        vec![Ty::String, continuation],
+        completed,
+        vec![0],
+    );
+    assert_eq!(
+        authenticate_dependency_coroutine_call(&source, &physical, source_result, &cps_signature),
+        Ok(())
+    );
+    assert_eq!(
+        authenticate_dependency_coroutine_call(
+            &source,
+            &physical,
+            source_result,
+            &non_cps_signature
+        ),
+        Err("a dependency coroutine call whose export has no CPS signature")
+    );
+
+    let mismatched_provider = make_callee(
+        Some(ExternalCallableId::from_raw(99)),
+        vec![Ty::String, continuation],
+        completed,
+        vec![0],
+    );
+    assert_eq!(
+        authenticate_dependency_coroutine_call(
+            &source,
+            &mismatched_provider,
+            source_result,
+            &cps_signature
+        ),
+        Err("a dependency coroutine call whose selected source and exported CPS signatures disagree")
+    );
+
+    let mismatched_defaults = make_callee(
+        Some(provider),
+        vec![Ty::String, continuation],
+        completed,
+        Vec::new(),
+    );
+    assert_eq!(
+        authenticate_dependency_coroutine_call(
+            &source,
+            &mismatched_defaults,
+            source_result,
+            &cps_signature
+        ),
+        Err("a dependency coroutine call whose selected source and exported CPS signatures disagree")
+    );
+
+    assert_eq!(
+        authenticate_dependency_coroutine_operands(&source, &physical, source_result, false),
+        Err("a dependency coroutine call whose selected source and exported CPS signatures disagree")
     );
 }
 
@@ -124,6 +212,7 @@ fn checked_call(
     substitutions: Vec<IrCheckedSubstitution>,
 ) -> Callee {
     Callee::External {
+        delegated_forwarder: None,
         target: ExternalCallableId::from_raw(7),
         default_provider: None,
         params: parameters,
@@ -149,6 +238,7 @@ fn frozen(signature: GenericSig) -> BackendCallableFact {
         compiler_intrinsic: None,
         semantic_role: None,
         overridden_declarations: Box::new([]),
+        overridden_interface_slots: Box::new([]),
         builtin_implementations: Box::new([]),
         member_realization: crate::libraries::MemberRealization::Dispatch,
         params: signature.parameters_with_receiver(1).into_vec(),
@@ -186,6 +276,7 @@ fn frozen(signature: GenericSig) -> BackendCallableFact {
         target_scheme: None,
         annotations: Box::new([]),
         signature_polymorphic: false,
+        contract: None,
     }
 }
 

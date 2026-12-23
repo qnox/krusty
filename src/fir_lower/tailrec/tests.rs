@@ -922,3 +922,263 @@ fn slot_inventories_stay_in_this_frame() {
     );
     assert_eq!(first_free_slot(&ir, &roots, &frame), 2);
 }
+
+#[test]
+fn reference_coerced_primitive_constant_in_self_call_needs_no_temporary() {
+    let boxed_step_vars = |arg_kind| {
+        let mut ir = IrFile::default();
+        let any_ty = Ty::obj("kotlin/Any");
+        ir.add_fun(IrFunction {
+            name: "step".to_string(),
+            params: vec![Ty::Int, any_ty],
+            ret: any_ty,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        let next_n = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
+        let raw_arg = ir.add_expr(arg_kind);
+        let coerced = ir.add_expr(IrExpr::type_op(
+            crate::ir::IrTypeOp::ImplicitCoercion,
+            raw_arg,
+            any_ty,
+        ));
+        let call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Local(FUNCTION)),
+            dispatch_receiver: None,
+            args: vec![next_n, coerced],
+        });
+        let returned = ir.add_expr(IrExpr::Return(Some(call)));
+        let body = finish_tailrec_body(
+            &mut ir,
+            vec![returned],
+            Frame::of_body(
+                FUNCTION,
+                crate::fir_lower::BodySlots {
+                    dispatch_receiver: None,
+                    first_parameter: 0,
+                },
+                2,
+            ),
+            false,
+            OriginId::from_raw(0),
+        )
+        .expect("the body has a tail");
+        assert!(steps(&ir), "the self call was rewritten to a loop step");
+        let mut reachable = vec![body];
+        let mut seen = crate::fx_hash::HashSet::default();
+        let mut vars = 0;
+        while let Some(expression) = reachable.pop() {
+            if seen.insert(expression) {
+                if matches!(ir.expr(expression), IrExpr::Variable { .. }) {
+                    vars += 1;
+                }
+                crate::ir::for_each_child(&ir.exprs, expression, &mut |child| {
+                    reachable.push(child)
+                });
+            }
+        }
+        vars
+    };
+
+    assert_eq!(boxed_step_vars(IrExpr::Const(IrConst::Int(999))), 0);
+    assert_eq!(boxed_step_vars(IrExpr::GetValue(0)), 1);
+}
+
+#[test]
+fn step_temporary_keeps_initializer_type_and_unwraps_boxing_coercions() {
+    let mut ir = IrFile::default();
+    let ifoo = crate::types::type_name("sample/IFoo");
+    let anon = crate::types::type_name("sample/Step$1");
+    let ifoo_ty = Ty::obj_name(ifoo);
+    let anon_ty = Ty::obj_name(anon);
+    let nullable_int = Ty::nullable(Ty::Int);
+    let any_ty = Ty::obj("kotlin/Any");
+    ir.add_fun(IrFunction {
+        name: "step".to_string(),
+        params: vec![Ty::Int, ifoo_ty, nullable_int, Ty::String],
+        ret: Ty::String,
+        body: None,
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: Vec::new(),
+    });
+
+    let next_n = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
+    let anon_new = ir.add_expr(IrExpr::New {
+        internal: anon,
+        args: Vec::new(),
+        ctor_params: Some(Vec::new()),
+        declared_params: None,
+        ctor_desc: None,
+        external_target: None,
+        defaults: Box::new([]),
+        default_prefix_count: 0,
+    });
+    // Lowering records the checked interface supertype on anonymous object construction.
+    ir.set_logical_type(anon_new, ifoo_ty);
+
+    let int_read = ir.add_expr(IrExpr::GetValue(0));
+    ir.set_logical_type(int_read, Ty::Int);
+    let boxed_int = ir.add_expr(IrExpr::type_op(
+        crate::ir::IrTypeOp::ImplicitCoercion,
+        int_read,
+        nullable_int,
+    ));
+
+    let any_read = ir.add_expr(IrExpr::GetValue(4));
+    ir.set_logical_type(any_read, any_ty);
+    let narrowed_string = ir.add_expr(IrExpr::type_op(
+        crate::ir::IrTypeOp::ImplicitCoercion,
+        any_read,
+        Ty::String,
+    ));
+
+    let call = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::Local(FUNCTION)),
+        dispatch_receiver: None,
+        args: vec![next_n, anon_new, boxed_int, narrowed_string],
+    });
+    let returned = ir.add_expr(IrExpr::Return(Some(call)));
+    let body = finish_tailrec_body(
+        &mut ir,
+        vec![returned],
+        Frame::of_body(
+            FUNCTION,
+            crate::fir_lower::BodySlots {
+                dispatch_receiver: None,
+                first_parameter: 0,
+            },
+            4,
+        ),
+        false,
+        OriginId::from_raw(0),
+    )
+    .expect("the body has a tail");
+
+    let mut step_var_types = Vec::new();
+    let mut step_var_inits = Vec::new();
+    let mut reachable = vec![body];
+    let mut seen = crate::fx_hash::HashSet::default();
+    while let Some(expression) = reachable.pop() {
+        if seen.insert(expression) {
+            if let IrExpr::Variable { ty, init, .. } = ir.expr(expression) {
+                step_var_types.push(*ty);
+                step_var_inits.push(*init);
+            }
+            crate::ir::for_each_child(&ir.exprs, expression, &mut |child| reachable.push(child));
+        }
+    }
+    assert!(step_var_types.contains(&anon_ty));
+    assert!(step_var_types.contains(&Ty::Int));
+    assert!(step_var_types.contains(&Ty::String));
+    assert!(step_var_inits.contains(&Some(int_read)));
+    assert!(step_var_inits.contains(&Some(narrowed_string)));
+}
+
+#[test]
+fn chained_default_read_coerces_concrete_step_temporary_to_parameter_type() {
+    let mut ir = IrFile::default();
+    let ifoo = crate::types::type_name("sample/IFoo");
+    let anon = crate::types::type_name("sample/Step$1");
+    let ifoo_ty = Ty::obj_name(ifoo);
+    let anon_ty = Ty::obj_name(anon);
+    ir.add_fun(IrFunction {
+        name: "step".to_string(),
+        params: vec![Ty::Int, ifoo_ty, Ty::String],
+        ret: Ty::String,
+        body: None,
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: Vec::new(),
+    });
+    let helper = ir.add_fun(IrFunction {
+        name: "read_foo".to_string(),
+        params: vec![ifoo_ty],
+        ret: Ty::String,
+        body: None,
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: Vec::new(),
+    });
+    let anon_default = ir.add_expr(IrExpr::New {
+        internal: anon,
+        args: Vec::new(),
+        ctor_params: Some(Vec::new()),
+        declared_params: None,
+        ctor_desc: None,
+        external_target: None,
+        defaults: Box::new([]),
+        default_prefix_count: 0,
+    });
+    let read_param = ir.add_expr(IrExpr::GetValue(1));
+    ir.set_source_line(read_param, 48);
+    let foo_call = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::Local(helper)),
+        dispatch_receiver: None,
+        args: vec![read_param],
+    });
+    ir.facts_mut(FUNCTION).params = Some(crate::ir::FnParamInfo::source_defaults(
+        vec!["n".into(), "a".into(), "b".into()],
+        vec![None, Some(anon_default), Some(foo_call)],
+    ));
+
+    let next_n = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
+    let call = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::LocalWithDefaults {
+            function: FUNCTION,
+            defaults: Box::from([1, 2]),
+        }),
+        dispatch_receiver: None,
+        args: vec![next_n],
+    });
+    let returned = ir.add_expr(IrExpr::Return(Some(call)));
+    let body = finish_tailrec_body(
+        &mut ir,
+        vec![returned],
+        Frame::of_body(
+            FUNCTION,
+            crate::fir_lower::BodySlots {
+                dispatch_receiver: None,
+                first_parameter: 0,
+            },
+            3,
+        ),
+        false,
+        OriginId::from_raw(0),
+    )
+    .expect("the body has a tail");
+
+    let mut saw_concrete_temp = false;
+    let mut saw_coerced_read = false;
+    let mut reachable = vec![body];
+    let mut seen = crate::fx_hash::HashSet::default();
+    while let Some(expression) = reachable.pop() {
+        if seen.insert(expression) {
+            if let IrExpr::Variable { ty, .. } = ir.expr(expression) {
+                if *ty == anon_ty {
+                    saw_concrete_temp = true;
+                }
+            }
+            if let IrExpr::TypeOp {
+                op: crate::ir::IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand,
+                ..
+            } = ir.expr(expression)
+            {
+                if *type_operand == ifoo_ty
+                    && matches!(ir.expr(*arg), IrExpr::GetValue(_))
+                    && ir.source_line(expression).is_none()
+                    && ir.source_line(*arg) == Some(48)
+                {
+                    saw_coerced_read = true;
+                }
+            }
+            crate::ir::for_each_child(&ir.exprs, expression, &mut |child| reachable.push(child));
+        }
+    }
+    assert!(saw_concrete_temp);
+    assert!(saw_coerced_read);
+}

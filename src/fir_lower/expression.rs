@@ -56,6 +56,12 @@ impl BodyLowering<'_> {
             .body
             .expr(expression_id)
             .ok_or(FirLoweringFailure::MissingExpression(expression_id))?;
+        if let FirExprKind::ValueRead(value) = expression.kind {
+            if let Some(&folded) = self.folded_constant_temporaries.get(&value) {
+                self.set_expression_state(expression_id, LoweringState::Lowered(folded));
+                return Ok(folded);
+            }
+        }
         let origin = expression.origin;
         let first_generated = self.ir.exprs.len();
         // kotlinc folds an intrinsic-const operation over constants before any other lowering, so
@@ -184,10 +190,17 @@ impl BodyLowering<'_> {
                 classifier,
                 ordinal: _,
                 name,
-            } => self.ir.add_expr(IrExpr::EnumEntry {
-                classifier: *classifier,
-                name: name.clone(),
-            }),
+                self_receiver,
+            } => {
+                let receiver = self_receiver
+                    .map(|receiver| self.expression(receiver))
+                    .transpose()?;
+                self.ir.add_expr(IrExpr::EnumEntry {
+                    classifier: *classifier,
+                    name: name.clone(),
+                    self_receiver: receiver,
+                })
+            }
             FirExprKind::ClassifierPropertyRead { owner, property } => match property {
                 crate::fir::FirClassifierProperty::EnumEntries => {
                     self.ir.add_expr(IrExpr::EnumEntries { classifier: *owner })
@@ -233,6 +246,7 @@ impl BodyLowering<'_> {
                 extension_receiver,
                 context_arguments,
                 substitutions,
+                delegated_forwarder,
             } => {
                 let source_line = self.body.expression_debug_lines(expression_id).source;
                 let lowered = self.checked_property_read(
@@ -243,16 +257,25 @@ impl BodyLowering<'_> {
                         context_arguments,
                     },
                     substitutions,
+                    *delegated_forwarder,
                 )?;
-                let declared = match target {
-                    crate::fir::FirPropertyTarget::Module { property, .. } => self
-                        .index
-                        .property_declaration(super::expect_realization::realized_property(
-                            self.index, *property,
-                        ))
-                        .and_then(|declaration| self.index.signature(declaration))
-                        .map(|signature| signature.result.get()),
-                    crate::fir::FirPropertyTarget::External { result, .. } => Some(result.get()),
+                let declared = if let Some(forwarder_id) = *delegated_forwarder {
+                    self.index
+                        .delegated_property(forwarder_id)
+                        .map(|property| property.ty.get())
+                } else {
+                    match target {
+                        crate::fir::FirPropertyTarget::Module { property, .. } => self
+                            .index
+                            .property_declaration(super::expect_realization::realized_property(
+                                self.index, *property,
+                            ))
+                            .and_then(|declaration| self.index.signature(declaration))
+                            .map(|signature| signature.result.get()),
+                        crate::fir::FirPropertyTarget::External { result, .. } => {
+                            Some(result.get())
+                        }
+                    }
                 };
                 self.declaration_result(lowered, declared, expression.ty.get(), source_line)
             }
@@ -264,6 +287,7 @@ impl BodyLowering<'_> {
                 value,
                 conversion,
                 substitutions,
+                delegated_forwarder,
             } => self.checked_property_write(
                 target,
                 super::checked::CheckedPropertyReceivers {
@@ -274,6 +298,7 @@ impl BodyLowering<'_> {
                 *value,
                 *conversion,
                 substitutions,
+                *delegated_forwarder,
             )?,
             FirExprKind::LateinitFieldRead {
                 target,
@@ -342,24 +367,37 @@ impl BodyLowering<'_> {
             FirExprKind::Call(call) => {
                 let source_line = self.body.expression_debug_lines(expression_id).source;
                 let lowered = self.checked_call(call, source_line)?;
-                let declared_result = match call.target {
-                    crate::fir::FirCallTarget::Module(target) => self
-                        .index
-                        .callable(super::expect_realization::realized_callable(
-                            self.index, target,
-                        ))
-                        .and_then(|callable| self.index.signature(callable.declaration))
-                        .map(|signature| signature.result.get()),
-                    crate::fir::FirCallTarget::External { result, .. }
-                    | crate::fir::FirCallTarget::Intrinsic { result, .. }
-                    | crate::fir::FirCallTarget::Classifier { result, .. } => Some(result.get()),
-                    // The PHYSICAL result is what the emitted call leaves on the stack; a generic
-                    // supertype declaration returns its erasure, so the coercion to the logical
-                    // result has to be an explicit IR node.
-                    crate::fir::FirCallTarget::Super {
-                        ref physical_result,
-                        ..
-                    } => Some(physical_result.get()),
+                // The checker's `EnhancedNullability` rides on the call's node, as kotlinc keeps it
+                // on the value's type.
+                if self.body.is_enhanced_result(expression_id) {
+                    self.ir.mark_enhanced_value(lowered);
+                }
+                let declared_result = if let Some(forwarder_id) = call.delegated_forwarder {
+                    self.index
+                        .delegated_function(forwarder_id)
+                        .map(|function| function.call.result.get())
+                } else {
+                    match call.target {
+                        crate::fir::FirCallTarget::Module(target) => self
+                            .index
+                            .callable(super::expect_realization::realized_callable(
+                                self.index, target,
+                            ))
+                            .and_then(|callable| self.index.signature(callable.declaration))
+                            .map(|signature| signature.result.get()),
+                        crate::fir::FirCallTarget::External { result, .. }
+                        | crate::fir::FirCallTarget::Intrinsic { result, .. }
+                        | crate::fir::FirCallTarget::Classifier { result, .. } => {
+                            Some(result.get())
+                        }
+                        // The PHYSICAL result is what the emitted call leaves on the stack; a generic
+                        // supertype declaration returns its erasure, so the coercion to the logical
+                        // result has to be an explicit IR node.
+                        crate::fir::FirCallTarget::Super {
+                            ref physical_result,
+                            ..
+                        } => Some(physical_result.get()),
+                    }
                 };
                 self.declaration_result(lowered, declared_result, expression.ty.get(), source_line)
             }
@@ -573,12 +611,9 @@ impl BodyLowering<'_> {
                             asserted
                         }
                     }
-                    FirTypeOperation::SafeCast(plan) => self.safe_cast_expression(
-                        operand_id,
-                        target.get(),
-                        plan.erased,
-                        plan.trusts_smart_cast,
-                    )?,
+                    FirTypeOperation::SafeCast(plan) => {
+                        self.safe_cast_expression(operand_id, target.get(), plan)?
+                    }
                     FirTypeOperation::Is(plan) => self.type_test(
                         false,
                         operand,
@@ -602,6 +637,7 @@ impl BodyLowering<'_> {
                             )
                             .with_erased(plan.erased)
                             .with_same_erased_upper_bound(plan.same_erased_upper_bound)
+                            .with_narrowed_operand(plan.narrowed_operand)
                             .with_parameter_names(
                                 plan.parameter_names
                                     .and_then(|id| self.body.cast_parameter_names(id))
@@ -641,6 +677,7 @@ impl BodyLowering<'_> {
                 lhs,
                 rhs,
                 zero_divisor,
+                source_operator,
             } => {
                 let lhs = self.expression(*lhs)?;
                 match operation {
@@ -678,6 +715,7 @@ impl BodyLowering<'_> {
                             rhs,
                             expression.ty.get(),
                             *zero_divisor,
+                            *source_operator,
                         )
                     }
                 }
@@ -688,14 +726,15 @@ impl BodyLowering<'_> {
                 primitive,
                 primitive_ty,
                 nullable_first,
-            } if super::floating_equality::is_floating(primitive_ty.get()) => {
-                let (lhs, rhs) = if *nullable_first {
-                    (*nullable, *primitive)
-                } else {
-                    (*primitive, *nullable)
-                };
-                self.floating_equality(expression_id, *operation, lhs, rhs, primitive_ty.get())?
-            }
+            } if super::floating_equality::is_floating(primitive_ty.get()) => self
+                .nullable_primitive_floating_equality(
+                    expression_id,
+                    *operation,
+                    *nullable,
+                    *primitive,
+                    primitive_ty.get(),
+                    *nullable_first,
+                )?,
             FirExprKind::NullableNumericComparison {
                 operation,
                 lhs,
@@ -703,12 +742,14 @@ impl BodyLowering<'_> {
                 lhs_primitive,
                 rhs_primitive,
                 comparison,
-            } if super::floating_equality::is_floating(comparison.get())
-                && lhs_primitive.get() == comparison.get()
-                && rhs_primitive.get() == comparison.get() =>
-            {
-                self.floating_equality(expression_id, *operation, *lhs, *rhs, comparison.get())?
-            }
+            } if super::floating_equality::is_floating(comparison.get()) => self
+                .nullable_numeric_floating_equality(
+                    expression_id,
+                    *operation,
+                    (*lhs, lhs_primitive.get()),
+                    (*rhs, rhs_primitive.get()),
+                    comparison.get(),
+                )?,
             FirExprKind::NullableNumericComparison {
                 operation,
                 lhs,
@@ -909,7 +950,35 @@ impl BodyLowering<'_> {
                 suspend,
                 owner,
             } => {
-                let callee = self.expression(*callee)?;
+                // `receiver.(callable)(arguments)` invokes the extension function value with the
+                // receiver as its leading operand, as kotlinc does; the bound wrapper exists only
+                // where the binding itself is a value.
+                let binding = match self.body.expr(*callee).map(|callee| &callee.kind) {
+                    Some(FirExprKind::ExtensionFunctionBinding {
+                        receiver,
+                        callable,
+                        target_parameters,
+                        receiver_parameter,
+                        ..
+                    }) => Some((
+                        *receiver,
+                        *callable,
+                        target_parameters.clone(),
+                        *receiver_parameter,
+                    )),
+                    _ => None,
+                };
+                let direct = match &binding {
+                    Some((_, callable, ..)) => *callable,
+                    None => *callee,
+                };
+                let callee = self.expression(direct)?;
+                let bound_receiver = match &binding {
+                    Some((receiver, ..)) => {
+                        Some(self.expression_with_conversion(receiver.value, receiver.conversion)?)
+                    }
+                    None => None,
+                };
                 let mut values = context_arguments
                     .iter()
                     .map(|receiver| {
@@ -917,22 +986,38 @@ impl BodyLowering<'_> {
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 values.extend(self.call_argument_values(arguments)?);
+                let mut parameters = parameter_types
+                    .iter()
+                    .map(|parameter| parameter.get())
+                    .collect::<Vec<_>>();
+                if let (Some(receiver), Some((_, _, target, position))) = (bound_receiver, &binding)
+                {
+                    let position = usize::try_from(*position)
+                        .map_err(|_| FirLoweringFailure::MissingExpression(direct))?;
+                    if position > values.len() {
+                        return Err(FirLoweringFailure::MissingExpression(direct));
+                    }
+                    values.insert(position, receiver);
+                    parameters = target.iter().map(|parameter| parameter.get()).collect();
+                }
                 let invoke = self.ir.add_expr(IrExpr::InvokeFunction {
                     func: callee,
                     args: values,
-                    params: parameter_types
-                        .iter()
-                        .map(|parameter| parameter.get())
-                        .collect(),
+                    params: parameters,
                     ret: expression.ty.get(),
                     owner: *owner,
                 });
                 if *suspend {
                     self.ir.suspend_calls.insert(invoke, result.get());
-                } else {
-                    immediate_splice =
-                        super::inlining::splice_immediate_lambda(self, invoke, origin)?;
                 }
+                let direct_lambda =
+                    super::shared_cells::direct_inlined_lambda_of(self.body, expression_id);
+                immediate_splice = super::inlining::splice_immediate_lambda(
+                    self,
+                    invoke,
+                    origin,
+                    direct_lambda.is_some(),
+                )?;
                 invoke
             }
             FirExprKind::ExtensionFunctionBinding {
@@ -1180,52 +1265,11 @@ impl BodyLowering<'_> {
                 lines: self.body.expression_debug_lines(expression_id),
             })?,
             FirExprKind::Block { statements, result } => {
-                let mut lowered_statements = Vec::new();
-                for statement in statements.iter().copied() {
-                    let lowered = self.statement(statement)?;
-                    if matches!(
-                        self.body
-                            .statement(statement)
-                            .map(|statement| &statement.kind),
-                        Some(crate::fir::FirStatementKind::Destructure { .. })
-                    ) {
-                        let IrExpr::Block { stmts, value: None } = self.ir.expr(lowered) else {
-                            return Err(FirLoweringFailure::MalformedDestructureLowering {
-                                origin: self
-                                    .body
-                                    .statement(statement)
-                                    .expect("a checked block statement must exist")
-                                    .origin,
-                            });
-                        };
-                        lowered_statements.extend(stmts.iter().copied());
-                    } else {
-                        lowered_statements.push(lowered);
-                    }
-                }
-                let value = result
-                    .map(|result| {
-                        let lowered = self.expression(result)?;
-                        // The parser represents a block's final expression separately from its
-                        // statement list, but it is still a source statement for debug mapping.
-                        // Carry the checked line fact onto the lowered root just as ordinary FIR
-                        // statements do; emission only consumes this map.
-                        let line = self.body.expression_debug_lines(result).source;
-                        if line != 0 {
-                            self.ir.set_statement_line(lowered, line);
-                        }
-                        Ok(lowered)
-                    })
-                    .transpose()?;
-                let block = self.ir.add_expr(IrExpr::Block {
-                    stmts: lowered_statements,
-                    value,
-                });
-                if self.body.is_postfix_update(expression_id) {
-                    self.ir.postfix_updates.insert(block);
-                }
-                if self.root_block == Some(expression_id) {
-                    self.lowered_root_block = Some(block);
+                let (block, unwrapped) =
+                    self.block_expression(expression_id, statements, *result)?;
+                if unwrapped {
+                    self.set_expression_state(expression_id, LoweringState::Lowered(block));
+                    return Ok(block);
                 }
                 block
             }
@@ -1243,6 +1287,22 @@ impl BodyLowering<'_> {
                 site,
             } => {
                 let holder = self.constructor_capture_parameter(*owner, *field, *site)?;
+                if *shared_cell {
+                    self.ir.add_expr(IrExpr::RefGet {
+                        elem: expression.ty.get(),
+                        holder,
+                    })
+                } else {
+                    holder
+                }
+            }
+            FirExprKind::ClassStorageCaptureRead {
+                owner,
+                field,
+                shared_cell,
+                enclosing_depth,
+            } => {
+                let holder = self.class_storage_captured_value(*owner, *field, *enclosing_depth)?;
                 if *shared_cell {
                     self.ir.add_expr(IrExpr::RefGet {
                         elem: expression.ty.get(),
@@ -1271,6 +1331,22 @@ impl BodyLowering<'_> {
                 conversion,
             } => {
                 let holder = self.enclosing_class_storage_read(*owner, *enclosing_depth, *field)?;
+                let value = self.expression_with_conversion(*value, *conversion)?;
+                self.ir.add_expr(IrExpr::RefSet {
+                    elem: element.get(),
+                    holder,
+                    value,
+                })
+            }
+            FirExprKind::ClassStorageCaptureSharedWrite {
+                owner,
+                field,
+                element,
+                value,
+                conversion,
+                enclosing_depth,
+            } => {
+                let holder = self.class_storage_captured_value(*owner, *field, *enclosing_depth)?;
                 let value = self.expression_with_conversion(*value, *conversion)?;
                 self.ir.add_expr(IrExpr::RefSet {
                     elem: element.get(),
@@ -1355,27 +1431,8 @@ impl BodyLowering<'_> {
                 value,
                 conversion,
             } => {
-                let capture = self
-                    .capture_slots
-                    .get(&(
-                        *enclosing_depth,
-                        crate::fir::FirCaptureSource::Value(*source),
-                    ))
-                    .cloned()
-                    .ok_or(FirLoweringFailure::MissingCapture {
-                        enclosing_depth: *enclosing_depth,
-                        source: crate::fir::FirCaptureSource::Value(*source),
-                    })?;
                 let value = self.expression_with_conversion(*value, *conversion)?;
-                if capture.shared_cell {
-                    self.shared_cell_write(capture.slot, capture.ty, value)
-                } else {
-                    return Err(FirLoweringFailure::UnsharedCaptureWrite {
-                        origin,
-                        enclosing_depth: *enclosing_depth,
-                        source: *source,
-                    });
-                }
+                self.captured_value_write(*enclosing_depth, *source, value, origin)?
             }
             FirExprKind::LocalCall {
                 target,
@@ -1402,8 +1459,18 @@ impl BodyLowering<'_> {
                     crate::types::TyKind::Fun(signature) if signature.suspend
                 );
                 let unit_method = self.unit_method_lambda.take() == Some(expression_id);
-                let lambda = self.checked_lambda(*callable, body, suspend, unit_method)?;
+                let direct_inlined = self.direct_inlined_lambdas.contains(&expression_id);
+                let lambda =
+                    self.checked_lambda(*callable, body, suspend, unit_method, direct_inlined)?;
                 self.record_generated_class_provenance(expression_id, lambda as usize);
+                // A lambda written in a parameter default is declared by the function that owns
+                // the default, though the default fragment itself has no enclosure for the
+                // classes it declares.
+                if self.enclosure.is_none() && self.in_default_argument {
+                    if let Some(owner) = super::default_enclosure(self.expansion_enclosure) {
+                        self.ir.callable_reference_enclosures.insert(lambda, owner);
+                    }
+                }
                 // Every lambda keeps its place in the naming walk, whether or not a target writes
                 // a class for it: a spliced lambda's inline-depth marker is spelled after it.
                 if let IrExpr::Lambda { impl_fn, .. } = self.ir.exprs[lambda as usize] {
@@ -1450,7 +1517,11 @@ impl BodyLowering<'_> {
             }
         }
         if immediate_splice {
+            let empty_unit_block = self.ir.is_unit_only_scaffolding(lowered);
             self.ir.clear_position(lowered);
+            if empty_unit_block && debug.source != 0 {
+                self.ir.set_source_line(lowered, debug.source);
+            }
             if debug.end != 0 {
                 self.ir.set_end_line(lowered, debug.end);
             }
@@ -1814,6 +1885,7 @@ impl BodyLowering<'_> {
             FirConversionKind::SmartCast {
                 to,
                 same_erased_upper_bound,
+                upcast,
             } => self.ir.add_expr(
                 IrExpr::type_op(
                     // A flow-selected view of a reified type parameter is an implicit cast: only
@@ -1826,7 +1898,8 @@ impl BodyLowering<'_> {
                     expression,
                     to.get(),
                 )
-                .with_same_erased_upper_bound(same_erased_upper_bound),
+                .with_same_erased_upper_bound(same_erased_upper_bound)
+                .with_upcast(upcast),
             ),
             FirConversionKind::PlatformNarrowing { narrowing, to } => {
                 let check = self
@@ -1999,7 +2072,10 @@ impl BodyLowering<'_> {
                 }
             }
             FirConversionKind::FunctionValue { .. } => unreachable!("converted above"),
-            FirConversionKind::CoerceToUnit => self.unit_value_after_effect(expression, true),
+            FirConversionKind::CoerceToUnit => {
+                let positioned = source_type.canonical_semantic() != crate::types::Ty::Unit;
+                self.unit_value_after_effect(expression, positioned)
+            }
         };
         Ok((converted, None))
     }
@@ -2091,9 +2167,10 @@ impl BodyLowering<'_> {
     /// retains the source effect and names the language-level singleton; target backends decide how
     /// that singleton and a statement-like Unit result are represented physically.
     ///
-    /// `positioned` is whether the `Unit` is an explicit coercion to `Unit`, which kotlinc builds at
-    /// the expression's offsets. The `Unit` a widening to a supertype materializes has no source
-    /// position, so it marks no line.
+    /// `positioned` is whether the `Unit` comes from coercing a non-`Unit` expression to `Unit`,
+    /// which kotlinc builds at the expression's offsets. Materializing `Unit` after a `Unit`-valued
+    /// effect (whether for a `Unit` consumer or widening to a supertype) has no source position,
+    /// so it marks no line.
     fn unit_value_after_effect(&mut self, effect: ExprId, positioned: bool) -> ExprId {
         let unit = self.ir.add_expr(IrExpr::UnitInstance);
         if !positioned {
@@ -2107,6 +2184,19 @@ impl BodyLowering<'_> {
             stmts: vec![effect],
             value: Some(unit),
         });
+        if !positioned {
+            let inner_when = match self.ir.expr(effect) {
+                IrExpr::When { .. } => Some(effect),
+                IrExpr::Block {
+                    value: Some(when), ..
+                } if matches!(self.ir.expr(*when), IrExpr::When { .. }) => Some(*when),
+                _ => None,
+            };
+            if inner_when.is_some_and(|when| self.ir.whens.exhaustive.get(&when) == Some(&Ty::Unit))
+            {
+                self.ir.whens.unit_value_wrappers.insert(block);
+            }
+        }
         self.ir.set_logical_type(block, Ty::Unit);
         block
     }
@@ -2178,7 +2268,7 @@ impl BodyLowering<'_> {
 
     /// kotlinc's safe conversion of a nullable numeric operand to its comparison type:
     /// `{ val tmp = value; when { tmp == null -> null; else -> tmp.toInt() } }`.
-    fn safe_numeric_conversion(
+    pub(super) fn safe_numeric_conversion(
         &mut self,
         source: FirExprId,
         value: ExprId,
@@ -2331,7 +2421,7 @@ impl BodyLowering<'_> {
         class.ok_or(FirLoweringFailure::MissingLocalClass(owner))
     }
 
-    fn class_storage_read(
+    pub(super) fn class_storage_read(
         &mut self,
         owner: crate::fir::DeclarationId,
         field: u32,
@@ -2447,6 +2537,28 @@ impl BodyLowering<'_> {
                 return Ok(read);
             }
         };
+        let capture = self
+            .capture_slots
+            .get(&(enclosing_depth, source))
+            .cloned()
+            .ok_or(FirLoweringFailure::MissingCapture {
+                enclosing_depth,
+                source,
+            })?;
+        let read = self.ir.add_expr(IrExpr::GetValue(capture.slot));
+        self.record_crossinline_read(read, capture.crossinline_parameter);
+        Ok(read)
+    }
+
+    /// This body's captured copy of the class field `field` of `owner`, held in the capture table
+    /// of the body at `enclosing_depth`.
+    fn class_storage_captured_value(
+        &mut self,
+        owner: crate::fir::DeclarationId,
+        field: u32,
+        enclosing_depth: u32,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let source = crate::fir::FirCaptureSource::ClassStorage { owner, field };
         let capture = self
             .capture_slots
             .get(&(enclosing_depth, source))
@@ -2700,13 +2812,14 @@ impl BodyLowering<'_> {
         rhs: ExprId,
         result: Ty,
         zero_divisor: Option<crate::ir::ZeroDivisorCheck>,
+        source_operator: bool,
     ) -> ExprId {
         let op = lower_binary_operation(operation);
         if op.yields_boolean() {
             self.ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs))
         } else {
             self.ir
-                .add_checked_arithmetic(op, lhs, rhs, result, zero_divisor)
+                .add_checked_arithmetic(op, lhs, rhs, result, zero_divisor, source_operator)
         }
     }
 

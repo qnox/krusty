@@ -17,6 +17,8 @@ const MULTI_FILE_INTERNAL_FIXTURE: &str = include_str!(
 );
 const MULTI_MODULE_FIXTURE: &str =
     include_str!("box_regressions/multimodule/multiModuleInheritedFakeOverrideBridges.kt");
+const MULTI_FILE_DEPENDENCY_DEFAULT_HOLDER_FIXTURE: &str =
+    include_str!("box_regressions/multimodule/multiFileDependencyDefaultHolderSuperclass.kt");
 
 fn split_base_and_sub(fixture: &str) -> (String, String) {
     let (files, java) = krusty::conformance::split_files(fixture).expect("// FILE: blocks");
@@ -139,4 +141,39 @@ fn value_class_inherited_fake_override_bridges_match_kotlinc() {
         .expect("reference kotlinc is provisioned")
         .unwrap_or_else(|diff| panic!("{class} differs from kotlinc: {diff}"));
     }
+}
+
+#[test]
+fn multi_file_dependency_default_holder_superclass_matches_kotlinc() {
+    let modules = krusty::conformance::split_modules(MULTI_FILE_DEPENDENCY_DEFAULT_HOLDER_FIXTURE)
+        .expect("// MODULE: blocks");
+    let [lib_mod, main_mod] = modules.as_slice() else {
+        panic!("expected two modules, found {}", modules.len());
+    };
+    assert_eq!(
+        (lib_mod.name.as_str(), main_mod.name.as_str()),
+        ("lib", "main")
+    );
+    assert_eq!(lib_mod.files.len(), 1);
+    assert_eq!(main_mod.files.len(), 2);
+    let lib = &lib_mod.files[0].1;
+    let base = common::portable_sources::for_jvm(&main_mod.files[0].1);
+    let sub = common::portable_sources::for_jvm(&main_mod.files[1].1);
+    let lib_out = common::kotlinc_lib::kotlinc_lib_out_with(
+        &[("lib.kt", lib.as_str())],
+        &["-jvm-default=disable".to_string()],
+    )
+    .expect("reference kotlinc compiles the -jvm-default=disable library");
+    let sources = [("base.kt", base.as_str()), ("sub.kt", sub.as_str())];
+    assert_eq!(
+        common::compile_and_run_box_files(
+            &sources,
+            &[lib_out.clone(), common::stdlib_jar()],
+            Some(&common::jdk_modules()),
+        ),
+        Some("OK".to_string())
+    );
+    let classes = common::classes_against_kotlinc_module_cp(&sources, &[lib_out]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }

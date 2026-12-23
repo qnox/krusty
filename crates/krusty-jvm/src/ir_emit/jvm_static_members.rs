@@ -919,6 +919,21 @@ impl Emitter<'_> {
         }
     }
 
+    /// Whether `expression` loads `owner`'s own published singleton instance (after `module_calls`
+    /// may have lowered `SingletonValue` to `ExternalStaticInstance`).
+    pub(super) fn reads_own_singleton_instance(&self, expression: ExprId, owner: TypeName) -> bool {
+        match self.ir.expr(expression) {
+            IrExpr::SingletonValue { classifier } => *classifier == owner,
+            IrExpr::ExternalStaticInstance { ty, .. } => *ty == owner,
+            IrExpr::StaticInstance { ty, .. } => self
+                .ir
+                .classes
+                .get(*ty as usize)
+                .is_some_and(|class| class.fq_name == owner),
+            _ => false,
+        }
+    }
+
     /// Whether `expression` reads a local value or parameter: no code a discarded receiver must
     /// keep.
     pub(super) fn reads_local_value(&self, expression: ExprId) -> bool {

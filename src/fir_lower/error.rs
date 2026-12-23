@@ -37,6 +37,7 @@ pub enum FirLoweringFailure {
     /// only selects `kotlin.ranges` and `kotlin.CharSequence` members, which are.
     UnsupportedLoopMember,
     MissingCallable(CallableId),
+    MissingDelegatedForwarder(crate::fir::ResolvedDelegatedMemberId),
     /// A same-module inline call whose checked template could not be expanded at this call site.
     /// kotlinc always inlines it, so there is no ordinary call to lower instead.
     InlineExpansionDeclined(CallableId),
@@ -69,6 +70,7 @@ pub enum FirLoweringFailure {
         field: u32,
     },
     MissingEnumClassifier(crate::types::TypeName),
+    MissingEnumEntryClass(crate::fir::DeclarationId),
     UnsupportedPropertyReferenceTarget,
     MissingParameter {
         target: CallableId,

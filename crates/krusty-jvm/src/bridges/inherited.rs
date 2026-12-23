@@ -54,7 +54,7 @@ pub(super) fn finalize_inherited_bridges(
                 .bridges
                 .iter()
                 .filter(|bridge| bridge.special)
-                .map(raw_bridge_signature)
+                .map(published_special_signature)
                 .chain(
                     superclasses
                         .abstract_overrides
@@ -181,26 +181,78 @@ pub(super) fn finalize_inherited_bridges(
             }
         }
 
+        // A superclass already published the final renamed bridge at a different result
+        // (`final int remove(int)` over this bridge's erased `Object remove(int)`): this class
+        // keeps only the ordinary erased bridge.
+        let clear_special = class
+            .bridges
+            .iter()
+            .map(|bridge| {
+                !class.is_interface
+                    && narrower_renamed_special(bridge)
+                    && inherited_special.iter().any(|(name, descriptor)| {
+                        *name == bridge.name
+                            && jvm_parameters(descriptor)
+                                == jvm_parameters(&method_descriptor(
+                                    &bridge.erased_params,
+                                    bridge.erased_ret,
+                                ))
+                            && *descriptor != published_special_signature(bridge).1
+                            && *descriptor
+                                != method_descriptor(&bridge.erased_params, bridge.erased_ret)
+                    })
+            })
+            .collect::<Vec<_>>();
+        // A superclass already made the erased descriptor final (`final Set keySet()`): this class
+        // keeps only its final method at the narrower result, with no ordinary erased bridge.
+        let collapse_erased = class
+            .bridges
+            .iter()
+            .zip(clear_special.iter().copied())
+            .map(|(bridge, clear)| {
+                !clear
+                    && narrower_renamed_special(bridge)
+                    && inherited_special.contains(&(
+                        bridge.name.clone(),
+                        method_descriptor(&bridge.erased_params, bridge.erased_ret),
+                    ))
+            })
+            .collect::<Vec<_>>();
         let keep = class
             .bridges
             .iter()
             .zip(meta.iter().copied())
-            .map(|(bridge, bridge_meta)| {
-                if inherited_special.contains(&raw_bridge_signature(bridge)) {
+            .zip(clear_special.iter().copied())
+            .map(|((bridge, bridge_meta), clear)| {
+                if !clear && inherited_special.contains(&published_special_signature(bridge)) {
                     return false;
-                }
-                if bridge_meta.declared_here {
-                    return true;
                 }
                 let sig =
                     physical_bridge_signature(ir, bridge, bridge_meta, superclasses.module_name);
+                if bridge_meta.declared_here {
+                    return !(!bridge.special
+                        && bridge.collection_barrier.is_some()
+                        && inherited_bridges.contains(&sig));
+                }
                 !inherited_bridges.contains(&sig)
             })
             .collect::<Vec<_>>();
-        retain_masks.push(keep);
+        retain_masks.push((keep, clear_special, collapse_erased));
     }
 
-    for (class, keep) in ir.classes.iter_mut().zip(retain_masks) {
+    for (class, (keep, clear_special, collapse_erased)) in ir.classes.iter_mut().zip(retain_masks) {
+        for ((bridge, clear), collapse) in class
+            .bridges
+            .iter_mut()
+            .zip(clear_special)
+            .zip(collapse_erased)
+        {
+            if clear {
+                bridge.special = false;
+            } else if collapse {
+                bridge.erased_ret = bridge.concrete_ret;
+            }
+        }
         let mut keep = keep.into_iter();
         class
             .bridges
@@ -286,7 +338,7 @@ fn other_file_class_bridges(
     let specials = bridges
         .iter()
         .filter(|bridge| bridge.special)
-        .map(raw_bridge_signature)
+        .map(published_special_signature)
         .chain(superclasses.abstract_overrides.final_bridges(superclass))
         .collect();
     let all_bridges = bridges
@@ -309,18 +361,54 @@ fn mark_class_special_bridges(is_interface: bool, bridges: &mut [Bridge]) {
     }
     for bridge in bridges {
         // A source interface's type-safe bridge stays abstract/overridable. The JVM forbids
-        // `final` interface methods, so only a class-owned bridge takes BRIDGE_SPECIAL.
-        if bridge.kind == BridgeKind::Function && bridge.collection_barrier.is_some() {
+        // `final` interface methods, so only a class-owned bridge with a type-safe parameter barrier
+        // takes BRIDGE_SPECIAL. A covariant return override with erased `Object` parameters
+        // (`Map<Any, Int>.get`) stays an ordinary bridge.
+        if crate::collection_barriers::bridge_has_type_safe_barrier(bridge) {
             bridge.special = true;
         }
     }
 }
 
-fn raw_bridge_signature(bridge: &Bridge) -> BridgeSignature {
+/// The `(name, descriptor)` a special bridge makes final. A renamed member with a narrower
+/// reference result finalizes that result (`final String remove(int)`); every other special
+/// bridge finalizes the erased descriptor.
+fn published_special_signature(bridge: &Bridge) -> BridgeSignature {
+    let result = if narrower_renamed_special(bridge) {
+        krusty::jvm::method_descriptors::jvm_declared_ty(&bridge.concrete_ret)
+    } else {
+        krusty::jvm::method_descriptors::jvm_declared_ty(&bridge.erased_ret)
+    };
     (
         bridge.name.clone(),
-        method_descriptor(&bridge.erased_params, bridge.erased_ret),
+        method_descriptor(&bridge.erased_params, result),
     )
+}
+
+/// The emitter splits this bridge into a final method at the implementation result and an
+/// ordinary erased bridge, so the final method is not at the erased return recorded on it.
+fn narrower_renamed_special(bridge: &Bridge) -> bool {
+    if !bridge.special
+        || bridge.target_ret.is_some()
+        || crate::collection_barriers::bridge_has_type_safe_barrier(bridge)
+    {
+        return false;
+    }
+    if !matches!(
+        bridge.kind,
+        BridgeKind::Function | BridgeKind::PropertyGetter
+    ) {
+        return false;
+    }
+    let concrete = krusty::jvm::method_descriptors::jvm_declared_ty(&bridge.concrete_ret);
+    let erased = krusty::jvm::method_descriptors::jvm_declared_ty(&bridge.erased_ret);
+    concrete.is_reference() && erased.is_reference() && concrete != erased
+}
+
+fn jvm_parameters(descriptor: &str) -> &str {
+    descriptor
+        .split_once(')')
+        .map_or(descriptor, |(parameters, _)| parameters)
 }
 
 /// kotlinc's `BridgeLowering` blacklists the special bridge of every overridden declaration in a
@@ -429,4 +517,84 @@ fn physical_bridge_signature(
         crate::value_classes::module_member_carrier(ir, erased_ret)
     };
     (jvm_name, method_descriptor(&carrier_params, carrier_ret))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mark_class_special_bridges, narrower_renamed_special};
+    use krusty::ir::{Bridge, BridgeKind};
+    use krusty::libraries::{CollectionBarrier, CollectionBarrierOutcome};
+    use krusty::types::Ty;
+
+    fn function_bridge(
+        outcome: Option<CollectionBarrierOutcome>,
+        concrete_params: Vec<Ty>,
+        concrete_ret: Ty,
+    ) -> Bridge {
+        const CHECKED: [u16; 1] = [0];
+        let erased_params = vec![Ty::obj("kotlin/Any"); concrete_params.len()];
+        Bridge {
+            kind: BridgeKind::Function,
+            target_function: None,
+            overridden_owner: Some(krusty::types::type_name("kotlin/collections/Map")),
+            collection_barrier: outcome.map(|outcome| CollectionBarrier {
+                checked_parameters: &CHECKED,
+                outcome,
+            }),
+            parameters: Vec::new(),
+            name: "get".to_string(),
+            erased_params,
+            erased_ret: Ty::nullable(Ty::obj("kotlin/Any")),
+            concrete_params,
+            concrete_ret,
+            target_ret: None,
+            barrier_plan: None,
+            special: false,
+            module_name_bridge: false,
+            target_name: None,
+            property_implementation: None,
+            suspends: false,
+        }
+    }
+
+    #[test]
+    fn special_marking_requires_a_type_safe_parameter_barrier() {
+        let any = Ty::obj("kotlin/Any");
+        let string = Ty::obj("kotlin/String");
+        let mut bridges = vec![
+            function_bridge(
+                Some(CollectionBarrierOutcome::Null),
+                vec![any],
+                Ty::nullable(Ty::Int),
+            ),
+            function_bridge(
+                Some(CollectionBarrierOutcome::Null),
+                vec![string],
+                Ty::nullable(Ty::Nothing),
+            ),
+            function_bridge(
+                Some(CollectionBarrierOutcome::False),
+                vec![Ty::Int],
+                Ty::Boolean,
+            ),
+        ];
+        bridges[2].erased_ret = Ty::Boolean;
+
+        let mut iface_bridges = bridges.clone();
+        mark_class_special_bridges(true, &mut iface_bridges);
+        assert!(iface_bridges.iter().all(|bridge| !bridge.special));
+
+        mark_class_special_bridges(false, &mut bridges);
+        assert!(!bridges[0].special);
+        assert!(bridges[1].special);
+        assert!(bridges[2].special);
+    }
+
+    #[test]
+    fn narrower_renamed_special_sees_nothing_return_as_void() {
+        let mut bridge = function_bridge(None, vec![Ty::Int], Ty::nullable(Ty::Nothing));
+        bridge.special = true;
+        bridge.name = "remove".to_string();
+        assert!(narrower_renamed_special(&bridge));
+    }
 }

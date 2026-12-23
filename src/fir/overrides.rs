@@ -91,6 +91,7 @@ pub struct ResolvedPropertyOverride {
     pub implementation_owner: TypeName,
     /// Exact declaration being overridden, independent of its source spelling.
     pub overridden: ResolvedPropertyOverrideTarget,
+    pub overridden_external_property: Option<super::ExternalPropertyId>,
     pub overridden_owner: TypeName,
     pub overridden_is_interface: bool,
     pub name: Box<str>,
