@@ -1421,35 +1421,45 @@ impl KlibDeclarationBodies {
 
     /// The public member the file-local fake override `signature` of `module` stands for: a
     /// member a class private to its file inherits from a public superclass, which is a call of
-    /// that provider member. `None` when `signature` is no fake override, inherits no single
-    /// declaration, or inherits one the library keeps private to its file.
+    /// that provider member. `Ok(None)` when `signature` is no fake override, or inherits one the
+    /// library keeps private to its file. A module the libraries do not hold, a failed walk, more
+    /// than one inherited declaration, and an inherited declaration with no unique producer are
+    /// declines that name themselves.
     pub(crate) fn module_inherited_public_member(
         &self,
         module: &str,
         signature: &KlibIrSignature,
-    ) -> Option<KlibIrSignature> {
-        let library = &self.libraries[*self.modules.get(module)?];
+    ) -> Result<Option<KlibIrSignature>, &'static str> {
+        let library = &self.libraries[*self
+            .modules
+            .get(module)
+            .ok_or("a body's module is not among the libraries")?];
         // The fake override's id is the one it would have in a public class.
-        let identity = library.file_private_identity(signature);
-        let identity = identity?;
-        let [inherited] = self
-            .overridden_declarations(module, &identity)
-            .ok()?
-            .try_into()
-            .ok()?;
-        let inherited: KlibDependencyCallable = inherited;
+        let Some(identity) = library.file_private_identity(signature) else {
+            return Ok(None);
+        };
+        let overridden = self.overridden_declarations(module, &identity)?;
+        let inherited = match <[KlibDependencyCallable; 1]>::try_from(overridden) {
+            Ok([inherited]) => inherited,
+            Err(overridden) if overridden.is_empty() => return Ok(None),
+            Err(_) => {
+                return Err(
+                    "a file-private class's fake override inherits more than one declaration",
+                )
+            }
+        };
         let KlibCalleeOrigin::Exact(_) =
             self.callee_origin(&inherited.module, &inherited.declaration)
         else {
-            return None;
+            return Err("an inherited declaration has no unique producer");
         };
-        match inherited.declaration {
+        Ok(match inherited.declaration {
             KlibDeclarationSignature::Public(public) => Some(KlibIrSignature::Public(public)),
             KlibDeclarationSignature::Accessor(accessor) => {
                 Some(KlibIrSignature::Accessor(accessor))
             }
             KlibDeclarationSignature::FileLocal { .. } => None,
-        }
+        })
     }
 
     /// The class in `module` that declares the file-local function `signature` directly.

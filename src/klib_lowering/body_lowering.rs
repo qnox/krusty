@@ -460,12 +460,13 @@ pub(super) trait CallLinker {
 
     /// The member a call of the file-local `callee` inherits when `callee` is a fake override of
     /// a class private to its file, which no declaration defines: the call is one of that member,
-    /// dispatched on its receiver. `None` for any other callee; template linkers find none.
+    /// dispatched on its receiver. `None` for any other callee; template linkers find none. A walk
+    /// that fails, or inherits no single provider, is a decline.
     fn inherited_member(
         &self,
         _callee: &crate::metadata::klib_ir::KlibIrSignature,
-    ) -> Option<crate::metadata::klib_ir::KlibIrSignature> {
-        None
+    ) -> Lowered<Option<crate::metadata::klib_ir::KlibIrSignature>> {
+        Ok(None)
     }
 
     /// The function a file-local call invokes: a top-level function private to the lowered
