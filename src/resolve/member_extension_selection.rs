@@ -772,9 +772,8 @@ pub(super) fn member_extension_lambda_shape_with(
     MemberExtensionLambdaShape::Selected(Box::new(plans.swap_remove(selected).2))
 }
 
-/// The candidates of `indices` that kotlinc's overload resolution keeps: those of the best rank
-/// and any a higher-ranked candidate does not beat by declaration, then the most specific
-/// declarations among them. The same rule ranks ordinary calls (`retain_not_outranked`).
+/// The candidates of `indices` that kotlinc's overload resolution keeps: the most specific
+/// declarations among them, as for an ordinary call, never an exact-fit count.
 pub(super) fn retain_ranked<T>(
     source: &dyn SymbolSource,
     items: &[T],
@@ -792,19 +791,9 @@ pub(super) fn retain_ranked<T>(
         let declaration = &ranked(candidate).declaration;
         (None, &declaration.params[..], declaration.generic, None)
     });
-    let subset = indices
+    let mut remaining = indices
         .iter()
-        .map(|index| &items[*index])
-        .collect::<Vec<_>>();
-    let kept = crate::symbol_resolver::retain_not_outranked(
-        source,
-        &subset,
-        |candidate| ranked(candidate).score.0,
-        |candidate| shape(candidate),
-    );
-    let mut remaining = kept
-        .into_iter()
-        .map(|position| (indices[position], subset[position]))
+        .map(|index| (*index, &items[*index]))
         .collect::<Vec<_>>();
     // The shared shape tie-break between equally specific declarations: a fixed arity beats a
     // vararg, then fewer omitted defaults.
