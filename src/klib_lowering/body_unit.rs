@@ -1819,7 +1819,10 @@ impl<'s> CallLinker for Linker<'_, 's> {
         };
         let name = Box::<str>::from(name);
         let linked = self.link_local_function(ir, getter)?;
-        let Callee::Local(getter) = linked.callee else {
+        let Callee::Local {
+            function: getter, ..
+        } = linked.callee
+        else {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "a property private to its file whose getter is not a function of this unit",
             ));
