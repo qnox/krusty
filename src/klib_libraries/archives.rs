@@ -503,6 +503,10 @@ impl<'a> OpenedKlibLibraries<'a> {
                                 .chain(
                                     inventory
                                         .struct_member_accessor_signatures(&record.module)
+                                        .chain(
+                                            inventory
+                                                .dereferencing_getter_signatures(&record.module),
+                                        )
                                         .map(KlibIrSignature::Accessor),
                                 ),
                         )

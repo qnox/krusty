@@ -981,6 +981,18 @@ impl BodyLowering<'_> {
                         linked.callee = Callee::Local(provider);
                         linked.parameter_defaults = supplied.parameter_defaults;
                     }
+                    // A supplier of another library exports no entry of its own: the forwarder
+                    // the unit declares for it fills the defaults and dispatches through its
+                    // slot, which the local override implements.
+                    (Callee::Local(_), Callee::External { .. }) => {
+                        if let Some(function) = self
+                            .linker
+                            .default_forwarder(self.ir, &supplier, &supplied)?
+                        {
+                            linked.callee = Callee::Local(function);
+                            linked.parameter_defaults = supplied.parameter_defaults;
+                        }
+                    }
                     _ => {}
                 }
             }
