@@ -1707,6 +1707,17 @@ fn native_official_dependency_inline_bound_of_a_private_nested_classifier_runs()
     );
 }
 
+/// A library body reads top-level properties declared nullable whose initializers are constants.
+#[test]
+fn native_official_dependency_reads_a_nullable_top_level_property_initialized_by_a_constant_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyReadsANullableTopLevelPropertyInitializedByAConstant.kt"
+        ),
+        "DependencyReadsANullableTopLevelPropertyInitializedByAConstant",
+    );
+}
+
 /// A library body holds function references that kotlinc adapts to their expected function type.
 #[test]
 fn native_official_dependency_adapted_function_references_run() {
