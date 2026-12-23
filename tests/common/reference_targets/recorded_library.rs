@@ -104,36 +104,3 @@ pub(crate) fn collect_files(root: &Path, dir: &Path, files: &mut BTreeMap<String
         }
     }
 }
-
-/// One recording source per library: its position and a digest of every file it holds, by
-/// relative path, or of its bytes when it is a packed `.klib`. The scratch directory a library
-/// sits in is not part of its identity.
-pub(crate) fn library_identities(libraries: &[&Path]) -> Vec<(String, String)> {
-    libraries
-        .iter()
-        .enumerate()
-        .map(|(index, library)| {
-            let mut files = BTreeMap::new();
-            if library.is_file() {
-                files.insert(
-                    String::new(),
-                    std::fs::read(library)
-                        .unwrap_or_else(|error| panic!("read {}: {error}", library.display())),
-                );
-            } else {
-                collect_files(library, library, &mut files);
-            }
-            assert!(
-                !files.is_empty(),
-                "{} holds no KLIB entries",
-                library.display()
-            );
-            let parts = files
-                .iter()
-                .flat_map(|(name, bytes)| [name.as_bytes(), bytes.as_slice()])
-                .collect::<Vec<_>>();
-            let digest = crate::common::byte_dump::fingerprint_parts(&parts);
-            (format!("library-{index}"), format!("{digest:032x}"))
-        })
-        .collect()
-}

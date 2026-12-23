@@ -20,7 +20,7 @@ use std::process::Command;
 
 use krusty::compilation_target::CompilationTarget;
 
-use crate::reference_invocation_support::{collect_files, library_identities};
+use crate::reference_invocation_support::collect_files;
 use crate::reference_recording_support::{
     kotlin_native_program_arguments, kotlin_native_root, recorded, run_program_bounded,
 };
@@ -365,4 +365,37 @@ fn text(files: &BTreeMap<String, Vec<u8>>, name: &str) -> String {
         .get(name)
         .unwrap_or_else(|| panic!("the recorded outcome holds {name}"));
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// One recording source per library: its position and a digest of every file it holds, by
+/// relative path, or of its bytes when it is a packed `.klib`. The scratch directory a library
+/// sits in is not part of its identity.
+fn library_identities(libraries: &[&Path]) -> Vec<(String, String)> {
+    libraries
+        .iter()
+        .enumerate()
+        .map(|(index, library)| {
+            let mut files = BTreeMap::new();
+            if library.is_file() {
+                files.insert(
+                    String::new(),
+                    std::fs::read(library)
+                        .unwrap_or_else(|error| panic!("read {}: {error}", library.display())),
+                );
+            } else {
+                collect_files(library, library, &mut files);
+            }
+            assert!(
+                !files.is_empty(),
+                "{} holds no KLIB entries",
+                library.display()
+            );
+            let parts = files
+                .iter()
+                .flat_map(|(name, bytes)| [name.as_bytes(), bytes.as_slice()])
+                .collect::<Vec<_>>();
+            let digest = crate::common::byte_dump::fingerprint_parts(&parts);
+            (format!("library-{index}"), format!("{digest:032x}"))
+        })
+        .collect()
 }
