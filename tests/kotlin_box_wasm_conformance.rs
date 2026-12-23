@@ -1034,6 +1034,14 @@ fn wasm_subclass_and_library_iterator_share_a_primitive_iterator_type() {
 }
 
 #[test]
+fn wasm_array_list_ensure_capacity_matches_the_jvm() {
+    expect_wasm_box(
+        include_str!("box_regressions/arrayListEnsureCapacityGrowth.kt"),
+        "arrayListEnsureCapacityGrowth",
+    );
+}
+
+#[test]
 fn wasm_a_hash_set_copies_the_collection_it_is_given() {
     expect_wasm_box(
         include_str!("box_regressions/hashSetCopyConstructor.kt"),
@@ -1334,6 +1342,27 @@ fn wasm_library_reads_the_name_of_a_function_reference_runs() {
             lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
             Outcome::Pass,
             "a library read of a function reference name on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_library_compares_a_smart_cast_floating_point_operand_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodyComparesSmartCastFloatingPoint.kt");
+    let stem = "DependencyBodyComparesSmartCastFloatingPoint";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the smart-cast floating-point module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library comparison of a smart-cast floating-point operand on {}",
             target.name()
         );
     }
