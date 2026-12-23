@@ -428,6 +428,7 @@ impl AnalysisResponse {
                         4 => DiagnosticKind::Actualization,
                         5 => DiagnosticKind::PluginRefusal,
                         6 => DiagnosticKind::InternalInvariant,
+                        7 => DiagnosticKind::Lowering,
                         _ => DiagnosticKind::Compiler,
                     },
                     msg: diagnostic.message,
