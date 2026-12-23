@@ -490,6 +490,12 @@ pub(super) fn declarations(
             state.declarations.push((declaration_target, realization));
             continue;
         }
+        // `isInitialized` of a `lateinit` property is lowered to a null check of its field, so
+        // its own body is never emitted or reached.
+        if crate::klib_lowering::is_lateinit_initialization(selected) {
+            state.declarations.push((declaration_target, realization));
+            continue;
+        }
         // A counted loop over a collection's or text's indices reads the receiver's size, which
         // the loop's lowering calls in its place.
         if let Some(member) = crate::klib_lowering::indices_bound_member(selected, bodies)
@@ -1969,6 +1975,7 @@ fn walk_value_class_overrides(
 mod tests {
     use super::*;
     use crate::ir::{IrFile, IrFunction};
+    use crate::symbol_source::SymbolSource;
     use crate::types::Ty;
 
     #[test]
@@ -2012,5 +2019,47 @@ mod tests {
             .map(|(_, target, _)| target)
             .collect::<HashSet<_>>();
         assert_eq!(actual, expected);
+    }
+
+    /// The Compose runtime's `Recomposer` members that no provider records are called by a body of
+    /// any class, and by a top-level function, of their library: the emission walk resolves each
+    /// to `Recomposer` from a caller that is another class and from a caller that is none, and
+    /// refuses the same member when it is private (only its own class calls those).
+    #[test]
+    fn an_unrecorded_member_is_emitted_with_its_class_for_any_caller() {
+        let (libraries, recomposer, members) =
+            crate::klib_libraries::tests::unrecorded_members::recomposer_unrecorded_members();
+        let bodies = libraries.declaration_bodies();
+        let other = libraries
+            .klib_body_class_contract(crate::types::type_name(
+                "androidx/compose/runtime/CompositionImpl",
+            ))
+            .expect("the runtime publishes CompositionImpl");
+        assert_ne!(other.classifier, recomposer.classifier);
+        let mut internal = 0;
+        for identity in &members {
+            let from_top_level = unpublished_member_class(&libraries, bodies, identity);
+            if is_private_member(bodies, identity) {
+                assert!(
+                    from_top_level.is_none(),
+                    "{identity:?} is private, so no top-level function calls it"
+                );
+                continue;
+            }
+            internal += 1;
+            let from_top_level = from_top_level.unwrap_or_else(|| {
+                panic!("{identity:?} is internal, so a top-level body may call it")
+            });
+            let from_other_class =
+                private_member_class(&libraries, bodies, identity, other.clone()).unwrap_or_else(
+                    || panic!("{identity:?} is internal, so another class's body may call it"),
+                );
+            assert_eq!(from_top_level.classifier, recomposer.classifier);
+            assert_eq!(from_other_class.classifier, recomposer.classifier);
+        }
+        assert!(
+            internal > 0,
+            "Recomposer declares an internal member with a body that no provider records"
+        );
     }
 }

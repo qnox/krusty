@@ -645,9 +645,6 @@ pub struct OverriddenCallRealization {
 pub enum OverriddenCallKind {
     Function,
     PropertyGetter,
-    /// The class's own forwarder of a member it delegates to an interface delegate. Its result is
-    /// the forwarder's declared result, which needs no narrowing back to the selected declaration's.
-    DelegatedForwarder,
 }
 
 #[derive(Clone, Debug)]
