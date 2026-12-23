@@ -905,14 +905,24 @@ impl Emitter<'_> {
             // The implicit return of a value body carries the line its result ends on, which an
             // inlined call ending the body made the line mapper forget (`{ xs.map { … } }`). A
             // reference's adapter returns on the reference's own line, marked at its start.
+            // The body block's own end is the lambda's `}`. A block inside it that the lowering
+            // built around the returned expression (a `when` with a subject) ends where that
+            // expression does, which its value alone does not record.
             let mut tail = inline_body;
+            let mut expression_end = None;
             while let IrExpr::Block {
                 value: Some(value), ..
             } = self.ir.expr(tail)
             {
                 tail = *value;
+                expression_end = self.ir.end_line(tail).or(expression_end);
             }
-            if let Some(line) = self.ir.end_line(tail).filter(|_| reference_line.is_none()) {
+            if let Some(line) = self
+                .ir
+                .end_line(tail)
+                .or(expression_end)
+                .filter(|_| reference_line.is_none())
+            {
                 self.mark_expression_line(tail, line, &mut scratch);
             }
             self.cast_lambda_result(declared_result, result, &mut scratch)

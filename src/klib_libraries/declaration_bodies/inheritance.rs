@@ -183,6 +183,38 @@ impl KlibDeclarationBodies {
         Ok(())
     }
 
+    /// The nearest declaration the function `identity` overrides that declares a default, when
+    /// `identity` itself is an override: a call leaving such a parameter out reaches the default
+    /// through that declaration, while the override stays the selected callee.
+    pub(crate) fn inherited_defaults_supplier(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> Result<Option<KlibPublicIdSignature>, &'static str> {
+        let Some((_, declaration)) = self.function(identity) else {
+            return Ok(None);
+        };
+        let mut overridden = Vec::new();
+        for symbol in &declaration.overridden {
+            let signature = member_signature(&symbol.signature)
+                .ok_or("an override names a declaration that is not a member")?;
+            for found in self.overridden_closure(&identity.module, &signature)? {
+                if !overridden.contains(&found) {
+                    overridden.push(found);
+                }
+            }
+        }
+        for found in overridden {
+            let declares = self
+                .function(&found)
+                .is_some_and(|(_, function)| function.declares_default());
+            if let (true, KlibDeclarationSignature::Public(public)) = (declares, &found.declaration)
+            {
+                return Ok(Some(public.clone()));
+            }
+        }
+        Ok(None)
+    }
+
     /// Every serialized declaration the fake override `declaration` inherits, through each
     /// direct supertype of its declaring class until a serialized declaration is reached.
     fn inherited(
@@ -376,6 +408,12 @@ impl KlibDeclarationBodies {
                 .iter()
                 .flat_map(|member| member_functions(interface_arena, member))
                 .filter(|function| !function.constructor)
+                // A private member is not inherited: it is no declaration a subclass implements
+                // and no fake override of it exists.
+                .filter(|function| {
+                    crate::metadata::semantic::declaration_visibility(function.base.flags)
+                        != crate::types::Visibility::Private
+                })
             {
                 let Some(member) = key(function) else {
                     continue;

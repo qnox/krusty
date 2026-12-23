@@ -256,13 +256,12 @@ use type_parameter_signatures::{jvm_class_signature, jvm_type_params};
 use super::method_parameters::OwnerConstructorPrefix;
 pub(crate) use checked_facts::{CheckedEmitFacts, EmitMetadata};
 pub(super) use declaration_types::function_descriptor;
+pub(crate) use declaration_types::jvm_function_params;
 pub(crate) use declaration_types::jvm_tys;
 pub(super) use declaration_types::{class_ctor_jvm_tys, secondary_prefix_jvm_tys};
 use declaration_types::{field_jvm_tys, jvm_declared_ty, jvm_value_ty, signature_function_params};
 use declaration_types::{instance_jvm_ty, ir_method_desc};
-use declaration_types::{
-    ir_type_desc, jvm_function_params, jvm_is_erased_top, local_variable_desc,
-};
+use declaration_types::{ir_type_desc, jvm_is_erased_top, local_variable_desc};
 use frame_map::{FrameKey, TempRole};
 use inline_body_emission::collect_body_var_types;
 use inline_call::{bind_inline_handlers, parse_descriptor_params, InlineStaticTarget};
@@ -499,6 +498,8 @@ pub(super) struct EmitEnv<'a> {
     local_delegate_access: &'a crate::local_delegate_accessors::HelperAccess,
     /// Per-call JVM placeholder/mask/marker plans produced during default-call realization.
     default_call_operands: &'a crate::default_call_operands::DefaultCallOperands,
+    /// The functions the JVM lowered its generated members into.
+    generated_members: &'a crate::generated_members::GeneratedMembers,
     /// Metadata's direct declaration inventory, using this IR's realized class identities.
     nested_classifiers: krusty::metadata::class_declarations::NestedClassifierInventory<'a>,
     /// File-wide `InnerClasses` candidates prepared once from stable classifier identities.
@@ -1039,6 +1040,7 @@ fn emit_pass(
         .classes
         .iter()
         .flat_map(|c| c.methods.iter().copied())
+        .chain(env.generated_members.functions())
         .collect();
     let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
     when_mappings::seed(ir, facade, &contexts, env.run);
@@ -1546,16 +1548,6 @@ fn emit_scheduled_member(
             env,
         );
         seed_value_class_method_locals(byte_parity, ir, c, fid, cw);
-        if ir.function_reference_access_bridges.contains(&fid) {
-            access_bridges::emit_function_reference_access_bridge(
-                ir,
-                fid,
-                fq_name,
-                cw,
-                false,
-                static_accessors::class_declaration_line(c),
-            );
-        }
         bridge_emission::emit_value_class_interface_entries(
             ir,
             c,
@@ -2605,16 +2597,6 @@ fn emit_interface_class(
                 &mut cw,
                 env,
             );
-            if ir.function_reference_access_bridges.contains(&fid) {
-                access_bridges::emit_function_reference_access_bridge(
-                    ir,
-                    fid,
-                    &fq_name,
-                    &mut cw,
-                    true,
-                    static_accessors::class_declaration_line(c),
-                );
-            }
             // A PRIVATE default stays a plain private instance method: kotlinc gives it no bridge,
             // no holder entry, and no forwarders anywhere (measured: an interface whose only body
             // is private has NO `$DefaultImpls` at all). A synthesized erasure bridge or an
@@ -2708,6 +2690,7 @@ fn emit_interface_class(
     // The synthetic accessors of private statics come next, then the `access$…$jd` bridges
     // (kotlinc's order): declared bodies first, then the republished surface for inherited
     // defaults this interface does not redeclare.
+    access_bridges::emit_function_reference_bridges(ir, c, facade, &mut cw, env);
     static_accessors::emit(
         ir,
         env.run,
@@ -3021,16 +3004,6 @@ fn emit_enum_class(
                     cw,
                     env,
                 );
-                if ir.function_reference_access_bridges.contains(&fid) {
-                    access_bridges::emit_function_reference_access_bridge(
-                        ir,
-                        fid,
-                        &fq,
-                        cw,
-                        false,
-                        static_accessors::class_declaration_line(c),
-                    );
-                }
                 // A defaulted member needs its `<name>$default` synthetic here too. The enum writer is a
                 // separate path from `emit_class`, so a member declared `fun m(a: Int = 1)` on an enum
                 // silently had no stub at all — a call omitting the argument had nothing to dispatch to.
@@ -3188,6 +3161,7 @@ fn emit_enum_class(
     jvm_static_members::emit_companion_bridges(ir, c, &mut cw, env);
     bridge_emission::emit_bridges(ir, c, &mut cw, env);
     constructor_accessors::emit_sealed_accessors(ir, c, &fq, &mut cw);
+    access_bridges::emit_function_reference_bridges(ir, c, facade, &mut cw, env);
     static_accessors::emit(
         ir,
         env.run,
@@ -4701,14 +4675,10 @@ impl<'a> Emitter<'a> {
                 match local_updates::iinc_delta(self.ir, e, var, value, jt) {
                     Some(delta) if !deferred => code.iinc(self.slots[&var].0, delta),
                     _ => {
-                        let (source, keep_erased_invoke) =
-                            self.emit_assignment_operand(value, jt, code);
                         // Coerced to the slot's type as the initializer is: a value of another
                         // class is cast to the declared one, which is what a join of the two
                         // stores reads back. The erased invoke already left `Object`.
-                        if !keep_erased_invoke {
-                            self.adapt_physical_operand_for(value, source, jt, code);
-                        }
+                        self.emit_adapted_assignment_operand(value, jt, deferred, code);
                         // An inlined `return` stores on the return's line, after the value.
                         self.mark_expression_start(e, code);
                         let slot = self.activate_inline_return_frame_result(var, jt);
@@ -4741,13 +4711,6 @@ impl<'a> Emitter<'a> {
 
     fn emit_value(&mut self, e: u32, code: &mut CodeBuilder) {
         self.with_copied_private_access(e, |emitter| emitter.emit_value_expression(e, code));
-    }
-
-    fn with_parameter_default<T>(&mut self, emit: impl FnOnce(&mut Self) -> T) -> T {
-        let saved = std::mem::replace(&mut self.in_default_argument, true);
-        let result = emit(self);
-        self.in_default_argument = saved;
-        result
     }
 
     fn completes_bottom_value(&self, expression: u32) -> bool {
@@ -5872,6 +5835,7 @@ mod invariant_tests {
                 default_call_operands: &default_call_operands,
                 sam_wrapper_realizations: &sam_wrapper_realizations,
                 local_delegate_access: &local_delegate_access,
+                generated_members: &crate::generated_members::GeneratedMembers::default(),
             },
             &EmitOptions::default(),
             run,

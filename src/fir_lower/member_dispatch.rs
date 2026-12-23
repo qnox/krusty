@@ -6,6 +6,14 @@ use crate::ir::ExprId;
 use crate::types::TyKind;
 use crate::types::TypeName;
 
+/// The direct classifier a resolved receiver type names, never a type parameter's upper bound.
+pub(super) fn static_class(ty: Option<crate::fir::ResolvedTy>) -> Option<TypeName> {
+    match ty?.get().non_null().kind() {
+        TyKind::Obj(class, _) => Some(class),
+        _ => None,
+    }
+}
+
 impl BodyLowering<'_> {
     /// Apply the runtime subclass authenticated by a stable enum-entry declaration.
     pub(super) fn apply_enum_entry_receiver(
@@ -71,30 +79,22 @@ impl BodyLowering<'_> {
     /// selected the member through. A receiver of any other type (a type parameter) gives none.
     pub(super) fn dispatch_class(&self, receiver: Option<FirReceiver>) -> Option<TypeName> {
         let receiver = receiver?;
-        let ty = match receiver.conversion.map(|conversion| conversion.kind) {
+        match receiver.conversion.map(|conversion| conversion.kind) {
             Some(FirConversionKind::SmartCast { to, .. } | FirConversionKind::BoundView { to }) => {
-                to.get()
+                static_class(Some(to))
             }
-            _ => return self.unconverted_dispatch_class(receiver.value),
-        };
-        match ty.non_null().kind() {
-            TyKind::Obj(class, _) => Some(class),
-            _ => None,
+            _ => self.unconverted_dispatch_class(receiver.value),
         }
     }
 
     /// The static class of an unconverted receiver.
     fn unconverted_dispatch_class(&self, receiver: crate::fir::FirExprId) -> Option<TypeName> {
-        let expression = self.body.expr(receiver)?;
-        match expression.ty.get().non_null().kind() {
-            TyKind::Obj(class, _) => Some(class),
-            _ => None,
-        }
+        static_class(self.body.expr(receiver).map(|expression| expression.ty))
     }
 
     /// The class a resolved receiver type names, when it is a classifier.
     pub(super) fn static_class(ty: Option<crate::fir::ResolvedTy>) -> Option<TypeName> {
-        ty.and_then(|ty| ty.get().non_null().obj_internal())
+        static_class(ty)
     }
 
     pub(super) fn record_dispatch_class(&mut self, call: ExprId, class: Option<TypeName>) {
