@@ -22,6 +22,7 @@ use crate::libraries::KlibDeclarationSignature;
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::klib_ir::tree::{
     KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrMemberAccess, KlibIrStatement,
+    KlibIrTypeOperator,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::{EqualityMode, Ty, TyKind};
@@ -576,8 +577,16 @@ impl BodyLowering<'_> {
         negated: bool,
     ) -> Lowered<ExprId> {
         let (lhs, rhs) = binary_operands(access, ty)?;
-        let lhs = self.expression(lhs)?;
-        let rhs = self.expression(rhs)?;
+        let (lhs, rhs) = match operator {
+            // `ieee754equals` compares two values of its own floating-point operand type, so an
+            // operand the serialized body reads at the nullable type is the smart cast the
+            // checker proved non-null there, as it is for any other builtin's operand.
+            BuiltinOperator::Ieee754Equals { operand } => (
+                self.ieee754_operand(lhs, operand)?,
+                self.ieee754_operand(rhs, operand)?,
+            ),
+            _ => (self.expression(lhs)?, self.expression(rhs)?),
+        };
         let mode = EqualityMode::of_source_operands(self.lowered_type(lhs), self.lowered_type(rhs));
         let op = match (negated, operator) {
             (false, BuiltinOperator::Identical) => IrBinOp::RefEq,
@@ -627,6 +636,28 @@ impl BodyLowering<'_> {
             ) => {
                 unreachable!("only an equality operator is lowered as an equality")
             }
+        }
+    }
+
+    fn ieee754_operand(&mut self, id: KlibIrExprId, operand: Ty) -> Lowered<ExprId> {
+        let written = self.ty(self.arena.expr(id), "an IEEE 754 equality operand")?;
+        if written == Ty::nullable(operand) {
+            // A smart cast to the nullable type of a value a type test proved non-null: the
+            // operand is the value itself read at the floating-point type.
+            if let KlibIrExprKind::TypeOperator {
+                operator: KlibIrTypeOperator::ImplicitCast,
+                argument,
+                ..
+            } = self.arena.expr(id).kind
+            {
+                if self.is_null_proven_read(argument) {
+                    let value = self.expression(argument)?;
+                    return self.implicit_cast_of(value, operand, operand);
+                }
+            }
+            self.operand(id, operand)
+        } else {
+            self.expression(id)
         }
     }
 
@@ -858,30 +889,34 @@ impl BodyLowering<'_> {
 
     /// The call without dispatch of `function`, the method this unit emits for the `qualifier`'s
     /// member, on `receiver`: the dependency member it implements is the `super` call's
-    /// declaration.
+    /// declaration. A method that implements none has no such call, which is `None`.
     fn super_callee(
         &self,
         function: crate::ir::FunId,
         qualifier: crate::types::TypeName,
         receiver: ExprId,
-    ) -> Lowered<Callee> {
+    ) -> Lowered<Option<Callee>> {
         let mut implemented = self
             .ir
             .dependency_methods
             .iter()
             .filter(|(_, &method)| method == function)
             .map(|(&declaration, _)| declaration);
-        let (Some(declaration), None) = (implemented.next(), implemented.next()) else {
-            return Err(mismatch(
-                "a `super` call's member is not exactly one method of its class",
-            ));
+        let declaration = match (implemented.next(), implemented.next()) {
+            (None, _) => return Ok(None),
+            (Some(declaration), None) => declaration,
+            (Some(_), Some(_)) => {
+                return Err(mismatch(
+                    "a `super` call's member implements more than one dependency member",
+                ));
+            }
         };
         let dispatch_owner = self
             .lowered_type(receiver)
             .kotlin_class_internal()
             .ok_or_else(|| mismatch("a `super` call's receiver is not a class instance"))?;
         let declared = &self.ir.functions[function as usize];
-        Ok(Callee::Super {
+        Ok(Some(Callee::Super {
             qualifier,
             owner: qualifier,
             dispatch_owner,
@@ -898,7 +933,7 @@ impl BodyLowering<'_> {
             )),
             defaults: Vec::new(),
             source_member: None,
-        })
+        }))
     }
 
     /// The call without dispatch of the dependency member `target`, which the unit realizes
@@ -977,8 +1012,31 @@ impl BodyLowering<'_> {
                         linked.callee = Callee::Local(provider);
                         linked.parameter_defaults = supplied.parameter_defaults;
                     }
+                    // A supplier of another library exports no entry of its own: the forwarder
+                    // the unit declares for it fills the defaults and dispatches through its
+                    // slot, which the local override implements.
+                    (Callee::Local(_), Callee::External { .. }) => {
+                        if let Some(function) = self
+                            .linker
+                            .default_forwarder(self.ir, &supplier, &supplied)?
+                        {
+                            linked.callee = Callee::Local(function);
+                            linked.parameter_defaults = supplied.parameter_defaults;
+                        }
+                    }
                     _ => {}
                 }
+            }
+        }
+        // A call that leaves a bodyless member's argument to its default runs the forwarder that
+        // fills it: such a member exports no default-argument entry of its own.
+        if arguments(access)
+            .iter()
+            .skip(usize::from(linked.receiver.is_some()))
+            .any(Option::is_none)
+        {
+            if let Some(function) = self.linker.default_forwarder(self.ir, callee, &linked)? {
+                linked.callee = Callee::Local(function);
             }
         }
         self.linked_call(linked, access, ty)
@@ -1105,12 +1163,20 @@ impl BodyLowering<'_> {
         };
         // A linked local function or a published dependency can fill omitted arguments at its
         // default entry. Preserve the omitted parameter indices for the target to realize.
+        // A member of a class the target realizes, linked as the static forwarder that takes its
+        // receiver first, passes the receiver as the leading argument, ahead of every ordinal.
+        let forwards_receiver = matches!(&callee, Callee::Local(function) if self.ir.facts(*function).forwards_receiver);
         if !operands.omitted.is_empty() {
             match &mut callee {
                 Callee::Local(function) => {
+                    let shift = u32::from(forwards_receiver);
                     callee = Callee::LocalWithDefaults {
                         function: *function,
-                        defaults: operands.omitted.into_boxed_slice(),
+                        defaults: operands
+                            .omitted
+                            .iter()
+                            .map(|ordinal| ordinal + shift)
+                            .collect(),
                     };
                 }
                 Callee::External { defaults, .. } => *defaults = operands.omitted,
@@ -1118,6 +1184,11 @@ impl BodyLowering<'_> {
             }
         }
         let (mut dispatch_receiver, mut args) = (operands.receiver, operands.args);
+        if forwards_receiver {
+            if let Some(receiver) = dispatch_receiver.take() {
+                args.insert(0, receiver);
+            }
+        }
         if matches!(&callee, Callee::Local(function) if self.ir.js_externals.contains_key(function))
         {
             if let Some(receiver) = dispatch_receiver.take() {
@@ -1133,8 +1204,15 @@ impl BodyLowering<'_> {
         // names the dependency member the method implements, which is called without dispatch.
         if let (CallDispatch::Direct(direct), Some(receiver)) = (&dispatch, dispatch_receiver) {
             match &callee {
+                // A method of the unit's own class that implements no dependency member, open or
+                // not, has no member to name: its `super` call is the direct call of the method
+                // that the unit's own call of it already is.
                 Callee::Local(function) if self.ir.overridable_method(*function).is_some() => {
-                    callee = self.super_callee(*function, direct.qualifier, receiver)?;
+                    if let Some(super_callee) =
+                        self.super_callee(*function, direct.qualifier, receiver)?
+                    {
+                        callee = super_callee;
+                    }
                 }
                 Callee::External {
                     target,
@@ -1164,7 +1242,11 @@ impl BodyLowering<'_> {
                 .map(|slot| (slot, receiver)),
             // A member call leaving arguments to their defaults is a method call whatever the
             // member's modality, as a source call of one is: its entry decides how it dispatches.
-            (Callee::LocalWithDefaults { function, .. }, Some(receiver)) => {
+            // An inline member has no entry: the call expands its body, defaults included, and
+            // dispatches through no slot, as `overridable_method` decides for a call without any.
+            (Callee::LocalWithDefaults { function, .. }, Some(receiver))
+                if !self.ir.inline_only_fns.contains(function) =>
+            {
                 self.ir.method_slot(*function).map(|slot| (slot, receiver))
             }
             _ => None,

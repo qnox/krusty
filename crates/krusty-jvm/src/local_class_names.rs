@@ -344,7 +344,7 @@ fn realized_parents(
     let mut named = None;
     let mut unwrapped = enclosure;
     while let Some(IrEnclosure::Lambda(function)) = unwrapped {
-        unwrapped = ir.lambda_enclosures.get(&function).copied();
+        unwrapped = ir.lambda_written_in(function);
     }
     let in_default_wrapper = matches!(unwrapped, Some(IrEnclosure::DefaultFunction(_)));
     if let Some(IrEnclosure::Function(function) | IrEnclosure::DefaultFunction(function)) =

@@ -1,6 +1,6 @@
 //! Physical JVM emission of one common-IR value node.
 
-use krusty::ir::{Callee, IrExpr, IrTypeOp};
+use krusty::ir::{Callee, IrExpr, IrTypeOp, NullCheck, NullCheckSite};
 use krusty::jvm::classfile::CodeBuilder;
 use krusty::jvm::names::{method_descriptor, type_descriptor};
 use krusty::types::Ty;
@@ -14,7 +14,7 @@ use super::{
     method_defaults, native_unsigned_impl_target, parse_descriptor_params,
     physical_call_result_words, prim_newarray_atype, push_zero, singleton_instance_load,
     slot_words, try_emission, ty_from_descriptor_ret, vararg, JvmDefaultMode, LambdaClassPlan,
-    LambdaMode, PropertyOperation, LMF_METAFACTORY_DESC,
+    LambdaMode, PropertyOperation, TempRole, LMF_METAFACTORY_DESC,
 };
 
 mod virtual_call;
@@ -218,7 +218,7 @@ impl super::Emitter<'_> {
                 receiver,
                 class,
                 index,
-            } => self.emit_get_field(*receiver, *class, *index, code),
+            } => self.emit_get_field(e, *receiver, *class, *index, code),
             IrExpr::LateinitInitialized {
                 receiver,
                 class,
@@ -244,7 +244,7 @@ impl super::Emitter<'_> {
                 ctor_params,
                 declared_params: _,
                 ctor_desc,
-                external_target: _,
+                external_target,
                 defaults: default_parameters,
                 default_prefix_count,
             } => {
@@ -280,6 +280,16 @@ impl super::Emitter<'_> {
                 //    as `Ty`s — arg words come from each argument's own value type; OR
                 //  - the known parameter types: the node's `ctor_params`, else the named in-IR class's
                 //    primary-ctor field types.
+                let mask_shift = if default_parameters.is_empty() {
+                    0
+                } else {
+                    super::constructor_defaults::construction_default_mask_shift(
+                        self.ir,
+                        e,
+                        *internal,
+                        *external_target,
+                    )
+                };
                 let (desc, use_accessor, base_parameter_count, source_parameter_count) =
                     if let Some(d) = ctor_desc {
                         debug_assert!(default_parameters.is_empty());
@@ -327,7 +337,7 @@ impl super::Emitter<'_> {
                         if !default_parameters.is_empty() {
                             field_tys.extend(std::iter::repeat_n(
                                 Ty::Int,
-                                default_mask_count(source_parameter_count),
+                                default_mask_count(mask_shift + source_parameter_count),
                             ));
                             field_tys.push(Ty::obj("kotlin/jvm/internal/DefaultConstructorMarker"));
                         }
@@ -442,6 +452,7 @@ impl super::Emitter<'_> {
                     emit_constructor_default_arguments(
                         default_parameters,
                         source_parameter_count,
+                        mask_shift,
                         code,
                         self.cw,
                     );
@@ -507,6 +518,7 @@ impl super::Emitter<'_> {
                     emit_constructor_default_arguments(
                         default_parameters,
                         source_parameter_count,
+                        mask_shift,
                         code,
                         self.cw,
                     );
@@ -740,6 +752,7 @@ impl super::Emitter<'_> {
                         } else {
                             self.cw.methodref(&owner, &name, &desc)
                         };
+                        self.record_callee_inner_descriptor_for(e, m, &desc, 0);
                         self.mark_call_start(e, code);
                         code.invokespecial(m, aw, physical_call_result_words(ret));
                     }
@@ -772,10 +785,12 @@ impl super::Emitter<'_> {
                     if is_iface {
                         // Dispatch through an interface — `invokeinterface I.m`.
                         let m = self.cw.interface_methodref(&owner, &name, &desc);
+                        self.record_callee_inner_descriptor_for(e, m, &desc, 0);
                         self.mark_call_start(e, code);
                         code.invokeinterface(m, aw, physical_call_result_words(invoke_ret));
                     } else {
                         let m = self.cw.methodref(&owner, &name, &desc);
+                        self.record_callee_inner_descriptor_for(e, m, &desc, 0);
                         self.mark_call_start(e, code);
                         code.invokevirtual(m, aw, physical_call_result_words(invoke_ret));
                     }
@@ -1201,6 +1216,12 @@ impl super::Emitter<'_> {
                     } else {
                         self.cw.methodref(&owner, &name, &descriptor)
                     };
+                    self.record_callee_inner_descriptor_for(
+                        e,
+                        m,
+                        &descriptor,
+                        leading_non_argument_operands,
+                    );
                     self.mark_call_start(e, code);
                     code.invokestatic(m, aw, slot_words(ret) as i32);
                     self.guard_private_lateinit_read(e, &descriptor, code);
@@ -1265,6 +1286,7 @@ impl super::Emitter<'_> {
                         } else {
                             self.cw.methodref(&owner, &name, &descriptor)
                         };
+                        self.record_callee_inner_descriptor_for(e, m, &descriptor, 0);
                         self.mark_call_start(e, code);
                         code.invokespecial(m, aw, slot_words(ret) as i32);
                     }
@@ -1371,14 +1393,16 @@ impl super::Emitter<'_> {
                 erased,
                 kclass,
             } => {
-                self.emit_reified_class_token(name, *erased, code);
                 if *kclass {
+                    self.emit_reified_class_token(name, *erased, code);
                     let reflection = self.cw.methodref(
                         "kotlin/jvm/internal/Reflection",
                         "getOrCreateKotlinClass",
                         "(Ljava/lang/Class;)Lkotlin/reflect/KClass;",
                     );
                     code.invokestatic(reflection, 1, 1);
+                } else {
+                    self.emit_reified_java_class(name, *erased, code);
                 }
             }
             IrExpr::ReifiedTypeOp {
@@ -1755,7 +1779,24 @@ impl super::Emitter<'_> {
                         None
                     }
                     _ => {
+                        // kotlinc declares the checked value's temporary before evaluating it, so
+                        // the locals the operand allocates sit above that slot. A checked
+                        // extension receiver declares none.
+                        let reserved = matches!(
+                            check,
+                            NullCheck::Named {
+                                site: NullCheckSite::Value,
+                                ..
+                            }
+                        )
+                        .then(|| {
+                            self.frame
+                                .enter_temp(TempRole::PlatformValueCheck, Ty::obj("A"))
+                        });
                         self.emit_value(*operand, code);
+                        if let Some(reserved) = reserved {
+                            self.frame.leave_temp(reserved);
+                        }
                         None
                     }
                 };

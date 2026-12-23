@@ -142,9 +142,9 @@ mod reproduced_plugin_defects;
 mod sam_function_value_adapter;
 mod sam_target;
 mod type_tests;
-pub(crate) use type_tests::admits_null_at_runtime;
 #[cfg(test)]
 pub(crate) use type_tests::settled_instance_answer;
+pub(crate) use type_tests::{admits_null_at_runtime, SafeCastShape};
 mod source_debug;
 pub(crate) use source_debug::SourceDebug;
 mod static_properties;
@@ -537,6 +537,10 @@ pub enum IrExpr {
         /// A coercion whose operand type is already a subtype of the target, as the checker
         /// proved: it reads the operand's value as it is.
         upcast: bool,
+        /// The type flow narrowed a written cast's operand read to, when the checker proved one:
+        /// kotlinc keeps that implicit cast as the operand, and a backend whose representation
+        /// changes with it snapshots the operand for the null check instead of reading it again.
+        narrowed_operand: Option<Ty>,
         /// The parameter names the cast target's function types were written with, recorded by
         /// the checker for the `null cannot be cast` message. `None` when none was written.
         parameter_names: Option<Box<CastParameterNames>>,
@@ -587,12 +591,13 @@ pub enum IrExpr {
         /// suspension unless the value is still needed.
         named: bool,
     },
-    /// A built-in operator over primitive operands, carrying its checked zero-divisor outcome.
+    /// Built-in operator over primitive operands, with checked zero-divisor and operator provenance.
     PrimitiveBinOp {
         op: IrBinOp,
         lhs: ExprId,
         rhs: ExprId,
         zero_divisor: Option<ZeroDivisorCheck>,
+        source_operator: bool,
     },
     /// Source `==`/`!=` whose mode was fixed by checking. Inlining copies `mode` unchanged; a
     /// backend realizes it and does not choose IEEE versus structural equality from the operand
@@ -1065,7 +1070,7 @@ pub enum IrEnclosure {
     /// A suspend lambda's body. Whether the lambda is a scope of its own is the backend's: one it
     /// realizes as a class of its own encloses what the body declares, and otherwise the body's
     /// declarations belong to the scope the lambda is written in (see
-    /// [`IrFile::lambda_enclosures`]).
+    /// [`FunctionFacts::written_in`]).
     Lambda(FunId),
     /// A source property accessor. The common IR keeps the property identity and accessor role;
     /// each backend resolves that pair through its finalized property realization.
@@ -1377,14 +1382,10 @@ impl IrClass {
         self.fq_name
     }
 
-    /// A sealed classifier's direct subclasses in kotlinc's order: by simple name, then by path.
+    /// A sealed classifier's direct subclasses in kotlinc's order: lexicographical by Kotlin FQ name.
     pub fn sorted_sealed_subclasses(&self) -> Vec<TypeName> {
         let mut subclasses: Vec<TypeName> = self.sealed_subclasses.iter_ids().collect();
-        subclasses.sort_by(|a, b| {
-            a.nested_segment_ref()
-                .cmp(b.nested_segment_ref())
-                .then_with(|| a.path_cmp(*b))
-        });
+        subclasses.sort_by(|a, b| a.fq_name_cmp(*b));
         subclasses
     }
 
@@ -1483,6 +1484,21 @@ pub enum InlineLambdaPlacement {
     Invoked,
     /// The body hands it to an object it constructs, whose method runs the lambda's body.
     Retained,
+    /// The body does both: the lambda's body runs in the caller's frame at each invoke and again
+    /// in the method of the object, each as its own copy, as kotlinc's inliner splices it.
+    InvokedAndRetained,
+}
+
+impl InlineLambdaPlacement {
+    /// The lambda's body runs in the caller's frame.
+    pub fn runs_in_frame(self) -> bool {
+        matches!(self, Self::Invoked | Self::InvokedAndRetained)
+    }
+
+    /// The lambda's body runs in the method of an object the callee constructs.
+    pub fn runs_in_object(self) -> bool {
+        matches!(self, Self::Retained | Self::InvokedAndRetained)
+    }
 }
 
 /// One lowered source file (`IrFile`) — its arenas. Index-based, bulk-freeable.
@@ -1630,8 +1646,6 @@ pub struct IrFile {
     /// by expression id. A target that realizes one as a class of its own records that class's
     /// enclosure.
     pub callable_reference_enclosures: crate::fx_hash::HashMap<u32, IrEnclosure>,
-    /// The scope each [`IrEnclosure::Lambda`] lambda is written in, by the lambda's function.
-    pub lambda_enclosures: crate::fx_hash::HashMap<FunId, IrEnclosure>,
     /// Every lifting site the file's bodies declare (see [`crate::fir::FirLiftingSite`]), by
     /// sequence and source position: the step's source name, and whether it is lifted at all.
     pub lifting_sequences:

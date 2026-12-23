@@ -119,6 +119,35 @@ pub struct Contract {
 }
 
 impl Contract {
+    /// The parameters (or receiver) the declaration promises are not null once a call of it
+    /// returns normally: `returns() implies (value != null)`, as `requireNotNull` declares.
+    pub fn non_null_after_return(&self) -> Vec<ParamRef> {
+        fn conclude(condition: &Condition, proven: &mut Vec<ParamRef>) {
+            match condition {
+                Condition::IsNull {
+                    param,
+                    negated: true,
+                } => proven.push(*param),
+                Condition::And(left, right) => {
+                    conclude(left, proven);
+                    conclude(right, proven);
+                }
+                _ => {}
+            }
+        }
+        let mut proven = Vec::new();
+        for effect in &self.effects {
+            if let Effect::ConditionalReturns {
+                returns: ReturnsValue::Any,
+                conclusion,
+            } = effect
+            {
+                conclude(conclusion, &mut proven);
+            }
+        }
+        proven
+    }
+
     /// Map the temporary source type references produced by DSL decoding to semantic types.
     ///
     /// Pass 1 invokes this while the declaration's lexical type scope is live and then requires
@@ -340,6 +369,40 @@ impl PartialEq for ConditionType {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_returns_implies_not_null_contract_names_the_parameters_it_proves_non_null() {
+        let not_null = |param| Condition::IsNull {
+            param,
+            negated: true,
+        };
+        let contract = Contract {
+            effects: vec![
+                Effect::ConditionalReturns {
+                    returns: ReturnsValue::Any,
+                    conclusion: Condition::And(
+                        Box::new(not_null(ParamRef::Receiver)),
+                        Box::new(not_null(ParamRef::Param(1))),
+                    ),
+                },
+                Effect::ConditionalReturns {
+                    returns: ReturnsValue::Bool(true),
+                    conclusion: not_null(ParamRef::Param(0)),
+                },
+                Effect::ConditionalReturns {
+                    returns: ReturnsValue::Any,
+                    conclusion: Condition::IsNull {
+                        param: ParamRef::Param(2),
+                        negated: false,
+                    },
+                },
+            ],
+        };
+        assert_eq!(
+            contract.non_null_after_return(),
+            vec![ParamRef::Receiver, ParamRef::Param(1)]
+        );
+    }
     use crate::ast::Expr;
     use crate::diag::DiagSink;
     use crate::lexer::lex;

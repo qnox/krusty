@@ -21,6 +21,10 @@ pub(super) struct InnerClasses {
     /// Declared classes (such as continuations) that need declaring-class order when referenced
     /// without being retained unconditionally by their declaring class when elided.
     reference_only_declared: Rc<HashSet<String>>,
+    /// Each class declared in executable code of this file, with the realized scope its
+    /// `EnclosingMethod` names. The `declaring` map and every writer's `EnclosingMethod` read this
+    /// one computation.
+    enclosures: HashMap<TypeName, crate::ir_emit::RealizedEnclosure>,
     /// Source declaration visitation order, independent of emitted constructor evaluation.
     source_orders: Rc<HashMap<String, u32>>,
     /// Specialized lambdas regenerated at a call site. kotlinc's inliner copies the
@@ -294,6 +298,18 @@ impl InnerClasses {
         // kotlinc's `ClassCodegen` generates a class declared in executable code (including a
         // function's `ContinuationImpl`) from the class whose code declares it, and lists it there:
         // the class its `EnclosingMethod` names.
+        // Every class the file can write has its realized enclosure computed once here, including
+        // one an inline function of another source file declares when this file compiles it from
+        // that function's body.
+        let enclosures: HashMap<TypeName, crate::ir_emit::RealizedEnclosure> = ir
+            .classes
+            .iter()
+            .filter_map(|class| {
+                let enclosure =
+                    crate::ir_emit::class_enclosure(ir, override_results, class, facade)?;
+                Some((class.fq_name_id(), enclosure))
+            })
+            .collect();
         let mut declaring = HashMap::default();
         let mut reference_only_declared = HashSet::default();
         for (class_id, class) in ir.classes.iter().enumerate() {
@@ -304,9 +320,16 @@ impl InnerClasses {
             if declared_by_another_file(ir, class) || foreign_scope(ir, scope) {
                 continue;
             }
-            if let Some((owner, _)) =
-                crate::ir_emit::scope_enclosure(ir, override_results, scope, facade)
-            {
+            // A class with a recorded enclosure reads the realized scope computed above; a
+            // continuation class names the scope of the suspend function its machine drives.
+            let owner = match class.enclosure {
+                Some(_) => enclosures
+                    .get(&class.fq_name_id())
+                    .map(|(owner, _)| owner.clone()),
+                None => crate::ir_emit::scope_enclosure(ir, override_results, scope, facade)
+                    .map(|(owner, _)| owner),
+            };
+            if let Some(owner) = owner {
                 let fq_name = class.fq_name();
                 if class.enclosure.is_none()
                     && ir.jvm_continuation_functions.contains_key(&class_id)
@@ -330,6 +353,7 @@ impl InnerClasses {
             paths: Rc::new(paths),
             declaring: Rc::new(declaring),
             reference_only_declared: Rc::new(reference_only_declared),
+            enclosures,
             source_orders: Rc::new(source_orders),
             call_sites: Rc::new(call_site_regenerated_lambdas(ir)),
             copied_inline_holders: Rc::new(copied_inline_capture_holders(ir, facade, lambda_modes)),
@@ -341,6 +365,14 @@ impl InnerClasses {
             )),
             orders: Rc::default(),
         }
+    }
+
+    /// The realized scope `class` is declared in, as computed once for the file.
+    pub(super) fn enclosure_of(
+        &self,
+        class: &IrClass,
+    ) -> Option<&crate::ir_emit::RealizedEnclosure> {
+        self.enclosures.get(&class.fq_name_id())
     }
 
     pub(super) fn register(&self, writer: &mut ClassWriter) {
@@ -612,13 +644,15 @@ pub(crate) fn declared_by_another_file(ir: &IrFile, class: &krusty::ir::IrClass)
 }
 
 /// Whether `scope` is code of a function `declares` selects, or is nested in one through
-/// enclosing lambdas and classes.
+/// enclosing lambdas and classes. A lambda's implementation function is code of the scope its
+/// literal is written in, so a class declared in a lambda of the function is declared in it.
 pub(crate) fn scope_within(
     ir: &IrFile,
     scope: krusty::ir::IrEnclosure,
     declares: &dyn Fn(krusty::ir::FunId) -> bool,
 ) -> bool {
-    enclosing_function(ir, scope, declares).is_some()
+    crate::ir_emit::enclosure::enclosing_functions_with_literal_code(ir, Some(scope))
+        .any(|(function, _)| declares(function))
 }
 
 /// The function `declares` selects whose code `scope` is, or is nested in.
@@ -627,37 +661,9 @@ fn enclosing_function(
     scope: krusty::ir::IrEnclosure,
     declares: &dyn Fn(krusty::ir::FunId) -> bool,
 ) -> Option<krusty::ir::FunId> {
-    use krusty::ir::IrEnclosure;
-    let function = match scope {
-        IrEnclosure::Function(function) | IrEnclosure::DefaultFunction(function)
-            if !declares(function) =>
-        {
-            // A method of a local, anonymous or lambda class is code of the scope its class is
-            // declared in.
-            let class = ir
-                .classes
-                .iter()
-                .find(|class| class.methods.contains(&function))?;
-            return enclosing_function(ir, class.enclosure?, declares);
-        }
-        IrEnclosure::Function(function)
-        | IrEnclosure::DefaultFunction(function)
-        | IrEnclosure::VersionWrapper { function, .. } => function,
-        IrEnclosure::Lambda(function) => {
-            return enclosing_function(ir, *ir.lambda_enclosures.get(&function)?, declares);
-        }
-        IrEnclosure::ClassInitializer(class)
-        | IrEnclosure::Classifier(class)
-        | IrEnclosure::Constructor { class, .. }
-        | IrEnclosure::DefaultConstructor { class, .. } => {
-            return enclosing_function(ir, ir.classes[class as usize].enclosure?, declares);
-        }
-        IrEnclosure::PropertyAccessor { property, setter } => {
-            crate::ir_emit::property_accessor_function(ir, property, setter)
-        }
-        IrEnclosure::File => return None,
-    };
-    declares(function).then_some(function)
+    crate::ir_emit::enclosure::enclosing_functions(ir, Some(scope))
+        .map(|(function, _)| function)
+        .find(|&function| declares(function))
 }
 
 /// The source name of a named local class: the last segment of its checked naming provenance.
@@ -820,8 +826,8 @@ fn enclosure_reaches_inline(ir: &IrFile, start: Option<krusty::ir::IrEnclosure>)
                 {
                     return true;
                 }
-                if let Some(outer) = ir.lambda_enclosures.get(&function) {
-                    pending.push(Some(*outer));
+                if let Some(outer) = ir.lambda_written_in(function) {
+                    pending.push(Some(outer));
                 }
                 if let Some(owners) = ir.class_method_owners.get(&function) {
                     for &owner in owners {
@@ -1267,6 +1273,38 @@ mod tests {
             ]
             .map(Rc::new)
         );
+    }
+
+    #[test]
+    fn code_of_a_lambda_implementation_is_within_the_scope_its_literal_is_written_in() {
+        let mut ir = IrFile::default();
+        ir.functions = (0..8).map(|index| function(&format!("f{index}"))).collect();
+        // Function 6 implements a lambda written in function 4; function 7 implements one written
+        // in that lambda.
+        ir.facts_mut(6).written_in = Some(IrEnclosure::Function(4));
+        ir.facts_mut(7).written_in = Some(IrEnclosure::Function(6));
+        let declared_in_four = |function| function == 4;
+
+        assert!(scope_within(
+            &ir,
+            IrEnclosure::Function(6),
+            &declared_in_four
+        ));
+        assert!(scope_within(
+            &ir,
+            IrEnclosure::Function(7),
+            &declared_in_four
+        ));
+        assert!(!scope_within(
+            &ir,
+            IrEnclosure::Function(5),
+            &declared_in_four
+        ));
+        assert!(!scope_within(
+            &ir,
+            IrEnclosure::Function(6),
+            &|function| function == 5
+        ));
     }
 
     #[test]

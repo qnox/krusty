@@ -35,7 +35,7 @@ pub(super) fn emit_sam_wrapper_class(
         .unzip();
     let mut cw = new_registered_writer(env, &class, OBJECT, opts);
     cw.set_access(0x1030 | u16::from(wrapper.public_inline)); // PUBLIC? | FINAL | SUPER | SYNTHETIC
-    super::enclosure::enclose_class(ir, env, c, facade, &mut cw);
+    super::enclosure::enclose_class(env, c, &mut cw);
     cw.add_interface(&interface);
     if wrapper.function_adapter {
         cw.add_interface(FUNCTION_ADAPTER);
