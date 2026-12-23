@@ -20,6 +20,13 @@ use super::super::function_lowering::FunctionHeader;
 use super::super::ir_builtins::IrBuiltinOperators;
 use super::super::same_library_class::LocalMemberFields;
 
+/// The allocating constructor's source return target and its initialized instance.
+#[derive(Clone)]
+pub(super) struct ConstructedReturn {
+    pub(super) target: KlibIrSymbol,
+    pub(super) instance: KlibIrSymbol,
+}
+
 impl<'a> BodyLowering<'a> {
     /// The function's body. Checked FIR lowering lowers a block body as the source block, typed
     /// by its checked type, inside the callable's own block; both are the callable's scope. A
@@ -46,11 +53,13 @@ impl<'a> BodyLowering<'a> {
 
     /// The body of a constructor template: the instance the constructor's delegation builds, then
     /// the constructor's own statements run on it, then the instance as the result. The instance
-    /// is a local named by the class's own `this` symbol, which the statements read.
+    /// is a local named by the class's own `this` symbol, which the statements read. Any
+    /// storage for that local becomes available only after the delegation.
     pub(in super::super) fn constructor_template_body(
         mut self,
         this: &KlibIrSymbol,
         statements: &[KlibIrStatement],
+        with_instance_fields: impl FnOnce(Self, Ty) -> Self,
     ) -> Lowered<ExprId> {
         let Some((KlibIrStatement::Expression(delegate), rest)) = statements.split_first() else {
             return Err(mismatch("a secondary constructor does not delegate"));
@@ -70,6 +79,11 @@ impl<'a> BodyLowering<'a> {
             init: Some(construction),
             named: false,
         });
+        self = with_instance_fields(self, instance_type);
+        self.constructed_return = Some(ConstructedReturn {
+            target: self.function.symbol.clone(),
+            instance: this.clone(),
+        });
         let run = self.block_with_prefix(vec![instance], rest)?;
         let read = self.read(this)?;
         let returned = self.ir.add_expr(IrExpr::Return(Some(read)));
@@ -86,6 +100,32 @@ impl<'a> BodyLowering<'a> {
         self.ir.callable_scopes.insert(source);
         self.ir.callable_scopes.insert(body);
         Ok(body)
+    }
+
+    /// The operand of an allocating constructor return. Its source operand is evaluated as
+    /// Unit, and normal completion returns the initialized instance instead.
+    pub(super) fn constructed_return_value(
+        &mut self,
+        target: &KlibIrSymbol,
+        value: KlibIrExprId,
+        expected: Ty,
+    ) -> Lowered<Option<ExprId>> {
+        let Some(instance) = self
+            .constructed_return
+            .as_ref()
+            .filter(|constructed| &constructed.target == target)
+            .map(|constructed| constructed.instance.clone())
+        else {
+            return Ok(None);
+        };
+        let effect = self.operand(value, Ty::Unit)?;
+        let result = self.read(&instance)?;
+        let result = self.typed(result, expected);
+        let block = self.ir.add_expr(IrExpr::Block {
+            stmts: vec![effect],
+            value: Some(result),
+        });
+        Ok(Some(self.typed(block, expected)))
     }
 
     /// A parameter's default, lowered as checked FIR lowers the source default: a value of the
@@ -241,16 +281,34 @@ impl BodyLowering<'_> {
             Some(_) => &statements[..statements.len() - 1],
             None => statements,
         };
-        // What an `if` that leaves the block proves holds for the rest of it.
+        // What an `if` that leaves the block proves holds for the rest of it. A proof of a local
+        // the block stores to is out of scope where that store can happen, and stays out.
         let mut guarded = Vec::new();
-        for statement in leading {
-            stmts.push(self.statement(statement)?);
-            let proofs = self.exit_guard_proofs(statement);
-            guarded.extend(self.enter_null_proofs(proofs));
-        }
-        let value = trailing.map(|trailing| self.discarded(trailing));
+        let mut suspended = Vec::new();
+        let lowered = (|| {
+            for statement in leading {
+                suspended.extend(self.suspend_written_proofs(statement));
+                stmts.push(self.statement(statement)?);
+                suspended.extend(self.end_written_proofs(statement));
+                let mut proofs = self.exit_guard_proofs(statement);
+                proofs.extend(self.stored_value_proofs(statement));
+                guarded.extend(self.enter_null_proofs(proofs));
+            }
+            trailing
+                .map(|trailing| {
+                    let statement = KlibIrStatement::Expression(trailing);
+                    suspended.extend(self.suspend_written_proofs(&statement));
+                    self.discarded(trailing)
+                })
+                .transpose()
+        })();
+        // Only a proof the block inherited comes back at its end: one the block entered itself
+        // (an `if` that leaves, a stored non-null value) is gone with it, even when a later store
+        // ended it first.
+        suspended.retain(|proof| !guarded.contains(proof));
         self.leave_null_proofs(guarded);
-        let value = value.transpose()?;
+        self.restore_proofs(suspended);
+        let value = lowered?;
         let ty = match value {
             Some(value) => self.lowered_type(value),
             None if statements

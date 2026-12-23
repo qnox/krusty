@@ -57,6 +57,8 @@ pub(super) struct FunctionHeader {
     extension_receiver: bool,
     suspend: bool,
     dispatch_receiver: Option<Ty>,
+    /// The serialized symbol of that receiver, which a default value reads as `this`.
+    dispatch_receiver_symbol: Option<KlibIrSymbol>,
     /// A member template's dispatch receiver, which the body reads in the value slot ahead of the
     /// parameters, as a same-module member body reads `this`.
     receiver_slot: Option<TypeName>,
@@ -75,6 +77,46 @@ pub(super) struct FunctionHeader {
 }
 
 impl FunctionHeader {
+    /// This member's header as the header of the static function that takes its dispatch receiver
+    /// as the first parameter, every value slot after it moved up by one. `None` for a header that
+    /// has no plain dispatch receiver, or one a receiver parameter would change the meaning of
+    /// (context parameters, an extension receiver, a suspend function).
+    pub(super) fn with_receiver_parameter(mut self) -> Option<FunctionHeader> {
+        if self.receiver_slot.is_some()
+            || self.value_receiver.is_some()
+            || self.context_count != 0
+            || self.extension_receiver
+            || self.suspend
+        {
+            return None;
+        }
+        let receiver = self.dispatch_receiver.take()?;
+        for value in self.values.values_mut() {
+            value.index += 1;
+        }
+        // A default value reads the receiver as `this`, which is now the first parameter.
+        if let Some(symbol) = self.dispatch_receiver_symbol.take() {
+            self.values.insert(
+                symbol,
+                ParameterValue {
+                    index: 0,
+                    stable_read: true,
+                    erased: None,
+                },
+            );
+        }
+        self.params.insert(0, receiver);
+        self.identities.insert(
+            0,
+            IrParameterIdentity::generated(
+                crate::ir::IrGeneratedParameterRole::DelegateMethodReceiver,
+                None,
+            ),
+        );
+        self.defaults.insert(0, None);
+        Some(self)
+    }
+
     /// Whether `ty` is a formal this function declares `reified`.
     pub(super) fn is_reified(&self, ty: Ty) -> bool {
         self.type_parameters.is_reified(ty)
@@ -357,7 +399,15 @@ pub(super) fn prepared_inline_header(
                 parameter.name
             )));
         };
-        if erasures.insert(name.as_str().to_owned(), erasure).is_some() {
+        // A reified parameter is not erased: the copy keeps it, so a call site can bind it. It
+        // maps to itself, since a substitution would otherwise replace an unbound parameter by
+        // its bound.
+        let kept = if parameter.is_reified() {
+            *formal
+        } else {
+            erasure
+        };
+        if erasures.insert(name.as_str().to_owned(), kept).is_some() {
             return Err(mismatch(format!(
                 "the type parameter `{}` repeats a class type parameter's identity",
                 parameter.name
@@ -521,6 +571,7 @@ pub(super) fn prepared_inline_header(
         suspend: function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0,
         extension_receiver,
         dispatch_receiver: None,
+        dispatch_receiver_symbol: None,
         receiver_slot,
         value_receiver: None,
         singleton_extension_unread_receiver: None,
@@ -584,7 +635,7 @@ pub(super) enum HeaderPurpose {
     /// private member is called only from its class, so the calling member's authenticated class
     /// is its class ([`super::class_headers::authenticate_private_member`] proves the raw header
     /// against it first), and it is emitted as that class's other members are.
-    PrivateClassMember(TypeName),
+    PrivateClassMember(TypeName, crate::types::Visibility),
 }
 
 pub(super) fn raw_function_header(
@@ -731,16 +782,18 @@ fn header(
     vararg_parameters::reject_dispatch_marker(function.dispatch_receiver.as_ref())?;
     let emitted_singleton_dispatch = match purpose {
         HeaderPurpose::Body(singleton) => singleton,
-        HeaderPurpose::External | HeaderPurpose::PrivateClassMember(_) => None,
+        HeaderPurpose::External | HeaderPurpose::PrivateClassMember(..) => None,
     };
     let private_member_class = match purpose {
-        HeaderPurpose::PrivateClassMember(class) => {
-            if selected.is_some()
-                || crate::metadata::semantic::declaration_visibility(function.base.flags)
-                    != crate::types::Visibility::Private
-            {
+        HeaderPurpose::PrivateClassMember(class, class_visibility) => {
+            let unpublished = super::class_headers::is_unpublished(
+                crate::metadata::semantic::declaration_visibility(function.base.flags),
+                class_visibility,
+            );
+            if selected.is_some() || !unpublished {
                 return Err(mismatch(
-                    "a class member without a provider record is not private".to_owned(),
+                    "a class member without a provider record is neither private nor internal"
+                        .to_owned(),
                 ));
             }
             Some(class)
@@ -1030,6 +1083,14 @@ fn header(
         suspend: function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0,
         extension_receiver: function.extension_receiver.is_some(),
         dispatch_receiver,
+        dispatch_receiver_symbol: matches!(purpose, HeaderPurpose::External)
+            .then(|| {
+                function
+                    .dispatch_receiver
+                    .as_ref()
+                    .map(|receiver| receiver.base.symbol.clone())
+            })
+            .flatten(),
         receiver_slot: None,
         value_receiver: value_receiver.map(|(_, receiver)| receiver),
         singleton_extension_unread_receiver,
@@ -1155,7 +1216,7 @@ fn cross_check(
         }
         let selected_index = index - usize::from(receiver_index.is_some_and(|slot| index > slot));
         let chosen = &selected.params()[selected_index];
-        if ty != chosen {
+        if !same_type_ignoring_type_use_annotations(*ty, *chosen) {
             return Err(mismatch(format!(
                 "parameter {index} is {ty:?} serialized and {chosen:?} selected"
             )));
@@ -1179,13 +1240,21 @@ fn cross_check(
         }
         checked.push(chosen.clone());
     }
-    if ret != selected.ret() {
+    if !same_type_ignoring_type_use_annotations(ret, selected.ret()) {
         return Err(mismatch(format!(
             "the result is {ret:?} serialized and {:?} selected",
             selected.ret()
         )));
     }
     Ok(checked)
+}
+
+/// Whether a serialized type and a selected one are one type. A type-use annotation on a function
+/// type (`@DisallowComposableCalls () -> T`) is written in the metadata, but an older producer
+/// serializes the function type without it; the annotation is no part of the type's identity.
+pub(super) fn same_type_ignoring_type_use_annotations(serialized: Ty, selected: Ty) -> bool {
+    crate::types::ty_without_type_use_annotations(serialized)
+        == crate::types::ty_without_type_use_annotations(selected)
 }
 
 /// The exact classifier carried by a serialized companion-extension marker. A malformed marker
@@ -1298,15 +1367,27 @@ fn mismatch(detail: String) -> KlibBodyDeclineReason {
 /// The frame of a function the compiler adds to run part of a file's initialization: no receiver
 /// or parameters, and a `Unit` result.
 pub(super) fn initialization_header(name: &str) -> FunctionHeader {
+    support_entry_header(name, Vec::new(), Vec::new(), Ty::Unit)
+}
+
+/// The frame of a compiler-generated support entry exported for cross-unit static access or file
+/// initialization.
+pub(super) fn support_entry_header(
+    name: &str,
+    params: Vec<Ty>,
+    identities: Vec<IrParameterIdentity>,
+    ret: Ty,
+) -> FunctionHeader {
     FunctionHeader {
         name: name.to_owned(),
-        params: Vec::new(),
-        ret: Ty::Unit,
-        identities: Vec::new(),
+        params,
+        ret,
+        identities,
         context_count: 0,
         extension_receiver: false,
         suspend: false,
         dispatch_receiver: None,
+        dispatch_receiver_symbol: None,
         receiver_slot: None,
         value_receiver: None,
         singleton_extension_unread_receiver: None,

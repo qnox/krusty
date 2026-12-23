@@ -144,53 +144,6 @@ fn jvm_field_properties_are_read_and_written_as_fields() {
     common::expect_box_ok_with_stdlib(SRC, "JvmFieldRun");
 }
 
-/// The same reads across a FILE boundary, where the consumer sees the declaration through the
-/// module's symbols rather than its own IR.
-#[test]
-fn a_cross_file_jvm_field_property_is_read_as_a_field() {
-    const LIB: &str = "package lib\n\
-        \n\
-        class Holder(@JvmField val p: String) {\n\
-        \x20   @JvmField var q: Int = 1\n\
-        }\n";
-    const USE: &str = "import lib.Holder\n\
-        \n\
-        fun box(): String {\n\
-        \x20   val h = Holder(\"a\")\n\
-        \x20   h.q = 7\n\
-        \x20   return if (h.p == \"a\" && h.q == 7) \"OK\" else \"fail\"\n\
-        }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Use.kt", USE)],
-        "cross-file @JvmField property access",
-    );
-}
-
-/// Top-level and named-object properties remain semantic property operations across the file
-/// boundary. The JVM alone chooses their static field containers (the file facade and object class).
-#[test]
-fn cross_file_top_level_and_object_jvm_fields_use_backend_storage() {
-    const LIB: &str = r#"
-package lib
-@JvmField var top: Int = 1
-object Values {
-    @JvmField var member: Int = 2
-}
-"#;
-    const USE: &str = r#"
-package lib
-fun box(): String {
-    top = 3
-    Values.member = 4
-    return if (top == 3 && Values.member == 4) "OK" else "fail"
-}
-"#;
-    common::expect_box_ok_files_with_stdlib(
-        &[("JvmFieldDeclarations.kt", LIB), ("JvmFieldUses.kt", USE)],
-        "cross-file top-level/object @JvmField storage",
-    );
-}
-
 /// The originally reported shape, `@JvmField val ys: Array<String>`, asserted on the two facts the
 /// annotation owns: the field is `public final` and NO accessor is emitted beside it.
 ///

@@ -73,14 +73,66 @@ pub(super) fn plan_class_bridges(
     bridges: &mut Vec<Bridge>,
     meta: &mut Vec<DerivedBridgeMeta>,
 ) -> Result<Vec<BridgeOrder>, SkipReason> {
+    let function_key = |edge: &krusty::ir::IrFunctionOverride| {
+        (
+            edge.implementation,
+            edge.implementation_owner,
+            edge.implementation_function,
+        )
+    };
+    let property_key = |edge: &krusty::ir::IrPropertyOverride| {
+        (
+            edge.implementation,
+            edge.implementation_owner,
+            edge.implementation_getter,
+        )
+    };
+    let needs_preorder = has_multi_edge_group(target.function_overrides, function_key)
+        || has_multi_edge_group(target.property_overrides, property_key);
+    let preorder = needs_preorder
+        .then(|| {
+            crate::member_dispatch::declaration_supertype_preorder(
+                superclasses.classifiers,
+                target.fq_name,
+            )
+            .map_err(|missing| SkipReason::MemberDispatch(missing.0))
+        })
+        .transpose()?;
+    let function_overrides = order_override_edges(
+        target.function_overrides,
+        preorder.as_deref(),
+        function_key,
+        |edge| edge.overridden_owner,
+    );
+    let property_overrides = order_override_edges(
+        target.property_overrides,
+        preorder.as_deref(),
+        property_key,
+        |edge| edge.overridden_owner,
+    );
     let mut order = Vec::new();
     let mut sink = DerivedBridgeSink {
         bridges,
         order: &mut order,
         meta,
     };
-    superclass_method_bridges(ir, target, facts, superclasses, argument_arrays, &mut sink)?;
-    property_bridges(ir, target, facts, superclasses, &mut sink)?;
+    superclass_method_bridges(
+        ir,
+        target,
+        &function_overrides,
+        facts,
+        superclasses,
+        argument_arrays,
+        &mut sink,
+    )?;
+    property_bridges(
+        ir,
+        target,
+        &property_overrides,
+        facts,
+        superclasses,
+        &mut sink,
+    )?;
     // A forwarder a specializing supertype types is not a declaration: its erased bridge
     // follows the class's own members' bridges.
     if !target.is_interface && !target.inherited_defaults.is_empty() {
@@ -179,8 +231,50 @@ pub(super) fn derive_bridges(
 pub(super) struct SuperclassSources<'a> {
     pub(super) classpath: &'a krusty::jvm::classpath::Classpath,
     pub(super) module: &'a krusty::backend::BackendModuleFacts,
+    pub(super) classifiers: &'a crate::member_dispatch::CheckedDispatchClassifiers<'a>,
     pub(super) abstract_overrides: &'a crate::abstract_builtin_overrides::AbstractBuiltinOverrides,
     pub(super) module_name: &'a str,
+}
+
+fn has_multi_edge_group<'a, T, K: Eq + std::hash::Hash>(
+    edges: &'a [T],
+    key_of: impl Fn(&'a T) -> K,
+) -> bool {
+    let mut seen = krusty::fx_hash::HashSet::default();
+    edges.iter().any(|edge| !seen.insert(key_of(edge)))
+}
+
+/// Order each implementation's override edges by declaration-order supertype DFS preorder so
+/// bridge emission order and deduplicated overridden parameter names match `kotlinc`.
+fn order_override_edges<'a, T, K: Eq + std::hash::Hash>(
+    edges: &'a [T],
+    preorder: Option<&[krusty::types::TypeName]>,
+    key_of: impl Fn(&'a T) -> K,
+    overridden_owner: impl Fn(&T) -> krusty::types::TypeName,
+) -> Vec<&'a T> {
+    let Some(preorder) = preorder else {
+        return edges.iter().collect();
+    };
+    let mut group_ids: krusty::fx_hash::HashMap<K, usize> = krusty::fx_hash::HashMap::default();
+    let mut keyed = edges
+        .iter()
+        .map(|edge| {
+            let next_id = group_ids.len();
+            let group = *group_ids.entry(key_of(edge)).or_insert(next_id);
+            let owner = overridden_owner(edge);
+            let rank = preorder
+                .iter()
+                .position(|&candidate| {
+                    krusty::jvm::jvm_class_map::type_names_map_to_same_jvm_internal(
+                        candidate, owner,
+                    )
+                })
+                .unwrap_or(usize::MAX);
+            ((group, rank), edge)
+        })
+        .collect::<Vec<_>>();
+    keyed.sort_by_key(|(order_key, _)| *order_key);
+    keyed.into_iter().map(|(_, edge)| edge).collect()
 }
 
 /// Where a bridge falls among the class's own: its overriding member's position when the class
@@ -418,6 +512,7 @@ pub(super) struct OverrideBridgeFacts<'a> {
 fn superclass_method_bridges(
     ir: &IrFile,
     target: &BridgeTargetClass<'_>,
+    function_overrides: &[&krusty::ir::IrFunctionOverride],
     facts: &OverrideBridgeFacts<'_>,
     superclasses: &SuperclassSources<'_>,
     mut argument_arrays: Option<&mut crate::function_argument_arrays::FunctionArgumentArrays>,
@@ -434,7 +529,7 @@ fn superclass_method_bridges(
             !function.is_reflective() && krusty::jvm::names::uses_function_n(function.arity())
         })
     };
-    for edge in target.function_overrides {
+    for &edge in function_overrides {
         let own_fid = target
             .active_cid
             .and_then(|_| implementation_function(ir, edge));
@@ -490,6 +585,14 @@ fn superclass_method_bridges(
                 {
                     declared_result = Ty::nullable(declared_result);
                 }
+                if declared_parameters.len() == 1
+                    && override_results
+                        .collection_boxed_parameters
+                        .module_callable_semantic_parameter(ir, callable)
+                        .is_some()
+                {
+                    declared_parameters[0] = Ty::nullable(declared_parameters[0]);
+                }
             }
             krusty::fir::ResolvedFunctionOverrideTarget::External(target) => {
                 if crate::override_results::external_boxed_result(
@@ -500,6 +603,14 @@ fn superclass_method_bridges(
                 .is_some()
                 {
                     declared_result = Ty::nullable(declared_result);
+                }
+                if crate::collection_boxed_parameters::CollectionBoxedParameters::external_callable_boxes_int_param(
+                    ir,
+                    callables,
+                    edge.overridden,
+                    &declared_parameters,
+                ) {
+                    declared_parameters[0] = Ty::nullable(declared_parameters[0]);
                 }
             }
         }
@@ -512,6 +623,30 @@ fn superclass_method_bridges(
         let mut concrete_params = own_fid
             .map(|function| ir.functions[function as usize].params.clone())
             .unwrap_or_else(|| edge.implementation_parameters.clone());
+        if concrete_params.len() == 1
+            && (own_fid
+                .is_some_and(|function| override_results.collection_boxed_parameters.boxes(function))
+                || (own_fid.is_none()
+                    && match edge.implementation {
+                        krusty::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
+                            override_results
+                                .collection_boxed_parameters
+                                .module_callable_semantic_parameter(ir, callable)
+                                .is_some()
+                        }
+                        krusty::fir::ResolvedFunctionOverrideTarget::External(_) => {
+                            crate::collection_boxed_parameters::CollectionBoxedParameters::external_implementation_boxes(
+                                ir,
+                                callables,
+                                edge,
+                                &concrete_params,
+                                superclasses.classpath,
+                            )
+                        }
+                    }))
+        {
+            concrete_params[0] = Ty::nullable(concrete_params[0]);
+        }
         // The implementation's JVM result: the wrapper where its primitive result is boxed, as it
         // is for an implementation inherited from another file's declaration (or a sibling
         // delegation forwarder whose implementation target is an interface slot).
@@ -546,6 +681,31 @@ fn superclass_method_bridges(
         // A bridge carries the overridden declaration's signature, so kotlinc names its parameters
         // after that declaration's, not the override's.
         let mut parameter_identities = edge.overridden_parameter_identities.clone();
+        // A compiler plugin appends the same generated parameters to a declaration and to its
+        // override (Compose's composer and `$changed`), so they belong to both signatures and make
+        // no difference between them.
+        if let Some(function) = own_fid.filter(|function| {
+            ir.plugin_extended_signatures.contains(function)
+                && concrete_params.len() > declared_parameters.len()
+        }) {
+            let generated = concrete_params.len() - declared_parameters.len();
+            base_params.extend(
+                concrete_params[concrete_params.len() - generated..]
+                    .iter()
+                    .copied()
+                    .map(bridge_erasure),
+            );
+            declared_parameters
+                .extend_from_slice(&concrete_params[concrete_params.len() - generated..]);
+            if let Some(facts) = ir.facts(function).params.as_ref() {
+                parameter_identities.extend(
+                    facts.identities[facts.identities.len().saturating_sub(generated)..]
+                        .iter()
+                        .filter_map(|identity| identity.source_name.clone())
+                        .map(|name| krusty::fir::ResolvedParameterIdentity::Source(name.into())),
+                );
+            }
+        }
         let suspend_function_supertype =
             krusty::libraries::function_classifiers::classifier(edge.overridden_owner)
                 .is_some_and(|function| function.is_suspend() && !function.is_reflective());
@@ -615,14 +775,16 @@ fn superclass_method_bridges(
         let internal_name_bridge = sees_internal
             && overridden_internal
             && !function_target_is_internal(ir, callables, edge.implementation)?;
+        // A Kotlin superclass that already overrides the member published its final special
+        // bridge. This override still needs an erased bridge when that bridge's descriptor
+        // differs (`Object remove(int)` beside the inherited `final int remove(int)`); the
+        // identical descriptor is dropped once the superclass's final methods are known.
         let special = matches!(
             edge.overridden,
             krusty::fir::ResolvedFunctionOverrideTarget::External(_)
         ) && bridge_name != edge.name
-            && !overridden_internal;
-        if special && edge.has_kotlin_superclass_override {
-            continue;
-        }
+            && !overridden_internal
+            && !edge.has_kotlin_superclass_override;
         if bridge_name != target_name
             && inherited::inherits_final_special_bridge(
                 ir,
@@ -704,16 +866,16 @@ fn superclass_method_bridges(
         }
         let target_name =
             (internal_name_bridge || bridge_name != target_name).then_some(target_name);
-        sink.order.push(match own_fid {
+        sink.order.push(match own_fid.filter(|_| declared_here) {
             Some(function) => {
                 BridgeOrder::declared(ir.facts(function).source_order.as_ref().copied())
             }
             None => match edge.implementation {
                 krusty::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
                     BridgeOrder::inherited(
-                        superclasses
-                            .module
-                            .callable_source_order(callable)
+                        own_fid
+                            .and_then(|function| ir.facts(function).source_order.as_ref().copied())
+                            .or_else(|| superclasses.module.callable_source_order(callable))
                             .unwrap_or(u32::MAX),
                     )
                 }
@@ -772,6 +934,7 @@ fn superclass_method_bridges(
 fn property_bridges(
     ir: &IrFile,
     target: &BridgeTargetClass<'_>,
+    property_overrides: &[&krusty::ir::IrPropertyOverride],
     facts: &OverrideBridgeFacts<'_>,
     superclasses: &SuperclassSources<'_>,
     sink: &mut DerivedBridgeSink<'_>,
@@ -782,7 +945,7 @@ fn property_bridges(
         ..
     } = *facts;
     let internal_name = target.fq_name;
-    for edge in target.property_overrides {
+    for &edge in property_overrides {
         let implementation_property = match edge.implementation {
             krusty::fir::ResolvedPropertyOverrideTarget::Module(declaration) => {
                 ir.checked_properties.get(&declaration)
@@ -915,14 +1078,9 @@ fn property_bridges(
         {
             continue;
         }
-        let getter_special = matches!(
-            edge.overridden,
-            krusty::fir::ResolvedPropertyOverrideTarget::External(_)
-        ) && bridge_getter != source_getter
-            && !overridden_getter_internal;
-        if getter_special && edge.has_kotlin_superclass_override {
-            continue;
-        }
+        // A Kotlin superclass that already overrides the getter owns its final special bridge;
+        // this class keeps only an erased bridge whose descriptor is not that final method, which
+        // the inherited-bridge pass decides.
         let bridge_descriptor = method_descriptor(
             &declared_receiver.into_iter().collect::<Vec<_>>(),
             bridge_erasure(getter_results.declared),

@@ -139,8 +139,22 @@ pub(super) fn authenticate<'a, 'b>(
                 "the serialized class header has a non-class symbol",
             ));
         }
-        let (types, formals, outer) =
+        let (mut types, formals, outer) =
             bind_class_parameters(class, bodies, member.arena, member.class)?;
+        // A constructor or member may take a class private to its file as a parameter, which its
+        // provider names by that class's qualified name.
+        super::private_signature_classes::bind_with(
+            &mut types,
+            member.arena,
+            member.function,
+            &|signature| {
+                Ok(super::private_signature_classes::provider_name(
+                    bodies,
+                    &class.module,
+                    signature,
+                ))
+            },
+        )?;
         return Ok(ClassMemberHeader {
             bodies,
             contract: class,
@@ -203,10 +217,30 @@ fn receiver_named_class() -> &'static KlibIrClass {
     })
 }
 
-/// The raw header of `identity`, a private member of `class` that no provider records. Only
-/// members of its class call a private member, so the calling member's authenticated class is
-/// the authority: the callee must be a direct member of that exact class header (an accessor in
-/// the slot of its own shape), its receiver must name that exact class, and it must be private.
+/// Whether a class member with these declaration flags, in a class with these, is one its
+/// library's metadata does not publish: a private member, an internal one, or one of an internal
+/// class. Only bodies of the library call it.
+pub(super) fn is_unpublished_member(member_flags: u64, class_flags: u64) -> bool {
+    use crate::metadata::semantic::declaration_visibility;
+    is_unpublished(
+        declaration_visibility(member_flags),
+        declaration_visibility(class_flags),
+    )
+}
+
+/// [`is_unpublished_member`] over the two declared visibilities.
+pub(super) fn is_unpublished(
+    member: crate::types::Visibility,
+    class: crate::types::Visibility,
+) -> bool {
+    use crate::types::Visibility;
+    matches!(member, Visibility::Private | Visibility::Internal) || class == Visibility::Internal
+}
+
+/// The raw header of `identity`, a private or internal member of `class` that no provider
+/// records. The declaring class's authenticated contract is the authority: the callee must be a
+/// direct member of that exact class header (an accessor in the slot of its own shape), its
+/// receiver must name that exact class, and it must be one only its library's bodies call.
 pub(super) fn authenticate_private_member<'a, 'b>(
     class: &'a KlibBodyClassContract,
     identity: &crate::libraries::KlibDependencyCallable,
@@ -229,11 +263,9 @@ pub(super) fn authenticate_private_member<'a, 'b>(
             "the serialized class header has a non-class symbol",
         ));
     }
-    if crate::metadata::semantic::declaration_visibility(member.function.base.flags)
-        != crate::types::Visibility::Private
-    {
+    if !is_unpublished_member(member.function.base.flags, member.class.base.flags) {
         return Err(mismatch(
-            "a class member without a provider record is not private",
+            "a class member without a provider record is neither private nor internal",
         ));
     }
     authenticate_receiver(class, member.arena, member.function)?;
@@ -363,6 +395,9 @@ fn bind_class_parameters<'b>(
             return Err(mismatch(
                 "the serialized class upper bounds disagree with its provider",
             ));
+        }
+        for (&id, &bound) in parameter.supertypes.iter().zip(&bounds) {
+            types.record_bound_classifier(arena, id, bound);
         }
         if !types.record_bounds(parameters.formals[index], parameters.bounds[index].clone())
             || !types.record_variance(parameters.formals[index], parameters.variances[index])

@@ -65,6 +65,8 @@ pub(super) enum FloatKind {
     Float,
     Double,
     LongDouble,
+    /// GNU's `__float128`: IEEE binary128 on every target, which `_Float128` is a typedef of.
+    Float128,
 }
 
 /// `const`, `volatile` and `restrict`, as bits.
@@ -246,6 +248,10 @@ pub(super) enum MacroValue {
     String(Rc<str>),
     /// A well-typed expression that is not a constant, such as one reading a global variable.
     Expression(TypeId),
+    /// The value a declared C function of no parameters points to, `*f()`, with the pointee's
+    /// C type: a macro such as `errno` reads one. Direct calls have no C expression to
+    /// evaluate, but they can call the function and read what it returns the address of.
+    Dereference { function: Rc<str>, ty: TypeId },
 }
 
 /// An object-like macro a header defines, with its value when it has one cinterop reads.
@@ -481,6 +487,7 @@ pub(super) fn float_spelling(kind: FloatKind) -> &'static str {
         FloatKind::Float => "float",
         FloatKind::Double => "double",
         FloatKind::LongDouble => "long double",
+        FloatKind::Float128 => "__float128",
     }
 }
 

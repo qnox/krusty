@@ -26,9 +26,8 @@ pub(super) fn emit_enum_entry_subclass(
     let superclass = c.superclass();
     let fq_name = c.fq_name();
     let signature_formatter = JvmSignatureFormatter::new(ir, env);
-    let mut cw = new_writer(&fq_name, &superclass, opts);
+    let mut cw = new_registered_writer(env, &fq_name, &superclass, opts);
     cw.set_access(0x0010 | 0x0020); // FINAL | SUPER (package-private)
-    env.inner_classes.register(&mut cw);
 
     // Entry-body PROPERTIES are private backing fields (read via synthesized getters, like kotlinc).
     for (field_index, field) in c.fields.iter().enumerate() {
@@ -183,13 +182,16 @@ pub(super) fn emit_enum_entry_subclass(
     ctor.ret_void();
     ctor.ensure_locals(ctor_max);
     ctor.link();
-    cw.add_method_sig(
+    if !env.run.add_method_sig(
+        &mut cw,
         0x0000,
         "<init>",
         &ctor_desc,
         &ctor,
         ctor_signature.as_deref(),
-    );
+    ) {
+        return env.run.finish_class(cw);
+    }
     // The constructor maps to its entry's line and lists the receiver and the enum prefix.
     let locals = [
         ("this".to_string(), format!("L{fq_name};"), 0),

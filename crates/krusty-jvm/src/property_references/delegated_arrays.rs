@@ -190,13 +190,26 @@ fn compiled_body_unread_operands(ir: &IrFile) -> Vec<ExprId> {
         let Some(operands) = ir.compiled_inline_operands(call) else {
             continue;
         };
+        // A `$default` stub's operands include the masks it reads itself, and no body value stands
+        // for them, so what the member's body leaves unread cannot be told from them here.
+        if ir.calls_default_stub(call) {
+            continue;
+        }
         let read = krusty::ir::read_values(ir, body);
+        // The body's values are its receiver, then each declared parameter.
+        let receiver = usize::from(operands.receiver.is_some());
         unread.extend(
             operands
                 .receiver
                 .into_iter()
-                .chain(operands.arguments)
-                .enumerate()
+                .map(|operand| (0, operand))
+                .chain(
+                    operands
+                        .parameters
+                        .into_iter()
+                        .map(|parameter| parameter + receiver)
+                        .zip(operands.arguments),
+                )
                 .filter(|&(value, _)| !read.contains(&(value as u32)))
                 .map(|(_, operand)| operand),
         );
@@ -311,6 +324,10 @@ pub(super) fn place(ir: &mut IrFile, operands: Vec<DelegatedOperand>) -> Delegat
             name: arrays.field_name(operand.owner).to_string(),
             descriptor: DESCRIPTOR.to_string(),
         });
+        if let Some(line) = ir.source_line(operand.operand) {
+            ir.set_source_line(array, line);
+            ir.copy_inline_copy_mark(operand.operand, array);
+        }
         let slot = ir.add_expr(IrExpr::Const(IrConst::Int(slot as i32)));
         ir.exprs[operand.operand as usize] = IrExpr::Call {
             callee: Box::new(Callee::Intrinsic {

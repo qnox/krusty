@@ -7,33 +7,13 @@
 
 use super::common;
 
-const SRC: &str = "@JvmInline value class Tag(val name: String)\n\
-    @JvmInline value class Count(val n: Int)\n\
-    fun label(f: (Tag) -> String, t: Tag): String = f(t)\n\
-    fun echo(f: (Tag?) -> Tag?, t: Tag?): Tag? = f(t)\n\
-    fun total(f: (Count) -> Int, c: Count): Int = f(c)\n\
-    class Owner(private val secret: String) {\n\
-    \x20   fun read(t: Tag): String = label({ secret }, t)\n\
-    }\n\
-    fun box(): String {\n\
-    \x20   val a = label({ it.name }, Tag(\"O\"))\n\
-    \x20   val b = echo({ it }, Tag(\"K\"))\n\
-    \x20   val none = echo({ it }, null)\n\
-    \x20   var suffix = \"\"\n\
-    \x20   val c = label({ suffix = \"!\"; it.name }, Tag(\"-\"))\n\
-    \x20   val d = total({ it.n + 1 }, Count(1))\n\
-    \x20   val e = Owner(\"s\").read(Tag(\"x\"))\n\
-    \x20   val u = Tag(\"u\")\n\
-    \x20   val f = label({ u.name }, Tag(\"v\"))\n\
-    \x20   if (none != null || c != \"-\" || suffix != \"!\" || d != 2 || e != \"s\" || f != \"u\") return \"fail\"\n\
-    \x20   return a + b!!.name\n\
-    }\n";
+const SRC: &str = include_str!("box_regressions/lambdaClassesRun.kt");
 
 /// kotlinc and krusty write `class` byte for byte alike.
 fn assert_identical(class: &str) {
     let built = common::compare_with_kotlinc_plugin(
         "ValueClassLambdaClass",
-        SRC,
+        &common::portable_sources::for_jvm(SRC),
         class,
         &[common::stdlib_jar()],
         "25",
@@ -76,11 +56,6 @@ fn a_captured_value_class_is_a_plain_constructor_parameter() {
 #[test]
 fn a_lambda_class_reads_its_owners_private_property_through_an_accessor() {
     assert_identical("Owner$read$1");
-}
-
-#[test]
-fn lambda_classes_run() {
-    common::expect_box_same_as_kotlinc(SRC, "ValueClassLambdaClass");
 }
 
 /// A constructor-reference adapter in a static delegated-property initializer is already shaped

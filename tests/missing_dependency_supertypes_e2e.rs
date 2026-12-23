@@ -333,7 +333,7 @@ fn assert_sam_like_kotlinc_rc(
     let inputs = [krusty::source::SourceInput::kotlin(SAM_SOURCE).with_file_stem("Use")];
     let mut diags = krusty::diag::DiagSink::new();
     common::on_compiler_thread(|| {
-        let cp = common::cached_classpath(&classpath_entries, Some(jdk.as_path()));
+        let cp = common::fresh_classpath(&classpath_entries, Some(jdk.as_path()));
         let platform = Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
         );

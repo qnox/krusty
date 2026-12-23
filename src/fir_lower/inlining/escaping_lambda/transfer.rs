@@ -246,7 +246,12 @@ pub(in super::super) fn apply(
         ir.specialized_expansion_order
             .entry(specialized)
             .or_insert(copy);
-        if let Some(caller) = state.caller {
+        let caller_enclosure = if state.caller_is_default {
+            super::super::super::default_enclosure(state.caller)
+        } else {
+            state.caller
+        };
+        if let Some(caller) = caller_enclosure {
             ir.callable_reference_enclosures.insert(copy, caller);
         }
         let retained_inline_body = match ir.expr(copy) {
@@ -572,36 +577,14 @@ fn inline_capture_splices_are_valid(
         let Some(parameter) = u32::try_from(capture.parameter).ok() else {
             return false;
         };
-        let reads = expressions
-            .iter()
-            .copied()
-            .filter(|&expression| matches!(ir.expr(expression), IrExpr::GetValue(index) if *index == parameter))
-            .collect::<HashSet<_>>();
-        let invocations = expressions
-            .iter()
-            .copied()
-            .filter(|&expression| {
-                matches!(
-                    ir.expr(expression),
-                    IrExpr::InvokeFunction { func, .. } if reads.contains(func)
-                )
-            })
-            .collect::<Vec<_>>();
-        let invoked_reads = invocations
-            .iter()
-            .filter_map(|&invocation| match ir.expr(invocation) {
-                IrExpr::InvokeFunction { func, .. } => Some(*func),
-                _ => None,
-            })
-            .collect::<HashSet<_>>();
-        if reads.is_empty() || reads != invoked_reads {
+        let Some(uses) = classify_captured_parameter_uses(ir, &expressions, parameter) else {
             crate::trace_compiler!(
                 "lower",
-                "escaping lambda {function} captured parameter {parameter} is not used only as a direct invocation"
+                "escaping lambda {function} captured parameter {parameter} is not used only as a direct invocation or inline call argument"
             );
             return false;
-        }
-        for invocation in invocations {
+        };
+        for invocation in uses.invocations {
             if !captured_invocation_is_valid(ir, invocation, capture.lambda, &mut next_temporary) {
                 crate::trace_compiler!(
                     "lower",
@@ -610,8 +593,135 @@ fn inline_capture_splices_are_valid(
                 return false;
             }
         }
+        if !uses.inline_call_arguments.is_empty()
+            && !captured_lambda_argument_is_valid(ir, capture.lambda)
+        {
+            crate::trace_compiler!(
+                "lower",
+                "escaping lambda {function} captured inline argument lambda {} cannot be rebound",
+                capture.lambda
+            );
+            return false;
+        }
     }
     true
+}
+
+struct CapturedParameterUses {
+    invocations: Vec<ExprId>,
+    inline_call_arguments: Vec<ExprId>,
+}
+
+/// Partition every read of `parameter` inside an escaping lambda into direct invocations and
+/// inline-spliced call arguments. Returns `None` if `parameter` is unused, read twice across sites,
+/// or escapes as an un-inlined value.
+fn classify_captured_parameter_uses(
+    ir: &crate::ir::IrFile,
+    expressions: &[ExprId],
+    parameter: u32,
+) -> Option<CapturedParameterUses> {
+    let reads = expressions
+        .iter()
+        .copied()
+        .filter(|&expression| matches!(ir.expr(expression), IrExpr::GetValue(index) if *index == parameter))
+        .collect::<HashSet<_>>();
+    if reads.is_empty() {
+        return None;
+    }
+    let mut accounted = HashSet::default();
+    let mut invocations = Vec::new();
+    let mut inline_call_arguments = Vec::new();
+    for &expression in expressions {
+        match ir.expr(expression) {
+            IrExpr::InvokeFunction { func, .. } if reads.contains(func) => {
+                if !accounted.insert(*func) {
+                    return None;
+                }
+                invocations.push(expression);
+            }
+            IrExpr::Call { args, .. } => {
+                for &read in args {
+                    if reads.contains(&read) {
+                        if !inline_call_spliced_argument(ir, expression, read)
+                            || !accounted.insert(read)
+                        {
+                            return None;
+                        }
+                        inline_call_arguments.push(read);
+                    }
+                }
+            }
+            IrExpr::MethodCall { args, .. } => {
+                for read in args.iter().flatten().copied() {
+                    if reads.contains(&read) {
+                        if !inline_call_spliced_argument(ir, expression, read)
+                            || !accounted.insert(read)
+                        {
+                            return None;
+                        }
+                        inline_call_arguments.push(read);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (accounted == reads).then_some(CapturedParameterUses {
+        invocations,
+        inline_call_arguments,
+    })
+}
+
+/// Whether `read` stands solely in spliced-inline parameter position(s) of `call`.
+fn inline_call_spliced_argument(ir: &crate::ir::IrFile, call: ExprId, read: ExprId) -> bool {
+    let matching_positions: Vec<usize> = match ir.expr(call) {
+        IrExpr::Call { args, .. } => args
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &arg)| (arg == read).then_some(index))
+            .collect(),
+        IrExpr::MethodCall { args, .. } => args
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &arg)| (arg == Some(read)).then_some(index))
+            .collect(),
+        _ => return false,
+    };
+    if matching_positions.is_empty() {
+        return false;
+    }
+    if !(ir.compiled_inline_call(call).is_some() || ir.inline_call_sites.contains(&call)) {
+        return false;
+    }
+    let Some(modifiers) = ir.call_inline_modifiers.get(&call) else {
+        return false;
+    };
+    let Some(declared) = ir.call_declared_params.get(&call) else {
+        return false;
+    };
+    matching_positions.into_iter().all(|index| {
+        modifiers
+            .get(index)
+            .copied()
+            .zip(declared.get(index).copied())
+            .is_some_and(|(modifier, ty)| crate::types::is_inline_parameter(modifier, ty))
+    })
+}
+
+fn captured_lambda_argument_is_valid(ir: &crate::ir::IrFile, lambda: ExprId) -> bool {
+    let IrExpr::Lambda {
+        impl_fn,
+        captures,
+        sam: None,
+        inline_body: Some(_),
+        ..
+    } = ir.expr(lambda)
+    else {
+        return false;
+    };
+    ir.functions
+        .get(*impl_fn as usize)
+        .is_some_and(|function| function.params.len() >= captures.len())
 }
 
 fn outer_parameter_sidecars_are_valid(
@@ -1016,35 +1126,11 @@ fn splice_inline_captures(
     }
 
     let expressions = crate::ir::value_namespace_expressions(ir, body);
-    let mut invocation_sets = Vec::<(InlineCapture, Vec<ExprId>)>::new();
+    let mut use_sets = Vec::<(InlineCapture, CapturedParameterUses)>::new();
     for &capture in &captures {
         let parameter = u32::try_from(capture.parameter).ok()?;
-        let reads = expressions
-            .iter()
-            .copied()
-            .filter(|&expression| matches!(ir.expr(expression), IrExpr::GetValue(index) if *index == parameter))
-            .collect::<HashSet<_>>();
-        let invocations = expressions
-            .iter()
-            .copied()
-            .filter(|&expression| {
-                matches!(
-                    ir.expr(expression),
-                    IrExpr::InvokeFunction { func, .. } if reads.contains(func)
-                )
-            })
-            .collect::<Vec<_>>();
-        let invoked_reads = invocations
-            .iter()
-            .filter_map(|&invocation| match ir.expr(invocation) {
-                IrExpr::InvokeFunction { func, .. } => Some(*func),
-                _ => None,
-            })
-            .collect::<HashSet<_>>();
-        if reads.is_empty() || reads != invoked_reads {
-            return None;
-        }
-        invocation_sets.push((capture, invocations));
+        let uses = classify_captured_parameter_uses(ir, &expressions, parameter)?;
+        use_sets.push((capture, uses));
     }
 
     // Replace the declaration closure's one function-value parameter with the exact capture
@@ -1097,9 +1183,9 @@ fn splice_inline_captures(
     )?;
     let mut next_temporary = new_arity.checked_add(local_count)?;
 
-    for (capture, invocations) in invocation_sets {
+    for (capture, uses) in use_sets {
         let slots = transferred_slots.get(&capture.parameter)?;
-        for invocation in invocations {
+        for invocation in uses.invocations {
             splice_captured_lambda_invocation(
                 ir,
                 invocation,
@@ -1109,10 +1195,77 @@ fn splice_inline_captures(
                 &mut next_temporary,
             )?;
         }
+        for read in uses.inline_call_arguments {
+            rebind_captured_lambda_argument(ir, read, capture.lambda, slots)?;
+        }
     }
 
     shape.params = new_params;
     shape.param_checks = replaced_parameter_checks(ir, &shape.param_checks, &captures, old_arity)?;
+    Some(())
+}
+
+/// Rebind a captured inline-lambda read forwarded to an inline call into a literal lambda whose
+/// captures read `capture_slots` in the specialized enclosing closure.
+fn rebind_captured_lambda_argument(
+    ir: &mut crate::ir::IrFile,
+    read: ExprId,
+    lambda: ExprId,
+    capture_slots: &[u32],
+) -> Option<()> {
+    let (impl_fn, arity, captures_len, inline_body) = match ir.expr(lambda) {
+        IrExpr::Lambda {
+            impl_fn,
+            arity,
+            captures,
+            sam: None,
+            inline_body: Some(inline_body),
+        } => (*impl_fn, *arity, captures.len(), *inline_body),
+        _ => return None,
+    };
+    if captures_len != capture_slots.len() {
+        return None;
+    }
+    let capture_types = ir
+        .functions
+        .get(impl_fn as usize)?
+        .params
+        .get(..captures_len)?
+        .to_vec();
+    let rebound_captures = capture_slots
+        .iter()
+        .copied()
+        .zip(capture_types)
+        .map(|(slot, ty)| {
+            let expr = ir.add_expr(IrExpr::GetValue(slot));
+            ir.set_logical_type(expr, stored_value_ty(ty));
+            expr
+        })
+        .collect::<Vec<_>>();
+    let (cloned_inline_body, _) = crate::ir::clone_expression_dag(ir, inline_body);
+    ir.exprs[read as usize] = IrExpr::Lambda {
+        impl_fn,
+        arity,
+        captures: rebound_captures,
+        sam: None,
+        inline_body: Some(cloned_inline_body),
+    };
+    if let Some(ty) = ir.logical_type(lambda) {
+        ir.set_logical_type(read, ty);
+    }
+    match ir.source_line(lambda) {
+        Some(line) => {
+            ir.set_source_line(read, line);
+        }
+        None => {
+            ir.take_source_line(read);
+        }
+    }
+    if let Some(end) = ir.end_line(lambda) {
+        ir.set_end_line(read, end);
+    }
+    ir.unmark_inline_copy(read);
+    ir.binding_read_stability.remove(&read);
     Some(())
 }
 
@@ -1824,6 +1977,7 @@ fn remap_provenance(
         | crate::ir::IrDebugLocalProvenance::InlineCallableReferenceParameter { .. }
         | crate::ir::IrDebugLocalProvenance::DeadDefaultBranch
         | crate::ir::IrDebugLocalProvenance::DefaultLambdaBranch
+        | crate::ir::IrDebugLocalProvenance::DefaultLambdaParameter { .. }
         | crate::ir::IrDebugLocalProvenance::FunctionFrameMarker
         | crate::ir::IrDebugLocalProvenance::AccessorFrameMarker { .. } => None,
     }
