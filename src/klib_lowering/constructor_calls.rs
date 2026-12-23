@@ -457,11 +457,10 @@ impl ConstructorDeclaration {
             let TyKind::TyParam(name, _) = formal.kind() else {
                 continue;
             };
-            let bound = bounds
-                .first()
-                .copied()
-                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
-            bindings.insert(name, Ty::ty_param(name.as_str(), bound));
+            bindings.insert(
+                name,
+                Ty::ty_param(name.as_str(), declared_upper_bound(bounds)),
+            );
             names.push(name);
         }
         let parameters = self
@@ -552,6 +551,16 @@ impl ConstructorDeclaration {
                 argument_expectation(*declared, parameter, &applied)
             })
             .collect())
+    }
+}
+
+/// The upper bound a class type parameter declares: the one bound, the intersection of several,
+/// or `Any?` when it declares none.
+fn declared_upper_bound(bounds: &[Ty]) -> Ty {
+    match bounds {
+        [] => Ty::nullable(Ty::obj_name(crate::types::wk::any())),
+        [bound] => *bound,
+        bounds => Ty::intersection(bounds),
     }
 }
 
@@ -659,6 +668,30 @@ mod tests {
         for constructor in [other_owner, other_index, other_result, defaulted] {
             assert!(!constructor.is_reference_array_initializer());
         }
+    }
+
+    #[test]
+    fn a_capture_site_reads_a_class_parameter_at_its_whole_declared_bound() {
+        let any = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+        let left = Ty::obj("demo/Left");
+        let right = Ty::obj("demo/Right");
+        let formals = vec![
+            Ty::ty_param("demo.Carrier.A", any),
+            Ty::ty_param("demo.Carrier.B", any),
+            Ty::ty_param("demo.Carrier.C", any),
+        ];
+        let mut carrier = declaration(formals.clone(), vec![vec![left, right], vec![left], vec![]]);
+        carrier.params = formals;
+        let (parameters, _) = carrier.capture_formals();
+        let bounds: Vec<Option<Ty>> = parameters.iter().map(|ty| ty.ty_param_bound()).collect();
+        assert_eq!(
+            bounds,
+            vec![
+                Some(Ty::intersection(&[left, right])),
+                Some(left),
+                Some(any)
+            ]
+        );
     }
 
     #[test]

@@ -168,10 +168,10 @@ impl BodyLowering<'_> {
         }
         let mut args = Vec::with_capacity(arguments.len());
         let mut defaults = Vec::new();
+        let (declared, formals) = declaration.capture_formals();
         for (ordinal, (argument, parameter)) in arguments.into_iter().zip(&params).enumerate() {
             match argument {
                 Some(argument) => {
-                    let (declared, formals) = declaration.capture_formals();
                     let site =
                         declared
                             .get(ordinal)
