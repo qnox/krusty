@@ -14599,7 +14599,7 @@ impl<'a> Checker<'a> {
                     c.expect_assignable(semantic_ret_ty, actual, c.span(*e), "local function body");
                 }
                 FunBody::Block(b) => {
-                    c.check_block_body(scope, *b, semantic_ret_ty);
+                    c.check_block_body(scope, *b, semantic_ret_ty, f.ret.is_some());
                 }
                 FunBody::None => {}
             }
