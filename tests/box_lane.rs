@@ -171,6 +171,14 @@ fn validate_bless(bless: bool, full_run: bool, provisioned: bool, ci: bool) -> R
     Ok(())
 }
 
+/// A process-wide sequence number for the scratch directory of one compile or run. Tests on
+/// separate threads compile the same fixture under the same stem, so a thread index or the stem
+/// alone would let one run's cleanup remove another run's directory.
+pub fn next_run_id() -> usize {
+    static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct Scratch(pub PathBuf);
 
 impl Scratch {
@@ -951,7 +959,7 @@ pub fn compile_modules<B: Backend, M: krusty::backend::DependencyMetadata>(
     let generated_root = GeneratedRoot(scratch.join(format!(
         ".krusty-klib-{stem}-{}-{}",
         std::process::id(),
-        rayon::current_thread_index().unwrap_or(0)
+        next_run_id()
     )));
     if let Err(error) = std::fs::create_dir_all(&generated_root.0) {
         return Err(Outcome::Failed(format!(
@@ -1051,7 +1059,7 @@ pub fn compile_modules_from_klibs<B: Backend>(
     let generated_root = GeneratedRoot(scratch.join(format!(
         ".krusty-klib-route-{stem}-{}-{}",
         std::process::id(),
-        rayon::current_thread_index().unwrap_or(0)
+        next_run_id()
     )));
     if let Err(error) = std::fs::create_dir_all(&generated_root.0) {
         return Err(Outcome::Failed(format!(

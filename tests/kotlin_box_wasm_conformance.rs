@@ -80,11 +80,13 @@ impl WasmLane {
                 "the frontend produced no checked file and said nothing".to_string(),
             );
         }
+        // Tests on separate threads run the same fixture under the same stem, so a run owns its
+        // directory by a process-wide sequence number: another run's cleanup must not remove it.
         let directory = scratch.join(format!(
             "{stem}-{suffix}-{}-{}-{}",
             self.target.name(),
             std::process::id(),
-            rayon::current_thread_index().unwrap_or(0)
+            box_lane::next_run_id()
         ));
         if let Err(error) = std::fs::create_dir_all(&directory) {
             return Outcome::Harness(format!("creating the case directory: {error}"));
