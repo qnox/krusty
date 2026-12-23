@@ -3503,7 +3503,9 @@ fn emit_placed_method(
     // A body kept for inlining stays as codegen wrote it, its suspension markers included.
     let marked = placement.is_for_inline_copy()
         || crate::suspend_inline_functions::keeps_marked_body(ir, fid);
-    e.keeps_marked_body = marked;
+    // Only the `$$forInline` copy skips kotlinc's optimizer: a function only ever inlined is an
+    // ordinary method with its markers, whose temporaries the optimizer folds.
+    e.keeps_marked_body = placement.is_for_inline_copy();
     e.record_locals = function_debug::body_records_locals(ir, fid, transformed.is_some());
     if instance {
         let receiver = e.frame.enter(FrameKey::Receiver, Ty::obj(owner));
@@ -4088,7 +4090,7 @@ struct Emitter<'a> {
     /// This method is `inline`, so each copy of a `finally` is bracketed by
     /// `InlineMarker.finallyStart`/`finallyEnd`.
     finally_markers: bool,
-    /// The body is kept for inlining with its suspension markers, so kotlinc's optimizer never
+    /// The body is a `$$forInline` copy with its suspension markers, so kotlinc's optimizer never
     /// folds its temporaries and each one stays a written `store`/`load` pair.
     keeps_marked_body: bool,
     /// How many `finally` bodies are currently being emitted. The marker argument is one more
@@ -4716,14 +4718,10 @@ impl<'a> Emitter<'a> {
                 match local_updates::iinc_delta(self.ir, e, var, value, jt) {
                     Some(delta) if !deferred => code.iinc(self.slots[&var].0, delta),
                     _ => {
-                        let (source, keep_erased_invoke) =
-                            self.emit_assignment_operand(value, jt, code);
                         // Coerced to the slot's type as the initializer is: a value of another
                         // class is cast to the declared one, which is what a join of the two
                         // stores reads back. The erased invoke already left `Object`.
-                        if !keep_erased_invoke {
-                            self.adapt_physical_operand_for(value, source, jt, code);
-                        }
+                        self.emit_adapted_assignment_operand(value, jt, deferred, code);
                         // An inlined `return` stores on the return's line, after the value.
                         self.mark_expression_start(e, code);
                         let slot = self.activate_inline_return_frame_result(var, jt);
@@ -4756,13 +4754,6 @@ impl<'a> Emitter<'a> {
 
     fn emit_value(&mut self, e: u32, code: &mut CodeBuilder) {
         self.with_copied_private_access(e, |emitter| emitter.emit_value_expression(e, code));
-    }
-
-    fn with_parameter_default<T>(&mut self, emit: impl FnOnce(&mut Self) -> T) -> T {
-        let saved = std::mem::replace(&mut self.in_default_argument, true);
-        let result = emit(self);
-        self.in_default_argument = saved;
-        result
     }
 
     fn completes_bottom_value(&self, expression: u32) -> bool {

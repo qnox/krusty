@@ -396,15 +396,31 @@ impl Emitter<'_> {
         // folding declares the inner receiver's temporary first and keeps it until the chain
         // ends, so this one takes the slot above it.
         let chained_receiver = self.is_chained_receiver(index);
+        let is_elvis_temporary = self.ir.elvis_temporaries.contains_key(&declaration);
+        let over_safe_call = initializer.is_some_and(|initializer| {
+            matches!(
+                self.ir.expr(initializer),
+                IrExpr::Block { value: Some(guard), .. } if self.ir.null_guards.contains(guard)
+            )
+        });
+        let enter_slot = |emitter: &mut Self| {
+            if holds_operand {
+                emitter
+                    .frame
+                    .enter(super::frame_map::FrameKey::CallOperand(index), slot_ty)
+            } else if is_elvis_temporary && !over_safe_call {
+                let slot = emitter
+                    .frame
+                    .enter_without_peak(super::frame_map::FrameKey::Value(index), slot_ty);
+                emitter.slots.insert(index, (slot, slot_ty));
+                emitter.unassigned_values.insert(index);
+                slot
+            } else {
+                emitter.enter_unassigned_value(index, slot_ty, false)
+            }
+        };
         let entered = reused.or_else(|| {
-            (!chained_receiver && (!holds_operand || holds_evaluation)).then(|| {
-                if holds_operand {
-                    self.frame
-                        .enter(super::frame_map::FrameKey::CallOperand(index), slot_ty)
-                } else {
-                    self.enter_unassigned_value(index, slot_ty, false)
-                }
-            })
+            (!chained_receiver && (!holds_operand || holds_evaluation)).then(|| enter_slot(self))
         });
 
         if let Some(cell) = initializer.and_then(|value| self.stored_shared_cell(value)) {
@@ -423,12 +439,7 @@ impl Emitter<'_> {
             // mark to do it.
             // An elvis over a safe call shares that call's null test and declares no temporary of
             // its own.
-            let over_safe_call = matches!(
-                self.ir.expr(initializer),
-                IrExpr::Block { value: Some(guard), .. } if self.ir.null_guards.contains(guard)
-            );
-            let inside_condition = guard.is_some()
-                || self.ir.elvis_temporaries.contains_key(&declaration) && !over_safe_call;
+            let inside_condition = guard.is_some() || is_elvis_temporary && !over_safe_call;
             let materialize = |emitter: &mut Self, code: &mut CodeBuilder| {
                 emitter.materialize_initializer(
                     declaration,
@@ -441,7 +452,7 @@ impl Emitter<'_> {
             };
             if inside_condition {
                 self.in_condition(|emitter| materialize(emitter, code));
-            } else if over_safe_call && self.ir.elvis_temporaries.contains_key(&declaration) {
+            } else if over_safe_call && is_elvis_temporary {
                 let outer = self
                     .inside_folded_elvis_safe_call
                     .replace(super::slot_words(slot_ty));

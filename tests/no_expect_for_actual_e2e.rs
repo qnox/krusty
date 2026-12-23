@@ -2664,6 +2664,7 @@ fn an_expect_without_actual_is_named_no_actual_for_expect() {
             "NamedNoActual",
             "expect fun answer(): Int\n",
             "fun unrelated() {}\n",
+            &[],
         ),
         &["NO_ACTUAL_FOR_EXPECT"],
     );
@@ -2729,6 +2730,7 @@ fn named_fragment_reports(
     stem: &str,
     common_source: &str,
     platform_source: &str,
+    java: &[(&str, &str)],
 ) -> (Vec<Reported>, Vec<Reported>) {
     let dir = common::scratch_dir().expect("scratch dir");
     let write = |name: &str, source: &str| {
@@ -2745,7 +2747,8 @@ fn named_fragment_reports(
         "-Xfragment-refines=main:common".to_string(),
     ];
     let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
-    let sources = [common_path, platform_path];
+    let mut sources = vec![common_path, platform_path];
+    sources.extend(java.iter().map(|(name, source)| write(name, source)));
     let mut reference = vec!["-Xexpect-actual-classes"];
     reference.extend(&arguments);
     both_reports(
@@ -2776,5 +2779,41 @@ fn a_constructor_that_answers_an_expect_without_actual_is_named_actual_missing()
             )],
         ),
         &["ACTUAL_MISSING", "ACTUAL_MISSING"],
+    );
+}
+
+/// Two Java overloads that both fit the one `expect` member: the reference compiler cannot choose
+/// and names the member, at its name, once actualization has run.
+#[test]
+fn an_expect_member_with_several_compatible_actuals_is_named_ambiguous_actuals() {
+    assert_named_identical(
+        named_fragment_reports(
+            "NamedAmbiguousActuals",
+            "expect class Foo {\n    fun push(value: Int)\n}\n",
+            "actual typealias Foo = FooImpl\n",
+            &[(
+                "FooImpl.java",
+                "public class FooImpl {\n    public void push(int value) {}\n    public void push(Integer value) {}\n}\n",
+            )],
+        ),
+        &["AMBIGUOUS_ACTUALS"],
+    );
+}
+
+/// A constructor has no name: the reference compiler points at the primary constructor's signature
+/// and spells the declaration `<init>`.
+#[test]
+fn an_expect_constructor_with_several_compatible_actuals_is_named_ambiguous_actuals() {
+    assert_named_identical(
+        named_fragment_reports(
+            "NamedAmbiguousActualConstructors",
+            "expect class Foo(value: Int)\n",
+            "actual typealias Foo = FooImpl\n",
+            &[(
+                "FooImpl.java",
+                "public class FooImpl {\n    public FooImpl(int value) {}\n    public FooImpl(Integer value) {}\n}\n",
+            )],
+        ),
+        &["AMBIGUOUS_ACTUALS"],
     );
 }
