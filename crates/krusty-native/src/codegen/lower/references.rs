@@ -515,7 +515,7 @@ impl<'a> FileLowering<'a> {
                     };
                     Access::ReceiverAccessor {
                         getter,
-                        setter: None,
+                        setter,
                         owner: Some(owner),
                         extension: false,
                         contexts: 0,
@@ -524,7 +524,7 @@ impl<'a> FileLowering<'a> {
                 // A top-level property's getter takes nothing.
                 None => Access::Accessor {
                     getter,
-                    setter: None,
+                    setter,
                     receiver: false,
                 },
             };
