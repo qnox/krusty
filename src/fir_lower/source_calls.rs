@@ -1172,8 +1172,13 @@ impl BodyLowering<'_> {
             dispatch_receiver.or(extension_receiver)
         };
         let receiver = match (receiver, receiver_ty) {
-            (Some(receiver), Some(receiver_ty)) if direct => {
+            (Some(receiver), Some(receiver_ty))
+                if direct || (passable && self.passes_reordered_operand_in_place(receiver)) =>
+            {
                 Some(self.direct_call_operand(receiver, receiver_ty.get()))
+            }
+            (Some(receiver), Some(receiver_ty)) if passable => {
+                Some(self.spill_reordered_operand(receiver, receiver_ty.get(), &mut statements))
             }
             (Some(receiver), Some(receiver_ty)) => {
                 Some(self.spill_call_operand(receiver, receiver_ty.get(), &mut statements))
@@ -1187,8 +1192,12 @@ impl BodyLowering<'_> {
             let extension_receiver = extension_receiver?;
             Some((
                 parameter,
-                if direct {
+                if direct
+                    || (passable && self.passes_reordered_operand_in_place(extension_receiver))
+                {
                     self.direct_call_operand(extension_receiver, parameter_ty)
+                } else if passable {
+                    self.spill_reordered_operand(extension_receiver, parameter_ty, &mut statements)
                 } else {
                     self.spill_call_operand(extension_receiver, parameter_ty, &mut statements)
                 },
@@ -1834,9 +1843,10 @@ impl BodyLowering<'_> {
         Some(self.wrap_call_statements(statements, construction))
     }
 
-    /// A receiver operand (dispatch or extension) of an inline call whose declaration takes it as
-    /// `declared`, selected as `specialized`: passed in place or held in a temporary, and coerced
-    /// to a reference where the declaration takes a scalar receiver as one.
+    /// A receiver operand (dispatch or extension) of a same-file or inline call whose declaration
+    /// takes it as `declared`, selected as `specialized`: passed in place when ordered or
+    /// non-effectful, or held in a temporary at its evaluated representation when reordered with
+    /// effects, and coerced to a reference where the call takes a scalar receiver as one.
     pub(super) fn inline_receiver_operand(
         &mut self,
         receiver: ExprId,
@@ -1845,10 +1855,10 @@ impl BodyLowering<'_> {
         direct: bool,
         statements: &mut Vec<ExprId>,
     ) -> ExprId {
-        let receiver = if direct {
+        let receiver = if direct || self.passes_reordered_operand_in_place(receiver) {
             // Passed in place, a scalar receiver the declaration takes as a reference
-            // (`Int?.inc()` on an `Int` value) is boxed here, where a materialized one
-            // was boxed by its reference-typed temporary.
+            // (`Int?.inc()` on an `Int` value) is boxed here; when spilled as a reordered
+            // operand, `spill_reordered_operand` keeps the unboxed temporary and boxes at replay.
             let operand = self
                 .ir
                 .physical_type(receiver)
@@ -1865,7 +1875,7 @@ impl BodyLowering<'_> {
                 receiver
             }
         } else {
-            self.spill_call_operand(receiver, specialized, statements)
+            self.spill_reordered_operand(receiver, specialized, statements)
         };
         if !specialized.is_reference() && declared.is_reference() {
             self.ir.add_expr(IrExpr::type_op(
@@ -1954,7 +1964,7 @@ impl BodyLowering<'_> {
             .collect::<crate::fx_hash::HashMap<_, _>>();
 
         let dispatch_receiver = match dispatch_receiver {
-            Some(receiver) if direct => {
+            Some(receiver) if direct || self.passes_reordered_operand_in_place(receiver) => {
                 let classifier = self.index.enclosing_classifier(callable.declaration)?;
                 Some(self.direct_call_operand(receiver, Ty::obj_name(classifier.classifier)))
             }
@@ -1964,7 +1974,7 @@ impl BodyLowering<'_> {
                 let semantic_receiver =
                     Ty::obj_name(dispatch_class.unwrap_or(classifier.classifier));
                 let storage_receiver = self.ir.physical_type(receiver).unwrap_or(semantic_receiver);
-                Some(self.spill_call_operand(receiver, storage_receiver, &mut statements))
+                Some(self.spill_reordered_operand(receiver, storage_receiver, &mut statements))
             }
             None => None,
         };
@@ -2374,8 +2384,10 @@ impl BodyLowering<'_> {
                                     || self.passes_reordered_operand_in_place(value)))
                         {
                             self.direct_call_operand(value, parameter_ty)
-                        } else {
+                        } else if passable {
                             self.spill_reordered_operand(value, parameter_ty, &mut statements)
+                        } else {
+                            self.spill_materialized_operand(value, parameter_ty, &mut statements)
                         };
                         Some(match policy {
                             CheckedArgumentPolicy::SameFileInline {
