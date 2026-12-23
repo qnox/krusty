@@ -68,7 +68,9 @@ impl IrFile {
     pub fn mapped_collection(&self, classifier: TypeName) -> Option<MappedCollection> {
         match self.classifier_role(classifier)? {
             ClassifierRole::MappedCollection(collection) => Some(collection),
-            ClassifierRole::FunctionOfArity(_) | ClassifierRole::SuspendFunctionOfArity(_) => None,
+            ClassifierRole::FunctionOfArity(_)
+            | ClassifierRole::SuspendFunctionOfArity(_)
+            | ClassifierRole::ExternalInterface => None,
         }
     }
 
@@ -85,6 +87,7 @@ impl IrFile {
                 ClassifierRole::SuspendFunctionOfArity(arity) => {
                     Some(TypeCheckRole::SuspendFunctionOfArity(arity))
                 }
+                ClassifierRole::ExternalInterface => None,
             },
             TyKind::Fun(signature) => {
                 function_check_arity(signature.params.len(), signature.suspend)

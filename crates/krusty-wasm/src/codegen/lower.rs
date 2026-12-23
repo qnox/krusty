@@ -300,6 +300,7 @@ pub(super) fn lower_file(
     };
     let planned_tables = planned_tables(ir, plan, module_tables, module, &runtime.objects);
     let reach = std::cell::RefCell::new(FileReach::default());
+    let unprinted_values = objects::UnprintedValues::new(ir, callables);
     let delegates = local_delegates::prepare(ir, module, runtime);
     let context = FileContext {
         array_range_checks,
@@ -320,6 +321,7 @@ pub(super) fn lower_file(
         inert_singleton_bindings: &inert_singleton_bindings,
         properties: property_registry,
         reach: &reach,
+        unprinted_values: &unprinted_values,
         delegates: &delegates,
         class_initializers: &class_initializers,
     };
@@ -513,7 +515,7 @@ pub(super) fn lower_file(
             }
         }
     }
-    if objects::holds_unprinted_values(ir, callables) {
+    if unprinted_values.first().is_some() {
         reach.bodiless_value(AnyMember::ToString);
     }
     class_literals::name_type_infos(module, runtime, classifiers);
@@ -587,6 +589,7 @@ struct FileContext<'a> {
     properties: &'a PropertyRegistry,
     /// What the file's bodies record for the module about calls through `kotlin.Any`'s slots.
     reach: &'a std::cell::RefCell<FileReach>,
+    unprinted_values: &'a objects::UnprintedValues<'a>,
     /// Local delegated-property accessors and the one object each property's convention receives.
     delegates: &'a local_delegates::Prepared,
     /// The class static plan and the initializer of each class it gives statics.
@@ -894,6 +897,7 @@ struct Body<'a> {
     properties: &'a PropertyRegistry,
     /// What this file's bodies record for the module about calls through `kotlin.Any`'s slots.
     reach: &'a std::cell::RefCell<FileReach>,
+    unprinted_values: &'a objects::UnprintedValues<'a>,
     delegates: &'a local_delegates::Prepared,
     class_initializers: &'a class_statics::ClassInitializers,
     code: Code,
@@ -971,6 +975,7 @@ impl<'a> Body<'a> {
             inert_singleton_bindings: context.inert_singleton_bindings,
             properties: context.properties,
             reach: context.reach,
+            unprinted_values: context.unprinted_values,
             delegates: context.delegates,
             class_initializers: context.class_initializers,
             code: Code::default(),
@@ -1290,7 +1295,7 @@ impl<'a> Body<'a> {
                         {
                             let is_cell = matches!(
                                 init,
-                                Some(init) if matches!(body.ir.expr(*init), IrExpr::RefNew { .. })
+                                Some(init) if body.ir.shared_cell_element(*init).is_some()
                             );
                             if !is_cell && carrier(*ty)?.is_some() {
                                 let declared =
@@ -1482,7 +1487,7 @@ impl<'a> Body<'a> {
             } => IrExpr::type_op(op, arg, erased),
             node => node,
         };
-        if let Some(result) = self.class_is_instance_expression(id, &node) {
+        if let Some(result) = self.class_is_instance_expression(&node) {
             return result;
         }
         if let Some(result) = self.library_member_expression(id, &node) {
@@ -1522,7 +1527,7 @@ impl<'a> Body<'a> {
                 index,
                 init: Some(init),
                 ..
-            } if matches!(self.ir.expr(init), IrExpr::RefNew { .. }) => {
+            } if self.ir.shared_cell_element(init).is_some() => {
                 self.shared_cell_variable(index, init)?
             }
             IrExpr::Variable {
@@ -2136,7 +2141,7 @@ impl<'a> Body<'a> {
                 args,
             } if let Callee::Intrinsic { operation, .. } = &**call_callee => {
                 if operation.enum_reflection_classifier().is_some_and(|classifier| {
-                    self.ir.is_reified_template_operation(self.scope, id, classifier)
+                    self.ir.is_reified_template_operation(self.scope, classifier)
                 }) {
                     // Only a reified declaration's own template reads the constants of its
                     // unsubstituted parameter. It keeps the arguments' effects, then traps as a
@@ -2156,6 +2161,13 @@ impl<'a> Body<'a> {
                 klib,
                 ..
             } => self.type_operation(id, op, arg, type_operand, klib.wasm)?,
+            IrExpr::NotNullAssert { operand, .. }
+                if let Some((erased, primitive)) = self.asserted_declaration_number(operand) =>
+            {
+                self.value(erased, objects::any())?;
+                self.require_nonnull_reference(REFERENCE)?;
+                self.number_read(primitive)?;
+            }
             IrExpr::NotNullAssert { operand, .. } => {
                 let operand_carrier = self.carrier_of(operand)?;
                 // `!!` on a nullable scalar reads the box back to its carrier. The box is keyed
@@ -2246,10 +2258,18 @@ impl<'a> Body<'a> {
                 index,
             } => {
                 self.guarded_field_read(receiver, class, index)?;
-                // A field's storage instruction leaves its declared field type on the stack,
-                // whereas an inlined generic read (`WrapperDelegate<T>.value`) or `Unit` consumer
-                // may check at a substituted or carrier-free type.
-                let stored = self.ir.classes[class as usize].fields[index as usize].ty;
+                // A field's storage instruction leaves its declared field type on the stack (with
+                // `Unit` fields stored as a singleton reference), whereas an inlined generic read
+                // (`WrapperDelegate<T>.value`) or `Unit` consumer may check at a substituted or
+                // carrier-free type.
+                let declared = self.ir.classes[class as usize].fields[index as usize].ty;
+                let stored = if declared == Ty::Unit
+                    && !self.ir.shared_class_capture_fields.contains_key(&(class, index))
+                {
+                    Ty::nullable(Ty::Unit)
+                } else {
+                    declared
+                };
                 match self.type_of(id)? {
                     Some(target) => self.coerce_emitted_value(stored, target)?,
                     None if carrier(stored)?.is_some() => {
@@ -2283,7 +2303,15 @@ impl<'a> Body<'a> {
             IrExpr::SingletonValue { classifier } => self.singleton(classifier)?,
             // The shared enum lowering realized every enum this file declares; a constant of
             // another file's enum is read through the entry that file exports.
-            IrExpr::EnumEntry { classifier, name } => {
+            IrExpr::EnumEntry {
+                self_receiver: Some(receiver),
+                ..
+            } => self.expression(receiver)?,
+            IrExpr::EnumEntry {
+                classifier,
+                name,
+                self_receiver: None,
+            } => {
                 let entry = self
                     .calls
                     .instance(
@@ -2603,7 +2631,7 @@ impl<'a> Body<'a> {
             } => self.invoke_function(func, &args, &params, ret)?,
             IrExpr::KClassLiteral {
                 classifier, value, ..
-            } => self.class_literal(id, classifier, value)?,
+            } => self.class_literal(classifier, value)?,
             IrExpr::LocalDelegateAccess(access) => self.local_delegate_access(id, access)?,
             IrExpr::LocalPropertyReference(reference) => {
                 self.local_property_reference(&reference)?

@@ -60,9 +60,16 @@ impl<'t> Parser<'t> {
                 String::from_utf8_lossy(&text).as_ref(),
             )));
         }
+        let dereferenced = self.dereferenced_call();
         let operand = self.conditional(true)?;
         if self.peek().is_some() {
             return None;
+        }
+        if let (Some(function), None) = (dereferenced, operand.number) {
+            return Some(MacroValue::Dereference {
+                function,
+                ty: operand.ty,
+            });
         }
         Some(match operand.number {
             Some(Number::Int(value)) => MacroValue::Integer {
@@ -75,6 +82,62 @@ impl<'t> Parser<'t> {
             },
             None => MacroValue::Expression(operand.ty),
         })
+    }
+
+    /// The function `f` of an expansion that is exactly `*f()`, in any number of parentheses,
+    /// when `f` is a declared function of no parameters that returns a pointer.
+    fn dereferenced_call(&self) -> Option<Rc<str>> {
+        let mut open = 0;
+        while self.peek_at(open).is_some_and(|token| token.is("(")) {
+            open += 1;
+        }
+        let star = self.peek_at(open)?;
+        let name = self.peek_at(open + 1)?;
+        if !(star.kind == Kind::Punctuator && star.is("*") && name.kind == Kind::Identifier) {
+            return None;
+        }
+        if !self.peek_at(open + 2)?.is("(") || !self.peek_at(open + 3)?.is(")") {
+            return None;
+        }
+        let closes = (0..open).all(|index| {
+            self.peek_at(open + 4 + index)
+                .is_some_and(|token| token.is(")"))
+        });
+        if !closes || self.peek_at(open + 4 + open).is_some() {
+            return None;
+        }
+        let Ordinary::Object(ty) = self.ordinary.get(&name.text).copied()? else {
+            return None;
+        };
+        let Type::Function(function) = self.declarations.ty(self.declarations.canonical(ty)) else {
+            return None;
+        };
+        // The dereference is a load only when it yields a scalar object: an array or function
+        // designator decays to its own address, and `void` has no value to load.
+        let Type::Pointer(pointee) = self
+            .declarations
+            .ty(self.declarations.canonical(function.result))
+        else {
+            return None;
+        };
+        let loads = !matches!(
+            self.declarations.ty(self.declarations.canonical(*pointee)),
+            Type::Array { .. } | Type::Function(_) | Type::Void
+        );
+        if !(function.params.is_empty() && !function.variadic && loads) {
+            return None;
+        }
+        // The symbol an `__asm__` label binds the function to, as an ordinary binding calls it.
+        let declared = self
+            .declarations
+            .functions
+            .iter()
+            .find(|function| function.name == name.text);
+        Some(
+            declared
+                .and_then(|function| function.asm_name.clone())
+                .unwrap_or_else(|| name.text.clone()),
+        )
     }
 
     fn conditional(&mut self, evaluate: bool) -> Option<Operand> {

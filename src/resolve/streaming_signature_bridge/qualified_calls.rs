@@ -101,7 +101,7 @@ impl ProductionSignatureSemantics<'_> {
             .ok_or_else(Self::failure)?;
         if let Some(source) = selected.source_key {
             if let Some(signature) =
-                self.demanded_source_signature(None, selected.stable_declaration, demand)?
+                self.demanded_source_signature(selected.stable_declaration, demand)?
             {
                 return self.apply_demanded_source_callable(
                     scope,
@@ -172,11 +172,20 @@ impl ProductionSignatureSemantics<'_> {
                     let params = crate::symbol_resolver::specialized_function_params(
                         &selected, &kinds, &type_args,
                     );
-                    let parameters = Self::functional_parameter_shapes(resolver, &selected, params);
-                    Self::postponed_call_expectations(
+                    let parameters =
+                        crate::resolve::signature_call_expectations::functional_parameter_shapes(
+                            resolver, &selected, params,
+                        );
+                    let inlined =
+                        crate::resolve::signature_call_expectations::candidate_inlined_parameters(
+                            &selected,
+                            parameters.len(),
+                        );
+                    crate::resolve::signature_call_expectations::postponed_call_expectations(
                         arguments,
                         &parameters,
                         &selected.call_sig,
+                        &inlined,
                         trailing_lambda,
                         refresh_typed_postponed,
                     )

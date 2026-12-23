@@ -978,3 +978,97 @@ fn a_forwarder_checks_a_parameter_its_kotlin_declaration_makes_non_null() {
         &["Forwarding"],
     );
 }
+
+#[test]
+fn interface_delegation_skips_private_members_and_matches_kotlinc() {
+    let source = include_str!("box_regressions/interfaceDelegationSkipsPrivateMembers.kt");
+    let classes = common::classes_against_kotlinc_module(&[(
+        "InterfaceDelegationSkipsPrivateMembers.kt",
+        source,
+    )]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    common::expect_box_ok_with_stdlib(source, "InterfaceDelegationSkipsPrivateMembers");
+}
+
+#[test]
+fn interface_delegation_skips_private_members_from_classpath_jar() {
+    const LIB: &str = r#"package lib
+
+interface LibApi {
+    val tag: String
+
+    fun summary(): String =
+        privHelper() + "|" + privProp + "|" + tag.privExt() + "|" + tag.privExtProp
+
+    private fun privHelper(): String = "Lib.fn:$tag"
+    private val privProp: String
+        get() = "Lib.prop:$tag"
+
+    private fun String.privExt(): String = "Lib.ext:$this"
+    private val String.privExtProp: String
+        get() = "Lib.extProp:$this"
+
+    fun format(x: String): String = format(x.length)
+    private fun format(x: Int): String = "Lib.len:$x"
+
+    open class Impl(override val tag: String = "impl") : LibApi {
+        private fun privHelper(): String = "Impl.fn"
+        private val privProp: String
+            get() = "Impl.prop"
+    }
+}
+"#;
+    const USE: &str = r#"import lib.LibApi
+
+class DelegDirect(val d: LibApi) : LibApi by d {
+    private fun privHelper(): String = "Direct.fn"
+    private val privProp: String
+        get() = "Direct.prop"
+
+    fun own(): String = privHelper() + "|" + privProp
+}
+
+class DelegImpl : LibApi by LibApi.Impl("impl") {
+    private fun privHelper(): String = "DelegImpl.fn"
+    private val privProp: String
+        get() = "DelegImpl.prop"
+
+    fun own(): String = privHelper() + "|" + privProp
+}
+
+fun box(): String {
+    val direct = DelegDirect(LibApi.Impl("d"))
+    val expectedDirect = "Lib.fn:d|Lib.prop:d|Lib.ext:d|Lib.extProp:d"
+    if (direct.summary() != expectedDirect) return "fail direct: ${direct.summary()}"
+    if (direct.format("abc") != "Lib.len:3") return "fail direct.format: ${direct.format("abc")}"
+    if (direct.own() != "Direct.fn|Direct.prop") return "fail direct.own: ${direct.own()}"
+
+    val impl = DelegImpl()
+    val expectedImpl = "Lib.fn:impl|Lib.prop:impl|Lib.ext:impl|Lib.extProp:impl"
+    if (impl.summary() != expectedImpl) return "fail impl: ${impl.summary()}"
+    if (impl.format("a") != "Lib.len:1") return "fail impl.format: ${impl.format("a")}"
+    if (impl.own() != "DelegImpl.fn|DelegImpl.prop") return "fail impl.own: ${impl.own()}"
+
+    val api: LibApi = impl
+    if (api.summary() != expectedImpl) return "fail api: ${api.summary()}"
+    return "OK"
+}
+"#;
+    let libout = common::compile_lib("interface_delegation_private_lib", LIB)
+        .expect("reference compiler compiles library jar");
+    let classes = common::classes_against_kotlinc_module_cp(
+        &[("Use.kt", USE)],
+        std::slice::from_ref(&libout),
+    );
+    assert!(classes.reference.contains_key("DelegDirect"));
+    assert!(classes.reference.contains_key("DelegImpl"));
+    assert_eq!(classes.differences(), Vec::<String>::new());
+
+    let jdk = common::jdk_modules();
+    let sl = common::stdlib_jar();
+    assert_eq!(
+        common::expect_box_run(USE, "Use", &[libout, sl], Some(jdk.as_path())),
+        "OK"
+    );
+}

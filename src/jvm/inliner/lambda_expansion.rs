@@ -19,10 +19,24 @@ use super::local_sorter::Sorter;
 use super::{preparation, returns, InlineError, Parameter, Parameters};
 
 const NOP: u8 = 0x00;
+const ACONST_NULL: u8 = 0x01;
+const POP: u8 = 0x57;
+const DUP: u8 = 0x59;
+const GOTO: u8 = 0xa7;
 const CHECKCAST: u8 = 0xc0;
+const IFNULL: u8 = 0xc6;
 const GETSTATIC: u8 = 0xb2;
 const INVOKEVIRTUAL: u8 = 0xb6;
 const INVOKESTATIC: u8 = 0xb8;
+
+/// A value class whose unboxed representation crosses a lambda's `Object` `invoke` boundary.
+/// When `nullable` is true, `null` represents a `null` value-class value rather than a value
+/// to pass to `unbox-impl`/`box-impl`, so coercion preserves `null`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValueClassCoercion {
+    pub class: String,
+    pub nullable: bool,
+}
 
 /// `$i$f$` and `$i$a$`: the marker variables of an inlined function and an inlined lambda
 /// (`JvmAbi.isFakeLocalVariableForInline`).
@@ -41,10 +55,10 @@ pub struct Lambda {
     pub return_type: String,
     /// For each parameter the lambda takes as the unboxed representation of a value class, that
     /// class (the Kotlin types of `invokeMethodParameters`): `invoke` passes its box.
-    pub value_class_parameters: Vec<Option<String>>,
+    pub value_class_parameters: Vec<Option<ValueClassCoercion>>,
     /// The value class the lambda returns unboxed, which `invoke` returns boxed
     /// (`invokeMethodReturnType`).
-    pub value_class_return: Option<String>,
+    pub value_class_return: Option<ValueClassCoercion>,
     /// The lambda's captured values: this range of [`Parameters::captured`].
     pub captured: std::ops::Range<usize>,
     /// The name of each captured value (`capturedVars`: `$x` for a captured `x`), which a
@@ -175,17 +189,45 @@ fn method(op: u8, owner: &str, name: &str, desc: &str) -> Node {
     })
 }
 
+/// Emits `convert` over the reference on the stack, or, when `nullable` is true, branches around
+/// it so `null` stays `null`.
+fn push_null_preserving(out: &mut MethodNode, nullable: bool, convert: Node) {
+    if !nullable {
+        out.nodes.push(convert);
+        return;
+    }
+    let null_case = out.new_label();
+    let done = out.new_label();
+    out.nodes.push(Node::Insn(Insn::Op(DUP)));
+    out.nodes.push(Node::Insn(Insn::Jump {
+        op: IFNULL,
+        target: null_case,
+    }));
+    out.nodes.push(convert);
+    out.nodes.push(Node::Insn(Insn::Jump {
+        op: GOTO,
+        target: done,
+    }));
+    out.nodes.push(Node::Label(null_case));
+    out.nodes.push(Node::Insn(Insn::Op(POP)));
+    out.nodes.push(Node::Insn(Insn::Op(ACONST_NULL)));
+    out.nodes.push(Node::Label(done));
+}
+
 /// `StackValue.coerce` from the `Object` `invoke` receives to a lambda parameter's type, the
 /// unboxed representation of `value_class` when there is one.
-fn coerce_from_object(desc: &str, value_class: Option<&str>) -> Vec<Node> {
-    if let Some(class) = value_class {
-        return vec![
-            Node::Insn(Insn::Type {
-                op: CHECKCAST,
-                class: class.to_string(),
-            }),
+fn coerce_from_object(out: &mut MethodNode, desc: &str, value_class: Option<&ValueClassCoercion>) {
+    if let Some(ValueClassCoercion { class, nullable }) = value_class {
+        out.nodes.push(Node::Insn(Insn::Type {
+            op: CHECKCAST,
+            class: class.clone(),
+        }));
+        push_null_preserving(
+            out,
+            *nullable,
             method(INVOKEVIRTUAL, class, "unbox-impl", &format!("(){desc}")),
-        ];
+        );
+        return;
     }
     if let Some((owner, primitive)) = wrapper(desc) {
         let class = if matches!(desc, "Z" | "C") {
@@ -193,7 +235,7 @@ fn coerce_from_object(desc: &str, value_class: Option<&str>) -> Vec<Node> {
         } else {
             "java/lang/Number"
         };
-        return vec![
+        out.nodes.extend([
             Node::Insn(Insn::Type {
                 op: CHECKCAST,
                 class: class.to_string(),
@@ -204,44 +246,50 @@ fn coerce_from_object(desc: &str, value_class: Option<&str>) -> Vec<Node> {
                 &format!("{primitive}Value"),
                 &format!("(){desc}"),
             ),
-        ];
+        ]);
+        return;
     }
     if desc == "Ljava/lang/Object;" {
-        return Vec::new();
+        return;
     }
-    vec![Node::Insn(Insn::Type {
+    out.nodes.push(Node::Insn(Insn::Type {
         op: CHECKCAST,
         class: descriptors::internal_name(desc).to_string(),
-    })]
+    }));
 }
 
 /// `StackValue.coerce` from a lambda's result to the `Object` `invoke` returns: a value class's
 /// unboxed representation goes through its `box-impl`.
-fn coerce_to_object(desc: &str, value_class: Option<&str>) -> Vec<Node> {
-    if let Some(class) = value_class {
-        return vec![method(
-            INVOKESTATIC,
-            class,
-            "box-impl",
-            &format!("({desc})L{class};"),
-        )];
+fn coerce_to_object(out: &mut MethodNode, desc: &str, value_class: Option<&ValueClassCoercion>) {
+    if let Some(ValueClassCoercion { class, nullable }) = value_class {
+        push_null_preserving(
+            out,
+            *nullable,
+            method(
+                INVOKESTATIC,
+                class,
+                "box-impl",
+                &format!("({desc})L{class};"),
+            ),
+        );
+        return;
     }
     if desc == "V" {
-        return vec![Node::Insn(Insn::Field {
+        out.nodes.push(Node::Insn(Insn::Field {
             op: GETSTATIC,
             owner: "kotlin/Unit".to_string(),
             name: "INSTANCE".to_string(),
             desc: "Lkotlin/Unit;".to_string(),
-        })];
+        }));
+        return;
     }
-    match wrapper(desc) {
-        Some((owner, _)) => vec![method(
+    if let Some((owner, _)) = wrapper(desc) {
+        out.nodes.push(method(
             INVOKESTATIC,
             owner,
             "valueOf",
             &format!("({desc})L{owner};"),
-        )],
-        None => Vec::new(),
+        ));
     }
 }
 
@@ -468,8 +516,8 @@ impl Expansion<'_> {
                 .lambda
                 .value_class_parameters
                 .get(index)
-                .and_then(Option::as_deref);
-            out.nodes.extend(coerce_from_object(ty, value_class));
+                .and_then(Option::as_ref);
+            coerce_from_object(out, ty, value_class);
             value_param_shift -= descriptors::size(ty) as i32;
             let slot = u16::try_from(value_param_shift).map_err(|_| InlineError::LambdaArity)?;
             let op = Category::of_descriptor(ty).store_op();
@@ -557,10 +605,11 @@ impl Expansion<'_> {
             sorter.visit_local(&mut local);
             out.local_variables.push(local);
         }
-        out.nodes.extend(coerce_to_object(
+        coerce_to_object(
+            out,
             &self.lambda.return_type,
-            self.lambda.value_class_return.as_deref(),
-        ));
+            self.lambda.value_class_return.as_ref(),
+        );
         if self.context.inline_markers {
             out.nodes.push(inline_call_marker(false));
         }
