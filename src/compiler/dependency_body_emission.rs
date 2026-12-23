@@ -560,11 +560,40 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             !support_state.emitted.contains_key(root.identity())
                 && !support_state.in_progress.contains_key(root.identity())
         });
-        let root_objects: &[_] = if requires_intrinsic_link {
-            &[]
+        // A call of `typeOf` names its type argument only once a body binds it, through the calls
+        // that pass its type parameter along: the classes it ends up bound to are decided once,
+        // from the bodies reachable from the roots and the source's own calls, and the objects
+        // the target reads for them are roots like any other the unit reads.
+        let bound_companions = if requires_intrinsic_link {
+            Vec::new()
         } else {
-            &root_objects
+            emitted_roots::bound_companions(
+                platform,
+                bodies,
+                &roots,
+                &source_typed_calls,
+                &bound_objects_of,
+                &|companion| {
+                    support_state.materialized_classes.contains_key(&companion)
+                        || support_state.materializing_classes.contains_key(&companion)
+                        || redeclared.contains(&companion)
+                },
+            )
         };
+        let root_objects: Vec<_> = if requires_intrinsic_link {
+            Vec::new()
+        } else {
+            root_objects
+                .iter()
+                .cloned()
+                .chain(bound_companions.into_iter().filter(|companion| {
+                    !root_objects
+                        .iter()
+                        .any(|known| known.classifier == companion.classifier)
+                }))
+                .collect()
+        };
+        let root_objects: &[_] = &root_objects;
         let boxed_arrays: &[_] = if requires_intrinsic_link {
             &[]
         } else {
@@ -620,8 +649,6 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 objects: root_objects,
                 boxed_arrays,
                 dispatched_calls: &dispatched_calls,
-                source_typed_calls: &source_typed_calls,
-                bound_objects: &bound_objects_of,
             },
             &externals,
             &capabilities,
@@ -645,7 +672,6 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             dispatched,
             private_member_classes,
             object_defaults,
-            bound_objects,
         } = closure;
         // A constructor root delegates through the superclass constructors above it; lowering
         // admits its initialization with each of their declarations.
@@ -720,7 +746,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 return Vec::new();
             }
         }
-        for object in root_objects.iter().chain(&bound_objects) {
+        for object in root_objects {
             let class = callees
                 .read_class(object.classifier)
                 .expect("the closure froze the objects the source reads");
