@@ -39,9 +39,9 @@ pub(super) fn inherited_local_member(
 pub(super) fn inherited_member(
     linker: &Linker<'_, '_>,
     callee: &KlibIrSignature,
-) -> Option<KlibIrSignature> {
+) -> Inherited {
     let &KlibIrSignature::FileLocal { file, slot } = callee else {
-        return None;
+        return Ok(None);
     };
     let signature = KlibDeclarationSignature::FileLocal { file, slot };
     match linker
@@ -52,19 +52,20 @@ pub(super) fn inherited_member(
         KlibCalleeOrigin::Exact(KlibDependencyCallable {
             declaration: KlibDeclarationSignature::Public(member),
             ..
-        }) => Some(KlibIrSignature::Public(member)),
+        }) => Ok(Some(KlibIrSignature::Public(member))),
         KlibCalleeOrigin::Exact(KlibDependencyCallable {
             declaration: KlibDeclarationSignature::Accessor(member),
             ..
-        }) => Some(KlibIrSignature::Accessor(member)),
+        }) => Ok(Some(KlibIrSignature::Accessor(member))),
         // A member a class private to its file inherits from a public superclass: the fake
         // override has no serialized declaration, and the walk from its public-form id finds the
         // provider member.
         KlibCalleeOrigin::Missing => linker
             .sources
             .bodies
-            .module_inherited_public_member(&linker.active_module, callee),
-        KlibCalleeOrigin::Exact(_) | KlibCalleeOrigin::Ambiguous => None,
+            .module_inherited_public_member(&linker.active_module, callee)
+            .map_err(|detail| KlibBodyDeclineReason::SignatureMismatch(detail.to_owned())),
+        KlibCalleeOrigin::Exact(_) | KlibCalleeOrigin::Ambiguous => Ok(None),
     }
 }
 

@@ -54,7 +54,7 @@ impl BodyLowering<'_> {
         if access.symbol.kind != KlibIrSymbolKind::Function {
             return Err(mismatch("a call target's symbol is not a function"));
         }
-        let inherited = match self.linker.inherited_member(&access.symbol.signature) {
+        let inherited = match self.linker.inherited_member(&access.symbol.signature)? {
             Some(member) => Some(member),
             None => self
                 .linker
