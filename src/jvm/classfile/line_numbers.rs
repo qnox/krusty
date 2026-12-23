@@ -287,7 +287,14 @@ impl CodeBuilder {
         if self.bytes.len() <= u16::MAX as usize {
             let pc = self.bytes.len() as u16;
             self.dead_line.revive(&mut self.line_marks, pc);
+            self.dead_line.joined_at = Some(self.bytes.len());
         }
+    }
+
+    /// Whether reachable code resumes right here after dead code and nothing was emitted since:
+    /// the join behind a branch that can no longer fall through.
+    pub fn just_joined_after_dead_code(&self) -> bool {
+        self.dead_line.joined_at == Some(self.bytes.len())
     }
 
     /// Whether label `index`, bound at `pc`, was bound after that offset's first line entry, so
@@ -536,6 +543,8 @@ pub(super) struct DeadLine {
     /// Resumption offset `(line_marks_index, resume_pc)` for every revived dead line still in
     /// `line_marks`.
     revived_pcs: Vec<(usize, u16)>,
+    /// The offset reachable code last resumed at after dead code, until an instruction follows.
+    joined_at: Option<usize>,
 }
 
 impl DeadLine {

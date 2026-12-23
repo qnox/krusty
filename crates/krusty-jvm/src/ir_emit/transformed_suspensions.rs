@@ -50,6 +50,8 @@ pub(super) struct TransformedSuspensions {
     /// The first invoke of an inline lambda parameter in a body kept for inlining: kotlinc marks
     /// the start of every later `Unit`-returning invoke as a suspension point.
     first_inlined_invoke: Option<ExprId>,
+    /// A suspension point that never returns was closed in this method.
+    never_returns: bool,
 }
 
 /// What a local declaration's initializer is, as far as the suspension points kotlinc's coroutine
@@ -75,6 +77,11 @@ pub(super) enum SuspensionResult {
 }
 
 impl Emitter<'_> {
+    /// Whether a suspension point of this method never returns.
+    pub(super) fn closed_never_returning_suspension(&self) -> bool {
+        self.transformed_suspensions.never_returns
+    }
+
     /// The declared result of `e` when it is a suspension point the transformer takes.
     /// Whether kotlinc's coroutine transformer builds this method's machine: its suspension
     /// markers are then the transformer's stand-in instructions.
@@ -482,6 +489,9 @@ impl Emitter<'_> {
             return;
         };
         let block = self.is_transformed_block(e);
+        if result == Ty::Nothing {
+            self.transformed_suspensions.never_returns = true;
+        }
         if block && !code.is_dead() {
             // The primitive's body returns its result after the probe: the inliner replaces that
             // return with `nop; goto end` (`MethodInliner.processReturns`).
@@ -603,6 +613,7 @@ impl Emitter<'_> {
             inline_lambda_frames: None,
             kept_for_inlining: false,
             first_inlined_invoke: None,
+            never_returns: false,
         };
         self.suspend_lambda_parameter_reads = machine
             .lambda
