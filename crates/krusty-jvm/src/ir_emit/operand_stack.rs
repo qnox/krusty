@@ -224,50 +224,15 @@ impl Emitter<'_> {
     /// kotlinc keeps an operand prefix on the stack across ordinary branches in a later operand
     /// (an Elvis, a `when`, a comparison), and final-body dataflow carries it through every edge.
     /// Only a boundary that cannot carry it forces the spill: a handler, a suspension, or a
-    /// transfer to an enclosing loop (see `must_spill_across`). A spliced inline call that takes
-    /// an inlined lambda and branches keeps the reference compiler's temporary layout, which
-    /// spills the prefix.
+    /// transfer to an enclosing loop (see `must_spill_across`). A spliced inline call that brackets
+    /// its body with FixStack saves the prefix itself, at the call, into locals past the body's.
     pub(super) fn spills_operand_prefix(&self, e: u32) -> bool {
         let mut visited_finalizers = HashSet::default();
         self.spills_operand_prefix_with(e, &mut visited_finalizers)
     }
 
     fn spills_operand_prefix_with(&self, e: u32, visited_finalizers: &mut HashSet<u32>) -> bool {
-        self.must_spill_across_with(e, visited_finalizers) || self.splices_branching_inline(e)
-    }
-
-    /// A spliced inline call that takes an inlined lambda and branches. kotlinc's inliner moves the
-    /// stack prefix into locals around such a call; one without a lambda argument (`Any?.hashCode()`)
-    /// keeps the prefix on the stack through its branches. Only a lambda the callee invokes is
-    /// inlined into the caller's frame: one it hands to an object it constructs
-    /// (`Delegates.vetoable`'s `onChange`) runs in the regenerated object's method. A closure's
-    /// template is not such a call either: evaluating the closure is `invokedynamic`, and the
-    /// template runs in the closure method.
-    fn splices_branching_inline(&self, e: u32) -> bool {
-        match self.ir.expr(e) {
-            IrExpr::Lambda { captures, .. } => {
-                return captures
-                    .iter()
-                    .any(|&capture| self.splices_branching_inline(capture));
-            }
-            IrExpr::Call {
-                callee,
-                dispatch_receiver,
-                args,
-            } => {
-                let invoked =
-                    self.lambdas_invoked_in_frame(callee, dispatch_receiver.is_some(), args);
-                if !invoked.is_empty() && self.splice_branches(callee, &invoked) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-        let mut found = false;
-        krusty::ir::for_each_child(&self.ir.exprs, e, &mut |child| {
-            found = found || self.splices_branching_inline(child);
-        });
-        found
+        self.must_spill_across_with(e, visited_finalizers)
     }
 
     /// Whether an inline call's splice branches: its retained body has a jump, or an inlined
@@ -292,51 +257,6 @@ impl Emitter<'_> {
                         ins.iter()
                             .any(|i| !matches!(i, krusty::jvm::inline::Insn::Plain { .. }))
                     }))
-    }
-
-    /// The inlined literal lambdas among `args` that `callee`'s body runs in the caller's frame. A
-    /// body the classpath cannot place them in keeps every literal there.
-    fn lambdas_invoked_in_frame(&self, callee: &Callee, receiver: bool, args: &[u32]) -> Vec<u32> {
-        let positions: Vec<usize> = (0..args.len())
-            .filter(|&at| {
-                matches!(
-                    self.ir.expr(args[at]),
-                    IrExpr::Lambda {
-                        inline_body: Some(_),
-                        ..
-                    }
-                )
-            })
-            .collect();
-        let placements = match callee {
-            Callee::Static {
-                owner,
-                name,
-                descriptor,
-                inline,
-            } if inline.can_inline() && !positions.is_empty() => {
-                let owner = owner.render();
-                crate::inline_lambda_placement::InlineBody {
-                    owner: &owner,
-                    name,
-                    descriptor,
-                    receiver,
-                }
-                .placements(self.bodies, &positions)
-                .ok()
-            }
-            _ => None,
-        };
-        positions
-            .iter()
-            .enumerate()
-            .filter(|&(lambda, _)| {
-                placements
-                    .as_ref()
-                    .is_none_or(|placements| placements[lambda].runs_in_frame())
-            })
-            .map(|(_, &at)| args[at])
-            .collect()
     }
 
     fn inlined_lambda_branches(&self, args: &[u32]) -> bool {
