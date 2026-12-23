@@ -454,9 +454,7 @@ impl CodeBuilder {
         const GOTO: u8 = 0xa7;
         self.line_marks.last().is_some_and(|&(pc, _)| {
             let pc = usize::from(pc);
-            pc + 4 == self.bytes.len()
-                && self.bytes[pc] == GOTO
-                && self.bytes.last() == Some(&0x00)
+            pc + 4 == self.bytes.len() && self.bytes[pc] == GOTO && self.bytes.last() == Some(&0x00)
         })
     }
 
