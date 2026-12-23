@@ -1078,7 +1078,11 @@ impl BodyFirChecker<'_> {
                 .is_some_and(|anchor| {
                     matches!(
                         anchor.kind,
-                        DeclarationKind::Function | DeclarationKind::Accessor
+                        DeclarationKind::Function
+                            | DeclarationKind::Accessor
+                            | DeclarationKind::Constructor
+                            | DeclarationKind::Initializer
+                            | DeclarationKind::Property
                     )
                 })
     }
