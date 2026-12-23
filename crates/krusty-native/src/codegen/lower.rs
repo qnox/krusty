@@ -17,6 +17,7 @@ mod arrays;
 use arrays::IndexCheck;
 mod boxed;
 mod c_abi;
+mod c_globals;
 mod calls;
 mod carrier;
 mod class_statics;
@@ -499,7 +500,10 @@ fn extended_elsewhere(
     let classes = module_facts.classes();
     let support = unit_kind != krusty::backend::CheckedIrUnitKind::Source;
     for (id, class) in ir.classes.iter().enumerate() {
-        if class.is_interface || krusty::backend::is_declared_in_executable_code(ir, id as u32) {
+        if class.is_interface
+            || class.ownership == krusty::ir::ClassOwnership::EarlierUnit
+            || krusty::backend::is_declared_in_executable_code(ir, id as u32)
+        {
             continue;
         }
         // A local class of a later file, which no header names, may extend any class open to
@@ -2311,6 +2315,17 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     && let Some(member) = self.struct_member_getter(*target) =>
             {
                 self.struct_member_read(member, *receiver, *result)
+            }
+            IrExpr::Checked(ref checked_op)
+                if let IrCheckedOperation::ExternalPropertyRead {
+                    target,
+                    receiver: None,
+                    result,
+                    ..
+                } = &**checked_op
+                    && let Some(function) = self.dereferencing_getter(*target) =>
+            {
+                self.dereferenced_c_read(&function, *result)
             }
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::ExternalPropertyWrite {

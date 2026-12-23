@@ -477,6 +477,13 @@ fn orphan_anchors(
             // A rewrite-owned entry whose first remaining use comes after that method's code is
             // interned at that later visit, not at the position of the removed instruction. This
             // includes an `InnerClasses` row retaining a holder class that CapturedVars removed.
+            // Attribute names (`Code`, `RuntimeInvisibleAnnotations`, `SourceFile`, ...) are
+            // interned when the writer serializes attributes, after all visit-time entries. They
+            // must not anchor a visit-time orphan ahead of the attribute's own payload or body.
+            let attribute_name = matches!(
+                slot.holder,
+                Holder::AttributeName | Holder::CodeAttribute(_)
+            );
             for &index in reached {
                 if orphaned[index]
                     && !seen[index]
@@ -488,26 +495,23 @@ fn orphan_anchors(
                         index,
                         matches!(slot.holder, Holder::Class | Holder::Parameter(_)),
                     ));
-                } else if !seen[index]
-                    && !orphaned[index]
-                    && !matches!(slot.holder, Holder::AttributeName)
-                {
+                } else if !attribute_name && !seen[index] && !orphaned[index] {
                     // `reached` follows ASM's component interning order. Settle at the next
                     // freshly interned component, not the numerically smallest old pool index:
                     // an orphaned descriptor in a later NameAndType belongs after its fresh name.
-                    // An attribute's name is no such component: the writer interns it when it
-                    // writes the attribute, after everything the visit interned, so it must not
-                    // end the orphan a method header named ahead of that header's annotations.
                     settle(&mut pending, index, &mut anchored);
                 }
                 // Only a header entry the visit interns itself places what is pending after it; a
                 // name or descriptor an earlier method's code already interned leaves the orphan
                 // pending until the method's code interns its first fresh entry.
-                if !orphaned[index]
-                    && !seen[index]
+                if !attribute_name
+                    && !orphaned[index]
                     && matches!(slot.holder, Holder::Class | Holder::Parameter(_))
                 {
-                    header_max = header_max.max(index);
+                    named_max = named_max.max(index);
+                    if !seen[index] {
+                        header_max = header_max.max(index);
+                    }
                 }
                 seen[index] = true;
             }

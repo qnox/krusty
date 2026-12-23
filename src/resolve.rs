@@ -297,6 +297,7 @@ mod inner_constructor_calls;
 mod member_call_bindings;
 mod member_slot_calls;
 mod nested_producer_bindings;
+mod postponed_producer_round;
 mod selected_extension_slots;
 mod tailrec_calls;
 mod try_expression;
@@ -13024,7 +13025,8 @@ impl<'a> Checker<'a> {
                 }
             }
             Stmt::LocalFun(f) => {
-                self.check_local_fun(scope, &f.clone(), s);
+                let f = f.clone();
+                self.with_scoped_capture_identities(|c| c.check_local_fun(scope, &f, s));
             }
             Stmt::LocalTypeAlias(alias) => {
                 for diagnostic in crate::declaration_validation::type_alias_diagnostics(&alias) {
@@ -14299,13 +14301,15 @@ impl<'a> Checker<'a> {
             defaults_scope.declare_tparams(&f.type_params, &semantic_tparams, |name| {
                 f.reified_type_params.contains(name)
             });
-            self.check_parameter_defaults(
-                defaults_scope,
-                f.params.iter().map(DeclaredParameter::from),
-                &semantic_params,
-                None,
-                ParameterDefaultFlow::LocalFunction(f),
-            );
+            self.with_scoped_capture_identities(|checker| {
+                checker.check_parameter_defaults(
+                    defaults_scope,
+                    f.params.iter().map(DeclaredParameter::from),
+                    &semantic_params,
+                    None,
+                    ParameterDefaultFlow::LocalFunction(f),
+                );
+            });
         }
 
         // Resolve return type: explicit annotation, else infer from expression body.
@@ -14559,7 +14563,7 @@ impl<'a> Checker<'a> {
                     c.expect_assignable(semantic_ret_ty, actual, c.span(*e), "local function body");
                 }
                 FunBody::Block(b) => {
-                    c.check_block_body(scope, *b, semantic_ret_ty);
+                    c.check_block_body(scope, *b, semantic_ret_ty, f.ret.is_some());
                 }
                 FunBody::None => {}
             }
@@ -22894,6 +22898,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         this_extension_receiver: None,
         this_narrow: None,
         this_labels: Vec::new(),
+        active_enum_entry_receivers: enum_entries::ActiveEnumEntryReceivers::default(),
         lexical_class_context: Vec::new(),
         classifier_header: None,
         annotated_classifier: None,
@@ -24711,6 +24716,7 @@ struct Checker<'a> {
     this_narrow: Option<ReceiverNarrowing>,
     /// Labeled receivers in scope, innermost last.
     this_labels: Vec<ReceiverLabel>,
+    active_enum_entry_receivers: enum_entries::ActiveEnumEntryReceivers,
     /// Source class owners of a hoisted anonymous-object declaration, nearest first. They contribute
     /// lexical classifier scope but are not implicit runtime receivers (captures remain a separate ABI).
     lexical_class_context: Vec<TypeName>,
@@ -25160,6 +25166,7 @@ struct BodyState {
     fn_closure_reassigned: Vec<ClosureWrite>,
     lexical_class_context: Vec<TypeName>,
     exact_anonymous_class_roots: crate::fx_hash::HashSet<TypeName>,
+    non_private_inline_depth: u32,
 }
 
 enum MemberSlotCall {
@@ -25592,6 +25599,7 @@ impl<'a> Checker<'a> {
             fn_closure_reassigned: std::mem::take(&mut self.fn_closure_reassigned),
             lexical_class_context: std::mem::take(&mut self.lexical_class_context),
             exact_anonymous_class_roots: std::mem::take(&mut self.exact_anonymous_class_roots),
+            non_private_inline_depth: self.inline_access.take_non_private_inline_depth(),
         }
     }
 
@@ -25613,6 +25621,8 @@ impl<'a> Checker<'a> {
         self.fn_closure_reassigned = saved.fn_closure_reassigned;
         self.lexical_class_context = saved.lexical_class_context;
         self.exact_anonymous_class_roots = saved.exact_anonymous_class_roots;
+        self.inline_access
+            .restore_non_private_inline_depth(saved.non_private_inline_depth);
     }
 
     fn reset_body_mutations(&mut self, body: Option<ExprId>) {
@@ -30546,6 +30556,10 @@ impl<'a> Checker<'a> {
     /// Takes the scope rather than assuming file level, so a local class — declared inside a
     /// function body and able to see the bindings around it — can be checked through the same path.
     fn check_class(&mut self, scope: &CheckerScope<'_>, cl: &ClassDecl, d: DeclId) {
+        self.with_scoped_capture_identities(|checker| checker.check_class_impl(scope, cl, d));
+    }
+
+    fn check_class_impl(&mut self, scope: &CheckerScope<'_>, cl: &ClassDecl, d: DeclId) {
         // Anonymous-object super/delegate expressions execute on the lexical construction rung,
         // before the synthetic classifier contributes a dispatch receiver. Keep that exact scope
         // available after the class/member scopes below shadow the local `scope` binding.
@@ -31694,156 +31708,223 @@ impl<'a> Checker<'a> {
                 // value. Resolve those properties now, on the local class rung, before checking
                 // methods which may read them. The result is kept only in this active file's
                 // checked tables and is later copied into the transient local FIR index.
-                let property_scope = scope.child(ScopeKind::Block);
-                let property_scope = &property_scope;
-                for property in &props {
-                    if property.ty != Ty::Error {
-                        self.declare_scoped_property(property_scope, property, false);
-                    }
-                }
-                // Inferred body-property signatures are checked in primary-constructor context.
-                // A plain constructor parameter is not a dispatch property, but it is nevertheless
-                // visible to every property initializer and `init` block (`class Local(n: Int) {
-                // val next = n + 1 }`). Pass 1 intentionally leaves this body-local result lazy;
-                // publish the collected symbolic parameter shapes on this Pass-2 lexical rung
-                // before forcing those initializers.
-                let primary_parameter_types = self
-                    .checked_primary_constructor_shapes(Some(cl))
-                    .filter(|parameters| parameters.len() == cl.props.len())
-                    .map(|parameters| parameters.into_iter().map(|(ty, _)| ty).collect::<Vec<_>>())
-                    .unwrap_or_else(|| checked_constructor_parameter_types.clone());
-                self.declare_initializer_parameters(
-                    property_scope,
-                    &cl.props,
-                    primary_parameter_types,
-                );
-                // Reapply non-colliding semantic capture bindings after provider-visible synthetic
-                // storage and plain constructor parameters enter this child rung. A same-named
-                // source property gets its capture only in the initializer-specific scope below.
-                self.declare_body_class_storage_captures(property_scope, d);
-                for (property_index, property) in cl.body_props.iter().enumerate() {
-                    let source_member = crate::libraries::SourceMember::ClassProperty {
-                        file: self.file_index,
-                        owner: d.0,
-                        property: (cl.props.len() + property_index) as u32,
-                    };
-                    // The active class/body coordinate is the production declaration identity.
-                    let stable_declaration = self.active_declarations.map(|active| {
-                        active
-                            .class_body_property_declaration(
-                                d,
-                                u32::try_from(property_index).expect("too many class properties"),
-                            )
-                            .expect("active local-class body property has no stable declaration")
-                    });
-                    let exact_property = |candidate: &ScopedProperty| match stable_declaration {
-                        Some(declaration) => candidate.stable_declaration == Some(declaration),
-                        None => candidate.source_member == Some(source_member),
-                    };
-                    let inference_property = |candidate: &ScopedProperty| match stable_declaration {
-                        Some(declaration) => candidate.stable_declaration == Some(declaration),
-                        None => {
-                            candidate.source_member == Some(source_member)
-                                || candidate.name == property.name
+                self.with_scoped_capture_identities(|checker| {
+                    let property_scope = scope.child(ScopeKind::Block);
+                    let property_scope = &property_scope;
+                    for property in &props {
+                        if property.ty != Ty::Error {
+                            checker.declare_scoped_property(property_scope, property, false);
                         }
-                    };
-                    let mutable_inference_property =
-                        |candidate: &ScopedProperty| match stable_declaration {
+                    }
+                    // Inferred body-property signatures are checked in primary-constructor context.
+                    // A plain constructor parameter is not a dispatch property, but it is nevertheless
+                    // visible to every property initializer and `init` block (`class Local(n: Int) {
+                    // val next = n + 1 }`). Pass 1 intentionally leaves this body-local result lazy;
+                    // publish the collected symbolic parameter shapes on this Pass-2 lexical rung
+                    // before forcing those initializers.
+                    let primary_parameter_types = checker
+                        .checked_primary_constructor_shapes(Some(cl))
+                        .filter(|parameters| parameters.len() == cl.props.len())
+                        .map(|parameters| {
+                            parameters.into_iter().map(|(ty, _)| ty).collect::<Vec<_>>()
+                        })
+                        .unwrap_or_else(|| checked_constructor_parameter_types.clone());
+                    checker.declare_initializer_parameters(
+                        property_scope,
+                        &cl.props,
+                        primary_parameter_types,
+                    );
+                    // Reapply non-colliding semantic capture bindings after provider-visible synthetic
+                    // storage and plain constructor parameters enter this child rung. A same-named
+                    // source property gets its capture only in the initializer-specific scope below.
+                    checker.declare_body_class_storage_captures(property_scope, d);
+                    for (property_index, property) in cl.body_props.iter().enumerate() {
+                        let source_member = crate::libraries::SourceMember::ClassProperty {
+                            file: checker.file_index,
+                            owner: d.0,
+                            property: (cl.props.len() + property_index) as u32,
+                        };
+                        // The active class/body coordinate is the production declaration identity.
+                        let stable_declaration = checker.active_declarations.map(|active| {
+                            active
+                                .class_body_property_declaration(
+                                    d,
+                                    u32::try_from(property_index).expect("too many class properties"),
+                                )
+                                .expect("active local-class body property has no stable declaration")
+                        });
+                        let exact_property = |candidate: &ScopedProperty| match stable_declaration {
+                            Some(declaration) => candidate.stable_declaration == Some(declaration),
+                            None => candidate.source_member == Some(source_member),
+                        };
+                        let inference_property = |candidate: &ScopedProperty| match stable_declaration
+                        {
                             Some(declaration) => candidate.stable_declaration == Some(declaration),
                             None => {
                                 candidate.source_member == Some(source_member)
-                                    || (candidate.name == property.name
-                                        && candidate.ty == Ty::Error)
+                                    || candidate.name == property.name
                             }
                         };
-                    let mut absent = !props.iter().any(inference_property);
-                    if self.register_deferred_explicit_body_property(
-                        property_scope,
-                        current_owner,
-                        property,
-                        body_local_property_selection::DeferredBodyProperty {
-                            source_member,
-                            stable_declaration,
-                            interface: cl.is_interface(),
-                        },
-                        &mut props,
-                    ) {
-                        absent = false;
-                    }
-                    // Publish explicit/finalized headers into the same bounded body-local overlay
-                    // before deciding whether an initializer must be forced.
-                    if let Some(checked) = props.iter().find(|candidate| {
-                        exact_property(candidate)
-                            && candidate.ty != Ty::Error
-                            && !candidate.ty.mentions_pending()
-                    }) {
-                        if let Some(owner) = current_owner {
-                            self.record_checked_local_property(
-                                owner,
-                                property,
+                        let mutable_inference_property =
+                            |candidate: &ScopedProperty| match stable_declaration {
+                                Some(declaration) => {
+                                    candidate.stable_declaration == Some(declaration)
+                                }
+                                None => {
+                                    candidate.source_member == Some(source_member)
+                                        || (candidate.name == property.name
+                                            && candidate.ty == Ty::Error)
+                                }
+                            };
+                        let mut absent = !props.iter().any(inference_property);
+                        if checker.register_deferred_explicit_body_property(
+                            property_scope,
+                            current_owner,
+                            property,
+                            body_local_property_selection::DeferredBodyProperty {
                                 source_member,
                                 stable_declaration,
-                                checked.ty,
-                                cl.is_interface(),
+                                interface: cl.is_interface(),
+                            },
+                            &mut props,
+                        ) {
+                            absent = false;
+                        }
+                        // Publish explicit/finalized headers into the same bounded body-local overlay
+                        // before deciding whether an initializer must be forced.
+                        if let Some(checked) = props.iter().find(|candidate| {
+                            exact_property(candidate)
+                                && candidate.ty != Ty::Error
+                                && !candidate.ty.mentions_pending()
+                        }) {
+                            if let Some(owner) = current_owner {
+                                checker.record_checked_local_property(
+                                    owner,
+                                    property,
+                                    source_member,
+                                    stable_declaration,
+                                    checked.ty,
+                                    cl.is_interface(),
+                                );
+                            }
+                        }
+                        let has_unresolved = props.iter().any(|candidate| {
+                            candidate.ty == Ty::Error && inference_property(candidate)
+                        });
+                        if property.declared_ty().is_some() || (!has_unresolved && !absent) {
+                            continue;
+                        }
+                        let expression = property.init.or(match property.getter.as_ref() {
+                            Some(FunBody::Expr(getter)) => Some(*getter),
+                            Some(FunBody::Block(_) | FunBody::None) | None => None,
+                        });
+                        let initializer_scope = property_scope.child(ScopeKind::Block);
+                        if property.init.is_some() {
+                            checker.declare_property_initializer_class_storage_capture(
+                                &initializer_scope,
+                                d,
+                                &property.name,
                             );
                         }
-                    }
-                    let has_unresolved = props.iter().any(|candidate| {
-                        candidate.ty == Ty::Error && inference_property(candidate)
-                    });
-                    if property.declared_ty().is_some() || (!has_unresolved && !absent) {
-                        continue;
-                    }
-                    let expression = property.init.or(match property.getter.as_ref() {
-                        Some(FunBody::Expr(getter)) => Some(*getter),
-                        Some(FunBody::Block(_) | FunBody::None) | None => None,
-                    });
-                    let initializer_scope = property_scope.child(ScopeKind::Block);
-                    if property.init.is_some() {
-                        self.declare_property_initializer_class_storage_capture(
-                            &initializer_scope,
-                            d,
-                            &property.name,
+                        let expression_scope = if property.init.is_some() {
+                            &initializer_scope
+                        } else {
+                            property_scope
+                        };
+                        let property_suppression_depth = checker.push_property_declaration_policies(
+                            property_scope,
+                            &property.annotations,
+                            &property.annotation_args,
                         );
-                    }
-                    let expression_scope = if property.init.is_some() {
-                        &initializer_scope
-                    } else {
-                        property_scope
-                    };
-                    let property_suppression_depth = self.push_property_declaration_policies(
-                        property_scope,
-                        &property.annotations,
-                        &property.annotation_args,
-                    );
-                    // A self-recursive inferred property can still have a concrete constraint from
-                    // another branch (`val index = left?.index ?: 0`). Publish that constraint only
-                    // as a provisional, identity-keyed result, then run the ordinary checker against
-                    // it. The checked expression must succeed before the result becomes a signature;
-                    // this is local bounded-unit inference, never a lowering fallback.
-                    let constraint = (property.receiver.is_none())
-                        .then(|| {
-                            expression.and_then(|expression| {
-                                self.local_property_inference_constraint(
-                                    expression_scope,
-                                    expression,
-                                )
+                        // A self-recursive inferred property can still have a concrete constraint from
+                        // another branch (`val index = left?.index ?: 0`). Publish that constraint only
+                        // as a provisional, identity-keyed result, then run the ordinary checker against
+                        // it. The checked expression must succeed before the result becomes a signature;
+                        // this is local bounded-unit inference, never a lowering fallback.
+                        let constraint = (property.receiver.is_none())
+                            .then(|| {
+                                expression.and_then(|expression| {
+                                    checker.local_property_inference_constraint(
+                                        expression_scope,
+                                        expression,
+                                    )
+                                })
                             })
-                        })
-                        .flatten();
-                    if let Some(constraint) = constraint {
-                        self.record_checked_source_member_result(
-                            source_member,
-                            stable_declaration,
-                            constraint,
-                        );
-                        if let Some(owner) = current_owner {
-                            self.record_checked_local_property(
-                                owner,
-                                property,
+                            .flatten();
+                        if let Some(constraint) = constraint {
+                            checker.record_checked_source_member_result(
                                 source_member,
                                 stable_declaration,
                                 constraint,
+                            );
+                            if let Some(owner) = current_owner {
+                                checker.record_checked_local_property(
+                                    owner,
+                                    property,
+                                    source_member,
+                                    stable_declaration,
+                                    constraint,
+                                    cl.is_interface(),
+                                );
+                            }
+                            if let Some(scoped) = props
+                                .iter_mut()
+                                .find(|candidate| mutable_inference_property(candidate))
+                            {
+                                scoped.ty = constraint;
+                                if scoped.owner_storage_ty == Some(Ty::Error) {
+                                    scoped.owner_storage_ty = Some(constraint);
+                                }
+                                checker.declare_scoped_property(property_scope, scoped, false);
+                            }
+                        }
+                        let inferred = expression
+                            .map(|expression| match constraint {
+                                Some(expected) => {
+                                    checker.expr_expected(expression_scope, expression, expected)
+                                }
+                                None => checker.expr(expression_scope, expression),
+                            })
+                            .filter(|ty| *ty != Ty::Error)
+                            .map(inferred_declaration_ty);
+                        checker
+                            .active_lexical_policies
+                            .truncate(property_suppression_depth);
+                        crate::trace_compiler!(
+                            "signature",
+                            "local property inference owner={d:?} name={} initializer={:?} inferred={inferred:?}",
+                            property.name,
+                            property.init,
+                        );
+                        let Some(inferred) = inferred else {
+                            if constraint.is_some() {
+                                checker.remove_checked_source_member_result(
+                                    source_member,
+                                    stable_declaration,
+                                );
+                                if let Some(owner) = current_owner {
+                                    checker
+                                        .checked_local_properties
+                                        .remove(&(owner, property.name.clone()));
+                                }
+                            }
+                            continue;
+                        };
+                        checker
+                            .property_decl_types
+                            .insert((property.span.lo, property.span.hi), inferred);
+                        checker.record_checked_source_member_result(
+                            source_member,
+                            stable_declaration,
+                            inferred,
+                        );
+                        if let Some(owner) = current_owner {
+                            checker.record_checked_local_property(
+                                owner,
+                                property,
+                                source_member,
+                                stable_declaration,
+                                inferred,
                                 cl.is_interface(),
                             );
                         }
@@ -31851,91 +31932,35 @@ impl<'a> Checker<'a> {
                             .iter_mut()
                             .find(|candidate| mutable_inference_property(candidate))
                         {
-                            scoped.ty = constraint;
+                            scoped.ty = inferred;
                             if scoped.owner_storage_ty == Some(Ty::Error) {
-                                scoped.owner_storage_ty = Some(constraint);
+                                scoped.owner_storage_ty = Some(inferred);
                             }
-                            self.declare_scoped_property(property_scope, scoped, false);
-                        }
-                    }
-                    let inferred = expression
-                        .map(|expression| match constraint {
-                            Some(expected) => {
-                                self.expr_expected(expression_scope, expression, expected)
-                            }
-                            None => self.expr(expression_scope, expression),
-                        })
-                        .filter(|ty| *ty != Ty::Error)
-                        .map(inferred_declaration_ty);
-                    self.active_lexical_policies
-                        .truncate(property_suppression_depth);
-                    crate::trace_compiler!(
-                        "signature",
-                        "local property inference owner={d:?} name={} initializer={:?} inferred={inferred:?}",
-                        property.name,
-                        property.init,
-                    );
-                    let Some(inferred) = inferred else {
-                        if constraint.is_some() {
-                            self.remove_checked_source_member_result(
-                                source_member,
+                            checker.declare_scoped_property(property_scope, scoped, false);
+                        } else if let Some(owner) = current_owner {
+                            props.push(ScopedProperty {
+                                name: property.name.clone(),
+                                ty: inferred,
+                                owner_storage_ty: None,
+                                is_var: property.is_var,
+                                owner,
+                                dispatch_receiver_identity: checker
+                                    .implicit_receivers(property_scope)
+                                    .into_iter()
+                                    .find(|receiver| receiver.ty.obj_internal() == Some(owner))
+                                    .map(|receiver| receiver.identity),
+                                class_storage: None,
+                                enum_entry_property: None,
+                                source_visible: true,
+                                source_member: Some(source_member),
                                 stable_declaration,
-                            );
-                            if let Some(owner) = current_owner {
-                                self.checked_local_properties
-                                    .remove(&(owner, property.name.clone()));
-                            }
+                            });
+                            let scoped =
+                                props.last().expect("a checked local property was appended");
+                            checker.declare_scoped_property(property_scope, scoped, false);
                         }
-                        continue;
-                    };
-                    self.property_decl_types
-                        .insert((property.span.lo, property.span.hi), inferred);
-                    self.record_checked_source_member_result(
-                        source_member,
-                        stable_declaration,
-                        inferred,
-                    );
-                    if let Some(owner) = current_owner {
-                        self.record_checked_local_property(
-                            owner,
-                            property,
-                            source_member,
-                            stable_declaration,
-                            inferred,
-                            cl.is_interface(),
-                        );
                     }
-                    if let Some(scoped) = props
-                        .iter_mut()
-                        .find(|candidate| mutable_inference_property(candidate))
-                    {
-                        scoped.ty = inferred;
-                        if scoped.owner_storage_ty == Some(Ty::Error) {
-                            scoped.owner_storage_ty = Some(inferred);
-                        }
-                        self.declare_scoped_property(property_scope, scoped, false);
-                    } else if let Some(owner) = current_owner {
-                        props.push(ScopedProperty {
-                            name: property.name.clone(),
-                            ty: inferred,
-                            owner_storage_ty: None,
-                            is_var: property.is_var,
-                            owner,
-                            dispatch_receiver_identity: self
-                                .implicit_receivers(property_scope)
-                                .into_iter()
-                                .find(|receiver| receiver.ty.obj_internal() == Some(owner))
-                                .map(|receiver| receiver.identity),
-                            class_storage: None,
-                            enum_entry_property: None,
-                            source_visible: true,
-                            source_member: Some(source_member),
-                            stable_declaration,
-                        });
-                        let scoped = props.last().expect("a checked local property was appended");
-                        self.declare_scoped_property(property_scope, scoped, false);
-                    }
-                }
+                });
             }
             self.check_explicit_backing_field_initializers(
                 scope,
@@ -32513,179 +32538,186 @@ impl<'a> Checker<'a> {
                     .collect::<Vec<_>>(),
             );
             for (sc_index, sc) in cl.secondary_ctors.iter().enumerate() {
-                let selected_constructor_container =
-                    self.selected_signature_default_constructor_container(d, Some(sc_index));
-                let selected_constructor = self.class_secondary_constructor_is_selected(
-                    d,
-                    sc_index,
-                    sc,
-                    default_owned_class,
-                );
-                if !selected_constructor {
-                    continue;
-                }
-                let constructor_suppression_depth =
-                    self.push_declaration_policies(scope, &sc.annotations, &sc.annotation_args);
-                let semantic_params = &secondary_params[sc_index];
-                // Dispatch properties and constructor parameters are different scope-tower rungs.
-                // A same-named parameter shadows an unqualified property read, but must not erase the
-                // property binding needed by `this.p` or definite assignment of a deferred `val`.
-                let ctor_receiver_scope = scope.child(ScopeKind::Block);
-                for property in &props {
-                    self.declare_scoped_property_with_mutability(
-                        &ctor_receiver_scope,
-                        property,
-                        true,
-                        property.is_var || sc_deferred_val.contains(property.name.as_str()),
+                self.with_scoped_capture_identities(|checker| {
+                    let selected_constructor_container =
+                        checker.selected_signature_default_constructor_container(d, Some(sc_index));
+                    let selected_constructor = checker.class_secondary_constructor_is_selected(
+                        d,
+                        sc_index,
+                        sc,
+                        default_owned_class,
                     );
-                }
-                let ctor_scope = ctor_receiver_scope.child(ScopeKind::Block);
-                let scope = &ctor_scope;
-                self.check_secondary_constructor_defaults(
-                    scope,
-                    cl,
-                    sc_index,
-                    semantic_params,
-                    stable_classifier_header,
-                );
-                if self.signature_defaults_only
-                    && !default_owned_class
-                    && !selected_constructor_container
-                {
-                    self.active_lexical_policies
-                        .truncate(constructor_suppression_depth);
-                    continue;
-                }
-                // Delegation-call args (`this(…)`/`super(…)`) run before the delegated
-                // constructor. Their static `this` is selected from the TARGET classifier's
-                // companion tower, exactly like a primary `super(…)` clause.
-                let target_owner = match &sc.delegation {
-                    CtorDelegation::This(_) => current_owner,
-                    CtorDelegation::Super(_) => current_owner
-                        .and_then(|owner| self.applied_declared_supertype(owner))
-                        .and_then(Ty::kotlin_class_internal),
-                    CtorDelegation::None => None,
-                };
-                let static_this = target_owner.and_then(|owner| {
-                    crate::symbol_resolver::classifier_companion_instance(
-                        &self.fed_source(),
-                        Ty::obj_name(owner),
-                    )
-                });
-                let delegation_scope = scope.singleton_receiver_child(
-                    static_this
-                        .as_ref()
-                        .map(|instance| Ty::obj_name(instance.companion)),
-                );
-                let delegation_scope = &delegation_scope;
-                let previous_static_this =
-                    std::mem::replace(&mut self.static_companion_this, static_this);
-                self.with_this_unavailable(|c| match &sc.delegation {
-                    CtorDelegation::This(delegation) => {
-                        c.type_delegation_arguments(delegation_scope, &delegation.args);
-                        // An unboxed value class has no ordinary `$default` constructor. A boxed
-                        // full value class does, so `this(x)` may omit a parameter that has one.
-                        // The delegating constructor stays a candidate: selecting it is a cycle.
-                        let supports_default_abi = !cl.is_value
-                            || current_owner.is_some_and(|owner| {
-                                c.resolved_index.is_some_and(|index| {
-                                    index
-                                        .classifier_declaration(owner)
-                                        .and_then(|declaration| {
-                                            index.declaration_header(declaration)
-                                        })
-                                        .is_some_and(|header| {
-                                            header
-                                                .flags
-                                                .has(crate::fir::DeclarationFlags::FULL_VALUE)
-                                        })
-                                })
-                            });
-                        let candidates = c.this_ctor_delegation_candidates(
-                            delegation_scope,
-                            cl,
-                            stable_classifier_header,
-                            &primary_params,
-                            &secondary_params,
-                            supports_default_abi,
-                        );
-                        c.select_ctor_delegation(
-                            delegation_scope,
-                            CtorDelegationSite {
-                                class: d,
-                                secondary: sc_index,
-                                span: if sc.delegation_keyword.lo == 0 {
-                                    sc.span
-                                } else {
-                                    sc.delegation_keyword
-                                },
-                                delegates_to_this: true,
-                                keyword: sc.delegation_keyword,
-                                argument_names: &sc.delegation_argument_name_spans,
-                                class_name: &cl.name,
-                                label: "this",
-                            },
-                            delegation,
-                            candidates,
+                    if !selected_constructor {
+                        return;
+                    }
+                    let constructor_suppression_depth = checker.push_declaration_policies(
+                        scope,
+                        &sc.annotations,
+                        &sc.annotation_args,
+                    );
+                    let semantic_params = &secondary_params[sc_index];
+                    // Dispatch properties and constructor parameters are different scope-tower rungs.
+                    // A same-named parameter shadows an unqualified property read, but must not erase the
+                    // property binding needed by `this.p` or definite assignment of a deferred `val`.
+                    let ctor_receiver_scope = scope.child(ScopeKind::Block);
+                    for property in &props {
+                        checker.declare_scoped_property_with_mutability(
+                            &ctor_receiver_scope,
+                            property,
+                            true,
+                            property.is_var || sc_deferred_val.contains(property.name.as_str()),
                         );
                     }
-                    CtorDelegation::Super(delegation) => {
-                        c.type_delegation_arguments(delegation_scope, &delegation.args);
-                        let candidates = c.super_ctor_delegation_candidates(current_owner);
-                        c.select_ctor_delegation(
-                            delegation_scope,
-                            CtorDelegationSite {
-                                class: d,
-                                secondary: sc_index,
-                                span: sc.span,
-                                delegates_to_this: false,
-                                keyword: sc.delegation_keyword,
-                                argument_names: &sc.delegation_argument_name_spans,
-                                class_name: &cl.name,
-                                label: "super",
-                            },
-                            delegation,
-                            candidates,
-                        );
+                    let ctor_scope = ctor_receiver_scope.child(ScopeKind::Block);
+                    let scope = &ctor_scope;
+                    checker.check_secondary_constructor_defaults(
+                        scope,
+                        cl,
+                        sc_index,
+                        semantic_params,
+                        stable_classifier_header,
+                    );
+                    if checker.signature_defaults_only
+                        && !default_owned_class
+                        && !selected_constructor_container
+                    {
+                        checker
+                            .active_lexical_policies
+                            .truncate(constructor_suppression_depth);
+                        return;
                     }
-                    // An enum secondary constructor implicitly reaches `Enum(name, ordinal)` with
-                    // compiler-supplied arguments that do not exist in the source argument list.
-                    // There is therefore no source constructor call to select or record here.
-                    CtorDelegation::None if cl.is_enum() => {}
-                    CtorDelegation::None if cl.primary_ctor_annotations.is_none() => {
-                        c.delegate_omitted_superclass(
-                            delegation_scope,
-                            CtorDelegationSite {
-                                class: d,
-                                secondary: sc_index,
-                                span: sc.span,
-                                delegates_to_this: false,
-                                keyword: sc.delegation_keyword,
-                                argument_names: &sc.delegation_argument_name_spans,
-                                class_name: &cl.name,
-                                label: "super",
-                            },
-                            current_owner,
-                        );
-                    }
-                    CtorDelegation::None => {}
-                });
-                for argument in match &sc.delegation {
-                    CtorDelegation::This(call) | CtorDelegation::Super(call) => {
-                        call.args.as_slice()
-                    }
-                    CtorDelegation::None => &[],
-                } {
-                    self.finish_executable_root(*argument);
-                }
-                self.static_companion_this = previous_static_this;
-                if let Some(body) = sc.body {
-                    self.with_ret(Ty::Unit, |c| {
-                        c.check_executable_body(scope, body);
+                    // Delegation-call args (`this(…)`/`super(…)`) run before the delegated
+                    // constructor. Their static `this` is selected from the TARGET classifier's
+                    // companion tower, exactly like a primary `super(…)` clause.
+                    let target_owner = match &sc.delegation {
+                        CtorDelegation::This(_) => current_owner,
+                        CtorDelegation::Super(_) => current_owner
+                            .and_then(|owner| checker.applied_declared_supertype(owner))
+                            .and_then(Ty::kotlin_class_internal),
+                        CtorDelegation::None => None,
+                    };
+                    let static_this = target_owner.and_then(|owner| {
+                        crate::symbol_resolver::classifier_companion_instance(
+                            &checker.fed_source(),
+                            Ty::obj_name(owner),
+                        )
                     });
-                }
-                self.active_lexical_policies
-                    .truncate(constructor_suppression_depth);
+                    let delegation_scope = scope.singleton_receiver_child(
+                        static_this
+                            .as_ref()
+                            .map(|instance| Ty::obj_name(instance.companion)),
+                    );
+                    let delegation_scope = &delegation_scope;
+                    let previous_static_this =
+                        std::mem::replace(&mut checker.static_companion_this, static_this);
+                    checker.with_this_unavailable(|c| match &sc.delegation {
+                        CtorDelegation::This(delegation) => {
+                            c.type_delegation_arguments(delegation_scope, &delegation.args);
+                            // An unboxed value class has no ordinary `$default` constructor. A boxed
+                            // full value class does, so `this(x)` may omit a parameter that has one.
+                            // The delegating constructor stays a candidate: selecting it is a cycle.
+                            let supports_default_abi = !cl.is_value
+                                || current_owner.is_some_and(|owner| {
+                                    c.resolved_index.is_some_and(|index| {
+                                        index
+                                            .classifier_declaration(owner)
+                                            .and_then(|declaration| {
+                                                index.declaration_header(declaration)
+                                            })
+                                            .is_some_and(|header| {
+                                                header
+                                                    .flags
+                                                    .has(crate::fir::DeclarationFlags::FULL_VALUE)
+                                            })
+                                    })
+                                });
+                            let candidates = c.this_ctor_delegation_candidates(
+                                delegation_scope,
+                                cl,
+                                stable_classifier_header,
+                                &primary_params,
+                                &secondary_params,
+                                supports_default_abi,
+                            );
+                            c.select_ctor_delegation(
+                                delegation_scope,
+                                CtorDelegationSite {
+                                    class: d,
+                                    secondary: sc_index,
+                                    span: if sc.delegation_keyword.lo == 0 {
+                                        sc.span
+                                    } else {
+                                        sc.delegation_keyword
+                                    },
+                                    delegates_to_this: true,
+                                    keyword: sc.delegation_keyword,
+                                    argument_names: &sc.delegation_argument_name_spans,
+                                    class_name: &cl.name,
+                                    label: "this",
+                                },
+                                delegation,
+                                candidates,
+                            );
+                        }
+                        CtorDelegation::Super(delegation) => {
+                            c.type_delegation_arguments(delegation_scope, &delegation.args);
+                            let candidates = c.super_ctor_delegation_candidates(current_owner);
+                            c.select_ctor_delegation(
+                                delegation_scope,
+                                CtorDelegationSite {
+                                    class: d,
+                                    secondary: sc_index,
+                                    span: sc.span,
+                                    delegates_to_this: false,
+                                    keyword: sc.delegation_keyword,
+                                    argument_names: &sc.delegation_argument_name_spans,
+                                    class_name: &cl.name,
+                                    label: "super",
+                                },
+                                delegation,
+                                candidates,
+                            );
+                        }
+                        // An enum secondary constructor implicitly reaches `Enum(name, ordinal)` with
+                        // compiler-supplied arguments that do not exist in the source argument list.
+                        // There is therefore no source constructor call to select or record here.
+                        CtorDelegation::None if cl.is_enum() => {}
+                        CtorDelegation::None if cl.primary_ctor_annotations.is_none() => {
+                            c.delegate_omitted_superclass(
+                                delegation_scope,
+                                CtorDelegationSite {
+                                    class: d,
+                                    secondary: sc_index,
+                                    span: sc.span,
+                                    delegates_to_this: false,
+                                    keyword: sc.delegation_keyword,
+                                    argument_names: &sc.delegation_argument_name_spans,
+                                    class_name: &cl.name,
+                                    label: "super",
+                                },
+                                current_owner,
+                            );
+                        }
+                        CtorDelegation::None => {}
+                    });
+                    for argument in match &sc.delegation {
+                        CtorDelegation::This(call) | CtorDelegation::Super(call) => {
+                            call.args.as_slice()
+                        }
+                        CtorDelegation::None => &[],
+                    } {
+                        checker.finish_executable_root(*argument);
+                    }
+                    checker.static_companion_this = previous_static_this;
+                    if let Some(body) = sc.body {
+                        checker.with_ret(Ty::Unit, |c| {
+                            c.check_executable_body(scope, body);
+                        });
+                    }
+                    checker
+                        .active_lexical_policies
+                        .truncate(constructor_suppression_depth);
+                });
             }
             if !self.signature_defaults_only
                 || default_owned_class
@@ -32696,27 +32728,12 @@ impl<'a> Checker<'a> {
             // Primary-constructor parameter defaults are evaluated without a dispatch `this`, but
             // with preceding constructor parameters in scope.
             if check_primary_constructor {
-                let constructor_suppression_depth = self.active_lexical_policies.len();
-                if let Some(annotations) = cl.primary_ctor_annotations.as_deref() {
-                    self.push_declaration_policies(
-                        scope,
-                        annotations,
-                        &cl.primary_ctor_annotation_args,
-                    );
-                }
-                let defaults_scope = scope.child(ScopeKind::Block);
-                let scope = &defaults_scope;
-                self.with_this_unavailable(|checker| {
-                    checker.check_parameter_defaults(
-                        scope,
-                        cl.props.iter().map(DeclaredParameter::from),
-                        &source_primary_params,
-                        checker.default_constructor_declaration(stable_classifier_header, None),
-                        ParameterDefaultFlow::primary_constructor(cl),
-                    );
-                });
-                self.active_lexical_policies
-                    .truncate(constructor_suppression_depth);
+                self.check_primary_constructor_defaults(
+                    scope,
+                    cl,
+                    &source_primary_params,
+                    stable_classifier_header,
+                );
             }
             // A signature-owned default declared by a local classifier must be checked from the
             // lexical expression that introduces that classifier (for example `class C(x: T) :
@@ -32873,684 +32890,21 @@ impl<'a> Checker<'a> {
                     source_primary_params.iter().copied(),
                 );
                 for (bp_index, bp) in cl.body_props.iter().enumerate() {
-                    let selected_property =
-                        self.class_body_property_is_selected(d, bp_index, bp, default_owned_class);
-                    if !selected_property {
-                        let declaration = self.active_declarations.and_then(|active| {
-                            active.class_body_property_declaration(
-                                d,
-                                u32::try_from(bp_index).expect("too many class properties"),
-                            )
-                        });
-                        self.check_bodyless_property_bounds(scope, bp, declaration);
-                        continue;
-                    }
-                    let property_suppression_depth = self.push_property_declaration_policies(
+                    self.check_class_body_property(
                         scope,
-                        &bp.annotations,
-                        &bp.annotation_args,
-                    );
-                    let check_ordinary_property_body = self
-                        .class_ordinary_property_body_is_selected(
-                            d,
-                            bp_index,
-                            bp,
+                        property_declaration_check::ClassBodyPropertyContext {
+                            dispatch_scope: &dispatch_scope,
+                            class: cl,
+                            declaration: d,
+                            current_owner,
+                            body_local_class,
+                            is_anonymous_object,
+                            dispatch_arguments: &dispatch_arguments,
                             default_owned_class,
-                        );
-                    // This is the body-property ordinal, not the constructor-prefixed source
-                    // ordinal. A demanded local property has already bound its complete header in
-                    // Pass 1; an absent spelling marker is the sole signal that Pass 2 owns it.
-                    let stable_property = self.active_declarations.map(|active| {
-                        active
-                            .class_body_property_declaration(
-                                d,
-                                u32::try_from(bp_index).expect("too many class properties"),
-                            )
-                            .expect("active class body property has no stable declaration")
-                    });
-                    let deferred_property_header = self.has_deferred_local_header(stable_property);
-                    let finalized_local_property_header =
-                        body_local_class && !deferred_property_header;
-                    let mut body_inferred_property_type = None;
-                    // The property's type parameters get their own rung and retire with this iteration.
-                    let property_scope = scope.child(ScopeKind::Function { receiver: None });
-                    let scope = &property_scope;
-                    let visible_type_parameters = scope.visible_tparams();
-                    let property_tparams = if finalized_local_property_header {
-                        stable_property
-                            .and_then(|declaration| {
-                                self.finalized_type_parameters(
-                                    &visible_type_parameters,
-                                    declaration,
-                                    &bp.type_params,
-                                )
-                            })
-                            .unwrap_or_else(|| {
-                                if let Some(declaration) = stable_property {
-                                    self.failed_local_declaration_bindings.insert(declaration);
-                                }
-                                visible_type_parameters.clone()
-                            })
-                    } else if deferred_property_header {
-                        self.bind_deferred_type_parameters(
-                            scope,
-                            &bp.type_params,
-                            &bp.type_param_bounds,
-                            bp.span.lo,
-                            true,
-                        )
-                    } else {
-                        visible_type_parameters
-                            .symbolic_extended_with(
-                                &bp.type_params,
-                                &bp.type_param_bounds,
-                                &|name| self.select_classifier(scope, name).found(),
-                            )
-                            .alpha_renamed_declaration(
-                                &bp.type_params,
-                                self.compilation_id,
-                                self.file_index,
-                                bp.span.lo,
-                            )
-                    };
-                    self.resolved_declaration_type_parameters.insert(
-                        bp.span.lo,
-                        bp.type_params
-                            .iter()
-                            .map(|source| {
-                                property_tparams
-                                    .bound(source)
-                                    .ty_param_name()
-                                    .unwrap_or(source)
-                                    .to_string()
-                            })
-                            .collect(),
-                    );
-                    scope.declare_property_tparams(bp, &property_tparams);
-                    let owned_type_parameters =
-                        self.publish_property_type_parameter_owner(scope, bp);
-                    self.check_declaration_type_parameter_annotations(scope, bp.span.lo);
-                    if finalized_local_property_header {
-                        if let Some(declaration) = stable_property {
-                            if !self.record_finalized_type_parameter_bounds(
-                                scope,
-                                declaration,
-                                &bp.type_params,
-                                &bp.type_param_bounds,
-                            ) {
-                                self.failed_local_declaration_bindings.insert(declaration);
-                            }
-                        }
-                    } else if !deferred_property_header {
-                        self.check_callable_type_parameter_bounds(scope, &bp.type_param_bounds);
-                    }
-                    self.check_duplicate_param_names(
-                        &bp.context_params,
-                        bp.context_params.len(),
-                        bp.span,
-                    );
-                    let initializer_scope = scope.child(ScopeKind::Block);
-                    if body_local_class {
-                        self.declare_property_initializer_class_storage_capture(
-                            &initializer_scope,
-                            d,
-                            &bp.name,
-                        );
-                    }
-                    let source_property_index = cl.props.len() + bp_index;
-                    let source_member = crate::libraries::SourceMember::ClassProperty {
-                        file: self.file_index,
-                        owner: d.0,
-                        property: source_property_index as u32,
-                    };
-                    let stable_storage = stable_property.zip(self.resolved_index).and_then(
-                        |(declaration, index)| {
-                            index
-                                .property_for_declaration(declaration)
-                                .and_then(|property| index.property(property))
-                                .and_then(|property| property.storage_type)
-                                .map(|storage| storage.get())
                         },
+                        bp_index,
+                        bp,
                     );
-                    let stable_result = stable_property
-                        .zip(self.resolved_index)
-                        .and_then(|(declaration, index)| index.signature(declaration))
-                        .map(|signature| signature.result.get())
-                        .filter(|ty| !ty.mentions_error() && !ty.mentions_pending());
-                    let stable_property_shape = stable_property.zip(self.resolved_index).and_then(
-                        |(declaration, index)| {
-                            let property = index.property_for_declaration(declaration)?;
-                            index.property(property)
-                        },
-                    );
-                    let stable_context_types = stable_property
-                        .zip(self.resolved_index)
-                        .and_then(|(declaration, index)| index.signature(declaration))
-                        .filter(|signature| signature.parameters.len() == bp.context_params.len())
-                        .map(|signature| {
-                            signature
-                                .parameters
-                                .iter()
-                                .map(|parameter| parameter.get())
-                                .collect::<Vec<_>>()
-                        });
-                    let property_spellings =
-                        self.finalized_declaration_spellings_for_binding(stable_property);
-                    let finalized_property_shape_matches =
-                        stable_property_shape.is_some_and(|shape| {
-                            shape.context_parameter_count as usize == bp.context_params.len()
-                                && shape.extension_receiver.is_some() == bp.receiver.is_some()
-                        });
-                    if finalized_local_property_header
-                        && (stable_result.is_none()
-                            || stable_context_types.is_none()
-                            || !finalized_property_shape_matches)
-                    {
-                        if let Some(declaration) = stable_property {
-                            self.failed_local_declaration_bindings.insert(declaration);
-                        }
-                    }
-                    let extension_receiver = bp.receiver.as_ref().map(|receiver| {
-                        if deferred_property_header {
-                            return self.bind_active_deferred_declaration_type(
-                                scope,
-                                stable_property
-                                    .expect("a deferred local property retains its declaration"),
-                                receiver,
-                                property_spellings
-                                    .as_ref()
-                                    .and_then(|spellings| spellings.receiver()),
-                            );
-                        }
-                        match stable_property_shape.and_then(|shape| shape.extension_receiver) {
-                            Some(semantic) if finalized_local_property_header => self
-                                .record_or_bind_deferred_declaration_type(
-                                    scope,
-                                    stable_property.expect(
-                                        "a finalized local property retains its declaration",
-                                    ),
-                                    receiver,
-                                    semantic.get(),
-                                    property_spellings
-                                        .as_ref()
-                                        .and_then(|spellings| spellings.receiver()),
-                                ),
-                            None if finalized_local_property_header => Ty::Error,
-                            _ => self.check_declaration_type(scope, receiver),
-                        }
-                    });
-                    let checked_property_annotation = bp.ty.as_ref().map(|declared| {
-                        if deferred_property_header {
-                            return self.bind_active_deferred_declaration_type(
-                                scope,
-                                stable_property
-                                    .expect("a deferred local property retains its declaration"),
-                                declared,
-                                property_spellings
-                                    .as_ref()
-                                    .and_then(|spellings| spellings.ret()),
-                            );
-                        }
-                        match stable_result {
-                            Some(semantic) if finalized_local_property_header => self
-                                .record_or_bind_deferred_declaration_type(
-                                    scope,
-                                    stable_property.expect(
-                                        "a finalized local property retains its declaration",
-                                    ),
-                                    declared,
-                                    semantic,
-                                    property_spellings
-                                        .as_ref()
-                                        .and_then(|spellings| spellings.ret()),
-                                ),
-                            None if finalized_local_property_header => Ty::Error,
-                            _ => self.check_declaration_type(scope, declared),
-                        }
-                    });
-                    let checked_getter_annotation = bp.getter_ty.as_ref().map(|declared| {
-                        if deferred_property_header {
-                            return self.bind_active_deferred_declaration_type(
-                                scope,
-                                stable_property
-                                    .expect("a deferred local property retains its declaration"),
-                                declared,
-                                property_spellings
-                                    .as_ref()
-                                    .and_then(|spellings| spellings.getter_ret()),
-                            );
-                        }
-                        match stable_result {
-                            Some(semantic) if finalized_local_property_header => self
-                                .record_or_bind_deferred_declaration_type(
-                                    scope,
-                                    stable_property.expect(
-                                        "a finalized local property retains its declaration",
-                                    ),
-                                    declared,
-                                    semantic,
-                                    property_spellings
-                                        .as_ref()
-                                        .and_then(|spellings| spellings.getter_ret()),
-                                ),
-                            None if finalized_local_property_header => Ty::Error,
-                            _ => self.check_declaration_type(scope, declared),
-                        }
-                    });
-                    if let (Some(property), Some(getter)) =
-                        (checked_property_annotation, checked_getter_annotation)
-                    {
-                        if property != Ty::Error && getter != Ty::Error && property != getter {
-                            self.diags.error(
-                                bp.getter_ty
-                                    .as_ref()
-                                    .expect("getter annotation exists")
-                                    .span,
-                                format!(
-                                    "getter return type '{}' must be equal to the property type '{}'",
-                                    getter.source_name(),
-                                    property.source_name(),
-                                ),
-                            );
-                        }
-                    }
-                    let checked_declared_property =
-                        checked_property_annotation.or(checked_getter_annotation);
-                    let checked_property_context_receivers = bp
-                        .context_params
-                        .iter()
-                        .enumerate()
-                        .map(|(index, parameter)| {
-                            if deferred_property_header {
-                                let ty = self.bind_active_deferred_parameter_type(
-                                    scope,
-                                    stable_property.expect(
-                                        "a deferred local property retains its declaration",
-                                    ),
-                                    &parameter.ty,
-                                    parameter.is_vararg,
-                                    property_spellings
-                                        .as_ref()
-                                        .and_then(|spellings| spellings.param(index)),
-                                );
-                                return lexical_context_receiver(self.file, parameter, ty);
-                            }
-                            let ty = match stable_context_types
-                                .as_ref()
-                                .and_then(|types| types.get(index))
-                            {
-                                Some(&semantic) if finalized_local_property_header => self
-                                    .record_or_bind_deferred_parameter_type(
-                                        scope,
-                                        stable_property.expect(
-                                            "a finalized local property retains its declaration",
-                                        ),
-                                        &parameter.ty,
-                                        parameter.is_vararg,
-                                        semantic,
-                                        property_spellings
-                                            .as_ref()
-                                            .and_then(|spellings| spellings.param(index)),
-                                    ),
-                                None if finalized_local_property_header => Ty::Error,
-                                _ => self.check_declaration_type(scope, &parameter.ty),
-                            };
-                            lexical_context_receiver(self.file, parameter, ty)
-                        })
-                        .collect::<Vec<_>>();
-                    let declared_property = current_owner
-                        .and_then(|owner| {
-                            let source = self.fed_source();
-                            let receiver = scope.this_ty().unwrap_or(Ty::obj_name(owner));
-                            let callables = crate::symbol_resolver::declared_member_callables(
-                                &source, receiver, &bp.name,
-                            );
-                            let properties = callables.properties();
-                            let property = properties
-                                .iter()
-                                .find(|property| match stable_property {
-                                    Some(stable) => property.stable_declaration == Some(stable),
-                                    None => property.source_member == Some(source_member),
-                                })
-                                .or_else(|| {
-                                    // Retained legacy checkers have no active declaration inventory.
-                                    if stable_property.is_some() {
-                                        return None;
-                                    }
-                                    let mut candidates =
-                                        properties.iter().filter(
-                                            |property| match extension_receiver {
-                                                Some(receiver) => property.kind
-                                                    == crate::libraries::PropKind::MemberExtension
-                                                    && property.receiver == Some(receiver),
-                                                None => {
-                                                    property.kind
-                                                        == crate::libraries::PropKind::Member
-                                                }
-                                            },
-                                        );
-                                    let selected = candidates.next()?;
-                                    candidates.next().is_none().then_some(selected)
-                                })?;
-                            Some((
-                                property.ty,
-                                self.explicit_backing_field_types
-                                    .get(&(bp.span.lo, bp.span.hi))
-                                    .copied()
-                                    .or(stable_storage),
-                            ))
-                        })
-                        .or_else(|| {
-                            stable_result.map(|result| {
-                                (
-                                    result,
-                                    self.explicit_backing_field_types
-                                        .get(&(bp.span.lo, bp.span.hi))
-                                        .copied()
-                                        .or(stable_storage),
-                                )
-                            })
-                        });
-                    let inference_key =
-                        DeclKey::member(self.file_index, d.0, source_property_index as u32);
-                    let explicit_type_required = bp.declared_ty().is_none()
-                        && bp.init.is_none()
-                        && matches!(bp.getter, Some(FunBody::Block(_)));
-                    self.report_property_inference_before_body(bp.span, explicit_type_required);
-                    // Diagnostics from the initializer/accessor checks below explain an `Error`
-                    // inference on their own (kotlinc parity: only the unresolved reference is
-                    // reported); the inference error is emitted after the accessor checks only
-                    // when they stayed silent.
-                    let body_diag_mark = self.diags.diags.len();
-                    if let Some(init) = bp.init.filter(|_| check_ordinary_property_body) {
-                        // A solved inferred signature is the initializer's output, never its
-                        // contextual input. Feeding the Pass-1 result back here can bind an
-                        // otherwise unbound generic call (`val x = Result.failure(...)`) and hide
-                        // the required inference diagnostic. Only source-written property/storage
-                        // types constrain the ordinary Pass-2 initializer.
-                        let declared = checked_declared_property
-                            .filter(|ty| !ty.mentions_error() && !ty.mentions_pending())
-                            .map(|property_ty| {
-                                if bp.explicit_backing_field.is_some() {
-                                    declared_property
-                                        .and_then(|(_, field_ty)| field_ty)
-                                        .filter(|ty| !ty.mentions_error() && !ty.mentions_pending())
-                                        .unwrap_or(property_ty)
-                                } else {
-                                    property_ty
-                                }
-                            });
-                        let prechecked_storage = bp
-                            .explicit_backing_field
-                            .as_ref()
-                            .filter(|field| field.ty.is_none())
-                            .and_then(|_| {
-                                self.explicit_backing_field_types
-                                    .get(&(bp.span.lo, bp.span.hi))
-                                    .copied()
-                            });
-                        // An initializer has no function to return from: `return` in it is
-                        // prohibited.
-                        let it = self.with_ret_allowed(Ty::Unit, false, |c| {
-                            match (prechecked_storage, declared) {
-                                (Some(storage), _) => storage,
-                                (None, Some(expected)) => {
-                                    // The declared type is the initializer's committed expected
-                                    // type: an `Int` constant expression adapts to a declared
-                                    // `Long` exactly as it does for a top-level property or a
-                                    // local.
-                                    let nominal =
-                                        c.expr_declared(&initializer_scope, init, expected);
-                                    c.recorded_expression_type_for_expected(
-                                        &initializer_scope,
-                                        init,
-                                        nominal,
-                                        expected,
-                                    )
-                                }
-                                (None, None) => c.expr(&initializer_scope, init),
-                            }
-                        });
-                        if declared.is_none() && it != Ty::Error {
-                            let inferred = self.inferred_declaration_value_ty(init, it);
-                            if let Some(declaration) = stable_property {
-                                self.record_inferred_property_publication(
-                                    declaration,
-                                    init,
-                                    inferred,
-                                );
-                            }
-                            body_inferred_property_type = Some(inferred);
-                        }
-                        if bp.declared_ty().is_none() {
-                            self.report_unbound_call_result_type_parameter(
-                                &initializer_scope,
-                                init,
-                            );
-                        }
-                        if let Some(declared) = declared {
-                            self.narrow_platform_value(
-                                declared,
-                                init,
-                                PlatformNarrowing::Declaration,
-                            );
-                            self.expect_assignable(
-                                declared,
-                                it,
-                                self.value_diagnostic_span(init, it),
-                                "property initializer",
-                            );
-                        }
-                        if prechecked_storage.is_none() {
-                            self.finish_member_property_initializer(bp, init, declared, it);
-                        }
-                    }
-                    // A delegated member property's delegate expression (`by Del()`) — type-check it so
-                    // its (and its sub-expressions') types are recorded for the `x$delegate` field lowering.
-                    if let Some(de) = bp.delegate.filter(|_| check_ordinary_property_body) {
-                        let owner = Ty::obj_args_name(
-                            current_owner.expect("a checked member property has an owning class"),
-                            &dispatch_arguments,
-                        );
-                        // kotlinc gives a script's properties no dispatch receiver: their delegates
-                        // see `null` and a reference without the script, like a top-level property.
-                        let dispatch = (!self.is_script_receiver(owner)).then_some(owner);
-                        let owner_ref = dispatch.unwrap_or(Ty::Null);
-                        let this_ref = extension_receiver.unwrap_or(owner_ref);
-                        let expected_property = checked_declared_property
-                            .filter(|ty| !ty.mentions_error() && !ty.mentions_pending());
-                        let mut site = DelegateConventionSite::of(
-                            bp,
-                            dispatch,
-                            extension_receiver,
-                            self.file.language.reference,
-                        );
-                        site.dispatch_diagnostic_name = Some(if is_anonymous_object {
-                            crate::fir::ResolvedDelegateDispatchName::Anonymous
-                        } else {
-                            crate::fir::ResolvedDelegateDispatchName::Source(
-                                class_declaration_label(&cl.name).into(),
-                            )
-                        });
-                        let (dt, delegate_ret) = self.check_delegate_getvalue(
-                            &initializer_scope,
-                            de,
-                            owner_ref,
-                            this_ref,
-                            expected_property,
-                            &mut site,
-                        );
-                        if expected_property.is_none() {
-                            body_inferred_property_type = delegate_ret
-                                .filter(|ty| *ty != Ty::Error)
-                                .map(inferred_declaration_ty);
-                        }
-                        if bp.is_var {
-                            let property_ty = expected_property
-                                .or(delegate_ret)
-                                .or_else(|| {
-                                    declared_property
-                                        .map(|(property_ty, _)| property_ty)
-                                        .filter(|ty| !ty.mentions_error() && !ty.mentions_pending())
-                                })
-                                .unwrap_or(Ty::Error);
-                            self.record_delegate_setvalue(
-                                &initializer_scope,
-                                de,
-                                dt,
-                                this_ref,
-                                property_ty,
-                                site,
-                            );
-                        }
-                        self.finish_executable_root(de);
-                    }
-                    // A property's accessor bodies are checked like methods, with `field` bound to
-                    // the backing-field type (the implicit-`this` scope of props is already active).
-                    // A member extension accessor uses the extension receiver as `this`.
-                    let dispatch_extension_receiver = self.this_extension_receiver;
-                    let outer_symbolic_signature_inference = self.symbolic_signature_inference;
-                    if let Some(receiver) = extension_receiver {
-                        self.this_labels.push((
-                            bp.name.clone(),
-                            receiver,
-                            false,
-                            Some(ReceiverDeclarationRole::Extension(
-                                bp.receiver.as_ref().expect("receiver was resolved").span,
-                            )),
-                        ));
-                        let label_index = self.this_labels.len() - 1;
-                        let receiver_span =
-                            bp.receiver.as_ref().expect("receiver was resolved").span;
-                        self.extension_receiver_labels
-                            .push((label_index, receiver_span));
-                        self.this_extension_receiver = Some(receiver_span);
-                        self.symbolic_signature_inference = true;
-                    }
-                    let prop_ty = checked_declared_property
-                        .or_else(|| declared_property.map(|(property_ty, _)| property_ty))
-                        .filter(|ty| !ty.mentions_error() && !ty.mentions_pending())
-                        .or(body_inferred_property_type)
-                        .or_else(|| {
-                            self.property_decl_types
-                                .get(&(bp.span.lo, bp.span.hi))
-                                .copied()
-                        })
-                        .filter(|ty| !ty.mentions_error() && !ty.mentions_pending())
-                        .unwrap_or(Ty::Error);
-                    if !prop_ty.mentions_error() && !prop_ty.mentions_pending() {
-                        self.property_decl_types
-                            .insert((bp.span.lo, bp.span.hi), prop_ty);
-                        if body_local_class && bp.declared_ty().is_none() {
-                            self.record_checked_source_member_result(
-                                source_member,
-                                stable_property,
-                                prop_ty,
-                            );
-                        }
-                        if body_local_class {
-                            if let Some(owner) = current_owner {
-                                self.record_checked_local_property(
-                                    owner,
-                                    bp,
-                                    source_member,
-                                    stable_property,
-                                    prop_ty,
-                                    cl.is_interface(),
-                                );
-                            }
-                        }
-                    }
-                    {
-                        let accessor_tparam_scope =
-                            dispatch_scope.child(ScopeKind::Function { receiver: None });
-                        accessor_tparam_scope.declare_property_tparams(bp, &property_tparams);
-                        let accessor_scope = accessor_tparam_scope
-                            .declaration_function_child_with_context(
-                                extension_receiver,
-                                bp.receiver.as_ref().map(|receiver| {
-                                    lexical_receiver_declaration(self.file, receiver)
-                                }),
-                                &checked_property_context_receivers,
-                            );
-                        let scope = &accessor_scope;
-                        // The class-body rung already carries dispatch properties. An accessor is
-                        // a child method scope, so it inherits that rung without cloning the whole
-                        // property set. `expr_inner_name` compares exact receiver coordinates and
-                        // therefore still gives a nearer extension receiver priority.
-                        for receiver in &checked_property_context_receivers {
-                            if let Some(name) = receiver.name() {
-                                self.declare(scope, name, receiver.ty, false);
-                                self.record_context_declaration(scope, name, receiver);
-                            }
-                        }
-                        let field_ty = (bp.receiver.is_none() && bp.context_params.is_empty())
-                            .then_some(
-                                declared_property
-                                    .and_then(|(_, field_ty)| field_ty)
-                                    .filter(|ty| !ty.mentions_error() && !ty.mentions_pending())
-                                    .unwrap_or(prop_ty),
-                            );
-                        if let Some(getter) = bp
-                            .getter
-                            .as_ref()
-                            .filter(|body| self.should_check_selected_fun_body(body))
-                        {
-                            let result = accessor_bodies::GetterResult {
-                                ty: prop_ty,
-                                field: field_ty
-                                    .filter(|_| backing_field_binding::getter_declares_field(bp)),
-                                declared: bp.declared_ty().is_some(),
-                                declaration: stable_property,
-                            };
-                            self.check_getter_body(scope, bp, getter, result);
-                        }
-                        if let Some(setter) = &bp.setter {
-                            if let Some(body) = setter
-                                .body
-                                .as_ref()
-                                .filter(|body| self.should_check_selected_fun_body(body))
-                            {
-                                self.check_setter_body(scope, bp, setter, body, prop_ty, field_ty);
-                            }
-                        }
-                    }
-                    // Same kotlinc-parity rule as top-level properties: the signature passes leave
-                    // an unannotated property's failed inference as a bare `Error`; report it here
-                    // only when the initializer/getter did not diagnose itself. Coverage matches
-                    // the retired signature-pass sites: eager initializers and block getters (any
-                    // receiver), expression getters only for non-extension properties.
-                    let getter_covered = match &bp.getter {
-                        Some(FunBody::Block(_)) => true,
-                        Some(FunBody::Expr(_)) => bp.receiver.is_none(),
-                        _ => false,
-                    };
-                    if check_ordinary_property_body
-                        && bp.ty.is_none()
-                        && prop_ty == Ty::Error
-                        // Pass 1 already emitted the declaration-owned reason this stable
-                        // signature failed. Recovery still checks the accessor/initializer for
-                        // independent errors, but must not add a generic inference diagnostic.
-                        && !self.stable_signature_failed(stable_property)
-                        && (bp.init.is_some() || getter_covered)
-                    {
-                        self.report_property_inference_failure(
-                            inference_key,
-                            bp.span,
-                            &bp.name,
-                            body_diag_mark,
-                            explicit_type_required,
-                        );
-                    }
-                    if extension_receiver.is_some() {
-                        self.extension_receiver_labels.pop();
-                        self.this_labels.pop();
-                    }
-                    self.this_extension_receiver = dispatch_extension_receiver;
-                    self.symbolic_signature_inference = outer_symbolic_signature_inference;
-                    self.restore_type_parameter_owners(owned_type_parameters);
-                    self.active_lexical_policies
-                        .truncate(property_suppression_depth);
                 }
                 for (step_index, step) in cl.init_order.iter().enumerate() {
                     if let ClassInit::Block(b) = step {
@@ -39043,43 +38397,18 @@ impl<'a> Checker<'a> {
                             self.try_member_read(scope, receiver.ty, &n, self.span(e), Some(e))
                         {
                             self.mark_implicit_receiver_selection(e, receiver);
-                            // Receiver depths are relative to the current scope and shift under a
-                            // nearer receiver lambda. The binding's lexical rung is stable: every
-                            // receiver before it was already offered by the scope tower, so the first
-                            // receiver at its rung is the exact dispatch instance carrying this flow.
-                            let selected_dispatch_property = receiver.identity == receiver_identity;
-                            // The field is visible only in the class that declares it, and only
-                            // when the property does not dispatch. A nested class, and an open
-                            // override, call the getter.
-                            if self.direct_backing_field_load(
+                            let ty = self.finish_dispatch_property_read(
                                 scope,
                                 e,
-                                selected_dispatch_property,
-                                owner_storage,
-                                receiver_identity,
-                            ) {
-                                if let Some(ExprLowering::MemberPropertyRead {
+                                explicit_backing_fields::DispatchPropertyRead {
+                                    receiver,
+                                    receiver_identity,
                                     owner_storage,
-                                    ..
-                                }) = self.expr_lowers.get_mut(&e)
-                                {
-                                    *owner_storage = true;
-                                }
-                            }
-                            let ty = if selected_dispatch_property && l.ty != declared_ty {
-                                // Lookup already carries the flow type of this exact dispatch
-                                // property after a narrowing shadow changed it. Otherwise the
-                                // semantic member selection supplies the applied generic type,
-                                // narrowed by a proof about this very receiver's property.
-                                l.ty
-                            } else {
-                                self.receiver_property_narrowed_read_ty(
-                                    scope,
-                                    e,
-                                    receiver.identity,
+                                    binding_ty: l.ty,
+                                    declared_ty,
                                     selected_ty,
-                                )
-                            };
+                                },
+                            );
                             // The member selection reads the symbol table, which still holds the
                             // marker while that member's own type is being determined — and it wins
                             // over the scope binding on purpose (a nearer receiver's same-named
