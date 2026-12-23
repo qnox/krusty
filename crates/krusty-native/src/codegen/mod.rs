@@ -22,6 +22,7 @@ mod dependency_intrinsics;
 #[cfg(feature = "test-support")]
 mod driver_entries;
 mod interop_type_of;
+mod ktype_arguments;
 #[cfg(feature = "test-support")]
 pub use driver_entries::DriverEntry;
 mod lower;
@@ -268,7 +269,7 @@ impl Backend for CraneliftBackend {
             property_reference_values: false,
             number_reads: krusty::backend::number_reads::NumberReads::NonNullAlways,
             target_calls: Some(krusty::backend::target_calls::TargetCalls {
-                realize: interop_type_of::realize,
+                realize: realize_target_calls,
                 bound_objects: interop_type_of::companions,
             }),
         })
@@ -1244,4 +1245,14 @@ mod tests {
         backend.check_module(&state, &mut diags);
         assert!(diags.diags.is_empty(), "{:?}", diags.diags);
     }
+}
+
+/// The calls this target realizes itself: `typeOf` as a companion read and `KType.arguments` as a
+/// projection list built from the arrays of the receiver's `typeOf` object.
+fn realize_target_calls(
+    ir: &mut krusty::ir::IrFile,
+    facts: &krusty::backend::target_calls::TargetCallFacts<'_>,
+) -> Result<(), String> {
+    interop_type_of::realize(ir, facts)?;
+    ktype_arguments::realize(ir, facts)
 }

@@ -86,6 +86,8 @@ mod builtin_implementation;
 mod char_sequence_protocol;
 mod coroutine_runtime;
 mod enum_entries_factory;
+mod ktype_projection_list;
+pub(crate) use ktype_projection_list::selected as selected_ktype_projection_list;
 mod equality_argument_admission;
 mod floating_point_text;
 mod number_runtime;
