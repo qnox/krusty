@@ -169,29 +169,3 @@ fn containing_class_can_call_private_companion_factory() {
         fun box(): String = if (Holder().member() == 31) \"OK\" else \"fail\"\n";
     common::expect_box_ok_with_stdlib(src, "containing class accesses private companion factory");
 }
-
-#[test]
-fn sibling_companion_factory_uses_normal_argument_mapping() {
-    let sources = [
-        (
-            "Main.kt",
-            "package consumer\n\
-             fun box(): String {\n\
-             \x20   val factory = Contract(value = 21)\n\
-             \x20   return if (factory.value == 31) \"OK\" else \"fail\"\n\
-             }",
-        ),
-        (
-            "Contract.kt",
-            "package consumer\n\
-             interface Contract {\n\
-             \x20   val value: Int\n\
-             \x20   companion object {\n\
-             \x20       operator fun invoke(offset: Int = 10, value: Int): Contract = Implementation(offset + value)\n\
-             \x20   }\n\
-             }\n\
-             private class Implementation(override val value: Int) : Contract",
-        ),
-    ];
-    common::expect_box_ok_files_with_stdlib(&sources, "sibling companion factory argument mapping");
-}

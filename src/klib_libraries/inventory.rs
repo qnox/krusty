@@ -519,6 +519,17 @@ impl PackageInventory {
             .flat_map(move |merged| merged.struct_member_accessor_signatures(module))
     }
 
+    /// The getters of `module`'s top-level properties that read a C global through the address a
+    /// C function returns. Reads every package.
+    pub(super) fn dereferencing_getter_signatures<'a>(
+        &'a self,
+        module: &'a str,
+    ) -> impl Iterator<Item = KlibAccessorIdSignature> + 'a {
+        self.packages
+            .all_merged()
+            .flat_map(move |merged| merged.dereferencing_getter_signatures(module))
+    }
+
     /// The direct supertypes of every class of the Native interop library `module`, by the
     /// identity each is serialized under. A supertype no library publishes is not listed.
     pub(super) fn interop_class_supertypes(
