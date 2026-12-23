@@ -377,7 +377,8 @@ impl<'a> FileLowering<'a> {
                 Some(items) => *items,
                 None => {
                     let identity = self.module_property_reference_identity(property, is_bound);
-                    let items = self.define_reference(emitted.len(), site, &identity)?;
+                    let ordinal = self.next_reference_ordinal();
+                    let items = self.define_reference(ordinal, site, &identity)?;
                     emitted.insert(key, items);
                     items
                 }
@@ -450,9 +451,7 @@ impl<'a> FileLowering<'a> {
             let items = match emitted.get(&key) {
                 Some(items) => *items,
                 None => {
-                    // The ordinal only names the emitted symbols, and the two passes share the
-                    // namespace — so this one counts on from where a property of this file would.
-                    let ordinal = self.references.len() + emitted.len();
+                    let ordinal = self.next_reference_ordinal();
                     let identity = ReferenceIdentity::Local(format!(
                         "kt_refid_prop_{}_e{}",
                         if is_bound { "b" } else { "u" },
@@ -531,7 +530,7 @@ impl<'a> FileLowering<'a> {
             let items = match emitted.get(&(getter, is_bound)) {
                 Some(items) => *items,
                 None => {
-                    let ordinal = self.references.len() + emitted.len();
+                    let ordinal = self.next_reference_ordinal();
                     let identity = ReferenceIdentity::Local(format!(
                         "kt_refid_prop_{}_g{getter}",
                         if is_bound { "b" } else { "u" },
@@ -630,6 +629,7 @@ impl<'a> FileLowering<'a> {
                 instance_size,
                 reference_offsets: &[],
                 vtable: &vtable,
+                vtable_symbol: None,
                 itable: &[],
                 function_invokes: &[],
                 instantiable: true,
@@ -822,6 +822,14 @@ impl<'a> FileLowering<'a> {
         u32::try_from(index).ok()
     }
 
+    /// The next `kt_prop_<n>` name: every pass that defines a reference type draws from this one
+    /// counter, so no two definitions share a symbol however many sites each pass sees.
+    fn next_reference_ordinal(&mut self) -> usize {
+        let ordinal = self.reference_ordinals;
+        self.reference_ordinals += 1;
+        ordinal
+    }
+
     fn define_reference(
         &mut self,
         ordinal: usize,
@@ -912,6 +920,7 @@ impl<'a> FileLowering<'a> {
                 instance_size,
                 reference_offsets: &references,
                 vtable: &vtable,
+                vtable_symbol: None,
                 itable: &[],
                 function_invokes: &[(arity, getter)],
                 instantiable: true,

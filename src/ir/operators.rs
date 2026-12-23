@@ -139,6 +139,21 @@ pub enum IrTypeOp {
     ImplicitCoercion,
 }
 
+impl IrTypeOp {
+    /// The type operation for a smart cast to `target`.
+    ///
+    /// Reference targets take `Cast` so backends can emit a narrowing check or elide it when
+    /// `same_erased_upper_bound` holds; `Nothing?` records only that the value is null and keeps
+    /// its own representation without a cast. Primitive and value targets take `ImplicitCoercion`.
+    pub fn smart_cast(target: crate::types::Ty) -> Self {
+        if target.is_reference() && target.non_null() != crate::types::Ty::Nothing {
+            Self::Cast
+        } else {
+            Self::ImplicitCoercion
+        }
+    }
+}
+
 impl super::IrExpr {
     /// A type operation of `op` on `arg` against `type_operand`. Every producer builds it here, so
     /// a fact the operation gains later is added at this one place.
@@ -150,6 +165,8 @@ impl super::IrExpr {
             erased: None,
             klib_operand_coercion: false,
             same_erased_upper_bound: false,
+            upcast: false,
+            narrowed_operand: None,
             parameter_names: None,
             klib: super::IrKlibChecks::default(),
         }
@@ -162,6 +179,25 @@ impl super::IrExpr {
         } = &mut self
         {
             *parameter_names = names;
+        }
+        self
+    }
+
+    /// This written cast recording the type flow narrowed its operand read to.
+    pub fn with_narrowed_operand(mut self, narrowed: Option<crate::types::Ty>) -> Self {
+        if let Self::TypeOp {
+            narrowed_operand, ..
+        } = &mut self
+        {
+            *narrowed_operand = narrowed;
+        }
+        self
+    }
+
+    /// This coercion recording that its operand type is already a subtype of its target.
+    pub fn with_upcast(mut self, is_upcast: bool) -> Self {
+        if let Self::TypeOp { upcast, .. } = &mut self {
+            *upcast = is_upcast;
         }
         self
     }

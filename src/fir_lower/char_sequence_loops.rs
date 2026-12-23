@@ -3,7 +3,7 @@
 //! change length while the loop runs, and reads each element with the selected
 //! `CharSequence.get`.
 
-use crate::fir::FirCharSequenceIndexing;
+use crate::fir::{FirCallTarget, FirIndexedMembers, FirPropertyTarget};
 use crate::ir::{ExprId, IrBinOp, IrCheckedArgument, IrExpr, IrTypeOp};
 use crate::types::Ty;
 
@@ -15,22 +15,34 @@ impl BodyLowering<'_> {
     /// counter in `index`.
     pub(super) fn char_sequence_indexing(
         &mut self,
-        indexing: &FirCharSequenceIndexing,
+        indexing: &FirIndexedMembers,
         receiver: ExprId,
         receiver_ty: Ty,
         index: u32,
     ) -> Result<(ExprId, ExprId), FirLoweringFailure> {
-        let length_receiver = self.char_sequence_receiver(indexing, receiver, receiver_ty)?;
-        let length = self.member_property_read(&indexing.length, length_receiver)?;
+        let length_receiver =
+            self.indexed_member_receiver(&indexing.size, receiver, receiver_ty)?;
+        let length = self.member_property_read_on(&indexing.size, length_receiver)?;
         let index_read = self.ir.add_expr(IrExpr::GetValue(index));
         let condition = self
             .ir
             .add_expr(IrExpr::primitive_bin_op(IrBinOp::Lt, index_read, length));
-        let get_receiver = self.char_sequence_receiver(indexing, receiver, receiver_ty)?;
+        let get_receiver = self.indexed_member_receiver(&indexing.size, receiver, receiver_ty)?;
+        let element = self.indexed_member_get(&indexing.get, get_receiver, index)?;
+        Ok((condition, element))
+    }
+
+    /// Call the selected `operator fun get(index: Int)` member on `receiver` with `index`.
+    pub(super) fn indexed_member_get(
+        &mut self,
+        get: &FirCallTarget,
+        receiver: ExprId,
+        index: u32,
+    ) -> Result<ExprId, FirLoweringFailure> {
         let index_read = self.ir.add_expr(IrExpr::GetValue(index));
-        let element = self.loop_call(
-            &indexing.get,
-            Some(get_receiver),
+        self.loop_call(
+            get,
+            super::source_calls::DispatchOperand::plain(Some(receiver)),
             None,
             &[IrCheckedArgument::Expression {
                 parameter: 0,
@@ -39,32 +51,31 @@ impl BodyLowering<'_> {
             }],
             &[],
             &[],
-        )?;
-        Ok((condition, element))
+        )
     }
 
-    /// A read of the receiver leaf as the `CharSequence` the selected members are declared on: an
+    /// A read of the receiver leaf as the type `property`'s selected declaration is declared on: an
     /// implicit cast when it is typed as anything else.
-    fn char_sequence_receiver(
+    pub(super) fn indexed_member_receiver(
         &mut self,
-        indexing: &FirCharSequenceIndexing,
+        property: &FirPropertyTarget,
         receiver: ExprId,
         receiver_ty: Ty,
     ) -> Result<ExprId, FirLoweringFailure> {
-        let crate::fir::FirPropertyTarget::External {
-            receiver: Some(char_sequence),
+        let FirPropertyTarget::External {
+            receiver: Some(declared_receiver),
             ..
-        } = &indexing.length
+        } = property
         else {
             return Err(FirLoweringFailure::UnsupportedLoopMember);
         };
-        let char_sequence = char_sequence.get();
+        let declared_receiver = declared_receiver.get();
         let read = self.ir.add_expr(self.ir.expr(receiver).clone());
-        if receiver_ty == char_sequence {
+        if receiver_ty == declared_receiver {
             return Ok(read);
         }
         Ok(self
             .ir
-            .add_expr(IrExpr::type_op(IrTypeOp::Cast, read, char_sequence)))
+            .add_expr(IrExpr::type_op(IrTypeOp::Cast, read, declared_receiver)))
     }
 }

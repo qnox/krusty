@@ -14,7 +14,7 @@ class Http {
 
 suspend inline fun Http.get(url: String): Reply = request(url)
 
-suspend inline fun Reply.body(): Any? = unwrap()
+suspend inline fun Reply.body(): String = unwrap() as String
 
 // MODULE: main(lib)
 // FILE: main.kt

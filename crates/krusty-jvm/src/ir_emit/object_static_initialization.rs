@@ -139,7 +139,9 @@ pub(super) fn emit(
     clinit.ret_void();
     clinit.ensure_locals(clinit_max);
     clinit.link();
-    cw.add_method(0x0008, "<clinit>", "()V", &clinit);
+    if !env.run.add_method(cw, 0x0008, "<clinit>", "()V", &clinit) {
+        return;
+    }
 
     // A one-line object already maps its last store to the closing line, which needs no entry of
     // its own.
@@ -276,13 +278,16 @@ pub(super) fn add_late_member_field(
         .and_then(|signatures| signatures.iter().find(|(name, _)| *name == field.name))
         .map(|(_, parameter)| parameter.as_str())
         .or(field.type_param.as_deref());
+    // A companion object's static backing field keeps its generic `Signature` even for a
+    // property delegate (kotlinc's `MoveCompanionObjectFieldsLowering` replaces the delegate
+    // origin on both hoisted class companions and interface/annotation companions).
     let field_sig = signature_formatter
         .field_signature(
             &field.ty,
             type_parameter,
             field_visibility::backs_var_property(c, field_index),
         )
-        .filter(|_| !field.is_property_delegate());
+        .filter(|_| !field.is_property_delegate() || c.is_companion);
     let physical_name = instance_field_jvm_name(ir, run, c, field_index);
     let descriptor = ir_type_desc(&field.ty);
     let nullability = field_visibility::publishes_field_nullability(c, field_index)

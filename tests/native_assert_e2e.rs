@@ -18,6 +18,7 @@ use super::common::{expect_box_ok_with_stdlib, expect_native_box};
 #[test]
 fn an_enabled_assertion_raises_only_when_its_condition_is_false() {
     let source = "// ASSERTIONS_MODE: always-enable\n\
+         @file:Suppress(\"OPT_IN_USAGE_ERROR\")\n\
          var conditions = 0\n\
          fun holds(value: Boolean): Boolean {\n\
          \x20   conditions++\n\
@@ -48,6 +49,7 @@ fn an_enabled_assertion_raises_only_when_its_condition_is_false() {
 #[test]
 fn an_assertion_message_is_built_eagerly_and_invoked_lazily() {
     let source = "// ASSERTIONS_MODE: always-enable\n\
+         @file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)\n\
          var built = 0\n\
          var invoked = 0\n\
          class Message {\n\
@@ -78,6 +80,7 @@ fn an_assertion_message_is_built_eagerly_and_invoked_lazily() {
 #[test]
 fn a_disabled_assertion_evaluates_neither_child() {
     let source = "// ASSERTIONS_MODE: always-disable\n\
+         @file:Suppress(\"OPT_IN_USAGE_ERROR\")\n\
          var touched = 0\n\
          fun holds(value: Boolean): Boolean {\n\
          \x20   touched++\n\

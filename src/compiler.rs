@@ -25,7 +25,8 @@ use crate::diag::{DiagSink, Span};
 use crate::frontend::StreamingSourceSetAnalysis;
 pub use artifact_origin::ArtifactOrigin;
 pub(crate) use checked_body_observer::{
-    CheckedBodyObserver, NoObserver, ObservedBody, ObservedModule, ObservedSource,
+    CheckedBodyObserver, NoObserver, ObservedBody, ObservedDeclarationUnit, ObservedModule,
+    ObservedSource,
 };
 use diagnostic_recovery::recover_pass_two_diagnostics;
 pub use emission_session::{EmissionSession, EmittedDependencyModule};
@@ -157,6 +158,7 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
 ) {
     let analysis = analysis.into();
     let module_name = analysis.session().module_name().to_owned();
+    let platform = analysis.symbols.shared_semantic_platform();
     let mut state = B::State::default();
     let mut dependency_support = dependency_body_emission::DependencySupportState::default();
     let mut target = TargetEmission {
@@ -184,6 +186,8 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
             artifacts: &mut *sink,
         },
     );
+    let mut failures = DependencyDecodeFailures::default();
+    failures.report(&*platform, diags);
     if let Some((mut module, index)) = checked.filter(|_| !diags.has_errors()) {
         match mode {
             ModuleTransformMode::None => {}
@@ -216,6 +220,7 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
             target_emission::emit_program(vec![module], &mut target, diags, sink);
         }
     }
+    failures.report(&*platform, diags);
     if !diags.has_errors() {
         backend.check_module(&state, diags);
     }
@@ -224,6 +229,30 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
             .finalize(state, &module_name)
             .into_iter()
             .for_each(|artifact| sink(ArtifactOrigin::Module, artifact));
+    }
+}
+
+/// A dependency decodes a declaration the first time a compilation asks for it, so a declaration
+/// that does not decode is found while the module is lowered or emitted. It is reported once, as
+/// soon as it is known to a check, whichever of the checks that is.
+#[derive(Default)]
+pub(crate) struct DependencyDecodeFailures {
+    reported: bool,
+}
+
+impl DependencyDecodeFailures {
+    pub(crate) fn report(
+        &mut self,
+        platform: &dyn crate::frontend::FrontendPlatform,
+        diags: &mut DiagSink,
+    ) {
+        if self.reported {
+            return;
+        }
+        if let Some(failure) = platform.dependency_decode_failure() {
+            self.reported = true;
+            diags.error(Span::new(0, 0), failure);
+        }
     }
 }
 
@@ -316,7 +345,7 @@ fn emit_analyzed_into<B: Backend>(
     if target != backend.compilation_target() {
         // A checked program carries its target's source rules (which `value class` is inline,
         // for one), so another target's backend cannot consume it.
-        diags.error(
+        diags.internal_error(
             Span::new(0, 0),
             format!(
                 "internal error: the source set was analyzed for {target:?} but the backend emits for {:?}",
@@ -331,7 +360,7 @@ fn emit_analyzed_into<B: Backend>(
             "production streaming state is unavailable after Pass 1"
         );
         if !diags.has_errors() {
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 "internal error: module signatures were not finalized before body lowering",
             );
@@ -351,7 +380,7 @@ fn emit_analyzed_into<B: Backend>(
         "every published signature must have stable declaration ownership",
     );
     if reparse_sources.len() != stems.len() {
-        diags.error(
+        diags.internal_error(
             Span::new(0, 0),
             "internal error: source files, stems, and checked types have different lengths",
         );
@@ -385,7 +414,7 @@ fn emit_analyzed_into<B: Backend>(
         }),
         Ok(facts) => facts,
         Err(error) => {
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 format!(
                     "internal error: cannot freeze finalized backend classifier facts: {error:?}"
@@ -487,7 +516,7 @@ fn emit_analyzed_into<B: Backend>(
         let mut sink = match crate::fir_lower::CommonIrBodySink::new(&index, source_id, &mut ir) {
             Ok(sink) => sink,
             Err(error) => {
-                diags.error(
+                diags.internal_error(
                     Span::new(0, 0),
                     format!("internal error: cannot initialize FIR lowering: {error:?}"),
                 );
@@ -513,7 +542,7 @@ fn emit_analyzed_into<B: Backend>(
             }
         }
         if let Err(error) = sink.accept_inline_bodies(&index, &inline_bodies) {
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 format!(
                     "internal error: cannot consume inline FIR: {}",
@@ -529,7 +558,7 @@ fn emit_analyzed_into<B: Backend>(
         if let Err(error) = sink.accept_default_arguments(&index, &inline_bodies, default_arguments)
         {
             crate::trace_compiler!("fir", "default FIR lowering failed: {error:?}");
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 format!(
                     "internal error: default FIR lowering failed: {}",
@@ -549,7 +578,7 @@ fn emit_analyzed_into<B: Backend>(
             let active = match declaration_cursor.bind_next(&active_file, source_id, &index) {
                 Ok(active) => active,
                 Err(error) => {
-                    diags.error(
+                    diags.internal_error(
                         Span::new(0, 0),
                         format!(
                             "internal error: cannot bind sequential declaration unit: {error:?}"
@@ -559,6 +588,12 @@ fn emit_analyzed_into<B: Backend>(
                     return;
                 }
             };
+            checked_bodies.observe_declaration_unit(ObservedDeclarationUnit {
+                index: &index,
+                file: &active_file,
+                declarations: &active,
+                source: source_id,
+            });
             metadata_handoff::accept_active_debug_metadata(
                 &index,
                 &active_file,
@@ -568,7 +603,7 @@ fn emit_analyzed_into<B: Backend>(
             let work = match active.ordinary_body_work(&active_file, source_id, &index) {
                 Ok(work) => work,
                 Err(error) => {
-                    diags.error(
+                    diags.internal_error(
                         Span::new(0, 0),
                         format!("internal error: cannot enumerate live bodies: {error:?}"),
                     );
@@ -634,7 +669,7 @@ fn emit_analyzed_into<B: Backend>(
         // and refreshed its exact owner, so materialize those templates even when no ordinary
         // caller happened to demand them.
         if let Err(error) = sink.accept_inline_bodies(&index, &inline_bodies) {
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 format!(
                     "internal error: cannot consume completed body-local inline FIR: {}",
@@ -650,7 +685,7 @@ fn emit_analyzed_into<B: Backend>(
         if let Err(error) = sink.accept_default_arguments(&index, &inline_bodies, default_arguments)
         {
             crate::trace_compiler!("fir", "default FIR lowering failed: {error:?}");
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 format!(
                     "internal error: default FIR lowering failed: {}",
@@ -663,7 +698,7 @@ fn emit_analyzed_into<B: Backend>(
         // the checks' diagnostics.
         let diags = report.lowered.insert(diags.for_source(raw_source as u32));
         if !source_failed && !declaration_cursor.is_finished() {
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 "internal error: declaration header stream was not consumed by source reparsing",
             );
@@ -684,7 +719,7 @@ fn emit_analyzed_into<B: Backend>(
             .is_some()
         }) {
             crate::trace_compiler!("fir", "FIR lowering failed: {error:?}");
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 format!(
                     "internal error: FIR lowering failed: {}",
@@ -830,6 +865,63 @@ fn emit_analyzed_into<B: Backend>(
                     for artifact in outputs {
                         artifacts(ArtifactOrigin::Source(raw_source), artifact);
                     }
+                }
+            },
+        );
+    } else if backend.emits_dependency_support()
+        && !retains_module
+        && before_target.is_none()
+        && checked_bodies.is_none()
+    {
+        // A target that emits the whole program at once still checks and lowers each file on its
+        // own: the pool runs the files, and the module keeps them in source order for emission.
+        let jobs = kotlin_sources
+            .map(|(raw_source, default_arguments)| {
+                (
+                    raw_source,
+                    default_arguments,
+                    source_report(diags, raw_source),
+                )
+            })
+            .collect::<Vec<_>>();
+        let threads = reparse_sources.session().worker_threads();
+        crate::worker_pool::run_in_order(
+            crate::worker_pool::PoolSize::new(threads),
+            jobs,
+            || (),
+            |_, (raw_source, default_arguments, mut report)| {
+                let mut kept = None;
+                let origins = lower_source(SourceJob {
+                    raw_source,
+                    default_arguments,
+                    report: &mut report,
+                    before_target: None,
+                    checked_bodies: None,
+                    take: &mut |file, _| {
+                        kept = Some(target_emission::RetainedSourceFile::detach(
+                            raw_source, file,
+                        ));
+                    },
+                });
+                (raw_source, report, kept, origins)
+            },
+            |_, (raw_source, mut report, kept, origins)| {
+                diags.set_file(raw_source as u32);
+                // A file that starts after the module has failed is checked and never kept.
+                // This one started without knowing, so it is dropped here.
+                let module_failed = diags.has_errors();
+                absorb_checked_source(diags, &mut report);
+                if module_failed {
+                    return;
+                }
+                if let Some(mut emitted) = report.emitted {
+                    diags.absorb(&mut emitted);
+                }
+                if let Some(file) = kept {
+                    retained.retain_detached(file);
+                }
+                if let Some(origins) = origins {
+                    retained.keep_origins(raw_source, origins);
                 }
             },
         );
@@ -1180,7 +1272,7 @@ fn check_body_group(
             "active body declarations without parser bindings root={:?} missing={missing:?}",
             group.root,
         );
-        diags.error(
+        diags.internal_error(
             Span::new(0, 0),
             "internal error: active body declaration has no parser binding",
         );
@@ -1237,6 +1329,9 @@ fn check_body_group(
             current = owner;
         }
     }
+    let metadata_classifiers = std::iter::once(group.root)
+        .chain(group.local_classifiers.iter().copied())
+        .collect::<Vec<_>>();
     let mut info = crate::resolve::check_selected_declarations_in_pass_two(
         crate::resolve::SourceFileUnit {
             file: active_file,
@@ -1246,6 +1341,7 @@ fn check_body_group(
             declarations: &selected_roots,
             bodies: &selected_bodies,
             stable_bodies: &group.bodies,
+            metadata_classifiers: &metadata_classifiers,
         },
         active,
         symbols,
@@ -1272,7 +1368,7 @@ fn check_body_group(
         group.root,
         &group.bodies,
     ) {
-        diags.error(
+        diags.internal_error(
             Span::new(0, 0),
             format!(
                 "internal error: checked local signatures were not publishable: {declarations:?}"
@@ -1288,7 +1384,7 @@ fn check_body_group(
         symbols.semantic_platform(),
         raw_source as u32,
     ) {
-        diags.error(
+        diags.internal_error(
             Span::new(0, 0),
             format!(
                 "internal error: selected external member has incomplete builtin implementation facts: {identity:?}"
@@ -1324,6 +1420,7 @@ fn check_body_group(
             declarations: &selected_roots,
             bodies: &selected_bodies,
             stable_bodies: &group.bodies,
+            metadata_classifiers: &metadata_classifiers,
         },
         active,
         symbols,
@@ -1414,7 +1511,7 @@ fn consume_body_group(
         .ir_mut()
         .record_external_builtin_implementations(&info.builtin_implementations)
     {
-        diags.error(
+        diags.internal_error(
             Span::new(0, 0),
             format!(
                 "internal error: inconsistent builtin implementation facts for external member {identity:?}"
@@ -1423,7 +1520,7 @@ fn consume_body_group(
         return false;
     }
     if let Err(error) = sink.refresh_body_local_declarations(index) {
-        diags.error(
+        diags.internal_error(
             Span::new(0, 0),
             format!("internal error: cannot publish body-local IR declarations: {error:?}"),
         );
@@ -1458,7 +1555,7 @@ fn consume_body_group(
                     body: &body,
                 });
                 if let Err(error) = sink.accept_streamed_body(index, inline_bodies, owner, body) {
-                    diags.error(
+                    diags.internal_error(
                         Span::new(0, 0),
                         format!(
                             "internal error: checked FIR lowering failed: {}",
@@ -1520,7 +1617,7 @@ fn consume_body_group(
                     ),
                 );
             }
-            _ => diags.error(
+            _ => diags.internal_error(
                 Span::new(0, 0),
                 format!("internal error: checked FIR construction failed: {error:?}"),
             ),

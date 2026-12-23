@@ -44,7 +44,7 @@ mod override_bridges;
 mod root_any;
 mod unrealized_members;
 
-pub(super) use unrealized_members::holds_unprinted_values;
+pub(super) use unrealized_members::UnprintedValues;
 
 #[cfg(test)]
 mod tests;
@@ -107,7 +107,9 @@ impl Body<'_> {
             return Ok(());
         }
         let name = field.name.clone();
-        let Some(reference @ ValType::Ref { .. }) = carrier(field.ty)? else {
+        let reference @ ValType::Ref { .. } =
+            super::super::classes::field_carrier(self.module, self.ir, class, index)?
+        else {
             return Err("a `lateinit` read without a reference carrier".to_string());
         };
         self.guard_lateinit(reference, &name)
@@ -174,7 +176,7 @@ impl Body<'_> {
             Some(element) => self.shared_field_value(value, element)?,
             None => {
                 let ty = self.ir.classes[class as usize].fields[index as usize].ty;
-                self.value(value, ty)?;
+                self.argument(value, ty)?;
             }
         }
         let field = self.file_classes()?.field(class, index);
@@ -246,17 +248,7 @@ impl Body<'_> {
         self.allocate(class)?;
         self.code.local_tee(object);
         for (index, (arg, param)) in args.iter().zip(params).enumerate() {
-            let element = self.ir.classes[class as usize]
-                .ctor_args
-                .get(index)
-                .and_then(|argument| argument.field_index)
-                .and_then(|field| {
-                    self.ir
-                        .shared_class_capture_fields
-                        .get(&(class, field))
-                        .copied()
-                });
-            if let Some(element) = element {
+            if let Some(element) = self.ir.constructor_shared_cell_element(class, index) {
                 self.pass_shared_capture(*arg, element)?;
             } else {
                 self.argument(*arg, param)?;
@@ -727,28 +719,11 @@ impl Body<'_> {
         let Some(number) = self.numbers.number(key) else {
             return Ok(None);
         };
-        let (context, ty) = match self.ir.local_property_layouts.get(&property) {
-            Some(IrLocalPropertyLayout::Member {
-                ty,
-                context_parameters,
-                ..
-            }) => (context_parameters.as_slice(), *ty),
-            // A member extension of an interface is called through its accessor's dispatch.
-            Some(IrLocalPropertyLayout::MemberExtension { .. }) => return Ok(None),
-            Some(_) => return Err("an interface property with an unrecognized layout".to_string()),
-            None => {
-                let reference = self
-                    .ir
-                    .referenced_module_properties
-                    .get(&property)
-                    .ok_or("an interface property of another file with no module record")?;
-                if reference.extension_receiver.is_some() {
-                    return Ok(None);
-                }
-                (reference.context_parameters.as_slice(), reference.ty)
-            }
-        };
-        let (params, result) = operand_accessor_types(context.iter().copied(), ty, setter);
+        let (operands, ty) = self
+            .numbers
+            .property_carriers(key)
+            .ok_or("an interface property with no carriers")?;
+        let (params, result) = operand_accessor_types(operands.iter().copied(), ty, setter);
         self.numbered_member(number, params, result).map(Some)
     }
 
@@ -974,22 +949,38 @@ impl Body<'_> {
                 ..
             } => {
                 let call = match target {
-                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable)) => {
+                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable))
+                    | IrVirtualTarget::DelegatedFunction {
+                        overridden: ResolvedFunctionOverrideTarget::Module(callable),
+                        ..
+                    } => {
                         if let Some(slot) = self.numbers.fixed_slot(*callable) {
                             return self.any_member_call(slot, *callable, receiver, args);
                         }
                         self.interface_function(*callable)?
                     }
-                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::External(target)) => {
+                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::External(target))
+                    | IrVirtualTarget::DelegatedFunction {
+                        overridden: ResolvedFunctionOverrideTarget::External(target),
+                        ..
+                    } => {
                         let params = params.as_ref().map(|(params, _)| &params[..]);
                         self.dependency_interface_function(*target, params)?
                     }
                     IrVirtualTarget::PropertyGetter(ResolvedPropertyOverrideTarget::Module(
                         property,
-                    )) => self.interface_accessor(*property, false)?,
+                    ))
+                    | IrVirtualTarget::DelegatedPropertyGetter {
+                        overridden: ResolvedPropertyOverrideTarget::Module(property),
+                        ..
+                    } => self.interface_accessor(*property, false)?,
                     IrVirtualTarget::PropertySetter(ResolvedPropertyOverrideTarget::Module(
                         property,
-                    )) => self.interface_accessor(*property, true)?,
+                    ))
+                    | IrVirtualTarget::DelegatedPropertySetter {
+                        overridden: ResolvedPropertyOverrideTarget::Module(property),
+                        ..
+                    } => self.interface_accessor(*property, true)?,
                     _ => None,
                 };
                 if let Some(call) = call {
@@ -997,7 +988,11 @@ impl Body<'_> {
                 }
                 if let (
                     None,
-                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable)),
+                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable))
+                    | IrVirtualTarget::DelegatedFunction {
+                        overridden: ResolvedFunctionOverrideTarget::Module(callable),
+                        ..
+                    },
                     Some((params, _)),
                 ) = (self.ir.class_id_by_name(*owner), target, params)
                 {
@@ -1010,7 +1005,11 @@ impl Body<'_> {
                     .and(self.ir.class_id_by_name(*owner))
                     .ok_or("a call to a library member")?;
                 match target {
-                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable)) => {
+                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable))
+                    | IrVirtualTarget::DelegatedFunction {
+                        overridden: ResolvedFunctionOverrideTarget::Module(callable),
+                        ..
+                    } => {
                         let function = *self
                             .ir
                             .checked_callable_functions
@@ -1020,7 +1019,11 @@ impl Body<'_> {
                     }
                     IrVirtualTarget::PropertyGetter(ResolvedPropertyOverrideTarget::Module(
                         property,
-                    )) => match self.ir.local_property_layouts.get(property) {
+                    ))
+                    | IrVirtualTarget::DelegatedPropertyGetter {
+                        overridden: ResolvedPropertyOverrideTarget::Module(property),
+                        ..
+                    } => match self.ir.local_property_layouts.get(property) {
                         Some(IrLocalPropertyLayout::MemberExtension { .. }) => self
                             .dispatch_member_extension_property(
                                 class, *property, false, receiver, args,
@@ -1036,7 +1039,11 @@ impl Body<'_> {
                     },
                     IrVirtualTarget::PropertySetter(ResolvedPropertyOverrideTarget::Module(
                         property,
-                    )) => match self.ir.local_property_layouts.get(property) {
+                    ))
+                    | IrVirtualTarget::DelegatedPropertySetter {
+                        overridden: ResolvedPropertyOverrideTarget::Module(property),
+                        ..
+                    } => match self.ir.local_property_layouts.get(property) {
                         Some(IrLocalPropertyLayout::MemberExtension { .. }) => self
                             .dispatch_member_extension_property(
                                 class, *property, true, receiver, args,
@@ -1177,12 +1184,18 @@ impl Body<'_> {
                 (Some(getter), _) => self.direct_member_call(getter, receiver, &[]),
                 (None, Some(field)) => {
                     self.guarded_field_read(receiver, class, field)?;
-                    match property.storage_ty {
-                        Some(storage) if storage != property.ty => {
-                            self.coerce_emitted_value(storage, property.ty)
-                        }
-                        _ => Ok(()),
+                    let raw = property
+                        .storage_ty
+                        .unwrap_or(self.ir.classes[class as usize].fields[field as usize].ty);
+                    let stored = if raw == Ty::Unit {
+                        Ty::nullable(Ty::Unit)
+                    } else {
+                        raw
+                    };
+                    if stored != property.ty {
+                        self.coerce_emitted_value(stored, property.ty)?;
                     }
+                    Ok(())
                 }
                 (None, None) => Err(missing()),
             },
@@ -1304,78 +1317,112 @@ impl Body<'_> {
         target: PropertyId,
         receiver: Option<u32>,
     ) -> Result<(), Unsupported> {
-        if receiver.is_none() {
+        let declared_ty = if let Some(entry) = receiver
+            .is_none()
+            .then(|| self.module_accessor_property(target))
+            .flatten()
+        {
             // Another file's property realized through accessors also has a storage record when
             // its defining file was lowered first; the accessor entry is its access path.
-            if let Some(entry) = self.module_accessor_property(target) {
-                self.initialize_storage_owner(target)?;
-                self.code.call(entry.getter);
-                return Ok(());
+            self.initialize_storage_owner(target)?;
+            self.code.call(entry.getter);
+            entry.ty
+        } else if let Some(storage) = receiver
+            .is_none()
+            .then(|| self.top_level_property(target))
+            .transpose()?
+            .flatten()
+        {
+            if !storage.direct_read {
+                return Err("a top-level property read that requires an accessor".to_string());
             }
-            if let Some(storage) = self.top_level_property(target)? {
-                if !storage.direct_read {
-                    return Err("a top-level property read that requires an accessor".to_string());
+            self.initialize_storage_owner(target)?;
+            self.code.global_get(storage.global);
+            // A `lateinit` property's storage is read through its guard, as a read of the
+            // storage in its own file is, unless it is the raw read `isInitialized` makes.
+            if operation.is_none_or(|read| !self.ir.lateinit_initialization_probes.contains(&read))
+            {
+                if let Some(name) = self.lateinit_top_level_name(target) {
+                    let Some(reference @ ValType::Ref { .. }) = carrier(storage.ty)? else {
+                        return Err("a `lateinit` read without a reference carrier".to_string());
+                    };
+                    self.guard_lateinit(reference, &name)?;
                 }
-                self.initialize_storage_owner(target)?;
-                self.code.global_get(storage.global);
-                // A `lateinit` property's storage is read through its guard, as a read of the
-                // storage in its own file is, unless it is the raw read `isInitialized` makes.
-                if operation
-                    .is_none_or(|read| !self.ir.lateinit_initialization_probes.contains(&read))
-                {
-                    if let Some(name) = self.lateinit_top_level_name(target) {
-                        let Some(reference @ ValType::Ref { .. }) = carrier(storage.ty)? else {
-                            return Err("a `lateinit` read without a reference carrier".to_string());
-                        };
-                        self.guard_lateinit(reference, &name)?;
+            }
+            storage.ty
+        } else if let Some((receiver_id, call)) = receiver
+            .map(|receiver_id| {
+                Ok::<_, Unsupported>((receiver_id, self.interface_accessor(target, false)?))
+            })
+            .transpose()?
+            .and_then(|(receiver_id, call)| call.map(|call| (receiver_id, call)))
+        {
+            let (_, ty) = self
+                .numbers
+                .property_carriers(PlanKey::Getter(target))
+                .ok_or("an interface property with no carriers")?;
+            self.interface_call(call, receiver_id, &[])?;
+            ty
+        } else if let Some(entry) = (!self.ir.local_property_layouts.contains_key(&target))
+            .then(|| self.module_member_property(target))
+            .transpose()?
+            .flatten()
+        {
+            let receiver = receiver.ok_or_else(|| {
+                "a receiver-less read of a cross-file member property".to_string()
+            })?;
+            self.value(receiver, Ty::obj_name(entry.owner))?;
+            self.code.call(entry.getter);
+            entry.ty
+        } else {
+            let (class, index) = self.member_property(operation, target)?;
+            let property = self.ir.classes[class as usize].properties[index].clone();
+            let receiver =
+                receiver.ok_or_else(|| format!("a receiver-less read of `{}`", property.name))?;
+            match self.member_access(class, index, AccessorRole::Getter) {
+                Some(MemberPropertyAccess::Dispatch(slot)) => {
+                    self.dispatch(class, slot, receiver, &[], &[], None)?;
+                }
+                Some(MemberPropertyAccess::Accessor(getter)) => {
+                    self.direct_member_call(getter, receiver, &[])?;
+                }
+                Some(MemberPropertyAccess::Field(field)) => {
+                    self.guarded_field_read(receiver, class, field)?;
+                    // The field keeps its storage type (and stores `Unit` fields as a reference).
+                    // Callers of the read see the public type: the checker lowers a read of the
+                    // field itself as a field access, so a property read that remains is the
+                    // default getter.
+                    let raw = property
+                        .storage_ty
+                        .unwrap_or(self.ir.classes[class as usize].fields[field as usize].ty);
+                    let stored = if raw == Ty::Unit {
+                        Ty::nullable(Ty::Unit)
+                    } else {
+                        raw
+                    };
+                    if stored != property.ty {
+                        self.coerce_emitted_value(stored, property.ty)?;
                     }
                 }
-                return Ok(());
-            }
-        }
-        if let Some(receiver) = receiver {
-            if let Some(call) = self.interface_accessor(target, false)? {
-                return self.interface_call(call, receiver, &[]);
-            }
-        }
-        if !self.ir.local_property_layouts.contains_key(&target) {
-            if let Some(entry) = self.module_member_property(target)? {
-                let receiver = receiver.ok_or_else(|| {
-                    "a receiver-less read of a cross-file member property".to_string()
-                })?;
-                self.value(receiver, Ty::obj_name(entry.owner))?;
-                self.code.call(entry.getter);
-                return Ok(());
-            }
-        }
-        let (class, index) = self.member_property(operation, target)?;
-        let property = self.ir.classes[class as usize].properties[index].clone();
-        let receiver =
-            receiver.ok_or_else(|| format!("a receiver-less read of `{}`", property.name))?;
-        match self.member_access(class, index, AccessorRole::Getter) {
-            Some(MemberPropertyAccess::Dispatch(slot)) => {
-                self.dispatch(class, slot, receiver, &[], &[], None)
-            }
-            Some(MemberPropertyAccess::Accessor(getter)) => {
-                self.direct_member_call(getter, receiver, &[])
-            }
-            Some(MemberPropertyAccess::Field(field)) => {
-                self.guarded_field_read(receiver, class, field)?;
-                // The field keeps its storage type. Callers of the read see the public type: the
-                // checker lowers a read of the field itself as a field access, so a property read
-                // that remains is the default getter.
-                match property.storage_ty {
-                    Some(storage) if storage != property.ty => {
-                        self.coerce_emitted_value(storage, property.ty)
-                    }
-                    _ => Ok(()),
+                None => {
+                    return Err(format!(
+                        "a property with neither storage nor a getter (`{}`)",
+                        property.name
+                    ))
                 }
             }
-            None => Err(format!(
-                "a property with neither storage nor a getter (`{}`)",
-                property.name
-            )),
+            property.ty
+        };
+        if let Some(id) = operation {
+            match self.type_of(id)? {
+                Some(target_ty) => self.coerce_emitted_value(declared_ty, target_ty)?,
+                None if carrier(declared_ty)?.is_some() => {
+                    self.code.drop_();
+                }
+                None => {}
+            }
         }
+        Ok(())
     }
 
     /// How an access to property `index` of `class` is carried out, through this file's tables.
@@ -1705,7 +1752,10 @@ impl Body<'_> {
         matches!(carrier(tested), Ok(Some(ValType::Ref { .. })))
             && tested != Ty::Unit
             && self.classifiers.classifier(name).is_none_or(|fact| {
-                fact.value_declaration.is_none() && fact.value_underlying.is_none()
+                fact.value_declaration.is_none()
+                    && fact.value_underlying.is_none()
+                    // The host owns an external interface's values: `as` leaves them unchecked.
+                    && fact.role != Some(krusty::types::ClassifierRole::ExternalInterface)
             })
     }
 
@@ -1759,15 +1809,11 @@ impl Body<'_> {
     /// `is`, `!is` and `as?`.
     pub(super) fn type_test(
         &mut self,
-        operation: u32,
         op: IrTypeOp,
         arg: u32,
         target: Ty,
     ) -> Result<(), Unsupported> {
-        if self
-            .ir
-            .is_reified_template_operation(self.scope, operation, target)
-        {
+        if self.ir.is_reified_template_operation(self.scope, target) {
             // Only a reified declaration's own template tests its unsubstituted parameter; every
             // executed expansion tests the call's type argument instead. The template keeps the
             // operand's effects and then traps, as the declaration's own unlowerable body does.
@@ -1789,12 +1835,6 @@ impl Body<'_> {
                 .i32_const(i32::from(is == matches!(op, IrTypeOp::InstanceOf)));
             return Ok(());
         }
-        if !matches!(self.carrier_of(arg)?, Some(ValType::Ref { .. }) | None) {
-            return Err(format!(
-                "a type test of a `{}` value",
-                super::describe(self.type_of(arg)?.unwrap_or(Ty::Unit))
-            ));
-        }
         let nullable = matches!(target.kind(), TyKind::Nullable(_)) && op != IrTypeOp::SafeCast;
         let tested = target.non_null();
         // A primitive's or an unsigned number's instances are its boxes, one box type per
@@ -1805,6 +1845,7 @@ impl Body<'_> {
             None
         };
         let value = self.local(REFERENCE);
+        // Box scalar operands to `any` and test their box struct, matching `cast`.
         self.value(arg, any())?;
         self.code.local_tee(value);
         if let Some(form) = scalar_box {
@@ -2013,6 +2054,7 @@ pub(super) fn define_class_functions(
                 ordinal: 0,
             };
             body.enter_constructor(id)?;
+            body.shared_cell_constructor_parameters(id, class.ctor_args.len())?;
             body.primary_constructor(id)?;
             let lowered = body.finish();
             let carriers = constructor_carriers(module, ir, id, &parameters)?;
@@ -2038,6 +2080,7 @@ pub(super) fn define_class_functions(
                 ordinal: ordinal as u32 + 1,
             };
             body.enter_constructor(id)?;
+            body.shared_cell_constructor_parameters(id, secondary.prefix_params.len())?;
             body.secondary_constructor(id, ordinal)?;
             let lowered = body.finish();
             let carriers = constructor_carriers(module, ir, id, &parameters)?;
@@ -2137,6 +2180,9 @@ pub(super) fn define_class_functions(
             code.local_get(1).struct_set(structure, index);
         } else {
             code.struct_get(structure, index);
+            if super::super::classes::is_unit_field(context.ir, class, field) {
+                code.drop_();
+            }
         }
         module.define(
             function,
@@ -2290,7 +2336,15 @@ fn emit_module_property_getter(
         .ref_cast(false, HeapType::Concrete(structure))
         .struct_get(structure, classes.field(class, field));
     let Some(storage) = storage else {
+        if public_ty == Ty::Unit {
+            code.drop_();
+        }
         return Ok(Vec::new());
+    };
+    let stored = if storage == Ty::Unit {
+        Ty::nullable(Ty::Unit)
+    } else {
+        storage
     };
     // The field load leaves the storage carrier. The entry answers the public type.
     let receiver = Ty::obj_name(context.ir.classes[class as usize].fq_name);
@@ -2300,7 +2354,7 @@ fn emit_module_property_getter(
         runtime,
         &[receiver],
         code,
-        storage,
+        stored,
         public_ty,
     )
 }

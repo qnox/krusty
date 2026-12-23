@@ -65,15 +65,15 @@ pub(super) enum InvokeCoercion {
     /// A cast, a primitive's wrapper, or nothing.
     Plain,
     /// The unboxed representation of this value class, through its `unbox-impl` and `box-impl`.
-    ValueClass(String),
+    ValueClass(inliner::ValueClassCoercion),
     /// A representation the port does not coerce yet.
     Unported,
 }
 
 impl InvokeCoercion {
-    fn value_class(&self) -> Option<String> {
+    fn value_class(&self) -> Option<inliner::ValueClassCoercion> {
         match self {
-            InvokeCoercion::ValueClass(class) => Some(class.clone()),
+            InvokeCoercion::ValueClass(coercion) => Some(coercion.clone()),
             InvokeCoercion::Plain | InvokeCoercion::Unported => None,
         }
     }
@@ -97,9 +97,6 @@ fn unsigned_inline_carrier(semantic: Ty, physical: Ty) -> Option<Ty> {
 
 /// `kotlin/UInt` when `carrier` is the primitive an inlined unsigned value is stored as.
 fn unsigned_value_class(semantic: Ty, carrier: Ty) -> Option<String> {
-    if semantic.is_nullable() {
-        return None;
-    }
     let scalar = semantic.non_null().canonical_semantic();
     if !scalar.is_unsigned() {
         return None;
@@ -401,17 +398,17 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) -> Ty {
         let (carrier, _) = self.inline_parameter(semantic, physical);
-        if let Some(class) = self.unboxed_value_class(semantic, carrier) {
-            let box_class = self.cw.class_ref(&class);
+        if let Some(coercion) = self.unboxed_value_class(semantic, carrier) {
+            let box_class = self.cw.class_ref(&coercion.class);
             code.checkcast(box_class);
             let unbox = self.cw.methodref(
-                &class,
+                &coercion.class,
                 "unbox-impl",
                 &format!("(){}", type_descriptor(carrier)),
             );
             // `unbox-impl` is an instance call: a nullable value class carried unboxed (a reference
             // underlying) lets null past it, as `StackValue.coerce` does.
-            null_preserving(code, semantic.is_nullable(), |code| {
+            null_preserving(code, coercion.nullable, |code| {
                 code.invokevirtual(unbox, 0, i32::from(slot_words(carrier)));
             });
         } else if carrier.is_jvm_scalar() {
@@ -459,17 +456,17 @@ impl Emitter<'_> {
         carrier: Ty,
         code: &mut CodeBuilder,
     ) {
-        if let Some(class) = self.unboxed_value_class(semantic, carrier) {
+        if let Some(coercion) = self.unboxed_value_class(semantic, carrier) {
             let boxed = self.cw.methodref(
-                &class,
+                &coercion.class,
                 "box-impl",
                 &format!(
                     "({}){}",
                     type_descriptor(carrier),
-                    type_descriptor(Ty::obj(&class))
+                    type_descriptor(Ty::obj(&coercion.class))
                 ),
             );
-            null_preserving(code, semantic.is_nullable(), |code| {
+            null_preserving(code, coercion.nullable, |code| {
                 code.invokestatic(boxed, i32::from(slot_words(carrier)), 1);
             });
         } else if carrier.is_jvm_scalar() {
@@ -486,14 +483,14 @@ impl Emitter<'_> {
         carrier: Ty,
         code: &mut CodeBuilder,
     ) {
-        let Some(class) = self.unboxed_value_class(evaluated, carrier) else {
+        let Some(coercion) = self.unboxed_value_class(evaluated, carrier) else {
             return;
         };
         if evaluated.is_nullable() {
             return;
         }
         let unbox = self.cw.methodref(
-            &class,
+            &coercion.class,
             "unbox-impl",
             &format!("(){}", type_descriptor(carrier)),
         );
@@ -501,16 +498,28 @@ impl Emitter<'_> {
     }
 
     /// The value class of Kotlin type `semantic` when `carrier` is its unboxed representation.
-    fn unboxed_value_class(&self, semantic: Ty, carrier: Ty) -> Option<String> {
+    fn unboxed_value_class(
+        &self,
+        semantic: Ty,
+        carrier: Ty,
+    ) -> Option<inliner::ValueClassCoercion> {
         let class = semantic.non_null().obj_internal()?;
         if !self.is_value_class_ty(&semantic) {
             return None;
         }
         let unboxed = crate::value_classes::boxed_value_class_carrier(self.ir, class)?;
         let carried = type_descriptor(carrier);
-        (carried != type_descriptor(Ty::obj_name(class))
-            && carried == type_descriptor(ir_ty_to_jvm(&unboxed)))
-        .then(|| class.render())
+        let unboxed_matches = carried != type_descriptor(Ty::obj_name(class))
+            && carried == type_descriptor(ir_ty_to_jvm(&unboxed));
+        if !unboxed_matches {
+            return None;
+        }
+        let nullable = semantic.is_nullable()
+            && !crate::value_classes::nullable_value_class_is_boxed(self.ir, class);
+        Some(inliner::ValueClassCoercion {
+            class: class.render(),
+            nullable,
+        })
     }
 
     /// How a lambda's value of Kotlin type `semantic`, which the lambda's node carries as
@@ -518,7 +527,10 @@ impl Emitter<'_> {
     /// types.
     fn invoke_coercion(&self, semantic: Ty, carrier: Ty) -> InvokeCoercion {
         if let Some(class) = unsigned_value_class(semantic, carrier) {
-            return InvokeCoercion::ValueClass(class);
+            return InvokeCoercion::ValueClass(inliner::ValueClassCoercion {
+                class,
+                nullable: false,
+            });
         }
         if !self.is_value_class_ty(&semantic) {
             return if semantic_scalar_adapter(semantic, carrier) == carrier {
@@ -528,8 +540,7 @@ impl Emitter<'_> {
             };
         }
         match self.unboxed_value_class(semantic, carrier) {
-            Some(class) if !semantic.is_nullable() => InvokeCoercion::ValueClass(class),
-            Some(_) => InvokeCoercion::Unported,
+            Some(coercion) => InvokeCoercion::ValueClass(coercion),
             None if semantic.non_null().obj_internal().is_some_and(|class| {
                 krusty::jvm::names::same_type_descriptor(carrier, Ty::obj_name(class))
             }) =>
@@ -694,7 +705,6 @@ impl Emitter<'_> {
         &mut self,
         argument: u32,
         callee: &str,
-        callee_suspends: bool,
         crossinline: bool,
     ) -> Result<LambdaArgument, &'static str> {
         let reference_line = matches!(self.ir.expr(argument), IrExpr::CallableReference(_))
@@ -723,10 +733,12 @@ impl Emitter<'_> {
         let declared_result = self.ir.functions[impl_fn as usize].ret;
         // A suspension in the body passes on the caller's continuation, which the lambda captures
         // as its last value, as kotlinc's lambda captures `$completion`. A suspend lambda passes on
-        // its own `$completion`, its last parameter. A lambda of a suspend inline function captures
-        // nothing for it: kotlinc writes its continuation reads as fake continuations, which the
-        // caller's coroutine transformer replaces with the machine's own.
-        let fake_continuations = if !suspend && callee_suspends && self.transformer_owns_method() {
+        // its own `$completion`, its last parameter. Any non-suspend inline lambda placed in a
+        // method the coroutine transformer owns (or a `kept_for_inlining` copy that borrows its
+        // caller's continuation) captures nothing for it: kotlinc writes its continuation reads as
+        // fake continuations, which the caller's coroutine transformer replaces with the
+        // machine's own.
+        let fake_continuations = if !suspend && self.transformer_owns_method() {
             self.continuation_reads_within(inline_body)
         } else {
             Vec::new()
@@ -809,9 +821,25 @@ impl Emitter<'_> {
         let caller_export = self.export_private_calls;
         self.crossinline_lambda_body |= crossinline;
         self.export_private_calls |= crossinline;
+        let mut tail = inline_body;
+        while let IrExpr::Block {
+            value: Some(value), ..
+        } = self.ir.expr(tail)
+        {
+            tail = *value;
+        }
+        let omit_end_line = (reference_line.is_none()
+            && declared_result != Ty::Unit
+            && self.ir.checked_type(tail) != Some(Ty::Unit))
+        .then_some(tail);
+        let caller_omitted_end = std::mem::replace(
+            &mut self.operand_lines.omitted_evaluated_result_end,
+            omit_end_line,
+        );
         let result = self.in_lambda_body(LambdaBody::Method, |emitter| {
             emitter.emit_fn_body_inline(inline_body, &parameter_slots, &mut scratch)
         });
+        self.operand_lines.omitted_evaluated_result_end = caller_omitted_end;
         self.crossinline_lambda_body = caller_crossinline;
         self.leave_inline_lambda_body(caller_in_lambda);
         self.export_private_calls = caller_export;
@@ -1275,6 +1303,8 @@ impl Emitter<'_> {
             handlers: &handlers,
             lines: scratch.line_marks(),
             locals: &locals,
+            jumps_after_line: &[],
+            dead_lines: &[],
         };
         self.cw
             .read_emitted_code(ACC_STATIC, "invoke", descriptor, &code, scratch)

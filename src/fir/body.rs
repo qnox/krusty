@@ -27,14 +27,17 @@ pub(crate) use class_captures::{
     ClassBodyContext, ClassCaptureBinding, ClassReceiverCaptureSource,
 };
 mod lifting_sites;
+mod local_annotations;
 mod local_type_parameters;
 pub use lifting_sites::{FirLiftingSite, FirLiftingStep};
+pub use local_annotations::FirLocalFunctionAnnotations;
 pub use local_type_parameters::FirLocalTypeParameter;
 mod origins;
 pub use origins::{Origin, OriginStore, SyntheticOriginKind};
 mod branches;
 pub use branches::{FirCatch, FirWhenBranch, FirWhenCondition, FirWhenSubjectNumericEquality};
 mod call_storage;
+mod delegated_forwarders;
 mod expression_storage;
 mod ranges;
 pub use ranges::{
@@ -42,9 +45,11 @@ pub use ranges::{
     FirRuntimeConstruction, FirRuntimeFunction,
 };
 mod indexed_iteration;
-pub use indexed_iteration::{FirBuiltinIterableKind, FirCharSequenceIndexing};
+pub use indexed_iteration::{FirBuiltinIterableKind, FirIndexedMembers};
 mod conversions;
 mod source_forms;
+mod statements;
+pub use statements::*;
 mod with_index;
 pub use conversions::{FirConversion, FirConversionKind};
 pub use source_forms::FirSourceForm;
@@ -354,6 +359,14 @@ pub enum FirCallTarget {
         /// its arguments. `None` when the receiver already names the declaring class.
         declaring_receiver: Option<ResolvedTy>,
         parameters: Box<[ResolvedTy]>,
+        /// Pre-substitution source parameters aligned 1-to-1 with `parameters`, when the provider
+        /// recorded them. Includes context parameters and any extension receiver slot at
+        /// `extension_receiver_parameter`.
+        declared_parameters: Option<Box<[ResolvedTy]>>,
+        /// Per-parameter `crossinline`/`noinline` modifiers aligned 1-to-1 with `parameters`
+        /// when `inline.can_inline()` (with `None` at `extension_receiver_parameter`), or empty
+        /// when not inlineable.
+        inline_modifiers: Box<[crate::types::InlineParameterModifier]>,
         result: ResolvedTy,
         declared_result: Option<ResolvedTy>,
         /// The declared results of the declarations a suspend member overrides, nearest first, as
@@ -489,12 +502,18 @@ pub struct FirCall {
     pub parameter_types: Box<[ResolvedTy]>,
     pub arguments: Box<[FirCallArgument]>,
     pub substitutions: Box<[FirTypeSubstitution]>,
+    pub delegated_forwarder: Option<super::ResolvedDelegatedMemberId>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct LocalBinding {
     pub(crate) value: LocalValueId,
+    /// Storage/IR type of the binding (`componentN()` return type for immutable positional
+    /// destructuring, declared type otherwise).
     pub(crate) ty: ResolvedTy,
+    /// Source-declared type of the binding, used to detect smart casts separately from reads of
+    /// a wider explicit type annotation.
+    pub(crate) declared_ty: ResolvedTy,
     /// A `var` (or `lateinit var`): the binding can be reassigned after it is read.
     pub(crate) mutable: bool,
     pub(crate) lateinit: bool,
@@ -752,6 +771,9 @@ pub struct FirCastPlan {
     /// The parameter names the target's function types were written with, interned in the body
     /// ([`FirBody::cast_parameter_names`]); `None` when the target spells none.
     pub parameter_names: Option<FirCastParameterNamesId>,
+    /// The type flow narrowed the operand read to, when it differs from the stored type the cast
+    /// takes the operand at.
+    pub narrowed_operand: Option<Ty>,
 }
 
 /// Resolver-finalized facts used only by runtime type tests. Casts and null assertions carry no
@@ -1067,12 +1089,12 @@ pub enum FirExprKind {
     SingletonValue {
         classifier: TypeName,
     },
-    /// Enum entry selected during resolution. The classifier and declaration-owned entry name are
-    /// the stable semantic identity; the ordinal remains useful to source-order analyses.
+    /// Enum entry selected during resolution; `self_receiver` keeps an enclosing-entry receiver.
     EnumEntry {
         classifier: TypeName,
         ordinal: u32,
         name: Box<str>,
+        self_receiver: Option<FirExprId>,
     },
     ClassifierPropertyRead {
         owner: TypeName,
@@ -1106,6 +1128,15 @@ pub enum FirExprKind {
         /// Where the value is: the prefix parameter itself, or this body's capture of it.
         site: super::FirConstructorCaptureSite,
     },
+    /// Read, in a callable nested in a local class's member, the class capture field's value that
+    /// the callable captured from the member (see [`FirCaptureSource::ClassStorage`]).
+    /// `enclosing_depth` names the body whose capture table holds it.
+    ClassStorageCaptureRead {
+        owner: DeclarationId,
+        field: u32,
+        shared_cell: bool,
+        enclosing_depth: u32,
+    },
     /// Read a language-level class context from the constructor's semantic prefix. `parameter` is
     /// its declaration ordinal, not a storage-field or backend ABI identity.
     ConstructorContextRead {
@@ -1126,6 +1157,16 @@ pub enum FirExprKind {
         element: ResolvedTy,
         value: FirExprId,
         conversion: Option<FirConversion>,
+    },
+    /// Write the shared cell a nested callable captured from its local class member (see
+    /// [`FirCaptureSource::ClassStorage`]); `element` is the captured cell's exact declared type.
+    ClassStorageCaptureSharedWrite {
+        owner: DeclarationId,
+        field: u32,
+        element: ResolvedTy,
+        value: FirExprId,
+        conversion: Option<FirConversion>,
+        enclosing_depth: u32,
     },
     /// Write through a shared capture in the constructor prefix before its field is readable from
     /// `this`; `element` is the captured cell's exact declared type.
@@ -1182,6 +1223,7 @@ pub enum FirExprKind {
         extension_receiver: Option<FirReceiver>,
         context_arguments: Box<[FirReceiver]>,
         substitutions: Box<[FirTypeSubstitution]>,
+        delegated_forwarder: Option<super::ResolvedDelegatedMemberId>,
     },
     PropertyWrite {
         target: FirPropertyTarget,
@@ -1191,6 +1233,7 @@ pub enum FirExprKind {
         value: FirExprId,
         conversion: Option<FirConversion>,
         substitutions: Box<[FirTypeSubstitution]>,
+        delegated_forwarder: Option<super::ResolvedDelegatedMemberId>,
     },
     /// The accessor soft-keyword `field`, bound by the checker to its stable property declaration.
     /// Raw read of a `lateinit` backing field for `::v.isInitialized`. Distinct from
@@ -1231,8 +1274,9 @@ pub enum FirExprKind {
         /// receiver and lifted captures. Varargs retain their complete selected array type.
         parameter_types: Box<[ResolvedTy]>,
     },
-    /// Invocation of an already-typed function value. The callable expression and final parameter
-    /// types are semantic inputs; lowering only chooses their backend representation.
+    /// Invocation of an already-typed function value. The callable expression, optional reflection
+    /// interface owner (when invoked as e.g. `KProperty0`), and final parameter types are semantic
+    /// inputs; lowering only chooses their backend representation.
     FunctionInvoke {
         callee: FirExprId,
         context_arguments: Box<[FirReceiver]>,
@@ -1240,6 +1284,7 @@ pub enum FirExprKind {
         parameter_types: Box<[ResolvedTy]>,
         result: ResolvedTy,
         suspend: bool,
+        owner: Option<crate::types::TypeName>,
     },
     /// A receiver-function value with its extension receiver bound by `receiver.(callable)`.
     /// The target invocation shape and exact receiver parameter are checker-owned; common lowering
@@ -1383,10 +1428,10 @@ pub enum FirExprKind {
         /// The nullable operand is the source's left one; source order is evaluation order.
         nullable_first: bool,
     },
-    /// Kotlin numeric equality between two nullable scalar values. Both operands are evaluated,
-    /// nulls compare structurally, and two present values are unboxed and promoted to `comparison`
-    /// before IEEE primitive equality. The checker fixes every type; lowering only expands control
-    /// flow and conversions.
+    /// Kotlin numeric equality between two nullable scalar values. Same-primitive non-floating
+    /// pairs (`Int?`, `Long?`, `Byte?`, `Short?`) lower directly to structural equality (after
+    /// `safe_numeric_conversion` when promoted to `Int?`). Floating and mixed-type pairs expand
+    /// null handling and conversions to `comparison` before IEEE/primitive equality.
     NullableNumericComparison {
         operation: FirBinaryOperation,
         lhs: FirExprId,
@@ -1489,6 +1534,7 @@ pub enum FirLoopHeader {
     /// `unsigned_compare` is the comparison resolution selected for an unsigned counter.
     Range {
         variable: LocalValueId,
+        variable_ty: ResolvedTy,
         counter: FirRangeCounterKind,
         operation: FirRangeOperation,
         start: FirExprId,
@@ -1498,12 +1544,14 @@ pub enum FirLoopHeader {
     /// A counted loop over a progression built by `kotlin.ranges` or held in a value.
     Progression {
         variable: LocalValueId,
+        variable_ty: ResolvedTy,
         counter: FirRangeCounterKind,
         source: FirProgressionSource,
         unsigned_compare: Option<FirRuntimeFunction>,
     },
     Iterable {
         variable: LocalValueId,
+        element_ty: ResolvedTy,
         variable_ty: ResolvedTy,
         kind: FirBuiltinIterableKind,
         iterable: FirExprId,
@@ -1516,6 +1564,10 @@ pub enum FirLoopHeader {
         iterator: Box<FirIteratorCall>,
         has_next: Box<FirIteratorCall>,
         next: Box<FirIteratorCall>,
+        /// The `next()` of the iterable's own class, present when the iterable is itself the
+        /// iterator: kotlinc then stores the iterable instead of calling `iterator()` and reads
+        /// each element through this member (`specializeIteratorIfPossible`).
+        receiver_next: Option<Box<FirIteratorCall>>,
     },
     WithIndex(Box<FirWithIndexLoop>),
 }
@@ -1551,95 +1603,6 @@ pub struct FirIteratorContextArgument {
     pub receiver: FirReceiver,
 }
 
-/// Checked statement shapes. Assignments and convention operations are already represented as
-/// selected expression nodes, so this enum contains no source-name-based write variant.
-#[derive(Clone, Debug, PartialEq)]
-pub enum FirStatementKind {
-    Local {
-        target: LocalValueId,
-        ty: ResolvedTy,
-        mutable: bool,
-        lateinit: bool,
-        /// The source omitted an initializer (`var value: T`), so the initializer expression is
-        /// the parser's semantic zero placeholder rather than a written expression.
-        deferred: bool,
-        initializer: Option<FirExprId>,
-        conversion: Option<FirConversion>,
-    },
-    /// One initializer evaluation followed by the checker-selected component calls. A positional
-    /// underscore has neither a target nor a component expression. A name-based underscore still
-    /// carries the property read it must evaluate before discarding the value.
-    Destructure {
-        initializer: FirExprId,
-        entries: Box<[FirDestructureEntry]>,
-    },
-    /// The checker-selected superclass/peer action of a primary or secondary constructor. The
-    /// target, argument mapping, omitted defaults, and vararg packing are final; lowering only
-    /// chooses their representation.
-    ConstructorDelegation(FirConstructorCall),
-    /// Evaluate one already-resolved interface-delegate value in a named classifier's primary
-    /// constructor and store it into that delegation's generated field. The classifier and ordinal
-    /// are stable identities; lowering only materializes storage and assignment.
-    InterfaceDelegationInitializer {
-        classifier: DeclarationId,
-        delegation: u32,
-        value: FirExprId,
-    },
-    Expression(FirExprId),
-    Loop {
-        target: ControlTargetId,
-        header: FirLoopHeader,
-        body: FirExprId,
-    },
-    /// A checked local type alias has no runtime realization. All uses after this declaration already
-    /// carry their expanded semantic [`ResolvedTy`], so retaining the alias spelling or its syntax
-    /// would only reintroduce source lookup into later phases.
-    LocalTypeAlias,
-    LocalDeclaration {
-        declaration: DeclarationId,
-        captures: Box<[FirLocalClassCapture]>,
-        /// The capture fields in kotlinc's first-use order, which the JVM backend lays the
-        /// fields and constructor prefix out in. Every other phase keeps field order.
-        capture_order: Box<[u32]>,
-    },
-    LocalFunction {
-        declaration: BodyLocalCallableDeclarationId,
-        callable: LocalCallableId,
-        suspend: bool,
-        operator: bool,
-        /// The source declared this local function `tailrec`. Carried like `suspend` because it is
-        /// a fact about the DECLARATION that lowering needs and cannot recover from the body: a
-        /// self-call in a tail position looks the same whether or not the author asked for the
-        /// loop, and only this says the constant-stack promise was made.
-        tailrec: bool,
-        body: Box<FirBody>,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum FirDestructureEntry {
-    Ignored {
-        origin: OriginId,
-        /// The property read a name-based `_ = prop` must evaluate. `None` for a positional `_`,
-        /// which performs no `componentN` call.
-        component: Option<FirExprId>,
-    },
-    Binding {
-        origin: OriginId,
-        target: LocalValueId,
-        ty: ResolvedTy,
-        mutable: bool,
-        component: FirExprId,
-        conversion: Option<FirConversion>,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct FirStatement {
-    pub origin: OriginId,
-    pub kind: FirStatementKind,
-}
-
 /// One checked body unit. Its arenas are body-local and are moved as a single value into lowering;
 /// parser ids and unresolved types cannot be represented here.
 #[derive(Clone, Debug, PartialEq)]
@@ -1673,9 +1636,14 @@ pub struct FirBody {
     /// Checked execution-scope fact; nested callable bodies own their own value.
     pub(super) direct_suspension: bool,
     debug_value_names: HashMap<LocalValueId, Box<str>>,
+    /// Calls whose value carries kotlinc's `EnhancedNullability`: a Java result enhanced to not-null
+    /// by the declarations it overrides. The checker decides it for every consumer; targets realize it.
+    enhanced_results: HashSet<FirExprId>,
     /// Loop variables a destructuring `for ((a, b) in xs)` binds: compiler-generated containers
     /// that only the prepended destructuring reads, with no source identity.
     destructuring_loop_containers: HashSet<LocalValueId>,
+    /// Operand-snapshot compiler temporaries that lowering may fold when constant.
+    foldable_temporaries: HashSet<LocalValueId>,
     /// Line-only source metadata for debug output; see `debug_lines`.
     debug_lines: debug_lines::FirBodyDebugLines,
     /// Naming provenance of each expression the reference compiler realizes as a class of its own
@@ -1697,9 +1665,8 @@ pub struct FirBody {
     /// extension receiver, as they are written, although they are passed before it. kotlinc does so
     /// since 2.5; earlier releases evaluate a call's operands in the order they are passed.
     receiver_ordered_context_arguments: HashSet<FirExprId>,
-    /// Conversion origins that realize, in place, a call of an inline function kotlinc inlines
-    /// (`Char.code`'s getter): the conversion is the end of an inlined call.
-    inlined_call_conversions: HashSet<OriginId>,
+    /// Synthetic origin roles carried across lowering without consulting the module origin store.
+    synthetic_origins: origins::BodySyntheticOrigins,
     /// This callable's own lifting site, for a lambda or local function body.
     lifting_site: Option<FirLiftingSite>,
     /// A local function's declaration span, for a target diagnostic about its realization.
@@ -1713,6 +1680,7 @@ pub struct FirBody {
     context_receiver_types: Vec<ResolvedTy>,
     context_parameter_kinds: Vec<crate::types::ContextParameterKind>,
     type_parameters: Box<[FirLocalTypeParameter]>,
+    local_annotations: Option<Box<FirLocalFunctionAnnotations>>,
     /// Declaration-owned inline semantics, in physical parameter order. The checker publishes
     /// this once; common lowering copies it without consulting declaration headers or types.
     inline_parameter_modifiers: Vec<crate::types::InlineParameterModifier>,
@@ -1776,7 +1744,9 @@ impl FirBody {
             source_lambda: None,
             direct_suspension: false,
             debug_value_names: HashMap::default(),
+            enhanced_results: HashSet::default(),
             destructuring_loop_containers: HashSet::default(),
+            foldable_temporaries: HashSet::default(),
             debug_lines: Default::default(),
             generated_class_provenance: HashMap::default(),
             settled_class_names: HashMap::default(),
@@ -1784,7 +1754,7 @@ impl FirBody {
             postfix_updates: HashSet::default(),
             implicit_context_arguments: HashSet::default(),
             receiver_ordered_context_arguments: HashSet::default(),
-            inlined_call_conversions: HashSet::default(),
+            synthetic_origins: origins::BodySyntheticOrigins::default(),
             lifting_site: None,
             declaration_span: None,
             bodiless_lifting_sites: Vec::new(),
@@ -1793,6 +1763,7 @@ impl FirBody {
             context_receiver_types: Vec::new(),
             context_parameter_kinds: Vec::new(),
             type_parameters: Box::default(),
+            local_annotations: None,
             inline_parameter_modifiers: Vec::new(),
             inline_expansion_modes: Vec::new(),
             spliced_inline_parameters: Vec::new(),
@@ -1993,6 +1964,14 @@ impl FirBody {
             previous.is_none(),
             "a FIR value may publish its debug name only once"
         );
+    }
+
+    pub fn mark_enhanced_result(&mut self, expression: FirExprId) {
+        self.enhanced_results.insert(expression);
+    }
+
+    pub fn is_enhanced_result(&self, expression: FirExprId) -> bool {
+        self.enhanced_results.contains(&expression)
     }
 
     pub fn debug_value_name(&self, value: LocalValueId) -> Option<&str> {
@@ -2525,14 +2504,6 @@ impl FirBody {
         self.receiver_ordered_context_arguments.contains(&value)
     }
 
-    pub(crate) fn record_inlined_call_conversion(&mut self, origin: OriginId) {
-        self.inlined_call_conversions.insert(origin);
-    }
-
-    pub(crate) fn is_inlined_call_conversion(&self, origin: OriginId) -> bool {
-        self.inlined_call_conversions.contains(&origin)
-    }
-
     pub(crate) fn set_generated_class_provenance(
         &mut self,
         expression: FirExprId,
@@ -2668,6 +2639,18 @@ impl FirBody {
         &self,
         callables: &mut crate::fx_hash::HashSet<CallableId>,
     ) {
+        if let Some(plan) = &self.property_delegate {
+            for call in plan
+                .provide_delegate
+                .iter()
+                .chain(std::iter::once(&plan.get_value))
+                .chain(plan.set_value.iter())
+            {
+                if let Some(callable) = call.target.module() {
+                    callables.insert(callable);
+                }
+            }
+        }
         // A local delegated-property convention is a selected semantic call even though its use
         // is represented by `LocalDelegateAccess`, not by an expression-level `FirCall`. Retained
         // inline bodies must publish these dependencies before their accessor plans are lowered in
@@ -2826,10 +2809,13 @@ impl FirBody {
                 .map(|name| std::mem::size_of::<LocalValueId>() + name.len())
                 .sum::<usize>()
             + self.destructuring_loop_containers.len() * std::mem::size_of::<LocalValueId>()
+            + self.foldable_temporaries.len() * std::mem::size_of::<LocalValueId>()
+            + self.enhanced_results.len() * std::mem::size_of::<FirExprId>()
             + self.debug_lines.payload_bytes()
             + self.default_values.len() * std::mem::size_of::<FirDefaultValue>()
             + self.context_receiver_types.len() * std::mem::size_of::<ResolvedTy>()
             + self.type_parameter_payload_bytes()
+            + self.local_annotations_payload_bytes()
             + self.captures.len() * std::mem::size_of::<FirCapture>()
             + self.capture_declaration_ordinals.len() * std::mem::size_of::<u32>()
             + self.capture_parameters.len() * std::mem::size_of::<FirCaptureParameter>()

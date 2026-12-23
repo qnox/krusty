@@ -393,7 +393,7 @@ fn members_publish_their_kind_visibility_and_member_signature() {
     let libraries = fixture();
     let base = classifier(&libraries, "Base");
     let base_owner = Some(SemanticCallableOwner::Classifier(identity("Base")));
-    // `private fun secret()` is signed in IR but is not visible to a dependent, so it is withheld.
+    // `private fun secret()` is loaded in IR but is not visible to a dependent, so it is withheld.
     assert_eq!(
         base.declared_callable_order,
         ["hidden", "tuned", "scaled", "label"]
@@ -1190,17 +1190,17 @@ fn a_private_constructor_is_found_only_by_its_exact_identity() {
         Some("lib".to_string()),
     )])
     .expect("a class with a private constructor is signable");
-    let signed = inventory
+    let loaded = inventory
         .classifier(type_name("p/Open"))
         .expect("Open is published");
-    let [public] = signed.constructors.as_slice() else {
+    let [public] = loaded.constructors.as_slice() else {
         panic!("only the public constructor is published");
     };
-    let [private] = signed.private_constructors.as_slice() else {
+    let [private] = loaded.private_constructors.as_slice() else {
         panic!("the private constructor is retained for exact joins");
     };
     assert_eq!(
-        signed.primary_constructor.as_ref(),
+        loaded.primary_constructor.as_ref(),
         Some(&private.signature),
         "the primary constructor is the private one"
     );
@@ -1246,7 +1246,7 @@ fn an_unsignable_member_rejects_the_library_set() {
     .expect("a member without an identity cannot be published");
     assert_eq!(
         error.to_string(),
-        "cannot sign KLIB declaration Worker.run in package `p`: \
+        "cannot load KLIB declaration Worker.run in package `p`: \
          function run has 2 context parameters but 1 parameters"
     );
 
@@ -1258,7 +1258,7 @@ fn an_unsignable_member_rejects_the_library_set() {
     .expect("a constructor without a name per parameter cannot be published");
     assert_eq!(
         error.to_string(),
-        "cannot sign KLIB declaration Worker.<init> in package `p`: \
+        "cannot load KLIB declaration Worker.<init> in package `p`: \
          constructor has 2 parameters but 1 parameter names"
     );
 
@@ -1269,10 +1269,10 @@ fn an_unsignable_member_rejects_the_library_set() {
         package_with_classes(vec![("p/Outer.Nested", nested)]),
     )])
     .err()
-    .expect("a nested class without its container cannot be signed");
+    .expect("a nested class without its container cannot be loaded");
     assert_eq!(
         error.to_string(),
-        "cannot sign KLIB declaration Outer.Nested in package `p`: \
+        "cannot load KLIB declaration Outer.Nested in package `p`: \
          enclosing class p/Outer is absent from its fragment"
     );
 }
@@ -1329,5 +1329,39 @@ fn only_a_value_class_component_keeps_its_stability_for_another_module() {
     assert_eq!(
         stability("p/Plain", "value"),
         PropertyReadStability::Unstable
+    );
+}
+
+#[test]
+fn classifier_annotations_preserve_identities_and_class_literal_arguments() {
+    use crate::metadata::semantic::{AnnotationApplication, AnnotationArgument};
+    use crate::types::AnnotationValue;
+
+    let mut plain = in_memory_class(1);
+    let serializable = type_name("kotlinx/serialization/Serializable");
+    let custom_serializer = type_name("p/ReadingSerializer");
+    plain.annotations = vec![AnnotationApplication {
+        identity: serializable,
+        arguments: vec![(
+            "with".to_owned(),
+            AnnotationArgument::Value(AnnotationValue::Class(Ty::obj_name(custom_serializer))),
+        )],
+    }];
+    let libraries = KlibLibraries::from_packages(vec![(
+        segments(&["p"]),
+        package_with_classes(vec![("p/Reading", plain)]),
+    )])
+    .expect("in-memory annotated class is signable");
+    let shape = libraries
+        .classifier(type_name("p/Reading"))
+        .expect("the annotated class is published");
+    assert_eq!(shape.annotations.len(), 1);
+    assert_eq!(shape.annotations[0].annotation, serializable);
+    assert_eq!(
+        shape.annotations[0].arguments,
+        vec![(
+            "with".to_owned(),
+            AnnotationValue::Class(Ty::obj_name(custom_serializer))
+        )]
     );
 }

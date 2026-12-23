@@ -32,21 +32,7 @@ pub(super) fn ir_string_annotation_arguments<'a>(
         {
             return false;
         }
-        let KlibIrSignature::Public(signature) = &annotation.access.symbol.signature else {
-            return false;
-        };
-        signature
-            .package()
-            .segments()
-            .iter()
-            .map(String::as_str)
-            .eq(package.iter().copied())
-            && signature
-                .declaration()
-                .segments()
-                .iter()
-                .map(String::as_str)
-                .eq(declaration.iter().copied())
+        names_annotation(&annotation.access.symbol.signature, package, declaration)
     });
     let annotation = matches.next()?;
     if matches.next().is_some() {
@@ -71,4 +57,27 @@ pub(super) fn ir_string_annotation_arguments<'a>(
             },
         })
         .collect()
+}
+
+/// Whether `constructor` is the public signature of the constructor `package`/`declaration`.
+pub(crate) fn names_annotation(
+    constructor: &KlibIrSignature,
+    package: &[&str],
+    declaration: &[&str],
+) -> bool {
+    let KlibIrSignature::Public(signature) = constructor else {
+        return false;
+    };
+    signature
+        .package()
+        .segments()
+        .iter()
+        .map(String::as_str)
+        .eq(package.iter().copied())
+        && signature
+            .declaration()
+            .segments()
+            .iter()
+            .map(String::as_str)
+            .eq(declaration.iter().copied())
 }

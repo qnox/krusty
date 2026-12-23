@@ -36,9 +36,9 @@ pub(super) struct TransformedSuspensions {
     /// Points a body kept for inlining writes without markers: invokes of an inline lambda
     /// parameter, which the inlining caller replaces with the lambda's body.
     inlined: HashSet<ExprId>,
-    /// The suspension point a local declaration's initializer is, while that initializer is
-    /// emitted: kotlinc's `visitVariable` marks the initializer's line before casting its value.
-    initializer: Option<ExprId>,
+    /// The local declaration's initializer being emitted, while it is emitted: kotlinc's
+    /// `visitVariable` marks the initializer's line before casting its value.
+    initializer: DeclaredInitializer,
     /// The body is a suspend lambda's placed one, whose calls pass the bare fake continuation.
     placed_lambda: bool,
     /// While an inline lambda's body the emitter places is emitted, the number of inline frames
@@ -50,6 +50,17 @@ pub(super) struct TransformedSuspensions {
     /// The first invoke of an inline lambda parameter in a body kept for inlining: kotlinc marks
     /// the start of every later `Unit`-returning invoke as a suspension point.
     first_inlined_invoke: Option<ExprId>,
+}
+
+/// What a local declaration's initializer is, as far as the suspension points kotlinc's coroutine
+/// transformer takes are concerned.
+#[derive(Clone, Copy, Default)]
+pub(super) struct DeclaredInitializer {
+    /// The suspension point the initializer is, through coercions and statement-less blocks.
+    point: Option<ExprId>,
+    /// The copied inline body the initializer is under coercions alone: its caller's line is the
+    /// one `visitVariable` writes again once the copied frame has returned.
+    copied_frame: Option<ExprId>,
 }
 
 /// What a suspension point leaves on the stack after its invoke.
@@ -133,6 +144,11 @@ impl Emitter<'_> {
         self.transformed_suspensions.inline_lambda_frames = previous;
     }
 
+    /// Whether code emitted now belongs to a placed inline lambda body.
+    pub(super) fn in_placed_inline_lambda(&self) -> bool {
+        self.transformed_suspensions.inline_lambda_frames.is_some()
+    }
+
     /// Whether the innermost frame the code being emitted belongs to is an inline lambda's
     /// rather than a function's. kotlinc compiles each lambda body as a method of its own, which
     /// reads the continuation as a value the inliner binds, never as a local of the method it
@@ -165,7 +181,21 @@ impl Emitter<'_> {
     /// Note that `initializer`, a local declaration's, is about to be emitted, returning the
     /// initializer noted before it for [`Self::leave_declared_initializer`]. A coercion to a
     /// reference type or a statement-less block around a suspension point is that point.
-    pub(super) fn enter_declared_initializer(&mut self, initializer: ExprId) -> Option<ExprId> {
+    pub(super) fn enter_declared_initializer(
+        &mut self,
+        initializer: ExprId,
+    ) -> DeclaredInitializer {
+        let mut copied_frame = initializer;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = self.ir.expr(copied_frame)
+        {
+            copied_frame = *arg;
+        }
+        let copied_frame =
+            matches!(self.ir.expr(copied_frame), IrExpr::Block { .. }).then_some(copied_frame);
         let mut e = initializer;
         loop {
             e = match self.ir.expr(e) {
@@ -182,11 +212,23 @@ impl Emitter<'_> {
             };
         }
         let point = self.transformed_result(e).map(|_| e);
-        std::mem::replace(&mut self.transformed_suspensions.initializer, point)
+        std::mem::replace(
+            &mut self.transformed_suspensions.initializer,
+            DeclaredInitializer {
+                point,
+                copied_frame,
+            },
+        )
+    }
+
+    /// Whether `block` is the copied inline body that is the value of the source declaration's
+    /// initializer being emitted, under coercions alone.
+    pub(super) fn is_declared_initializer_frame(&self, block: ExprId) -> bool {
+        self.transformed_suspensions.initializer.copied_frame == Some(block)
     }
 
     /// Restore the initializer noted before [`Self::enter_declared_initializer`].
-    pub(super) fn leave_declared_initializer(&mut self, previous: Option<ExprId>) {
+    pub(super) fn leave_declared_initializer(&mut self, previous: DeclaredInitializer) {
         self.transformed_suspensions.initializer = previous;
     }
 
@@ -206,11 +248,73 @@ impl Emitter<'_> {
         target: Ty,
         code: &mut CodeBuilder,
     ) -> bool {
-        if target != Ty::obj("java/lang/Object") || self.erased_suspension_point(e).is_none() {
+        if target != Ty::obj("java/lang/Object") {
             return false;
         }
-        self.emit_erased_suspension(e, code);
-        true
+        if self.erased_suspension_point(e).is_some() {
+            self.emit_erased_suspension(e, code);
+            return true;
+        }
+        if let Some(tail) = self.erased_block_suspension_tail(e) {
+            self.erased_results.insert(tail);
+            self.emit_value(e, code);
+            self.erased_results.remove(&tail);
+            return true;
+        }
+        if let Some(body) = self.erased_copied_body(e) {
+            // The body returns the point's erased result as it is, so a scalar coercion between
+            // it and the `Object` consumer has nothing to box again.
+            self.erased_results.insert(body);
+            self.emit_value(body, code);
+            self.erased_results.remove(&body);
+            return true;
+        }
+        false
+    }
+
+    /// The copied inline body `e` reads, under implicit coercions, when the body returns a
+    /// suspension point's erased `Object` result as its declaration does.
+    pub(super) fn erased_copied_body(&self, mut e: ExprId) -> Option<ExprId> {
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = self.ir.expr(e)
+        {
+            e = *arg;
+        }
+        let IrExpr::Block {
+            value: Some(value), ..
+        } = self.ir.expr(e)
+        else {
+            return None;
+        };
+        (self.ir.is_inline_result_boundary(e)
+            && self.erases_copied_frame_result(e)
+            && self.copied_frame_suspension_point(*value).is_some())
+        .then_some(e)
+    }
+
+    /// Trailing suspension point of a value block whose preceding statements still run for effect
+    /// before that suspension leaves its erased `Object` result directly on the stack.
+    fn erased_block_suspension_tail(&self, mut e: ExprId) -> Option<ExprId> {
+        while let IrExpr::Block {
+            value: Some(inner), ..
+        } = *self.ir.expr(e)
+        {
+            if self.transformed_result(e).is_some()
+                || self.ir.postfix_updates.contains(&e)
+                || self.ir.external_frame_closes.contains_key(&e)
+                || self.ir.is_inline_copy(e)
+            {
+                break;
+            }
+            if self.erased_suspension_point(inner).is_some() {
+                return Some(inner);
+            }
+            e = inner;
+        }
+        None
     }
 
     /// The suspension point `e` reads, when its value is that point's erased `Object` result up to
@@ -378,23 +482,16 @@ impl Emitter<'_> {
             return;
         }
         let discarded = leave == SuspensionResult::Discarded;
-        // A used result is read as the declared type at the call's own line after the block. A
-        // declaration's initializer is too once an inline suspend call's body left the caller's
-        // line forgotten: kotlinc's `visitVariable` marks it before the cast. Anywhere else the
-        // next line mark is the consumer's own.
-        let initializer = self.transformed_suspensions.initializer == Some(e);
-        match self.ir.source_line(e) {
-            // After the block the call's line is the coroutine transformer's, written at the
-            // point the resumed path joins; kotlinc's codegen has forgotten its line there, so
-            // the next mark, a `return`'s included, writes its entry.
-            Some(line) if block && !discarded && line != 0 => {
-                let line = self.mapped_expression_line(e, line);
-                code.inlined_line(line.min(u32::from(u16::MAX)) as u16)
+        // A declaration's initializer marks its line before the cast/pop once an inline suspend
+        // call or `suspendCoroutineUninterceptedOrReturn` block left the caller's line forgotten:
+        // kotlinc's `visitVariable` marks it there. Anywhere else the next line mark is the
+        // consumer's own, or the coroutine transformer's `point_line` when a call (such as
+        // unboxing) intervenes before the next line mark.
+        let initializer = self.transformed_suspensions.initializer.point == Some(e);
+        if initializer && code.line_forgotten() && !discarded {
+            if let Some(line) = self.ir.source_line(e) {
+                self.mark_expression_line(e, line, code);
             }
-            Some(line) if initializer && code.line_forgotten() && !discarded && line != 0 => {
-                code.mark_line(line)
-            }
-            _ => {}
         }
         if discarded || jvm_declared_ty(&result) == Ty::Unit {
             code.pop();
@@ -470,7 +567,7 @@ impl Emitter<'_> {
                 .collect(),
             fake_continuations: machine.fake_continuations.iter().copied().collect(),
             inlined: HashSet::default(),
-            initializer: None,
+            initializer: DeclaredInitializer::default(),
             placed_lambda: false,
             inline_lambda_frames: None,
             kept_for_inlining: false,
