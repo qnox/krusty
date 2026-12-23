@@ -208,6 +208,7 @@ impl BodyFirChecker<'_> {
             arguments: arguments.into_boxed_slice(),
             substitutions,
             delegated_forwarder: None,
+            fake_override_siblings: selected.fake_override_siblings,
         };
         self.guard_operator_extension_receiver(receiver_source, &mut call)?;
         Ok(self.body.add_expr(FirExpr {

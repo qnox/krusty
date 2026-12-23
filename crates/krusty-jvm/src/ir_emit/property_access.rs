@@ -340,7 +340,7 @@ impl Emitter<'_> {
         name: &str,
     ) -> bool {
         use krusty::jvm::inline::PropertyAccess;
-        let receiver = self.ir.dispatch_classes.get(&operation).copied();
+        let receiver = self.ir.member_dispatch.classes.get(&operation).copied();
         let Some(access) = self.selected_local_property_read_access(owner, name, receiver) else {
             return false;
         };
@@ -364,7 +364,12 @@ impl Emitter<'_> {
         operation: &PropertyOperation<'_>,
     ) -> krusty::jvm::inline::PropertyAccess {
         use krusty::jvm::inline::PropertyAccess;
-        let receiver_class = self.ir.dispatch_classes.get(&operation.expression).copied();
+        let receiver_class = self
+            .ir
+            .member_dispatch
+            .classes
+            .get(&operation.expression)
+            .copied();
         let selected = self
             .ir
             .property_selected_accessors
@@ -827,7 +832,7 @@ impl Emitter<'_> {
                     self.dispatch_classifiers.as_ref(),
                     owner,
                     is_interface,
-                    self.ir.dispatch_classes.get(&operation).copied(),
+                    self.ir.member_dispatch.classes.get(&operation).copied(),
                 )?;
                 Ok(PropertyAccess::Accessor {
                     is_private: false,
@@ -849,7 +854,7 @@ impl Emitter<'_> {
                     self.dispatch_classifiers.as_ref(),
                     owner,
                     false,
-                    self.ir.dispatch_classes.get(&operation).copied(),
+                    self.ir.member_dispatch.classes.get(&operation).copied(),
                 )?;
                 Ok(PropertyAccess::Field {
                     owner,

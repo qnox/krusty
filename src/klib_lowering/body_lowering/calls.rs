@@ -1749,7 +1749,7 @@ impl BodyLowering<'_> {
             }
         };
         let expression = self.ir.add_expr(IrExpr::Checked(Box::new(operation)));
-        self.ir.dispatch_classes.insert(expression, owner);
+        self.ir.member_dispatch.classes.insert(expression, owner);
         Ok(self.typed(expression, if write { Ty::Unit } else { value }))
     }
 

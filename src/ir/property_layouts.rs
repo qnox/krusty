@@ -83,7 +83,7 @@ impl super::IrFile {
         if !matches!(layout, IrLocalPropertyLayout::Member { .. }) {
             return Ok(Some(layout));
         }
-        let Some(dispatch) = self.dispatch_classes.get(&operation) else {
+        let Some(dispatch) = self.member_dispatch.classes.get(&operation) else {
             return Ok(Some(layout));
         };
         let Some(actual) = self.class_id_by_name(*dispatch) else {

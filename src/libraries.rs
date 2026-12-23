@@ -401,10 +401,23 @@ pub struct LibraryMember {
     /// synthesized members leave this unset. Checked FIR retains this identity after the transient
     /// AST and resolver candidate are gone.
     pub stable_declaration: Option<crate::fir::DeclarationId>,
+    /// Another inherited declaration merged into the same intersection fake-override slot by a
+    /// classifier's hierarchy, retained so target backends can realize the slot's JVM descriptor
+    /// along supertype preorder without re-running substitution or overload matching.
+    pub fake_override_siblings: Box<[FakeOverrideSibling]>,
     /// Exact AST-backed member declaration selected from the current compilation. This is a handoff
     /// from selection to lowering, not an overload key. Dependency and synthesized members leave it
     /// unset.
     pub source_member: Option<SourceMember>,
+}
+
+/// Another inherited declaration merged into the same intersection fake-override slot by a
+/// classifier's hierarchy, retained so target backends can realize the slot's JVM descriptor
+/// along supertype preorder without re-running substitution or overload matching.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum FakeOverrideSibling {
+    Module(crate::fir::DeclarationId),
+    External(crate::fir::ExternalCallableId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -905,6 +918,7 @@ impl LibraryMember {
             associated_access_owner: None,
             plugin_expression: None,
             stable_declaration: None,
+            fake_override_siblings: Box::new([]),
             source_member: None,
         }
     }
@@ -1356,6 +1370,9 @@ pub struct FunctionInfo {
     pub source_key: Option<(u32, u32)>,
     /// Parser-independent current-module identity retained by checked FIR.
     pub stable_declaration: Option<crate::fir::DeclarationId>,
+    /// Another inherited declaration merged into the same intersection fake-override slot by a
+    /// classifier's hierarchy.
+    pub fake_override_siblings: Box<[FakeOverrideSibling]>,
     /// Exact AST-backed member coordinate; top-level declarations use [`Self::source_key`] instead.
     pub source_member: Option<SourceMember>,
     /// Language-defined callable contributed by the classifier itself rather than by its companion
@@ -1603,6 +1620,7 @@ impl FunctionInfo {
             source_file: None,
             source_key: None,
             stable_declaration: None,
+            fake_override_siblings: Box::new([]),
             source_member: None,
             implicit_classifier_callable: None,
             constructor: None,

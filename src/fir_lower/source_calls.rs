@@ -95,6 +95,7 @@ pub(super) struct SameFileCall<'a> {
     pub(super) arguments: &'a [IrCheckedArgument],
     pub(super) specialized_parameters: &'a [Ty],
     pub(super) substitutions: &'a [crate::fir::FirTypeSubstitution],
+    pub(super) fake_override_siblings: &'a [crate::fir::ResolvedFunctionOverrideTarget],
     pub(super) source_line: Option<u32>,
 }
 
@@ -159,6 +160,7 @@ pub(crate) struct ExternalCallRequest<'a> {
     pub(crate) dispatch_class: Option<TypeName>,
     pub(crate) extension_receiver: Option<ExprId>,
     pub(crate) arguments: &'a [IrCheckedArgument],
+    pub(crate) fake_override_siblings: &'a [crate::fir::ResolvedFunctionOverrideTarget],
     /// Source line of the call, when the lowering site carries one. An inline-body expansion
     /// attributes its frame to it; an ordinary dependency call does not consume it.
     pub(crate) source_line: Option<u32>,
@@ -467,6 +469,7 @@ impl BodyLowering<'_> {
             dispatch_class,
             extension_receiver,
             arguments,
+            fake_override_siblings,
             source_line,
         } = request;
         // Preserve the checked SOURCE receiver across dependency realization. An extension records
@@ -633,6 +636,7 @@ impl BodyLowering<'_> {
         }
         if dispatch_receiver.is_some() {
             self.record_dispatch_class(call, dispatch_class);
+            self.record_fake_override_siblings(call, fake_override_siblings);
         }
         if let Some(result) = declared_result {
             self.ir.call_declared_ret.insert(call, result.get());
@@ -1893,6 +1897,7 @@ impl BodyLowering<'_> {
             arguments,
             specialized_parameters,
             substitutions,
+            fake_override_siblings,
             source_line,
         } = call;
         let DispatchOperand {
@@ -2293,6 +2298,7 @@ impl BodyLowering<'_> {
         }
         if dispatch_receiver.is_some() && !has_defaults {
             self.record_dispatch_class(call, dispatch_class);
+            self.record_fake_override_siblings(call, fake_override_siblings);
             self.ir.module_member_accesses.insert(
                 call,
                 crate::ir::IrModuleMemberAccess::Callable {
@@ -2609,6 +2615,7 @@ pub(crate) fn lower_plugin_module_call(
             arguments: request.arguments,
             specialized_parameters: request.specialized_parameters,
             substitutions: request.substitutions,
+            fake_override_siblings: &[],
             source_line: request.source_line,
         })
     })

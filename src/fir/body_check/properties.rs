@@ -1179,6 +1179,7 @@ impl BodyFirChecker<'_> {
                         arguments: Box::new([]),
                         substitutions: Box::new([]),
                         delegated_forwarder: None,
+                        fake_override_siblings: Box::new([]),
                     })));
                 }
                 let singleton_dispatch = access.property.getter.singleton_dispatch.as_deref();
@@ -3097,6 +3098,7 @@ impl BodyFirChecker<'_> {
             arguments: Box::new([]),
             substitutions: Box::new([]),
             delegated_forwarder: None,
+            fake_override_siblings: selected.fake_override_siblings,
         }))
     }
 }

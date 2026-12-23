@@ -302,7 +302,8 @@ fn retarget_caller_property_use(
     }
     // Retain the selected PropertyId. The projection authenticated either same-ordinal copied
     // storage/accessors or the original inherited declaration through recorded supertypes.
-    ir.dispatch_classes
+    ir.member_dispatch
+        .classes
         .insert(expression, ir.classes[actual as usize].fq_name);
     Ok(())
 }
@@ -1413,7 +1414,7 @@ fn retarget_property_operation(
     // backend realizes it through the copy's projection of the declaration's layout, as it does
     // any other access to a copied property.
     let owner = ir.classes[copy_id as usize].fq_name;
-    ir.dispatch_classes.insert(expression, owner);
+    ir.member_dispatch.classes.insert(expression, owner);
     Ok(())
 }
 
@@ -1738,7 +1739,7 @@ fn remap_owned_class(
         // A property read records the classifier its receiver statically has. Cloning the
         // expression keeps the declaration class, so the copy would invoke that class's accessor
         // with its own receiver.
-        if let Some(owner) = ir.dispatch_classes.get_mut(&expression) {
+        if let Some(owner) = ir.member_dispatch.classes.get_mut(&expression) {
             if source_names.contains(owner) {
                 *owner = to_name;
             }

@@ -1665,6 +1665,7 @@ impl BodyFirChecker<'_> {
                                             arguments: Box::new([]),
                                             substitutions: Box::new([]),
                                             delegated_forwarder: None,
+                                            fake_override_siblings: Box::new([]),
                                         }),
                                     })
                                 } else {

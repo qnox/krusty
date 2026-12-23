@@ -503,13 +503,24 @@ impl Emitter<'_> {
                 // does not. A generic call's result still in its declaration's erased bound
                 // (`T : Throwable` read as `Throwable`) is not the receiver's own class yet:
                 // kotlinc coerces it to the substituted type the call names.
+                // A generic or widened overridden call's result still in its declaration's slot
+                // (`T : Throwable` read as `Throwable`, or `Wide.make(): CharSequence` read as
+                // `String`) is not the receiver's own class yet: kotlinc coerces it to the
+                // substituted or declared type the call names.
                 let callable_reference = this.property_ref_class_and_captures(operand).is_some()
                     || this.function_ref_class_and_captures(operand).is_some();
                 let annotation_implementation =
                     this.annotation_implementation_interface(source).is_some();
                 let erased_bound = matches!(
                     this.erased_reference_result(operand),
-                    Some(super::operand_representation::ErasedResult::Coerced { .. })
+                    Some(
+                        super::operand_representation::ErasedResult::Coerced { .. }
+                            | super::operand_representation::ErasedResult::OverriddenCall { .. }
+                            | super::operand_representation::ErasedResult::BlockValue {
+                                inner: super::operand_representation::ErasedBlockValue::OverriddenCall { .. },
+                                ..
+                            }
+                    )
                 );
                 // A type parameter's value erased to another bound than the one the member was
                 // selected through is cast to the class the call names, as kotlinc does.

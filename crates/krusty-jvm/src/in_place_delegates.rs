@@ -142,7 +142,8 @@ fn reads_final_stored_member(
     };
     let declared = &ir.classes[*class as usize];
     if ir
-        .dispatch_classes
+        .member_dispatch
+        .classes
         .get(&operation)
         .is_some_and(|dispatch| *dispatch != declared.fq_name)
     {

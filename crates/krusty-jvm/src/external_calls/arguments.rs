@@ -50,7 +50,7 @@ pub(super) fn copy_call_facts(
     ir.copy_position(source, target);
     ir.copy_types(source, target);
     copy!(ext_call_source_receiver);
-    copy!(dispatch_classes);
+    ir.member_dispatch.copy_entry(source, target);
     copy!(call_declared_ret);
     copy!(call_declared_params);
     copy!(continuation_parameter_types);

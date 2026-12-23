@@ -848,6 +848,7 @@ impl BodyFirChecker<'_> {
             )?,
             substitutions,
             delegated_forwarder: None,
+            fake_override_siblings: Box::new([]),
         }))
     }
 }

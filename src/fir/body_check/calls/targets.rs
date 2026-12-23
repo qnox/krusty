@@ -58,6 +58,7 @@ pub(super) struct ExpressionMemberOperatorTarget {
     /// The vararg among the parameters the call's source arguments address.
     pub(super) vararg_index: Option<super::ArgumentVararg>,
     pub(super) parameters: Vec<Ty>,
+    pub(super) fake_override_siblings: Box<[crate::fir::ResolvedFunctionOverrideTarget]>,
 }
 
 /// One already-selected operator target. Context parameters stay separate while source operands
@@ -70,6 +71,8 @@ pub(in crate::fir::body_check) struct SelectedOperatorTarget {
     pub(in crate::fir::body_check) vararg: Option<super::ArgumentVararg>,
     pub(in crate::fir::body_check) context_arguments:
         Vec<Option<crate::resolve::ResolvedContextArgument>>,
+    pub(in crate::fir::body_check) fake_override_siblings:
+        Box<[crate::fir::ResolvedFunctionOverrideTarget]>,
 }
 
 impl SelectedOperatorTarget {

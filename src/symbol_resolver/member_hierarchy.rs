@@ -1908,6 +1908,34 @@ pub(crate) fn imported_object_member_symbols(
     })
 }
 
+fn function_fake_override_sibling(
+    function: &FunctionInfo,
+) -> Option<crate::libraries::FakeOverrideSibling> {
+    function
+        .stable_declaration
+        .map(crate::libraries::FakeOverrideSibling::Module)
+        .or_else(|| {
+            function
+                .callable
+                .external_identity
+                .map(crate::libraries::FakeOverrideSibling::External)
+        })
+}
+
+fn record_fake_override_siblings(winner: &mut FunctionInfo, loser: &FunctionInfo) {
+    let winner_identity = function_fake_override_sibling(winner);
+    let mut siblings = winner.fake_override_siblings.to_vec();
+    for sibling in function_fake_override_sibling(loser)
+        .into_iter()
+        .chain(loser.fake_override_siblings.iter().copied())
+    {
+        if Some(sibling) != winner_identity && !siblings.contains(&sibling) {
+            siblings.push(sibling);
+        }
+    }
+    winner.fake_override_siblings = siblings.into_boxed_slice();
+}
+
 /// Collapse declarations that represent one inherited function slot. A declaration owned by a
 /// subtype overrides the matching slot owned by its supertype even when both owners are direct
 /// supertypes of the use-site classifier (`class B : A(), T` with `A.foo` overriding `T.foo`). For
@@ -1920,9 +1948,9 @@ fn retain_covariant_inherited_overrides(
     intersection_parts: Option<&[Ty]>,
 ) {
     let mut retained: Vec<FunctionInfo> = Vec::with_capacity(functions.overloads.len());
-    for candidate in functions.overloads.drain(..) {
-        let mut candidate_is_shadowed = false;
-        let mut shadowed = Vec::new();
+    for mut candidate in functions.overloads.drain(..) {
+        let mut shadowed_by: Option<(usize, bool)> = None;
+        let mut shadowed: Vec<(usize, bool)> = Vec::new();
         for (index, existing) in retained.iter().enumerate() {
             let same_provider_slot = existing
                 .provider_override_slot
@@ -1951,12 +1979,24 @@ fn retain_covariant_inherited_overrides(
             let existing_class_implements_interface =
                 class_implements_interface(existing, &candidate)
                     && *existing_result_refines_candidate;
-            if candidate_class_implements_interface {
-                shadowed.push(index);
-                continue;
-            }
-            if existing_class_implements_interface {
-                candidate_is_shadowed = true;
+            if candidate_class_implements_interface || existing_class_implements_interface {
+                let is_unrelated = intersection_parts.is_none()
+                    && candidate.callable.owner != existing.callable.owner
+                    && !resolution_subtype(
+                        source,
+                        Ty::obj_name(candidate.callable.owner),
+                        Ty::obj_name(existing.callable.owner),
+                    )
+                    && !resolution_subtype(
+                        source,
+                        Ty::obj_name(existing.callable.owner),
+                        Ty::obj_name(candidate.callable.owner),
+                    );
+                if candidate_class_implements_interface {
+                    shadowed.push((index, is_unrelated));
+                    continue;
+                }
+                shadowed_by = Some((index, is_unrelated));
                 break;
             }
             // Override inputs relate a declaration only to one its owner inherits; the shared rank
@@ -1992,6 +2032,10 @@ fn retain_covariant_inherited_overrides(
                     Ty::obj_name(existing.callable.owner),
                     Ty::obj_name(candidate.callable.owner),
                 );
+            let unrelated_fake_override = intersection_parts.is_none()
+                && !candidate_owner_overrides
+                && !existing_owner_overrides
+                && candidate.callable.owner != existing.callable.owner;
             // A nearer declaration reached by the same breadth-first receiver walk is an override
             // slot even while an active local classifier has no provider-published owner edge yet.
             // Unrelated direct supertypes remain at the same rank and still require the ordinary
@@ -2035,25 +2079,39 @@ fn retain_covariant_inherited_overrides(
                     && (candidate_owner_overrides
                         || candidate_rank_overrides
                         || (existing.receiver_rank == candidate.receiver_rank
+                            && !existing_is_subtype)
+                        || (unrelated_fake_override
+                            && existing.flags.is_abstract
                             && !existing_is_subtype)))
             {
-                shadowed.push(index);
+                shadowed.push((index, unrelated_fake_override));
             } else if existing_implements_abstract
                 || both_abstract_fake_override
                 || (existing_is_subtype
                     && (existing_owner_overrides
                         || existing_rank_overrides
                         || (existing.receiver_rank == candidate.receiver_rank
+                            && !candidate_is_subtype)
+                        || (unrelated_fake_override
+                            && candidate.flags.is_abstract
                             && !candidate_is_subtype)))
             {
-                candidate_is_shadowed = true;
+                shadowed_by = Some((index, unrelated_fake_override));
                 break;
             }
         }
-        if candidate_is_shadowed {
+        if let Some((winner_index, is_unrelated)) = shadowed_by {
+            if is_unrelated {
+                record_fake_override_siblings(&mut retained[winner_index], &candidate);
+            }
             continue;
         }
-        for index in shadowed.into_iter().rev() {
+        for &(index, is_unrelated) in &shadowed {
+            if is_unrelated {
+                record_fake_override_siblings(&mut candidate, &retained[index]);
+            }
+        }
+        for (index, _) in shadowed.into_iter().rev() {
             retained.remove(index);
         }
         retained.push(candidate);
@@ -2832,5 +2890,89 @@ mod tests {
             ),
             InheritedNestedClassifierPath::Ambiguous
         );
+    }
+
+    #[test]
+    fn retain_covariant_inherited_overrides_merges_unrelated_abstract_siblings_across_depths() {
+        use crate::fir::DeclarationId;
+        use crate::libraries::{FakeOverrideSibling, LibraryType, TypeKind};
+        use crate::types::type_name;
+
+        let mut classifiers = crate::fx_hash::HashMap::default();
+        for (name, kind, supertypes) in [
+            ("test/IA", TypeKind::Interface, vec![]),
+            ("test/IB", TypeKind::Interface, vec![]),
+            ("test/ResultSuper", TypeKind::Interface, vec![]),
+            (
+                "test/ResultSub",
+                TypeKind::Interface,
+                vec!["test/ResultSuper"],
+            ),
+        ] {
+            let mut ty = LibraryType::declaration_header();
+            ty.kind = kind;
+            ty.supertypes = supertypes
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+                .into();
+            classifiers.insert(type_name(name), std::sync::Arc::new(ty));
+        }
+        let source = HierarchyTestSource(classifiers);
+
+        let abstract_member = |owner: &str, rank: u32, ret: Ty, decl: u32| {
+            let mut fn_info = member(owner, rank, Vec::new(), None);
+            fn_info.callable.ret = ret;
+            fn_info.flags.is_abstract = true;
+            fn_info.stable_declaration = Some(DeclarationId::from_raw(decl));
+            fn_info
+        };
+
+        let ia_same = abstract_member("test/IA", 1, Ty::obj("test/ResultSuper"), 1);
+        let ib_same = abstract_member("test/IB", 1, Ty::obj("test/ResultSub"), 2);
+        for overloads in [
+            vec![ia_same.clone(), ib_same.clone()],
+            vec![ib_same.clone(), ia_same.clone()],
+        ] {
+            let mut set = FunctionSet { overloads };
+            retain_covariant_inherited_overrides(&source, &mut set, None);
+            assert_eq!(set.overloads.len(), 1);
+            assert_eq!(set.overloads[0].callable.owner, type_name("test/IB"));
+            assert_eq!(
+                set.overloads[0].fake_override_siblings.as_ref(),
+                [FakeOverrideSibling::Module(DeclarationId::from_raw(1))]
+            );
+        }
+
+        // Unequal depths: `IE2 : IWrapB, IA` (`IA` rank 1, `IB` rank 2) and `IF1 : IWrapA, IB`
+        // (`IB` rank 1, `IA` rank 2) both collapse to `IB` while keeping `IA` as a sibling.
+        let ia_shallow = abstract_member("test/IA", 1, Ty::obj("test/ResultSuper"), 1);
+        let ib_deep = abstract_member("test/IB", 2, Ty::obj("test/ResultSub"), 2);
+        for overloads in [
+            vec![ia_shallow.clone(), ib_deep.clone()],
+            vec![ib_deep.clone(), ia_shallow.clone()],
+        ] {
+            let mut set = FunctionSet { overloads };
+            retain_covariant_inherited_overrides(&source, &mut set, None);
+            assert_eq!(set.overloads.len(), 1);
+            assert_eq!(set.overloads[0].callable.owner, type_name("test/IB"));
+            assert_eq!(
+                set.overloads[0].fake_override_siblings.as_ref(),
+                [FakeOverrideSibling::Module(DeclarationId::from_raw(1))]
+            );
+        }
+
+        // An inferred intersection (`intersection_parts = Some(...)`) has no single owner for a
+        // fake override, so unrelated abstract members stay separate without sibling merging.
+        let parts = [Ty::obj("test/IA"), Ty::obj("test/IB")];
+        let mut intersection = FunctionSet {
+            overloads: vec![ia_shallow, ib_deep],
+        };
+        retain_covariant_inherited_overrides(&source, &mut intersection, Some(&parts));
+        assert_eq!(intersection.overloads.len(), 2);
+        assert!(intersection
+            .overloads
+            .iter()
+            .all(|over| over.fake_override_siblings.is_empty()));
     }
 }

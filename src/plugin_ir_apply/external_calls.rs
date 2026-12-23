@@ -633,6 +633,7 @@ impl BodyDecoder<'_, '_> {
                 dispatch_class: receiver_class,
                 extension_receiver,
                 arguments: &checked_args,
+                fake_override_siblings: &[],
                 source_line,
             },
         )

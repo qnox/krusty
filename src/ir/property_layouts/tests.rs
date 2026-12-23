@@ -142,9 +142,11 @@ fn two_call_sites_share_the_declaration_but_keep_their_own_storage_and_accessors
     let a = copy(&mut ir, 0, "p/First", 2);
     let b = copy(&mut ir, 0, "p/Second", 4);
     let second = ir.add_expr(ir.expr(read).clone());
-    ir.dispatch_classes
+    ir.member_dispatch
+        .classes
         .insert(read, ir.classes[a as usize].fq_name);
-    ir.dispatch_classes
+    ir.member_dispatch
+        .classes
         .insert(second, ir.classes[b as usize].fq_name);
     assert_eq!(
         member(ir.property_layout_at(read, TARGET).unwrap()),
@@ -169,7 +171,8 @@ fn two_call_sites_share_the_declaration_but_keep_their_own_storage_and_accessors
             substitutions: Vec::new(),
         },
     )));
-    ir.dispatch_classes
+    ir.member_dispatch
+        .classes
         .insert(write, ir.classes[b as usize].fq_name);
     let realized = crate::backend::local_properties::realize(&mut ir).unwrap();
     assert_eq!(
@@ -208,7 +211,8 @@ fn a_copy_of_a_copy_keeps_the_original_property_identity() {
     let (mut ir, read) = fixture();
     let first = copy(&mut ir, 0, "p/First", 2);
     let final_copy = copy(&mut ir, first, "p/Final", 5);
-    ir.dispatch_classes
+    ir.member_dispatch
+        .classes
         .insert(read, ir.classes[final_copy as usize].fq_name);
     assert_eq!(
         member(ir.property_layout_at(read, TARGET).unwrap()),
@@ -221,7 +225,8 @@ fn missing_or_cyclic_copy_layouts_fail_without_changing_the_operation() {
     for cycle in [false, true] {
         let (mut ir, read) = fixture();
         let copy = copy(&mut ir, 0, "p/Copy", 2);
-        ir.dispatch_classes
+        ir.member_dispatch
+            .classes
             .insert(read, ir.classes[copy as usize].fq_name);
         if cycle {
             ir.specialized_anonymous_classes
@@ -246,7 +251,8 @@ fn an_ordinary_inherited_property_keeps_its_declaration_layout() {
     let mut child = IrClass::synthetic("p/OrdinaryChild".into());
     child.superclass = "p/Declaration".into();
     let child = ir.add_class(child);
-    ir.dispatch_classes
+    ir.member_dispatch
+        .classes
         .insert(read, ir.classes[child as usize].fq_name);
     assert_eq!(
         member(ir.property_layout_at(read, TARGET).unwrap()),
@@ -258,7 +264,9 @@ fn an_ordinary_inherited_property_keeps_its_declaration_layout() {
 fn a_receiver_from_another_source_keeps_the_selected_declaration_layout() {
     let (mut ir, read) = fixture();
     ir.classes[0].is_anonymous_object = false;
-    ir.dispatch_classes.insert(read, "p/ForeignChild".into());
+    ir.member_dispatch
+        .classes
+        .insert(read, "p/ForeignChild".into());
     assert_eq!(
         member(ir.property_layout_at(read, TARGET).unwrap()),
         (0, 0, Some(0), None, None)
@@ -275,7 +283,7 @@ fn an_unrelated_specialization_cannot_use_the_source_layout() {
     let other = ir.add_class(other);
     let copied = copy(&mut ir, other, "p/UnrelatedCopy", 2);
     let owner = ir.classes[copied as usize].fq_name;
-    ir.dispatch_classes.insert(read, owner);
+    ir.member_dispatch.classes.insert(read, owner);
     assert!(matches!(ir.property_layout_at(read, TARGET), Err(target) if target == TARGET));
     assert!(matches!(ir.expr(read), IrExpr::Checked(_)));
 }
@@ -354,7 +362,8 @@ fn a_copied_anonymous_class_keeps_its_inherited_storage_and_accessors_on_the_bas
             member(ir.property_layout_for_class(TARGET, copied).unwrap()),
             expected
         );
-        ir.dispatch_classes
+        ir.member_dispatch
+            .classes
             .insert(read, ir.classes[copied as usize].fq_name);
         assert_eq!(
             member(ir.property_layout_at(read, TARGET).unwrap()),

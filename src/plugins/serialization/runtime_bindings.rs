@@ -486,7 +486,7 @@ impl SerializationRuntime {
             .unwrap_or_else(|| panic!("`{owner}.{name}` is not a bound codec member"));
         let call = Self::call(ir, &function.function, Some(receiver), args);
         // The interface the member is declared on is the one the call dispatches through.
-        ir.dispatch_classes.insert(call, type_name(owner));
+        ir.member_dispatch.classes.insert(call, type_name(owner));
         call
     }
 
@@ -522,7 +522,7 @@ impl SerializationRuntime {
         optional: ExprId,
     ) -> ExprId {
         let call = Self::call(ir, &self.add_element, Some(receiver), vec![name, optional]);
-        ir.dispatch_classes.insert(call, receiver_class);
+        ir.member_dispatch.classes.insert(call, receiver_class);
         call
     }
 }
