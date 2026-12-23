@@ -2005,6 +2005,24 @@ fn unit_only_body_result(ir: &crate::ir::IrFile, root: ExprId) -> Option<ExprId>
         .then_some(*unit)
 }
 
+/// The implementations of the lambdas `root` still builds as values: the splice replaced every
+/// invocation it could, so a lambda left in the expansion is called through its method.
+fn implementations_kept_as_values(ir: &crate::ir::IrFile, root: ExprId) -> HashSet<u32> {
+    let mut kept = HashSet::default();
+    let mut seen = HashSet::default();
+    let mut pending = vec![root];
+    while let Some(expression) = pending.pop() {
+        if !seen.insert(expression) {
+            continue;
+        }
+        if let IrExpr::Lambda { impl_fn, .. } = ir.expr(expression) {
+            kept.insert(*impl_fn);
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    kept
+}
+
 #[cfg(test)]
 mod expansion_mode_tests {
     use super::supplied_operand_plan;
@@ -2036,22 +2054,4 @@ mod expansion_mode_tests {
             Some(SuppliedOperandPlan::Copy)
         );
     }
-}
-
-/// The implementations of the lambdas `root` still builds as values: the splice replaced every
-/// invocation it could, so a lambda left in the expansion is called through its method.
-fn implementations_kept_as_values(ir: &crate::ir::IrFile, root: ExprId) -> HashSet<u32> {
-    let mut kept = HashSet::default();
-    let mut seen = HashSet::default();
-    let mut pending = vec![root];
-    while let Some(expression) = pending.pop() {
-        if !seen.insert(expression) {
-            continue;
-        }
-        if let IrExpr::Lambda { impl_fn, .. } = ir.expr(expression) {
-            kept.insert(*impl_fn);
-        }
-        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
-    }
-    kept
 }
