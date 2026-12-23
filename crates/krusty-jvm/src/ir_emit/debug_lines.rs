@@ -188,7 +188,11 @@ impl Emitter<'_> {
     /// [`Self::mark_suspend_call_line`]).
     pub(super) fn mark_value_entry_lines(&mut self, expression: ExprId, code: &mut CodeBuilder) {
         self.mark_safe_call_chain_start(expression, code);
-        self.mark_value_expression_start(expression, code);
+        // The innermost selector of a folded chain marks after its receiver is evaluated (its
+        // guard), not before it.
+        if !self.is_innermost_safe_call_chain_member(expression) {
+            self.mark_value_expression_start(expression, code);
+        }
         self.mark_suspend_call_line(expression, code);
     }
 

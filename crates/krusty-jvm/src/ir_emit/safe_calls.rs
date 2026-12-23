@@ -288,6 +288,15 @@ impl Emitter<'_> {
         }
     }
 
+    /// Whether `block` is the innermost link of a folded chain of safe calls, one a longer chain
+    /// started at its outermost block.
+    pub(super) fn is_innermost_safe_call_chain_member(&self, block: u32) -> bool {
+        self.safe_call_chain_members.contains(&block)
+            && self
+                .safe_call_chain_link(block)
+                .is_some_and(|(_, next)| next.is_none())
+    }
+
     /// An elvis folded into the chain has its own line rows.
     fn safe_call_chain_is_elvis_operand(&self, block: u32) -> bool {
         crate::line_numbers::is_elvis_operand(self.ir, block)

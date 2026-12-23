@@ -20,7 +20,25 @@ fun domain(account: Account?): String? =
         ?.email
         ?.substringAfter('@')
 
+class Directory(val accounts: Map<String, Account?>) {
+    operator fun get(key: String): Account? = accounts[key]
+}
+
+fun emailOf(directory: Directory, key: String): String? {
+    val found =
+        directory
+            .get(key)
+            ?.owner
+            ?.contact
+            ?.email
+    return found
+}
+
 fun box(): String {
+    val directory = Directory(mapOf("a" to Account(Owner(Contact("a@b.c")))))
+    if (emailOf(directory, "a") != "a@b.c") return "FAIL: call receiver"
+    if (emailOf(directory, "b") != null) return "FAIL: missing key"
+
     if (email(null) != null) return "FAIL: null account"
     if (email(Account(null)) != null) return "FAIL: no owner"
     if (email(Account(Owner(null))) != null) return "FAIL: no contact"
