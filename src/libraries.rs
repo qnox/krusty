@@ -54,6 +54,7 @@ mod property_producer;
 mod provider_override;
 mod resolved_symbols;
 mod result_nullability;
+pub use crate::contracts::Contract;
 pub use declared_callable_table::DeclaredCallableTable;
 pub use resolved_symbols::{Callables, ClassifierFacet, ResolvedSymbols};
 mod runtime_exception;
@@ -123,6 +124,7 @@ pub use platform_contract::{
 pub use property_accessor_role::{PropertyAccessorCandidate, PropertyAccessorRole};
 pub use property_producer::PropertyProducer;
 pub use provider_override::ProviderOverrideSlot;
+pub(crate) use result_nullability::declared_nonnull_return;
 pub use result_nullability::{ResultEnhancement, ReturnInfo};
 pub use runtime_exception::{
     null_assertion_message_is_absent, RuntimeExceptionKind, RuntimeExceptionLayout,
@@ -2093,6 +2095,9 @@ pub struct LibraryType {
     /// Published by the provider that owns that map; `false` for every other classifier,
     /// including a platform class that merely shares a builtin's package.
     pub mapped_builtin: bool,
+    /// This classifier is an `external` declaration of the platform's host language, whose
+    /// values the host owns. A cast to an external interface has nothing to check.
+    pub is_external: bool,
     /// For an annotation classifier: each element that declares a default, as the provider's
     /// declaration format records it. A module annotation publishes none; its defaults are
     /// checked default expressions.
@@ -2225,6 +2230,7 @@ impl LibraryType {
             annotation_targets: None,
             mapped_collection: None,
             mapped_builtin: false,
+            is_external: false,
             annotation_element_defaults: Vec::new(),
             deprecation: None,
         }
@@ -2583,6 +2589,7 @@ mod tests {
             annotation_targets: None,
             mapped_collection: None,
             mapped_builtin: false,
+            is_external: false,
             annotation_element_defaults: Vec::new(),
             deprecation: None,
         };

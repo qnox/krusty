@@ -36,6 +36,10 @@ impl Checker<'_> {
     }
 
     pub(super) fn check_property(&mut self, scope: &CheckerScope<'_>, p: &PropDecl, d: DeclId) {
+        self.with_scoped_capture_identities(|checker| checker.check_property_impl(scope, p, d));
+    }
+
+    fn check_property_impl(&mut self, scope: &CheckerScope<'_>, p: &PropDecl, d: DeclId) {
         let check_ordinary_property_body = self
             .selected_body_declarations
             .as_ref()
@@ -751,5 +755,702 @@ impl Checker<'_> {
             }
             | Expr::Block { trailing: None, .. } => None,
         }
+    }
+}
+
+pub(in crate::resolve) struct ClassBodyPropertyContext<'a, 's> {
+    pub(in crate::resolve) dispatch_scope: &'a CheckerScope<'s>,
+    pub(in crate::resolve) class: &'a ClassDecl,
+    pub(in crate::resolve) declaration: DeclId,
+    pub(in crate::resolve) current_owner: Option<TypeName>,
+    pub(in crate::resolve) body_local_class: bool,
+    pub(in crate::resolve) is_anonymous_object: bool,
+    pub(in crate::resolve) dispatch_arguments: &'a [Ty],
+    pub(in crate::resolve) default_owned_class: bool,
+}
+
+impl Checker<'_> {
+    pub(in crate::resolve) fn check_class_body_property(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        context: ClassBodyPropertyContext<'_, '_>,
+        bp_index: usize,
+        bp: &PropDecl,
+    ) {
+        let ClassBodyPropertyContext {
+            dispatch_scope,
+            class: cl,
+            declaration: d,
+            current_owner,
+            body_local_class,
+            is_anonymous_object,
+            dispatch_arguments,
+            default_owned_class,
+        } = context;
+        self.with_scoped_capture_identities(|checker| {
+            let selected_property =
+                checker.class_body_property_is_selected(d, bp_index, bp, default_owned_class);
+            if !selected_property {
+                let declaration = checker.active_declarations.and_then(|active| {
+                    active.class_body_property_declaration(
+                        d,
+                        u32::try_from(bp_index).expect("too many class properties"),
+                    )
+                });
+                checker.check_bodyless_property_bounds(scope, bp, declaration);
+                return;
+            }
+            let property_suppression_depth = checker.push_property_declaration_policies(
+                scope,
+                &bp.annotations,
+                &bp.annotation_args,
+            );
+            let check_ordinary_property_body = checker.class_ordinary_property_body_is_selected(
+                d,
+                bp_index,
+                bp,
+                default_owned_class,
+            );
+            // This is the body-property ordinal, not the constructor-prefixed source
+            // ordinal. A demanded local property has already bound its complete header in
+            // Pass 1; an absent spelling marker is the sole signal that Pass 2 owns it.
+            let stable_property = checker.active_declarations.map(|active| {
+                active
+                    .class_body_property_declaration(
+                        d,
+                        u32::try_from(bp_index).expect("too many class properties"),
+                    )
+                    .expect("active class body property has no stable declaration")
+            });
+            let deferred_property_header = checker.has_deferred_local_header(stable_property);
+            let finalized_local_property_header = body_local_class && !deferred_property_header;
+            let mut body_inferred_property_type = None;
+            // The property's type parameters get their own rung and retire with this iteration.
+            let property_scope = scope.child(ScopeKind::Function { receiver: None });
+            let scope = &property_scope;
+            let visible_type_parameters = scope.visible_tparams();
+            let property_tparams = if finalized_local_property_header {
+                stable_property
+                    .and_then(|declaration| {
+                        checker.finalized_type_parameters(
+                            &visible_type_parameters,
+                            declaration,
+                            &bp.type_params,
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        if let Some(declaration) = stable_property {
+                            checker
+                                .failed_local_declaration_bindings
+                                .insert(declaration);
+                        }
+                        visible_type_parameters.clone()
+                    })
+            } else if deferred_property_header {
+                checker.bind_deferred_type_parameters(
+                    scope,
+                    &bp.type_params,
+                    &bp.type_param_bounds,
+                    bp.span.lo,
+                    true,
+                )
+            } else {
+                visible_type_parameters
+                    .symbolic_extended_with(&bp.type_params, &bp.type_param_bounds, &|name| {
+                        checker.select_classifier(scope, name).found()
+                    })
+                    .alpha_renamed_declaration(
+                        &bp.type_params,
+                        checker.compilation_id,
+                        checker.file_index,
+                        bp.span.lo,
+                    )
+            };
+            checker.resolved_declaration_type_parameters.insert(
+                bp.span.lo,
+                bp.type_params
+                    .iter()
+                    .map(|source| {
+                        property_tparams
+                            .bound(source)
+                            .ty_param_name()
+                            .unwrap_or(source)
+                            .to_string()
+                    })
+                    .collect(),
+            );
+            scope.declare_property_tparams(bp, &property_tparams);
+            let owned_type_parameters = checker.publish_property_type_parameter_owner(scope, bp);
+            checker.check_declaration_type_parameter_annotations(scope, bp.span.lo);
+            if finalized_local_property_header {
+                if let Some(declaration) = stable_property {
+                    if !checker.record_finalized_type_parameter_bounds(
+                        scope,
+                        declaration,
+                        &bp.type_params,
+                        &bp.type_param_bounds,
+                    ) {
+                        checker
+                            .failed_local_declaration_bindings
+                            .insert(declaration);
+                    }
+                }
+            } else if !deferred_property_header {
+                checker.check_callable_type_parameter_bounds(scope, &bp.type_param_bounds);
+            }
+            checker.check_duplicate_param_names(
+                &bp.context_params,
+                bp.context_params.len(),
+                bp.span,
+            );
+            let initializer_scope = scope.child(ScopeKind::Block);
+            if body_local_class {
+                checker.declare_property_initializer_class_storage_capture(
+                    &initializer_scope,
+                    d,
+                    &bp.name,
+                );
+            }
+            let source_property_index = cl.props.len() + bp_index;
+            let source_member = crate::libraries::SourceMember::ClassProperty {
+                file: checker.file_index,
+                owner: d.0,
+                property: source_property_index as u32,
+            };
+            let stable_storage =
+                stable_property
+                    .zip(checker.resolved_index)
+                    .and_then(|(declaration, index)| {
+                        index
+                            .property_for_declaration(declaration)
+                            .and_then(|property| index.property(property))
+                            .and_then(|property| property.storage_type)
+                            .map(|storage| storage.get())
+                    });
+            let stable_result = stable_property
+                .zip(checker.resolved_index)
+                .and_then(|(declaration, index)| index.signature(declaration))
+                .map(|signature| signature.result.get())
+                .filter(|ty| !ty.mentions_error() && !ty.mentions_pending());
+            let stable_property_shape =
+                stable_property
+                    .zip(checker.resolved_index)
+                    .and_then(|(declaration, index)| {
+                        let property = index.property_for_declaration(declaration)?;
+                        index.property(property)
+                    });
+            let stable_context_types = stable_property
+                .zip(checker.resolved_index)
+                .and_then(|(declaration, index)| index.signature(declaration))
+                .filter(|signature| signature.parameters.len() == bp.context_params.len())
+                .map(|signature| {
+                    signature
+                        .parameters
+                        .iter()
+                        .map(|parameter| parameter.get())
+                        .collect::<Vec<_>>()
+                });
+            let property_spellings =
+                checker.finalized_declaration_spellings_for_binding(stable_property);
+            let finalized_property_shape_matches = stable_property_shape.is_some_and(|shape| {
+                shape.context_parameter_count as usize == bp.context_params.len()
+                    && shape.extension_receiver.is_some() == bp.receiver.is_some()
+            });
+            if finalized_local_property_header
+                && (stable_result.is_none()
+                    || stable_context_types.is_none()
+                    || !finalized_property_shape_matches)
+            {
+                if let Some(declaration) = stable_property {
+                    checker
+                        .failed_local_declaration_bindings
+                        .insert(declaration);
+                }
+            }
+            let extension_receiver = bp.receiver.as_ref().map(|receiver| {
+                if deferred_property_header {
+                    return checker.bind_active_deferred_declaration_type(
+                        scope,
+                        stable_property.expect("a deferred local property retains its declaration"),
+                        receiver,
+                        property_spellings
+                            .as_ref()
+                            .and_then(|spellings| spellings.receiver()),
+                    );
+                }
+                match stable_property_shape.and_then(|shape| shape.extension_receiver) {
+                    Some(semantic) if finalized_local_property_header => checker
+                        .record_or_bind_deferred_declaration_type(
+                            scope,
+                            stable_property
+                                .expect("a finalized local property retains its declaration"),
+                            receiver,
+                            semantic.get(),
+                            property_spellings
+                                .as_ref()
+                                .and_then(|spellings| spellings.receiver()),
+                        ),
+                    None if finalized_local_property_header => Ty::Error,
+                    _ => checker.check_declaration_type(scope, receiver),
+                }
+            });
+            let checked_property_annotation = bp.ty.as_ref().map(|declared| {
+                if deferred_property_header {
+                    return checker.bind_active_deferred_declaration_type(
+                        scope,
+                        stable_property.expect("a deferred local property retains its declaration"),
+                        declared,
+                        property_spellings
+                            .as_ref()
+                            .and_then(|spellings| spellings.ret()),
+                    );
+                }
+                match stable_result {
+                    Some(semantic) if finalized_local_property_header => checker
+                        .record_or_bind_deferred_declaration_type(
+                            scope,
+                            stable_property
+                                .expect("a finalized local property retains its declaration"),
+                            declared,
+                            semantic,
+                            property_spellings
+                                .as_ref()
+                                .and_then(|spellings| spellings.ret()),
+                        ),
+                    None if finalized_local_property_header => Ty::Error,
+                    _ => checker.check_declaration_type(scope, declared),
+                }
+            });
+            let checked_getter_annotation = bp.getter_ty.as_ref().map(|declared| {
+                if deferred_property_header {
+                    return checker.bind_active_deferred_declaration_type(
+                        scope,
+                        stable_property.expect("a deferred local property retains its declaration"),
+                        declared,
+                        property_spellings
+                            .as_ref()
+                            .and_then(|spellings| spellings.getter_ret()),
+                    );
+                }
+                match stable_result {
+                    Some(semantic) if finalized_local_property_header => checker
+                        .record_or_bind_deferred_declaration_type(
+                            scope,
+                            stable_property
+                                .expect("a finalized local property retains its declaration"),
+                            declared,
+                            semantic,
+                            property_spellings
+                                .as_ref()
+                                .and_then(|spellings| spellings.getter_ret()),
+                        ),
+                    None if finalized_local_property_header => Ty::Error,
+                    _ => checker.check_declaration_type(scope, declared),
+                }
+            });
+            if let (Some(property), Some(getter)) =
+                (checked_property_annotation, checked_getter_annotation)
+            {
+                if property != Ty::Error && getter != Ty::Error && property != getter {
+                    checker.diags.error(
+                        bp.getter_ty
+                            .as_ref()
+                            .expect("getter annotation exists")
+                            .span,
+                        format!(
+                            "getter return type '{}' must be equal to the property type '{}'",
+                            getter.source_name(),
+                            property.source_name(),
+                        ),
+                    );
+                }
+            }
+            let checked_declared_property =
+                checked_property_annotation.or(checked_getter_annotation);
+            let checked_property_context_receivers = bp
+                .context_params
+                .iter()
+                .enumerate()
+                .map(|(index, parameter)| {
+                    if deferred_property_header {
+                        let ty = checker.bind_active_deferred_parameter_type(
+                            scope,
+                            stable_property
+                                .expect("a deferred local property retains its declaration"),
+                            &parameter.ty,
+                            parameter.is_vararg,
+                            property_spellings
+                                .as_ref()
+                                .and_then(|spellings| spellings.param(index)),
+                        );
+                        return lexical_context_receiver(checker.file, parameter, ty);
+                    }
+                    let ty = match stable_context_types
+                        .as_ref()
+                        .and_then(|types| types.get(index))
+                    {
+                        Some(&semantic) if finalized_local_property_header => checker
+                            .record_or_bind_deferred_parameter_type(
+                                scope,
+                                stable_property
+                                    .expect("a finalized local property retains its declaration"),
+                                &parameter.ty,
+                                parameter.is_vararg,
+                                semantic,
+                                property_spellings
+                                    .as_ref()
+                                    .and_then(|spellings| spellings.param(index)),
+                            ),
+                        None if finalized_local_property_header => Ty::Error,
+                        _ => checker.check_declaration_type(scope, &parameter.ty),
+                    };
+                    lexical_context_receiver(checker.file, parameter, ty)
+                })
+                .collect::<Vec<_>>();
+            let declared_property = current_owner
+                .and_then(|owner| {
+                    let source = checker.fed_source();
+                    let receiver = scope.this_ty().unwrap_or(Ty::obj_name(owner));
+                    let callables = crate::symbol_resolver::declared_member_callables(
+                        &source, receiver, &bp.name,
+                    );
+                    let properties = callables.properties();
+                    let property = properties
+                        .iter()
+                        .find(|property| match stable_property {
+                            Some(stable) => property.stable_declaration == Some(stable),
+                            None => property.source_member == Some(source_member),
+                        })
+                        .or_else(|| {
+                            // Retained legacy checkers have no active declaration inventory.
+                            if stable_property.is_some() {
+                                return None;
+                            }
+                            let mut candidates =
+                                properties
+                                    .iter()
+                                    .filter(|property| match extension_receiver {
+                                        Some(receiver) => {
+                                            property.kind
+                                                == crate::libraries::PropKind::MemberExtension
+                                                && property.receiver == Some(receiver)
+                                        }
+                                        None => property.kind == crate::libraries::PropKind::Member,
+                                    });
+                            let selected = candidates.next()?;
+                            candidates.next().is_none().then_some(selected)
+                        })?;
+                    Some((
+                        property.ty,
+                        checker
+                            .explicit_backing_field_types
+                            .get(&(bp.span.lo, bp.span.hi))
+                            .copied()
+                            .or(stable_storage),
+                    ))
+                })
+                .or_else(|| {
+                    stable_result.map(|result| {
+                        (
+                            result,
+                            checker
+                                .explicit_backing_field_types
+                                .get(&(bp.span.lo, bp.span.hi))
+                                .copied()
+                                .or(stable_storage),
+                        )
+                    })
+                });
+            let inference_key =
+                DeclKey::member(checker.file_index, d.0, source_property_index as u32);
+            let explicit_type_required = bp.declared_ty().is_none()
+                && bp.init.is_none()
+                && matches!(bp.getter, Some(FunBody::Block(_)));
+            checker.report_property_inference_before_body(bp.span, explicit_type_required);
+            // Diagnostics from the initializer/accessor checks below explain an `Error`
+            // inference on their own (kotlinc parity: only the unresolved reference is
+            // reported); the inference error is emitted after the accessor checks only
+            // when they stayed silent.
+            let body_diag_mark = checker.diags.diags.len();
+            if let Some(init) = bp.init.filter(|_| check_ordinary_property_body) {
+                // A solved inferred signature is the initializer's output, never its
+                // contextual input. Feeding the Pass-1 result back here can bind an
+                // otherwise unbound generic call (`val x = Result.failure(...)`) and hide
+                // the required inference diagnostic. Only source-written property/storage
+                // types constrain the ordinary Pass-2 initializer.
+                let declared = checked_declared_property
+                    .filter(|ty| !ty.mentions_error() && !ty.mentions_pending())
+                    .map(|property_ty| {
+                        if bp.explicit_backing_field.is_some() {
+                            declared_property
+                                .and_then(|(_, field_ty)| field_ty)
+                                .filter(|ty| !ty.mentions_error() && !ty.mentions_pending())
+                                .unwrap_or(property_ty)
+                        } else {
+                            property_ty
+                        }
+                    });
+                let prechecked_storage = bp
+                    .explicit_backing_field
+                    .as_ref()
+                    .filter(|field| field.ty.is_none())
+                    .and_then(|_| {
+                        checker
+                            .explicit_backing_field_types
+                            .get(&(bp.span.lo, bp.span.hi))
+                            .copied()
+                    });
+                // An initializer has no function to return from: `return` in it is
+                // prohibited.
+                let it = checker.with_ret_allowed(Ty::Unit, false, |c| {
+                    match (prechecked_storage, declared) {
+                        (Some(storage), _) => storage,
+                        (None, Some(expected)) => {
+                            // The declared type is the initializer's committed expected
+                            // type: an `Int` constant expression adapts to a declared
+                            // `Long` exactly as it does for a top-level property or a
+                            // local.
+                            let nominal = c.expr_declared(&initializer_scope, init, expected);
+                            c.recorded_expression_type_for_expected(
+                                &initializer_scope,
+                                init,
+                                nominal,
+                                expected,
+                            )
+                        }
+                        (None, None) => c.expr(&initializer_scope, init),
+                    }
+                });
+                if declared.is_none() && it != Ty::Error {
+                    let inferred = checker.inferred_declaration_value_ty(init, it);
+                    if let Some(declaration) = stable_property {
+                        checker.record_inferred_property_publication(declaration, init, inferred);
+                    }
+                    body_inferred_property_type = Some(inferred);
+                }
+                if bp.declared_ty().is_none() {
+                    checker.report_unbound_call_result_type_parameter(&initializer_scope, init);
+                }
+                if let Some(declared) = declared {
+                    checker.narrow_platform_value(declared, init, PlatformNarrowing::Declaration);
+                    checker.expect_assignable(
+                        declared,
+                        it,
+                        checker.value_diagnostic_span(init, it),
+                        "property initializer",
+                    );
+                }
+                if prechecked_storage.is_none() {
+                    checker.finish_member_property_initializer(bp, init, declared, it);
+                }
+            }
+            // A delegated member property's delegate expression (`by Del()`) — type-check it so
+            // its (and its sub-expressions') types are recorded for the `x$delegate` field lowering.
+            if let Some(de) = bp.delegate.filter(|_| check_ordinary_property_body) {
+                let owner = Ty::obj_args_name(
+                    current_owner.expect("a checked member property has an owning class"),
+                    dispatch_arguments,
+                );
+                // kotlinc gives a script's properties no dispatch receiver: their delegates
+                // see `null` and a reference without the script, like a top-level property.
+                let dispatch = (!checker.is_script_receiver(owner)).then_some(owner);
+                let owner_ref = dispatch.unwrap_or(Ty::Null);
+                let this_ref = extension_receiver.unwrap_or(owner_ref);
+                let expected_property = checked_declared_property
+                    .filter(|ty| !ty.mentions_error() && !ty.mentions_pending());
+                let mut site = DelegateConventionSite::of(
+                    bp,
+                    dispatch,
+                    extension_receiver,
+                    checker.file.language.reference,
+                );
+                site.dispatch_diagnostic_name = Some(if is_anonymous_object {
+                    crate::fir::ResolvedDelegateDispatchName::Anonymous
+                } else {
+                    crate::fir::ResolvedDelegateDispatchName::Source(
+                        class_declaration_label(&cl.name).into(),
+                    )
+                });
+                let (dt, delegate_ret) = checker.check_delegate_getvalue(
+                    &initializer_scope,
+                    de,
+                    owner_ref,
+                    this_ref,
+                    expected_property,
+                    &mut site,
+                );
+                if expected_property.is_none() {
+                    body_inferred_property_type = delegate_ret
+                        .filter(|ty| *ty != Ty::Error)
+                        .map(inferred_declaration_ty);
+                }
+                if bp.is_var {
+                    let property_ty = expected_property
+                        .or(delegate_ret)
+                        .or_else(|| {
+                            declared_property
+                                .map(|(property_ty, _)| property_ty)
+                                .filter(|ty| !ty.mentions_error() && !ty.mentions_pending())
+                        })
+                        .unwrap_or(Ty::Error);
+                    checker.record_delegate_setvalue(
+                        &initializer_scope,
+                        de,
+                        dt,
+                        this_ref,
+                        property_ty,
+                        site,
+                    );
+                }
+                checker.finish_executable_root(de);
+            }
+            // A property's accessor bodies are checked like methods, with `field` bound to
+            // the backing-field type (the implicit-`this` scope of props is already active).
+            // A member extension accessor uses the extension receiver as `this`.
+            let dispatch_extension_receiver = checker.this_extension_receiver;
+            let outer_symbolic_signature_inference = checker.symbolic_signature_inference;
+            if let Some(receiver) = extension_receiver {
+                checker.this_labels.push((
+                    bp.name.clone(),
+                    receiver,
+                    false,
+                    Some(ReceiverDeclarationRole::Extension(
+                        bp.receiver.as_ref().expect("receiver was resolved").span,
+                    )),
+                ));
+                let label_index = checker.this_labels.len() - 1;
+                let receiver_span = bp.receiver.as_ref().expect("receiver was resolved").span;
+                checker
+                    .extension_receiver_labels
+                    .push((label_index, receiver_span));
+                checker.this_extension_receiver = Some(receiver_span);
+                checker.symbolic_signature_inference = true;
+            }
+            let prop_ty = checked_declared_property
+                .or_else(|| declared_property.map(|(property_ty, _)| property_ty))
+                .filter(|ty| !ty.mentions_error() && !ty.mentions_pending())
+                .or(body_inferred_property_type)
+                .or_else(|| {
+                    checker
+                        .property_decl_types
+                        .get(&(bp.span.lo, bp.span.hi))
+                        .copied()
+                })
+                .filter(|ty| !ty.mentions_error() && !ty.mentions_pending())
+                .unwrap_or(Ty::Error);
+            if !prop_ty.mentions_error() && !prop_ty.mentions_pending() {
+                checker
+                    .property_decl_types
+                    .insert((bp.span.lo, bp.span.hi), prop_ty);
+                if body_local_class && bp.declared_ty().is_none() {
+                    checker.record_checked_source_member_result(
+                        source_member,
+                        stable_property,
+                        prop_ty,
+                    );
+                }
+                if body_local_class {
+                    if let Some(owner) = current_owner {
+                        checker.record_checked_local_property(
+                            owner,
+                            bp,
+                            source_member,
+                            stable_property,
+                            prop_ty,
+                            cl.is_interface(),
+                        );
+                    }
+                }
+            }
+            {
+                let accessor_tparam_scope =
+                    dispatch_scope.child(ScopeKind::Function { receiver: None });
+                accessor_tparam_scope.declare_property_tparams(bp, &property_tparams);
+                let accessor_scope = accessor_tparam_scope.declaration_function_child_with_context(
+                    extension_receiver,
+                    bp.receiver
+                        .as_ref()
+                        .map(|receiver| lexical_receiver_declaration(checker.file, receiver)),
+                    &checked_property_context_receivers,
+                );
+                let scope = &accessor_scope;
+                // The class-body rung already carries dispatch properties. An accessor is
+                // a child method scope, so it inherits that rung without cloning the whole
+                // property set. `expr_inner_name` compares exact receiver coordinates and
+                // therefore still gives a nearer extension receiver priority.
+                for receiver in &checked_property_context_receivers {
+                    if let Some(name) = receiver.name() {
+                        checker.declare(scope, name, receiver.ty, false);
+                        checker.record_context_declaration(scope, name, receiver);
+                    }
+                }
+                let field_ty = (bp.receiver.is_none() && bp.context_params.is_empty()).then_some(
+                    declared_property
+                        .and_then(|(_, field_ty)| field_ty)
+                        .filter(|ty| !ty.mentions_error() && !ty.mentions_pending())
+                        .unwrap_or(prop_ty),
+                );
+                if let Some(getter) = bp
+                    .getter
+                    .as_ref()
+                    .filter(|body| checker.should_check_selected_fun_body(body))
+                {
+                    let result = accessor_bodies::GetterResult {
+                        ty: prop_ty,
+                        field: field_ty
+                            .filter(|_| backing_field_binding::getter_declares_field(bp)),
+                        declared: bp.declared_ty().is_some(),
+                        declaration: stable_property,
+                    };
+                    checker.check_getter_body(scope, bp, getter, result);
+                }
+                if let Some(setter) = &bp.setter {
+                    if let Some(body) = setter
+                        .body
+                        .as_ref()
+                        .filter(|body| checker.should_check_selected_fun_body(body))
+                    {
+                        checker.check_setter_body(scope, bp, setter, body, prop_ty, field_ty);
+                    }
+                }
+            }
+            // Same kotlinc-parity rule as top-level properties: the signature passes leave
+            // an unannotated property's failed inference as a bare `Error`; report it here
+            // only when the initializer/getter did not diagnose itself. Coverage matches
+            // the retired signature-pass sites: eager initializers and block getters (any
+            // receiver), expression getters only for non-extension properties.
+            let getter_covered = match &bp.getter {
+                Some(FunBody::Block(_)) => true,
+                Some(FunBody::Expr(_)) => bp.receiver.is_none(),
+                _ => false,
+            };
+            if check_ordinary_property_body
+                && bp.ty.is_none()
+                && prop_ty == Ty::Error
+                // Pass 1 already emitted the declaration-owned reason this stable
+                // signature failed. Recovery still checks the accessor/initializer for
+                // independent errors, but must not add a generic inference diagnostic.
+                && !checker.stable_signature_failed(stable_property)
+                && (bp.init.is_some() || getter_covered)
+            {
+                checker.report_property_inference_failure(
+                    inference_key,
+                    bp.span,
+                    &bp.name,
+                    body_diag_mark,
+                    explicit_type_required,
+                );
+            }
+            if extension_receiver.is_some() {
+                checker.extension_receiver_labels.pop();
+                checker.this_labels.pop();
+            }
+            checker.this_extension_receiver = dispatch_extension_receiver;
+            checker.symbolic_signature_inference = outer_symbolic_signature_inference;
+            checker.restore_type_parameter_owners(owned_type_parameters);
+            checker
+                .active_lexical_policies
+                .truncate(property_suppression_depth);
+        });
     }
 }

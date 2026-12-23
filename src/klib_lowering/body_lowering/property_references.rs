@@ -8,7 +8,8 @@ use crate::fir::{
     FirPropertyTarget, ResolvedTy,
 };
 use crate::ir::IrCheckedOperation;
-use crate::metadata::klib_ir::KlibIrSignature;
+use crate::metadata::klib_ir::tree::{KlibIrExpr, KlibIrExprKind};
+use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol};
 
 impl BodyLowering<'_> {
     /// The `KProperty` value `reference` is, typed `ty`, with the one receiver it binds.
@@ -36,6 +37,25 @@ impl BodyLowering<'_> {
                 }
                 return self.emitted_property_reference(&emitted, &bound, ty);
             }
+        }
+        if let Some(emitted) = self.object_property(&accessors.getter.signature) {
+            if accessors.setter.is_some() {
+                return unsupported("a reference to a mutable property of an emitted class");
+            }
+            return self.emitted_property_reference(&emitted, &bound, ty);
+        }
+        if let (KlibIrSignature::FileLocal { .. }, Some(property)) =
+            (&accessors.getter.signature, reflected_property(reference))
+        {
+            let emitted = self.linker.link_file_private_property(
+                self.ir,
+                &accessors.getter.signature,
+                property,
+            )?;
+            if accessors.setter.is_some() {
+                return unsupported("a reference to a mutable property private to its file");
+            }
+            return self.emitted_property_reference(&emitted, &bound, ty);
         }
         let getter = self.reflected_accessor(accessors.getter, false)?;
         let setter = accessors
@@ -124,15 +144,12 @@ impl BodyLowering<'_> {
         let resolved = |ty: Ty| {
             ResolvedTy::new(ty).map_err(|_| mismatch("a property reference has an unresolved type"))
         };
-        let (binding, receiver_value, unbound) = match bound {
-            [] => (
-                FirCallableReferenceBinding::Unbound,
-                None,
-                vec![emitted.owner],
-            ),
-            &[value] => (
+        let (binding, receiver_value, unbound) = match (bound, emitted.owner) {
+            ([], None) => (FirCallableReferenceBinding::Static, None, Vec::new()),
+            ([], Some(owner)) => (FirCallableReferenceBinding::Unbound, None, vec![owner]),
+            (&[value], Some(owner)) => (
                 FirCallableReferenceBinding::Bound,
-                Some(self.operand(value, emitted.owner)?),
+                Some(self.operand(value, owner)?),
                 Vec::new(),
             ),
             _ => {
@@ -144,7 +161,7 @@ impl BodyLowering<'_> {
         let reference = self.ir.add_expr(IrExpr::Checked(Box::new(
             IrCheckedOperation::PropertyReference {
                 target: FirPropertyReferenceTarget::Emitted {
-                    reflection_owner: resolved(emitted.owner)?,
+                    reflection_owner: emitted.owner.map(resolved).transpose()?,
                     name: emitted.name.clone(),
                     getter: emitted.getter,
                     property_type: resolved(emitted.ret)?,
@@ -192,19 +209,21 @@ impl BodyLowering<'_> {
             .iter()
             .map(|parameter| resolved(*parameter))
             .collect::<Lowered<Vec<_>>>()?;
+        let receiver = linked
+            .receiver
+            .or_else(|| {
+                linked
+                    .extension_receiver
+                    .then(|| linked.params.first().copied())
+                    .flatten()
+            })
+            .map(resolved)
+            .transpose()?;
         let target = FirPropertyTarget::External {
+            dispatch_type: receiver,
             property: linked.property,
             // The receiver a reference binds or leaves to `get`: the class's, or the extension's.
-            receiver: linked
-                .receiver
-                .or_else(|| {
-                    linked
-                        .extension_receiver
-                        .then(|| linked.params.first().copied())
-                        .flatten()
-                })
-                .map(resolved)
-                .transpose()?,
+            receiver,
             parameters: parameters.into_boxed_slice(),
             result: resolved(linked.ret)?,
             extension_receiver_parameter: None,
@@ -213,5 +232,17 @@ impl BodyLowering<'_> {
             dispatch: FirPropertyDispatch::Ordinary,
         };
         Ok((target, linked))
+    }
+}
+
+/// The property symbol a reference reflects: its own target, or the one a serialized reference
+/// without rich forms names through its access.
+fn reflected_property(reference: &KlibIrExpr) -> Option<&KlibIrSymbol> {
+    match &reference.kind {
+        KlibIrExprKind::RichPropertyReference {
+            reflection_target, ..
+        } => reflection_target.as_ref(),
+        KlibIrExprKind::PropertyReference { access, .. } => Some(&access.symbol),
+        _ => None,
     }
 }

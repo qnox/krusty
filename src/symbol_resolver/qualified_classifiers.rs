@@ -51,6 +51,25 @@ fn alias_on_selected_classifier(
     (binding.target == classifier).then(|| binding.clone())
 }
 
+/// Advance `classifier` through direct nested-classifier `segments`, returning the first missing
+/// segment without consulting inherited classifiers or retrying alternate roots.
+pub(crate) fn direct_nested_classifier_suffix<'a>(
+    src: &dyn SymbolSource,
+    mut classifier: TypeName,
+    segments: impl IntoIterator<Item = &'a str>,
+) -> Result<TypeName, String> {
+    for segment in segments {
+        let Some(nested) = src
+            .classifier_symbols(SymbolNamespace::Classifier(classifier), segment)
+            .classifier_name
+        else {
+            return Err(segment.to_string());
+        };
+        classifier = nested;
+    }
+    Ok(classifier)
+}
+
 impl SymbolResolver<'_> {
     /// Advance through `segments`, one namespace per segment. The result carries the provenance of
     /// the declaration the FINAL segment bound: `dep.Cargo` selects the `dep.Cargo` typealias
@@ -174,19 +193,13 @@ impl SymbolResolver<'_> {
     /// Failure is final: the caller must not retry another root or reconstruct the path spelling.
     pub(crate) fn classifier_path_from_selected_root(
         &self,
-        mut classifier: TypeName,
+        classifier: TypeName,
         segments: &[&str],
     ) -> (Option<TypeName>, Option<String>) {
-        for segment in segments {
-            let symbols = self
-                .src
-                .classifier_symbols(SymbolNamespace::Classifier(classifier), segment);
-            let Some(nested) = symbols.classifier_name else {
-                return (None, Some((*segment).to_string()));
-            };
-            classifier = nested;
+        match direct_nested_classifier_suffix(&self.src, classifier, segments.iter().copied()) {
+            Ok(nested) => (Some(nested), None),
+            Err(segment) => (None, Some(segment)),
         }
-        (Some(classifier), None)
     }
 
     /// Bind a qualified classifier and retain the first segment that could not advance from the

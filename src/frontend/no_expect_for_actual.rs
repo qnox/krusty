@@ -33,6 +33,8 @@
 //! identity, and the syntax it is found in is not the syntax the classifier itself is found in —
 //! and they live in [`members`].
 
+mod ambiguous;
+pub(super) use ambiguous::{report as report_ambiguous_actuals, ModuleNames};
 mod candidates;
 mod expected;
 mod members;
@@ -222,34 +224,57 @@ pub(super) fn report_unmarked_implementations(
         let Some(source) = files.get(file as usize) else {
             continue;
         };
-        // A file declaration answers through the positional record; a type ALIAS rides a list of
-        // its own, and the inventory interns it at its position in that list.
-        let name = slots
-            .get(file as usize)
-            .and_then(|slots| slots.get(&declaration))
-            .and_then(|slot| source.decls.get(*slot))
-            .map(|parsed| match source.decl(*parsed) {
-                Decl::Fun(function) => function.name_span,
-                Decl::Property(property) => property.name_span,
-                Decl::Class(class) => class.name_span,
-            })
-            .or_else(|| {
-                (anchor.kind == crate::fir::DeclarationKind::TypeAlias)
-                    .then(|| {
-                        source
-                            .type_alias_decls
-                            .get(anchor.sibling as usize)
-                            .map(|alias| alias.name_span)
-                    })
-                    .flatten()
-            });
+        // A file declaration answers through the positional record.
+        let declaration_slot = |declaration| {
+            slots
+                .get(file as usize)
+                .and_then(|slots| slots.get(&declaration))
+                .and_then(|slot| source.decls.get(*slot))
+        };
+        let name = if anchor.kind == crate::fir::DeclarationKind::Constructor {
+            // A constructor has no name: kotlinc points at its signature, or at the whole
+            // declaration of a secondary one.
+            anchor
+                .owner
+                .and_then(declaration_slot)
+                .and_then(|parsed| match source.decl(*parsed) {
+                    Decl::Class(class) => match anchor.sibling {
+                        0 => class.primary_constructor_signature_span,
+                        sibling => class
+                            .secondary_ctors
+                            .get(sibling as usize - 1)
+                            .map(|constructor| constructor.declaration_span),
+                    },
+                    _ => None,
+                })
+        } else {
+            declaration_slot(declaration)
+                .map(|parsed| match source.decl(*parsed) {
+                    Decl::Fun(function) => function.name_span,
+                    Decl::Property(property) => property.name_span,
+                    Decl::Class(class) => class.name_span,
+                })
+                // A type ALIAS rides a list of its own, and the inventory interns it at its
+                // position in that list.
+                .or_else(|| {
+                    (anchor.kind == crate::fir::DeclarationKind::TypeAlias)
+                        .then(|| {
+                            source
+                                .type_alias_decls
+                                .get(anchor.sibling as usize)
+                                .map(|alias| alias.name_span)
+                        })
+                        .flatten()
+                })
+        };
         let Some(name) = name else {
             continue;
         };
         diags.set_file(file);
-        diags.error(
+        diags.error_named(
             name,
-            "declaration must be marked with 'actual'.".to_string(),
+            crate::diag::names::ACTUAL_MISSING,
+            "Declaration must be marked with 'actual'.".to_string(),
         );
     }
 }
@@ -773,11 +798,12 @@ pub(super) fn report_unactualized_members(
             (subject, _) => subject,
         };
         match subject {
-            Ok(rendered) => diags.error(
+            Ok(rendered) => diags.error_named(
                 actual.name,
+                crate::diag::names::NO_ACTUAL_CLASS_MEMBER_FOR_EXPECTED_CLASS,
                 crate::diagnostic_wording::no_actual_class_members(&rendered, &listing),
             ),
-            Err(unreachable) => diags.error(
+            Err(unreachable) => diags.internal_error(
                 actual.name,
                 format!("internal error: this actual declaration {unreachable}"),
             ),
@@ -830,7 +856,7 @@ pub(super) fn report(
             {
                 match actual.incompatible_classifier(&rendered, counterparts) {
                     Ok((name, message)) => diags.error_named(actual.name, name, message),
-                    Err(unreachable) => diags.error(
+                    Err(unreachable) => diags.internal_error(
                         actual.name,
                         format!("internal error: this actual declaration {unreachable}"),
                     ),
@@ -841,17 +867,18 @@ pub(super) fn report(
                     candidates::expect_listing(stable, counterparts.rejected, counterparts.written)
                 });
                 match listing {
-                    Ok(listing) => diags.error(
+                    Ok(listing) => diags.error_named(
                         actual.name,
+                        crate::diag::names::ACTUAL_WITHOUT_EXPECT,
                         crate::diagnostic_wording::actual_without_expect(&rendered, &listing),
                     ),
-                    Err(unreachable) => diags.error(
+                    Err(unreachable) => diags.internal_error(
                         actual.name,
                         format!("internal error: this actual declaration {unreachable}"),
                     ),
                 }
             }
-            Err(unreachable) => diags.error(
+            Err(unreachable) => diags.internal_error(
                 actual.name,
                 format!("internal error: this actual declaration {unreachable}"),
             ),
