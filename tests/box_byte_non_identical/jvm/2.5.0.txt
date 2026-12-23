@@ -1260,8 +1260,6 @@ sam/constructors/sameWrapperClass2.kt
 sam/constructors/suspendSamConstructorAdaptation.kt
 sam/kt64116.kt
 sam/samWithNullableUpperBound.kt
-sealed/multipleFiles_enabled.kt
-sealed/sealedInSameFile.kt
 secondaryConstructors/callFromLocalSubClass.kt
 secondaryConstructors/enums.kt
 secondaryConstructors/localClasses.kt
