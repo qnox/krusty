@@ -633,42 +633,44 @@ fn a_serialized_callback_authenticates_its_function_components() {
 }
 
 #[test]
-fn an_external_returning_a_function_is_declined_until_it_has_an_adapter() {
+fn an_external_returning_a_function_authenticates_its_function_result() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/klib_wasm_js_external_function/host.klib");
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
     let bodies = libraries.declaration_bodies();
-    let symbols = libraries.symbols(
-        SymbolNamespace::Package(type_name("fixture/host")),
-        "functionResult",
-    );
-    let [symbol] = symbols.callables.functions() else {
-        panic!("one checked caller");
-    };
-    let realization = libraries
-        .external_callable(symbol.callable.external_identity.unwrap())
-        .unwrap();
-    let emitted = crate::klib_lowering::emitted_body(
-        bodies,
-        realization.klib_body_callable().unwrap().identity(),
-    );
-    let mut declined = Vec::new();
+    let emitted = fixture_body(&libraries, "functionResult");
+    let mut declarations = Vec::new();
     for identity in &emitted.callables {
-        let Some((_, realization)) = libraries.external_callable_by_dependency(identity) else {
-            continue;
-        };
-        if let Err(reason) = authenticate(
+        let (_, realization) = libraries.external_callable_by_dependency(identity).unwrap();
+        if let Some(declaration) = authenticate(
             &libraries,
             bodies,
             realization.klib_body_callable().unwrap(),
-        ) {
-            declined.push(reason);
+        )
+        .unwrap()
+        {
+            declarations.push((declaration.name, declaration.operation));
         }
     }
     assert_eq!(
-        declined,
-        vec![KlibBodyDeclineReason::UnsupportedOperation(
-            "a JavaScript external declaration that returns a function"
+        declarations,
+        vec![(
+            "hostFunctionResult".to_string(),
+            IrJsExternal {
+                operation: IrJsExternalOperation::GlobalCall {
+                    name: "hostFunctionResult".into()
+                },
+                package: vec!["fixture".to_owned(), "host".to_owned()],
+                parameters: vec![],
+                result: IrJsExternalType::Function {
+                    nullable: false,
+                    callback: 0
+                },
+                callbacks: vec![IrJsExternalCallback {
+                    parameters: vec![],
+                    result: IrJsExternalType::Kotlin(Ty::Int),
+                }],
+            },
         )]
     );
 }
