@@ -171,6 +171,7 @@ impl Classpath {
                         semantic_role,
                         overridden_declarations: Box::new([]),
                         singleton_dispatch: None,
+                        fake_override_siblings: Box::new([]),
                         name: m.name.clone(),
                         owner: Some(owner),
                         physical_name,

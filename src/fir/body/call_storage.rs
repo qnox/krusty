@@ -57,5 +57,7 @@ impl FirCall {
                 .map(FirCallArgument::storage_payload_bytes)
                 .sum::<usize>()
             + self.substitutions.len() * std::mem::size_of::<FirTypeSubstitution>()
+            + self.fake_override_siblings.len()
+                * std::mem::size_of::<super::super::ResolvedFunctionOverrideTarget>()
     }
 }

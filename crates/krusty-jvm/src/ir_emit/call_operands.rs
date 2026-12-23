@@ -538,6 +538,10 @@ impl Emitter<'_> {
                 // does not. A generic call's result still in its declaration's erased bound
                 // (`T : Throwable` read as `Throwable`) is not the receiver's own class yet:
                 // kotlinc coerces it to the substituted type the call names.
+                // A generic or widened overridden call's result still in its declaration's slot
+                // (`T : Throwable` read as `Throwable`, or `Wide.make(): CharSequence` read as
+                // `String`) is not the receiver's own class yet: kotlinc coerces it to the
+                // substituted or declared type the call names.
                 let callable_reference = this.property_ref_class_and_captures(operand).is_some()
                     || this.function_ref_class_and_captures(operand).is_some();
                 let annotation_implementation =

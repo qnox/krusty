@@ -2019,6 +2019,7 @@ fn fir_nodes_can_only_embed_publishable_types_and_stable_targets() {
             }]),
             substitutions: Box::new([]),
             delegated_forwarder: None,
+            fake_override_siblings: Box::new([]),
         }),
     });
     let statement = body.add_statement(FirStatement {

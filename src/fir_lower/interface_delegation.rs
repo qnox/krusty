@@ -876,7 +876,7 @@ pub(super) fn delegated_call(
     // The delegate is read from a field of its own static type, which the call dispatches through
     // as a source call on that value does, whichever declaration it selects.
     if let Some(class) = call.receiver.get().non_null().obj_internal() {
-        ir.dispatch_classes.insert(expression, class);
+        ir.member_dispatch.classes.insert(expression, class);
     }
     match &call.target {
         ResolvedDelegatedCallTarget::Module {

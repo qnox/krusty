@@ -666,7 +666,14 @@ impl Emitter<'_> {
         loop {
             if matches!(
                 self.erased_reference_result(receiver),
-                Some(ErasedResult::Coerced { .. })
+                Some(
+                    ErasedResult::Coerced { .. }
+                        | ErasedResult::OverriddenCall { .. }
+                        | ErasedResult::BlockValue {
+                            inner: ErasedBlockValue::OverriddenCall { .. },
+                            ..
+                        }
+                )
             ) {
                 return Some(receiver);
             }

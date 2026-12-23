@@ -166,6 +166,7 @@ impl BodyFirChecker<'_> {
             )?,
             substitutions: Box::new([]),
             delegated_forwarder: None,
+            fake_override_siblings: Box::new([]),
         }))
     }
 
@@ -402,6 +403,7 @@ impl BodyFirChecker<'_> {
                     )?,
                     substitutions: target.substitutions,
                     delegated_forwarder: None,
+                    fake_override_siblings: Box::new([]),
                 }))
             }
             Some(ResolvedCall::LocalFunction(local)) => {
@@ -479,6 +481,7 @@ impl BodyFirChecker<'_> {
                 )?,
                 substitutions: target.substitutions,
                 delegated_forwarder: None,
+                fake_override_siblings: Box::new([]),
             }));
         }
         if let Some(ResolvedCall::Extension(extension)) =
@@ -689,6 +692,7 @@ impl BodyFirChecker<'_> {
             )?,
             substitutions,
             delegated_forwarder: None,
+            fake_override_siblings: Box::new([]),
         }))
     }
 
@@ -925,6 +929,8 @@ impl BodyFirChecker<'_> {
                         selected.context_args.len(),
                     )?,
                     parameters,
+                    fake_override_siblings: self
+                        .resolved_fake_override_siblings(&selected.member.fake_override_siblings),
                 })
             }
             Some(ResolvedCall::Extension(selected)) => {
@@ -951,6 +957,7 @@ impl BodyFirChecker<'_> {
                     context_arguments: selected.context_args.clone(),
                     vararg_index: ArgumentVararg::of_source_parameters(selected.vararg_index),
                     parameters,
+                    fake_override_siblings: Box::new([]),
                 })
             }
             Some(
@@ -1100,6 +1107,8 @@ impl BodyFirChecker<'_> {
                         selected.context_args.len(),
                     )?,
                     context_arguments: selected.context_args.clone(),
+                    fake_override_siblings: self
+                        .resolved_fake_override_siblings(&selected.member.fake_override_siblings),
                 })
             }
             Some(ResolvedCall::Extension(selected)) => {
@@ -1208,6 +1217,7 @@ impl BodyFirChecker<'_> {
                     value_parameters: parameters,
                     vararg: ArgumentVararg::of_source_parameters(selected.vararg_index),
                     context_arguments: selected.context_args.clone(),
+                    fake_override_siblings: Box::new([]),
                 })
             }
             Some(ResolvedCall::MemberExtension {
@@ -1330,6 +1340,7 @@ impl BodyFirChecker<'_> {
                     value_parameters: parameters,
                     vararg: self.declared_argument_vararg(span, *vararg_index, context_count)?,
                     context_arguments: context_args.clone(),
+                    fake_override_siblings: Box::new([]),
                 })
             }
             Some(
@@ -1715,6 +1726,7 @@ impl BodyFirChecker<'_> {
             arguments: checked_arguments,
             substitutions,
             delegated_forwarder: None,
+            fake_override_siblings: Box::new([]),
         }))
     }
 
@@ -2033,6 +2045,7 @@ impl BodyFirChecker<'_> {
                 parameter_types,
                 substitutions: Box::new([]),
                 delegated_forwarder: None,
+                fake_override_siblings: Box::new([]),
             }));
         }
         if selected.member.realization
@@ -2108,6 +2121,8 @@ impl BodyFirChecker<'_> {
             )?,
             substitutions,
             delegated_forwarder: None,
+            fake_override_siblings: self
+                .resolved_fake_override_siblings(&selected.member.fake_override_siblings),
         }))
     }
 
@@ -2220,7 +2235,29 @@ impl BodyFirChecker<'_> {
             arguments: arguments.into_boxed_slice(),
             substitutions,
             delegated_forwarder: None,
+            fake_override_siblings: self
+                .resolved_fake_override_siblings(&selected.member.fake_override_siblings),
         }))
+    }
+
+    fn resolved_fake_override_siblings(
+        &self,
+        siblings: &[crate::libraries::FakeOverrideSibling],
+    ) -> Box<[crate::fir::ResolvedFunctionOverrideTarget]> {
+        siblings
+            .iter()
+            .filter_map(|sibling| match *sibling {
+                crate::libraries::FakeOverrideSibling::Module(declaration) => self
+                    .index
+                    .callable_for_declaration(declaration)
+                    .map(|callable| {
+                        crate::fir::ResolvedFunctionOverrideTarget::Module(callable.id)
+                    }),
+                crate::libraries::FakeOverrideSibling::External(external) => Some(
+                    crate::fir::ResolvedFunctionOverrideTarget::External(external),
+                ),
+            })
+            .collect()
     }
 
     fn resolved_member_declaration(
@@ -2449,6 +2486,7 @@ impl BodyFirChecker<'_> {
             )?,
             substitutions: target.substitutions,
             delegated_forwarder: None,
+            fake_override_siblings: Box::new([]),
         })
     }
 
@@ -2502,6 +2540,7 @@ impl BodyFirChecker<'_> {
             context_arguments,
             vararg_index,
             parameters,
+            fake_override_siblings,
         } = self.expression_member_operator_target(expression, convention)?;
         let arguments = self.call_arguments_with_context(
             expression,
@@ -2523,6 +2562,7 @@ impl BodyFirChecker<'_> {
             arguments,
             substitutions,
             delegated_forwarder: None,
+            fake_override_siblings,
         })
     }
 
@@ -2738,6 +2778,7 @@ impl BodyFirChecker<'_> {
                 arguments: arguments.into_boxed_slice(),
                 substitutions,
                 delegated_forwarder: None,
+                fake_override_siblings: Box::new([]),
             };
             self.guard_operator_extension_receiver(receiver_source, &mut call)?;
             return Ok(call);
@@ -2750,6 +2791,7 @@ impl BodyFirChecker<'_> {
             arguments: arguments.into_boxed_slice(),
             substitutions,
             delegated_forwarder: None,
+            fake_override_siblings: selected.fake_override_siblings,
         };
         self.guard_operator_extension_receiver(receiver_source, &mut call)?;
         Ok(call)
@@ -2859,6 +2901,7 @@ impl BodyFirChecker<'_> {
                 arguments: arguments.into_boxed_slice(),
                 substitutions,
                 delegated_forwarder: None,
+                fake_override_siblings: Box::new([]),
             });
         }
         Ok(FirCall {
@@ -2869,6 +2912,7 @@ impl BodyFirChecker<'_> {
             arguments: arguments.into_boxed_slice(),
             substitutions,
             delegated_forwarder: None,
+            fake_override_siblings: selected.fake_override_siblings,
         })
     }
 

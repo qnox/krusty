@@ -813,7 +813,8 @@ pub(super) fn publish_referenced(
                 },
             ),
     );
-    let dispatch_classifiers: Vec<TypeName> = ir.dispatch_classes.values().copied().collect();
+    let dispatch_classifiers: Vec<TypeName> =
+        ir.member_dispatch.classes.values().copied().collect();
     for classifier in dispatch_classifiers {
         if ir.function_slot_families.contains_key(&classifier) {
             continue;
@@ -928,6 +929,11 @@ pub(super) fn publish_referenced(
                 }
                 _ => {}
             }
+        }
+    }
+    for sibling in ir.member_dispatch.fake_override_siblings.values().flatten() {
+        if let crate::fir::ResolvedFunctionOverrideTarget::Module(callable) = sibling {
+            callables.insert(*callable);
         }
     }
     for callable in callables {

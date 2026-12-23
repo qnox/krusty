@@ -107,6 +107,7 @@ impl BodyLowering<'_> {
             dispatch_class: super::delegated_properties::delegate_dispatch_class(call),
             extension_receiver,
             arguments: &checked,
+            fake_override_siblings: &[],
             source_line,
         })
     }

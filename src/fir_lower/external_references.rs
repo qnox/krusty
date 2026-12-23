@@ -289,6 +289,7 @@ impl BodyLowering<'_> {
                 .flatten(),
             extension_receiver,
             arguments: &arguments,
+            fake_override_siblings: &[],
             source_line: None,
         });
         self.next_temporary = enclosing_temporary;

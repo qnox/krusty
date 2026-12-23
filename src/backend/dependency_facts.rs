@@ -1439,6 +1439,11 @@ impl CheckedBackendCallables {
                 self.record_sibling_inherited_default_holder(default, provider);
             }
         }
+        for sibling in ir.member_dispatch.fake_override_siblings.values().flatten() {
+            if let ResolvedFunctionOverrideTarget::External(identity) = sibling {
+                identities.push(*identity);
+            }
+        }
         let mut seen = std::collections::HashSet::new();
         identities.retain(|&identity| seen.insert(identity));
         let mut callable = |identity| provider.external_callable(identity);

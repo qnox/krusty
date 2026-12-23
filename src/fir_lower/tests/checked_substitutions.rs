@@ -53,6 +53,7 @@ fn external_call_keeps_checked_type_substitutions_until_provider_realization() {
                 additional_bounds: Box::new([]),
             }]),
             delegated_forwarder: None,
+            fake_override_siblings: Box::new([]),
         }),
     });
     let statement = body.add_statement(FirStatement {

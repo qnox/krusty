@@ -20,7 +20,7 @@ impl Emitter<'_> {
             self.dispatch_classifiers.as_ref(),
             declared,
             declared_interface,
-            self.ir.dispatch_classes.get(&expression).copied(),
+            self.ir.member_dispatch.classes.get(&expression).copied(),
         ) {
             Ok((owner, interface)) => Some((owner.render(), interface)),
             Err(missing) => {
@@ -56,7 +56,7 @@ impl Emitter<'_> {
             declared,
             declared_interface,
             crate::member_dispatch::VirtualReceiver {
-                dispatch: self.ir.dispatch_classes.get(&expression).copied(),
+                dispatch: self.ir.member_dispatch.classes.get(&expression).copied(),
                 value_type: Some(self.value_ty(receiver)),
                 annotation_construction: crate::annotation_constructions::construction_interface(
                     self.ir, receiver,

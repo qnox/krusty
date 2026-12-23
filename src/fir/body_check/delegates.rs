@@ -602,6 +602,7 @@ impl BodyFirChecker<'_> {
                 .into_boxed_slice(),
             substitutions: convention.substitutions.clone(),
             delegated_forwarder: None,
+            fake_override_siblings: Box::new([]),
         }))
     }
 

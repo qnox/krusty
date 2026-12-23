@@ -78,6 +78,7 @@ impl FunctionInfo {
         member.overridden_declarations = self.callable.overridden_declarations.clone();
         member.singleton_dispatch = self.callable.singleton_dispatch.clone();
         member.stable_declaration = self.stable_declaration;
+        member.fake_override_siblings = self.fake_override_siblings.clone();
         member.source_member = self.source_member;
         member
     }

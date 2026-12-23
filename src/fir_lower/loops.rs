@@ -785,6 +785,7 @@ impl BodyLowering<'_> {
                     arguments,
                     specialized_parameters: context_parameter_types,
                     substitutions,
+                    fake_override_siblings: &[],
                     source_line: None,
                 })
                 .unwrap_or(Err(FirLoweringFailure::MissingCallable(*target))),
@@ -834,6 +835,7 @@ impl BodyLowering<'_> {
                     dispatch_class: Self::static_class(*receiver),
                     extension_receiver,
                     arguments,
+                    fake_override_siblings: &[],
                     source_line: None,
                 })
                 .ok_or(FirLoweringFailure::UnsupportedExternalCall(*declaration)),

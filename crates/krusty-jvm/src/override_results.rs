@@ -204,20 +204,57 @@ impl OverrideResults {
     /// its place: a member call through the class, a `super` call, a member call of a declaration
     /// in another file, or the static member a value-class call was realized as.
     pub(crate) fn boxed_call_result(&self, ir: &IrFile, expression: ExprId) -> Option<Ty> {
-        let boxed = self.declared_boxed_call_result(ir, expression)?;
-        // A call realized through an overridden dependency slot takes that slot's descriptor:
-        // `Collection.size()I` for an `override val size: Int` returns the scalar itself.
-        match ir.jvm_overridden_call_realizations.get(&expression) {
-            Some(realization)
-                if realization
-                    .descriptor
-                    .rsplit_once(')')
-                    .is_some_and(|(_, result)| result.len() == 1) =>
-            {
-                None
-            }
-            _ => Some(boxed),
+        if let Some(boxed) = self.declared_boxed_call_result(ir, expression) {
+            // A call realized through an overridden dependency slot takes that slot's descriptor:
+            // `Collection.size()I` for an `override val size: Int` returns the scalar itself.
+            return match ir.jvm_overridden_call_realizations.get(&expression) {
+                Some(realization)
+                    if realization
+                        .descriptor
+                        .rsplit_once(')')
+                        .is_some_and(|(_, result)| result.len() == 1) =>
+                {
+                    None
+                }
+                _ => Some(boxed),
+            };
         }
+        // An intersection fake-override call can select a primitive-returning member whose
+        // realized JVM descriptor belongs to a reference-returning sibling, so callers must
+        // unbox the reference result.
+        let realization = ir.jvm_overridden_call_realizations.get(&expression)?;
+        let result_is_reference = realization
+            .descriptor
+            .rsplit_once(')')
+            .is_some_and(|(_, result)| result.starts_with('L') || result.starts_with('['));
+        if !result_is_reference {
+            return None;
+        }
+        let scalar = match ir.expr(expression) {
+            IrExpr::MethodCall { class, index, .. } => {
+                let function = ir.classes[*class as usize].methods[*index as usize];
+                ir.functions[function as usize].ret
+            }
+            IrExpr::Call { callee, .. } => match &**callee {
+                Callee::Virtual {
+                    params: Some((_, ret)),
+                    ..
+                } => *ret,
+                Callee::Virtual {
+                    params: None,
+                    descriptor,
+                    ..
+                } if descriptor
+                    .rsplit_once(')')
+                    .is_some_and(|(_, result)| result.len() == 1 && result != "V") =>
+                {
+                    ir.logical_type(expression)?
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        (scalar.is_jvm_scalar() && !scalar.is_unsigned()).then_some(scalar)
     }
 
     fn declared_boxed_call_result(&self, ir: &IrFile, expression: ExprId) -> Option<Ty> {

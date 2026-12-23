@@ -143,7 +143,8 @@ fn read_cached_slot(ir: &mut IrFile, cache_local: u32, k: usize) -> ExprId {
         Some(slot),
         Vec::new(),
     );
-    ir.dispatch_classes
+    ir.member_dispatch
+        .classes
         .insert(value, type_name(super::runtime_bindings::LAZY));
     value
 }
