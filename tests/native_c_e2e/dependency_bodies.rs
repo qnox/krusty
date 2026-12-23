@@ -1051,3 +1051,46 @@ fn an_official_library_body_reads_errno_through_the_carried_posix_library() {
         "the library body reads errno through krusty's own posix library"
     );
 }
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop` exists only in the Kotlin/Native stdlib.
+const SIZE_OF_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.IntVar
+import kotlinx.cinterop.LongVar
+import kotlinx.cinterop.alignOf
+import kotlinx.cinterop.sizeOf
+
+fun box(): String {
+    if (sizeOf<IntVar>() != 4L) return \"sizeOf<IntVar> is ${sizeOf<IntVar>()}\"
+    if (sizeOf<LongVar>() != 8L) return \"sizeOf<LongVar> is ${sizeOf<LongVar>()}\"
+    if (alignOf<LongVar>() != 8) return \"alignOf<LongVar> is ${alignOf<LongVar>()}\"
+    return \"OK\"
+}
+";
+
+#[test]
+fn a_source_call_of_size_of_reads_the_companion_of_its_type_argument() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", SIZE_OF_CONSUMER),
+        "OK\n",
+        "kotlinc-native answers the sizes this regression expects"
+    );
+    let objects = compile_consumer(target, &[stdlib], SIZE_OF_CONSUMER)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`sizeOf<T>()` and `alignOf<T>()` read `T`'s companion `CVariable.Type`, as kotlinc's \
+         interop lowering resolves `typeOf<T>()`"
+    );
+}

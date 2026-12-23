@@ -2767,7 +2767,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             ret_shape: self_shape,
                             visibility: copy_annotations.copy_visibility(
                                 respects_ctor_visibility,
-                                c.primary_ctor_visibility,
+                                c.primary_ctor_modifiers.visibility,
                             ),
                             stable_declaration: compact_generated_member_declaration(
                                 compact_headers,
@@ -2811,7 +2811,9 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                     diags.report_error(
                                         // An unresolved supertype is diagnosed at its own source span.
                                         supertype_reference_span(&classifier_header, c.span, s),
-                                        crate::diagnostic_wording::unresolved_reference(segment),
+                                        crate::diagnostic_wording::unresolved_type_reference(
+                                            segment,
+                                        ),
                                     );
                                 }
                                 s.to_string()
