@@ -35,14 +35,21 @@ pub(super) fn nullability_annotation(kind: u8) -> Option<&'static str> {
     }
 }
 
+/// The nullability kind (`0` = unannotated, `1` = `@NotNull`, `2` = `@Nullable`) on a
+/// position declared `declared` whose physical JVM type is `physical`: `0` unless `physical` is
+/// a reference.
+pub(super) fn declared_nullability_kind(declared: Ty, physical: Ty) -> u8 {
+    let descriptor = krusty::jvm::names::type_descriptor(physical);
+    if !(descriptor.starts_with('L') || descriptor.starts_with('[')) {
+        return 0;
+    }
+    declared_reference_nullability(declared)
+}
+
 /// The annotation on a position declared `declared` whose physical JVM type is `physical`: none
 /// unless `physical` is a reference.
 pub(super) fn declared_annotation(declared: Ty, physical: Ty) -> Option<&'static str> {
-    let descriptor = krusty::jvm::names::type_descriptor(physical);
-    if !(descriptor.starts_with('L') || descriptor.starts_with('[')) {
-        return None;
-    }
-    nullability_annotation(declared_reference_nullability(declared))
+    nullability_annotation(declared_nullability_kind(declared, physical))
 }
 
 /// Whether `declared` is a bare type parameter left unannotated because it admits null.

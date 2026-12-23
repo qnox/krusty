@@ -38,7 +38,10 @@ pub use backing_field_reads::{accessor_uses_backing_field, getter_declares_field
 pub use binary_reference_tokens::BinaryReferenceTokens;
 pub(crate) use call_shape::explicit_call_receiver;
 pub use call_shape::{first_lambda_param_or_it, lambda_params_or_implicit};
-pub use constructors::{CtorDelegation, CtorDelegationCall, PrimaryCtorLines, SecondaryCtor};
+pub use constructors::{
+    CtorDelegation, CtorDelegationCall, PrimaryConstructorModifiers, PrimaryCtorLines,
+    SecondaryCtor,
+};
 pub use declaration_prefixes::{
     DeclarationPrefix, DeclarationPrefixes, ModifierKeyword, WrittenModifiers,
 };
@@ -1054,13 +1057,8 @@ pub struct ClassDecl {
     /// properties, initialization, and supertypes live on that ordinary [`ClassDecl`]; this edge only
     /// records Kotlin's outer-class-to-companion-value relationship.
     pub companion: Option<DeclId>,
-    /// The PRIMARY constructor's declared visibility (`class C protected constructor(…)`) —
-    /// `Public` when unmodified. Carried into `@Metadata` `Constructor.flags`; a protected one
-    /// also reaches the JVM `<init>` access flags.
-    pub primary_ctor_visibility: Visibility,
-    /// Span of an explicit primary-constructor visibility modifier. The data-copy visibility
-    /// migration diagnostic points at the modifier rather than the whole constructor.
-    pub primary_ctor_visibility_span: Option<Span>,
+    /// Declared visibility, modifier span, and `actual` flag of the primary constructor header.
+    pub primary_ctor_modifiers: PrimaryConstructorModifiers,
     /// Properties declared in the class *body* (`class C { val x = … }`) — backing field + accessor,
     /// initialized in the primary constructor.
     pub body_props: Vec<PropDecl>,
@@ -2187,6 +2185,14 @@ impl File {
 
     pub fn expr(&self, id: ExprId) -> &Expr {
         &self.expr_arena[id.0 as usize]
+    }
+
+    /// 1-based start line of parsed expression `expr`, when recorded.
+    pub fn expr_line(&self, expr: ExprId) -> Option<u32> {
+        self.expr_lines
+            .get(expr.0 as usize)
+            .copied()
+            .filter(|&line| line != 0)
     }
 
     pub fn stmt(&self, id: StmtId) -> &Stmt {
