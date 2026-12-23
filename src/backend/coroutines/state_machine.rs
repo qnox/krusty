@@ -556,43 +556,12 @@ fn frame_declared_type_parameters(ir: &IrFile, function: u32) -> Vec<&IrTypePara
     );
     // A local or anonymous class declared in a generic callable keeps naming that callable's type
     // parameters, and so does the callable around the callable it is declared in.
-    declared.extend(enclosing_callable_type_parameters(ir, function));
-    declared
-}
-
-/// The type parameters of the callables a frame is lexically declared in: the callable its
-/// dispatch class is declared in, that callable's own dispatch class's, and so on outward.
-fn enclosing_callable_type_parameters(ir: &IrFile, function: u32) -> Vec<&IrTypeParameter> {
-    let mut declared = Vec::new();
-    let mut seen = HashSet::default();
-    let mut frame = function;
-    while seen.insert(frame) {
-        let Some(owner) = ir
-            .functions
-            .get(frame as usize)
-            .and_then(|function| function.dispatch_receiver)
-        else {
-            break;
-        };
-        let Some(class) = ir.classes.iter().find(|class| class.fq_name_id() == owner) else {
-            break;
-        };
-        let enclosing = match class.enclosure {
-            Some(
-                crate::ir::IrEnclosure::Function(enclosing)
-                | crate::ir::IrEnclosure::DefaultFunction(enclosing)
-                | crate::ir::IrEnclosure::Lambda(enclosing)
-                | crate::ir::IrEnclosure::VersionWrapper {
-                    function: enclosing,
-                    ..
-                },
-            ) => enclosing,
-            _ => break,
-        };
-        if let Some(signature) = ir.signatures.get(&enclosing) {
-            declared.extend(signature.type_params.iter());
-        }
-        frame = enclosing;
+    if let Some(owner) = ir
+        .functions
+        .get(function as usize)
+        .and_then(|function| function.dispatch_receiver)
+    {
+        declared.extend(ir.enclosing_callable_type_parameters(owner));
     }
     declared
 }

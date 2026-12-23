@@ -111,6 +111,19 @@ fn collect_closure(
     closure.captured
 }
 
+/// The type parameters `types` name, each as the type that names it, in first-use order and
+/// followed by the ones their bounds name.
+pub(super) fn named_type_parameters(types: impl IntoIterator<Item = Ty>) -> Vec<Ty> {
+    let mut closure = Closure {
+        own: Vec::new(),
+        captured: Vec::new(),
+    };
+    for ty in types {
+        closure.see(ty);
+    }
+    closure.captured
+}
+
 struct Closure<'a> {
     own: Vec<&'a str>,
     captured: Vec<Ty>,
@@ -176,6 +189,18 @@ impl BodyLowering<'_> {
         self.local_captured_type_parameters(body)
             .iter()
             .filter_map(|&ty| self.declared_type_parameter(ty))
+            .collect()
+    }
+
+    /// The declarations of the type parameters `types` name, leaving out one no declaration in
+    /// scope names.
+    pub(super) fn declared_type_parameters_named_by(
+        &self,
+        types: impl IntoIterator<Item = Ty>,
+    ) -> Vec<IrTypeParameter> {
+        named_type_parameters(types)
+            .into_iter()
+            .filter_map(|ty| self.declared_type_parameter(ty))
             .collect()
     }
 
