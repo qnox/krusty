@@ -6,6 +6,8 @@ use super::*;
 mod java_hash_map;
 #[cfg(test)]
 mod result_tests;
+#[cfg(test)]
+mod safe_call_line_tests;
 mod switch;
 
 /// Whether a discarded `when` still joins a value, as kotlinc's `visitWhen` has it: only a `when`
@@ -166,6 +168,32 @@ impl Emitter<'_> {
         Ty::Unit
     }
 
+    /// The JVM value a `when` leaves on the stack in value position: `kotlin/Unit` for an
+    /// exhaustive `Unit` switch (whose arms materialize `Unit.INSTANCE` themselves), else the
+    /// `when`'s recorded result type.
+    pub(super) fn when_emitted_value_ty(&self, expression: u32) -> Ty {
+        if self.is_unit_switch(expression) {
+            Ty::obj("kotlin/Unit")
+        } else {
+            self.when_value_ty(expression)
+        }
+    }
+
+    fn emit_discarded_safe_call_null_anchor(
+        &mut self,
+        line_owner: u32,
+        after_diverging: bool,
+        code: &mut CodeBuilder,
+    ) {
+        let before = code.bytes.len();
+        if !after_diverging {
+            self.write_start_site(line_owner, crate::line_numbers::visit_discarded_const, code);
+        }
+        if code.bytes.len() == before {
+            code.nop();
+        }
+    }
+
     /// A safe call's guard laid out as kotlinc writes it: `ifnull` to the null path, the selector
     /// falling through — `aload t; ifnull N; <selector>; goto E; N: <null result>; E:`. A guard
     /// inside a chain (see `link_safe_call_chain`) jumps to the chain's null exit and leaves
@@ -183,55 +211,71 @@ impl Emitter<'_> {
         // A guard folded to a constant `null` receiver jumps unconditionally: the selector is dead
         // and is not laid down, as `emit_when` treats a constant-false arm.
         let always_null = self.emit_cond_branch(guard, null_path, true, code);
-        let emit_arm =
-            |emitter: &mut Self, arm: u32, after_diverging: bool, code: &mut CodeBuilder| {
-                let materializes_unit = selector_to_unit && arm == selector;
-                if emission.is_stmt || materializes_unit {
-                    // A discarded value is never materialized: its implicit conversion (boxing into the
-                    // safe call's nullable result) is not written, and a discarded constant is nothing
-                    // at all, not a push and a `pop`.
-                    let mut arm = arm;
-                    while let IrExpr::TypeOp {
-                        op: IrTypeOp::ImplicitCoercion,
-                        arg,
-                        ..
-                    } = emitter.ir.expr(arm)
-                    {
-                        arm = *arg;
-                    }
-                    match emitter.ir.expr(arm) {
-                        // kotlinc still visits the constant, marking its line, and its optimizer leaves
-                        // a `nop` where it removes the constant and its `pop`. The `nop` survives only
-                        // where that line is new, after an inlined selector. After a selector that
-                        // diverges, the label of that mark is dead code kotlinc removes: the null path
-                        // keeps neither the line nor the `nop`.
-                        IrExpr::Const(_) if after_diverging => {}
-                        IrExpr::Const(_) => {
-                            emitter.mark_expression_start(arm, code);
-                            code.nop();
-                        }
-                        IrExpr::UnitInstance => {}
-                        _ => emitter.emit(arm, code),
-                    }
-                    let diverges = emitter.discarding_diverges(arm);
-                    if materializes_unit && !diverges {
-                        let unit = emitter
-                            .cw
-                            .fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
-                        code.getstatic(unit, 1);
-                    }
-                    diverges
-                } else {
-                    emitter.emit_value(arm, code);
-                    emitter.adapt_physical_operand_for(
-                        arm,
-                        emitter.value_ty(arm),
-                        emission.result_ty,
-                        code,
-                    );
-                    emitter.diverges(arm)
+        let emit_arm = |emitter: &mut Self,
+                        arm: u32,
+                        after_diverging: bool,
+                        code: &mut CodeBuilder| {
+            let materializes_unit = selector_to_unit && arm == selector;
+            if emission.is_stmt || materializes_unit {
+                // A discarded value is never materialized: its implicit conversion (boxing into the
+                // safe call's nullable result) is not written, and a discarded constant is nothing
+                // at all, not a push and a `pop`.
+                let mut arm = arm;
+                while let IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } = emitter.ir.expr(arm)
+                {
+                    arm = *arg;
                 }
-            };
+                match emitter.ir.expr(arm) {
+                    // kotlinc lowers discarded `Unit` safe calls with a `null` null-arm at
+                    // the safe call's position, marks that constant's line (except after a
+                    // diverging selector, whose null path keeps no mark), and leaves a `nop`
+                    // after simplifying `aconst_null; pop`. Emitting `nop` on the null path
+                    // also separates `null_path` from the following statement so `temporaries`
+                    // places the folded `pop` before the next statement's line, and
+                    // `redundant_nops` drops unneeded `nop`s afterwards.
+                    IrExpr::Const(_) => {
+                        emitter.emit_discarded_safe_call_null_anchor(arm, after_diverging, code);
+                    }
+                    IrExpr::UnitInstance if arm == null_result => {
+                        let line_owner = if emitter.ir.start_line(arm).is_some()
+                            || emitter.ir.source_line(arm).is_some()
+                        {
+                            arm
+                        } else {
+                            guard
+                        };
+                        emitter.emit_discarded_safe_call_null_anchor(
+                            line_owner,
+                            after_diverging,
+                            code,
+                        );
+                    }
+                    IrExpr::UnitInstance => {}
+                    _ => emitter.emit(arm, code),
+                }
+                let diverges = emitter.discarding_diverges(arm);
+                if materializes_unit && !diverges {
+                    let unit = emitter
+                        .cw
+                        .fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
+                    code.getstatic(unit, 1);
+                }
+                diverges
+            } else {
+                emitter.emit_value(arm, code);
+                emitter.adapt_physical_operand_for(
+                    arm,
+                    emitter.value_ty(arm),
+                    emission.result_ty,
+                    code,
+                );
+                emitter.diverges(arm)
+            }
+        };
         let selector_boundary = super::safe_calls::safe_call_selector_boundary(self.ir, selector);
         let non_null_local = match self.ir.expr(expression) {
             IrExpr::When {
@@ -248,20 +292,22 @@ impl Emitter<'_> {
                 });
         let selector_diverges = always_null || emit_arm(self, selector, false, code);
         self.active_safe_call_selector = enclosing_safe_call_selector;
+        if !selector_diverges
+            && (self.inside_condition || matches!(exit, Some((_, false))))
+            && crate::line_numbers::realizes_inlined_call(self.ir, selector_boundary)
+        {
+            // In a condition or safe-call chain, execution after an inlined selector resumes
+            // on the caller's line at the jump or outer null check, after the inline frame's
+            // provisional resumption nop.
+            let line = code.line_marks().last().map(|&(_, line)| line);
+            if let Some(line) = line {
+                code.resume_inlined_line_after_trailing_nop(line);
+            }
+        }
         if matches!(exit, Some((_, false))) {
             return;
         }
         if !selector_diverges {
-            if self.inside_condition
-                && crate::line_numbers::realizes_inlined_call(self.ir, selector_boundary)
-            {
-                // In a condition the safe-call join resumes on the caller's line. Keep that
-                // mark at the jump, after the inline frame's provisional resumption nop.
-                let line = code.line_marks().last().map(|&(_, line)| line);
-                if let Some(line) = line {
-                    code.resume_inlined_line_after_trailing_nop(line);
-                }
-            }
             code.goto(emission.end);
         }
         self.bind(null_path, code);
@@ -314,6 +360,29 @@ impl Emitter<'_> {
             && self.switch_plan(expression, branches).is_some()
     }
 
+    /// If `block` is a common-lowering `Unit` wrapper around an exhaustive `Unit` switch, return
+    /// the inner expression so emission materializes `Unit.INSTANCE` in each switch arm instead
+    /// of emitting a trailing singleton after the join.
+    pub(super) fn unit_switch_wrapper_effect(&self, block: u32) -> Option<u32> {
+        if !self.ir.whens.unit_value_wrappers.contains(&block) {
+            return None;
+        }
+        let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
+            return None;
+        };
+        let [effect] = stmts.as_slice() else {
+            return None;
+        };
+        let when = match self.ir.expr(*effect) {
+            IrExpr::When { .. } => *effect,
+            IrExpr::Block {
+                value: Some(when), ..
+            } => *when,
+            _ => return None,
+        };
+        self.is_unit_switch(when).then_some(*effect)
+    }
+
     /// A statement [`Self::is_unit_switch`] `when` that leaves its joined `Unit` on the stack: the
     /// last statement of a block, whose `Unit` value kotlinc discards after the block's locals
     /// end.
@@ -338,6 +407,9 @@ impl Emitter<'_> {
         let entry_stack = code.stack_snapshot();
         let has_else = branches.iter().any(|(c, _)| c.is_none());
         let exhaustive_result = self.ir.whens.exhaustive.get(&expression).copied();
+        if branches.is_empty() && exhaustive_result.is_none() {
+            return;
+        }
         // A no-`else` or `Unit` `when` is a statement, so nothing reaches the stack at `end`.
         let result_ty = self.when_value_ty(expression);
         let is_stmt =
@@ -361,10 +433,6 @@ impl Emitter<'_> {
                 .any(|(_, body)| self.ends_in_polymorphic_call(*body));
         let is_stmt = is_stmt && !keeps_value;
         let terminal_target = is_stmt.then_some(enclosing_terminal_target).flatten();
-        if self.emit_erased_any_safe_cast(expression, branches, code) {
-            discard_joined_value(discarded, result_ty, code);
-            return;
-        }
         // A `when` comparing ONE Int, Char or String local against constants is a JVM switch in kotlinc, not a chain
         // of comparisons. Everything above (the result type, the statement/value decision, the entry
         // height) applies unchanged; only the dispatch differs.
@@ -373,12 +441,19 @@ impl Emitter<'_> {
             // supply their own values, including null.
             let coerces_to_unit = result_ty == Ty::Unit
                 || self.ir.when_result_type(expression) == Some(krusty::types::Ty::Unit);
-            let (is_stmt, result_ty, keeps_value, terminal_target) =
-                if discarded && exhaustive && result_ty == Ty::Unit {
-                    (false, Ty::obj("kotlin/Unit"), !keeps_unit, None)
-                } else {
-                    (is_stmt, result_ty, keeps_value, terminal_target)
-                };
+            let (is_stmt, result_ty, keeps_value, terminal_target) = if exhaustive
+                && result_ty == Ty::Unit
+                && !self.machine_suspensions.contains_key(&expression)
+            {
+                (
+                    false,
+                    Ty::obj("kotlin/Unit"),
+                    discarded && !keeps_unit,
+                    None,
+                )
+            } else {
+                (is_stmt, result_ty, keeps_value, terminal_target)
+            };
             if !has_else && exhaustive_result.is_some() {
                 plan.no_branch_matched = Some(self.ir.whens.source_lines.get(&expression).copied());
             }
@@ -407,8 +482,14 @@ impl Emitter<'_> {
         // Every other `when`, an `if` included, still marks its own line there: a condition on a
         // later line marks that one at the same offset, and both entries stay.
         if let Some(&line) = self.ir.whens.source_lines.get(&expression) {
-            self.mark_expression_line(expression, line, code);
-            code.nop();
+            let lines = crate::line_numbers::NodeLines {
+                source_line: Some(line),
+            };
+            self.write_site(
+                expression,
+                crate::line_numbers::visit_when(true, lines),
+                code,
+            );
         } else {
             self.mark_line_before_operands(expression, code);
         }
@@ -446,7 +527,6 @@ impl Emitter<'_> {
                         code.restore_stack(&entry_stack);
                         continue;
                     }
-                    self.mark_line_before_converted_arm(*body, code);
                     if !self.emit_when_arm(
                         *body,
                         is_stmt,
@@ -516,8 +596,19 @@ impl Emitter<'_> {
         } else if discarded_join && self.emit_local_update_as_arm_value(body, result_ty, code) {
             self.diverges(body)
         } else {
-            self.emit_value(body, code);
-            self.adapt_physical_operand_for(body, self.value_ty(body), result_ty, code);
+            let source =
+                if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty))
+                    && matches!(
+                        self.erased_reference_result(body),
+                        Some(super::operand_representation::ErasedResult::SharedCell { .. })
+                    )
+                {
+                    self.emit_consumed_operand(body, code)
+                } else {
+                    self.emit_value(body, code);
+                    self.value_ty(body)
+                };
+            self.adapt_physical_operand_for(body, source, result_ty, code);
             self.cast_reified_branch(body, result_ty, code);
             let diverges = self.diverges(body);
             if let (Some(target), false) = (branch_cast, diverges) {

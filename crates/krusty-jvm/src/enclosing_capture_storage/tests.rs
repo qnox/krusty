@@ -22,6 +22,7 @@ fn capture(entry: u32, field_index: Option<u32>) -> IrCtorArg {
             source_name: "".into(),
             crossinline_parameter: None,
             inlined: false,
+            shared_cell: false,
             receiver: Some(IrCapturedReceiver::Enclosing {
                 classifier: type_name("Choice"),
                 owner: Some(EnclosingInstanceOwner {

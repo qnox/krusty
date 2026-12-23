@@ -125,13 +125,14 @@ pub fn authenticate_dependency_coroutine_call(
     if !export.has_coroutine_abi() {
         return Err("a dependency coroutine call whose export has no CPS signature");
     }
-    authenticate_dependency_coroutine_operands(source, physical, logical_result)
+    authenticate_dependency_coroutine_operands(source, physical, logical_result, true)
 }
 
 fn authenticate_dependency_coroutine_operands(
     source: &Callee,
     physical: &Callee,
     logical_result: Ty,
+    allow_defaults: bool,
 ) -> Result<(), &'static str> {
     let Callee::External {
         target: source_target,
@@ -170,7 +171,7 @@ fn authenticate_dependency_coroutine_operands(
         || *source_result != logical_result
         || *params != expected_params
         || *ret != completed
-        || !defaults.is_empty()
+        || (!allow_defaults && !defaults.is_empty())
     {
         return Err(
             "a dependency coroutine call whose selected source and exported CPS signatures disagree",
@@ -208,7 +209,7 @@ pub fn published_dependency_member_frame(
                 .get(&site)
                 .copied()
                 .ok_or("a CPS member call without a logical result")?;
-            authenticate_dependency_coroutine_operands(source, physical, result)?;
+            authenticate_dependency_coroutine_operands(source, physical, result, false)?;
         }
         (false, None) => {}
         _ => return Err("a class member disagrees with its authenticated continuation frame"),

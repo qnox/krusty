@@ -7,10 +7,10 @@
 
 use super::{
     box_prim_free, emit_num_conv, emit_return, emit_value_class_box_adapter,
-    emit_value_class_unbox_adapter, ir_ty_to_jvm, jvm_declared_ty, jvm_function_params, jvm_tys,
-    jvm_value_ty, load, local_variable_desc, method_descriptor, slot_words, type_descriptor,
-    unbox_prim_from, verif_for_jvm_free, ClassWriter, CodeBuilder, EmitEnv, EmitRun,
-    JvmSignatureFormatter, VerifType,
+    emit_value_class_unbox_adapter, jvm_declared_ty, jvm_function_params, jvm_tys, jvm_value_ty,
+    load, local_variable_desc, method_descriptor, slot_words, type_descriptor, unbox_prim_from,
+    verif_for_jvm_free, ClassWriter, CodeBuilder, EmitEnv, EmitRun, JvmSignatureFormatter,
+    VerifType,
 };
 use krusty::ir::IrFile;
 use krusty::types::Ty;
@@ -59,7 +59,7 @@ fn finish_bridge(
         }
     } else if packs_arguments || erased_copy {
         run.finish_code::<{ 0x0001 | 0x0010 | 0x0040 | 0x1000 }>(cw, name, desc, code, locals);
-    } else if owner_is_interface && (bridge.special || bridge.collection_barrier.is_some()) {
+    } else if owner_is_interface && (bridge.special || bridge.barrier_plan.is_some()) {
         // A special collection bridge is a concrete JVM default even when its Kotlin member is
         // abstract. Interfaces cannot make it final, and kotlinc leaves it non-synthetic. This
         // includes mapped property entries such as `Collection.size`, which have no type barrier.
@@ -292,7 +292,8 @@ pub(super) fn emit_bridges(
             continue;
         }
         stub_bridges.emit_before(bridge_position(ir, c, b), c, cw);
-        let descriptor = method_descriptor(&jvm_tys(&b.erased_params), ir_ty_to_jvm(&b.erased_ret));
+        let descriptor =
+            method_descriptor(&jvm_tys(&b.erased_params), jvm_declared_ty(&b.erased_ret));
         if env.collection_members.inherited_bridges.replaces_ordinary(
             c.fq_name_id(),
             &b.name,
@@ -391,7 +392,7 @@ fn emit_planned_bridge(
         && b.barrier_plan.is_some()
     {
         let target = bridge_target_result(class.ir, class.class, class.override_results, b);
-        let erased = ir_ty_to_jvm(&b.erased_ret);
+        let erased = jvm_declared_ty(&b.erased_ret);
         if target.is_reference() && erased.is_reference() && target != erased {
             for realization in [
                 BridgeRealization::ErasedCopy,
@@ -405,12 +406,12 @@ fn emit_planned_bridge(
     if b.special
         && !class.class.is_interface
         && b.kind == krusty::ir::BridgeKind::Function
-        && b.collection_barrier.is_none()
+        && b.barrier_plan.is_none()
         && b.target_ret.is_none()
     {
         if adapted {
             let target = bridge_target_result(class.ir, class.class, class.override_results, b);
-            if target != ir_ty_to_jvm(&b.erased_ret) {
+            if target != jvm_declared_ty(&b.erased_ret) {
                 emit_bridge(
                     class,
                     cw,
@@ -445,7 +446,7 @@ fn emit_planned_bridge(
                 .filter(|&function| class.override_results.boxes(function))
                 .map(|function| class.ir.functions[function as usize].ret)
                 .unwrap_or(b.concrete_ret);
-            if ir_ty_to_jvm(&special_ret) != ir_ty_to_jvm(&b.erased_ret) {
+            if jvm_declared_ty(&special_ret) != jvm_declared_ty(&b.erased_ret) {
                 let special = krusty::ir::Bridge {
                     erased_ret: special_ret,
                     ..b.clone()
@@ -483,9 +484,9 @@ fn emit_planned_bridge(
     let narrower_result = b.special
         && !adapted
         && !class.class.is_interface
-        && ir_ty_to_jvm(&b.concrete_ret).is_reference()
-        && ir_ty_to_jvm(&b.erased_ret).is_reference()
-        && ir_ty_to_jvm(&b.concrete_ret) != ir_ty_to_jvm(&b.erased_ret)
+        && jvm_declared_ty(&b.concrete_ret).is_reference()
+        && jvm_declared_ty(&b.erased_ret).is_reference()
+        && jvm_declared_ty(&b.concrete_ret) != jvm_declared_ty(&b.erased_ret)
         && b.target_ret.is_none();
     let special = krusty::ir::Bridge {
         erased_ret: b.concrete_ret,
@@ -605,7 +606,10 @@ fn emit_bridge(
     let (er, cr) = if realization == BridgeRealization::TargetResult {
         (tr, tr)
     } else {
-        (ir_ty_to_jvm(&b.erased_ret), ir_ty_to_jvm(&b.concrete_ret))
+        (
+            jvm_declared_ty(&b.erased_ret),
+            jvm_declared_ty(&b.concrete_ret),
+        )
     };
     let erased_desc = method_descriptor(&ep, er);
     // A special bridge carries its result's generic signature (unless its JVM return is scalar,
@@ -643,12 +647,30 @@ fn emit_bridge(
     }
     let pw: u16 = ep.iter().map(|t| slot_words(*t)).sum();
     let mut code = CodeBuilder::new(1 + pw);
-    // kotlinc copies the annotations of the declaration a bridge forwards to onto the bridge.
+    // kotlinc copies the annotations of the declaration a bridge forwards to onto the bridge. The
+    // bridge of a function a compiler plugin gave parameters (Compose's `$composer` and `$changed`)
+    // keeps only the runtime-visible ones: the binary-retained annotations, the plugin's own
+    // among them, stay on the function.
     let target_annotations = entry.is_none().then(|| {
-        b.target_function
-            .and_then(|function| ir.function_annotations.get(&function))
+        b.target_function.and_then(|function| {
+            let annotations = ir.function_annotations.get(&function)?;
+            Some(if ir.plugin_extended_signatures.contains(&function) {
+                std::borrow::Cow::Owned(krusty::ir::DeclarationAnnotations::new(
+                    annotations
+                        .iter()
+                        .filter(|annotation| {
+                            annotation.retention == krusty::types::AnnotationRetention::Runtime
+                        })
+                        .cloned()
+                        .collect(),
+                ))
+            } else {
+                std::borrow::Cow::Borrowed(annotations)
+            })
+        })
     });
-    if let Some(annotations) = target_annotations.flatten() {
+    let target_annotations = target_annotations.flatten();
+    if let Some(annotations) = target_annotations.as_deref() {
         cw.reserve_method_pool_with_annotations(
             &b.name,
             &erased_desc,
@@ -769,8 +791,12 @@ fn emit_bridge(
             emit_value_class_unbox_adapter(cw, &mut code, plan.owner, *ct, plan.null_preserving);
         } else if et != ct {
             if et.is_reference() && ct.is_reference() {
-                let ci = cw.class_ref(&krusty::jvm::names::instanceof_internal_name(*ct));
-                code.checkcast(ci);
+                if !krusty::jvm::names::same_type_descriptor(*et, *ct)
+                    && krusty::jvm::names::instanceof_internal_name(*ct) != "java/lang/Object"
+                {
+                    let ci = cw.class_ref(&krusty::jvm::names::instanceof_internal_name(*ct));
+                    code.checkcast(ci);
+                }
             } else if et.is_reference() && ct.is_jvm_scalar() {
                 unbox_prim_from(cw, &mut code, *et, *ct);
             } else if et.is_jvm_scalar() && ct.is_reference() {
@@ -810,7 +836,11 @@ fn emit_bridge(
             code.invokevirtual(m, argw, slot_words(tr) as i32);
         }
     }
-    if b.target_ret.is_some() && tr != cr {
+    if b.target_ret.is_some()
+        && tr != cr
+        && !krusty::jvm::names::same_type_descriptor(tr, cr)
+        && krusty::jvm::names::instanceof_internal_name(cr) != "java/lang/Object"
+    {
         // A CPS target returns Object while this bridge must recover a reference value-class
         // carrier before `box-impl`. Scalar carriers arrive already boxed and never take this path.
         debug_assert!(tr.is_reference() && cr.is_reference());
@@ -856,10 +886,7 @@ fn emit_bridge(
             code.invokevirtual(unbox, 0, slot_words(er) as i32);
         }
     } else if cr != er {
-        // A `Nothing` target method has JVM return type `Ljava/lang/Void;`, which behaves as a
-        // reference carrier in bridge return adaptation (unboxed for primitives, cast for non-`Object`
-        // references, popped before `return` for `Unit`).
-        let cr_is_ref = cr.is_reference() || cr == Ty::Nothing;
+        let cr_is_ref = cr.is_reference();
         if er == Ty::Unit && cr_is_ref {
             code.pop();
         } else if er.is_reference() && cr.is_jvm_scalar() {
@@ -929,7 +956,7 @@ fn emit_bridge(
             owner_is_interface: c.is_interface,
         },
     );
-    if let Some(annotations) = target_annotations.flatten() {
+    if let Some(annotations) = target_annotations.as_deref() {
         super::function_annotations::emit_declared(cw, annotations, &b.name, &erased_desc);
     }
     if !parameter_annotations.is_empty() {
@@ -1119,7 +1146,8 @@ pub(super) fn emit_value_class_interface_entries(
         {
             continue;
         }
-        let descriptor = method_descriptor(&jvm_tys(&b.erased_params), ir_ty_to_jvm(&b.erased_ret));
+        let descriptor =
+            method_descriptor(&jvm_tys(&b.erased_params), jvm_declared_ty(&b.erased_ret));
         let header = EntryHeader::of(ir, formatter, member, b, &descriptor, env);
         let class = ClassBridges::new(ir, c, env);
         emit_bridge(
@@ -1142,7 +1170,7 @@ fn emit_inherited_collection_bridge(
     bridge: &crate::inherited_collection_bridges::InheritedCollectionBridge,
 ) {
     let params = jvm_tys(&bridge.parameters);
-    let ret = ir_ty_to_jvm(&bridge.result);
+    let ret = jvm_declared_ty(&bridge.result);
     let descriptor = method_descriptor(&params, ret);
     if cw.has_method(&bridge.name, &descriptor) {
         return;
@@ -1186,6 +1214,8 @@ fn emit_inherited_collection_bridge(
             name,
             descriptor: super_descriptor,
             delegate_result,
+            boxed_parameters,
+            boxed_result,
             signature: _,
         } => {
             // A Kotlin superclass's generic member takes a reference where the class's fake
@@ -1194,9 +1224,16 @@ fn emit_inherited_collection_bridge(
                 .expect("an inherited superclass member has a valid descriptor");
             code.aload(0);
             let mut slot = 1u16;
-            for (ty, super_param) in params.iter().zip(&super_params) {
+            for (index, (ty, super_param)) in params.iter().zip(&super_params).enumerate() {
                 load(*ty, slot, &mut code);
-                if ty.is_jvm_scalar() && super_param.is_reference() {
+                if let Some(Some(value_class)) = boxed_parameters.get(index) {
+                    // The carrier slot becomes the value class's box the superclass's erased slot holds.
+                    let owner = krusty::jvm::names::owned_classfile_internal_name(*value_class);
+                    let box_descriptor =
+                        method_descriptor(&[*ty], krusty::types::Ty::obj_name(*value_class));
+                    let method = cw.methodref(&owner, "box-impl", &box_descriptor);
+                    code.invokestatic(method, i32::from(slot_words(*ty)), 1);
+                } else if ty.is_jvm_scalar() && super_param.is_reference() {
                     box_prim_free(cw, &mut code, *ty);
                 }
                 slot += slot_words(*ty);
@@ -1209,7 +1246,15 @@ fn emit_inherited_collection_bridge(
             let method = cw.methodref(&owner, name, super_descriptor);
             let delegate_result = jvm_declared_ty(delegate_result);
             code.invokespecial(method, arg_words, i32::from(slot_words(delegate_result)));
-            adapt_inherited_result(cw, &mut code, delegate_result, ret);
+            if let Some(value_class) = boxed_result {
+                // The superclass's erased result is the box; the specialization returns its carrier.
+                let owner = krusty::jvm::names::owned_classfile_internal_name(*value_class);
+                code.checkcast(cw.class_ref(&owner));
+                let unbox = cw.methodref(&owner, "unbox-impl", &method_descriptor(&[], ret));
+                code.invokevirtual(unbox, 0, i32::from(slot_words(ret)));
+            } else {
+                adapt_inherited_result(cw, &mut code, delegate_result, ret);
+            }
             emit_return(ret, &mut code);
         }
         crate::inherited_collection_bridges::InheritedCollectionBridgeBody::Checked {
@@ -1219,6 +1264,7 @@ fn emit_inherited_collection_bridge(
             delegate_name,
             delegate_descriptor,
             delegate_result,
+            boxed_result,
             cast_arguments,
             signature: _,
         } => {
@@ -1269,6 +1315,11 @@ fn emit_inherited_collection_bridge(
                     .find(|cast| usize::from(cast.parameter) == index)
                 {
                     code.checkcast(cw.class_ref(&cast.class_name));
+                    if cast.unbox {
+                        let descriptor = method_descriptor(&[], *delegate_param);
+                        let method = cw.methodref(&cast.class_name, "unbox-impl", &descriptor);
+                        code.invokevirtual(method, 0, i32::from(slot_words(*delegate_param)));
+                    }
                 } else if ty.is_reference() && delegate_param.is_jvm_scalar() {
                     unbox_prim_from(cw, &mut code, *ty, *delegate_param);
                 }
@@ -1282,7 +1333,18 @@ fn emit_inherited_collection_bridge(
             let method = cw.methodref(&owner, delegate_name, delegate_descriptor);
             let delegate_result = jvm_declared_ty(delegate_result);
             code.invokevirtual(method, arg_words, i32::from(slot_words(delegate_result)));
-            adapt_inherited_result(cw, &mut code, delegate_result, ret);
+            match boxed_result {
+                Some(value_class) if ret.is_reference() => {
+                    let owner = krusty::jvm::names::owned_classfile_internal_name(*value_class);
+                    let box_descriptor = method_descriptor(
+                        &[delegate_result],
+                        krusty::types::Ty::obj_name(*value_class),
+                    );
+                    let method = cw.methodref(&owner, "box-impl", &box_descriptor);
+                    code.invokestatic(method, i32::from(slot_words(delegate_result)), 1);
+                }
+                _ => adapt_inherited_result(cw, &mut code, delegate_result, ret),
+            }
             emit_return(ret, &mut code);
         }
     }

@@ -9,7 +9,7 @@ use crate::plugins::runtime_declarations::{
     record_requirements, BoundRuntimeFunction, PluginRuntime, RuntimeDeclaration, RuntimeFunction,
     RuntimeRequirement, CONSTRUCTOR_NAME,
 };
-use crate::types::{type_name, Ty};
+use crate::types::{type_name, Ty, TypeName};
 
 const INTERNAL_PACKAGE: &str = "kotlinx/serialization/internal";
 const SERIAL_DESCRIPTOR: &str = "kotlinx/serialization/descriptors/SerialDescriptor";
@@ -57,6 +57,15 @@ pub(super) struct SerializationRuntime {
     /// The encoder and decoder members the generated `serialize` and `deserialize` call, by the
     /// interface that declares each and its name.
     codec: Vec<CodecFunction>,
+    /// The constructors of the runtime serializers a file constructs over its element serializers.
+    standard_constructors: Vec<StandardConstructor>,
+}
+
+/// One bound runtime serializer constructor.
+#[derive(Clone, Debug)]
+struct StandardConstructor {
+    class: TypeName,
+    function: BoundRuntimeFunction,
 }
 
 /// One bound `Encoder`, `CompositeEncoder`, `Decoder` or `CompositeDecoder` member.
@@ -93,6 +102,47 @@ pub(super) const ENCODER: &str = "kotlinx/serialization/encoding/Encoder";
 pub(super) const COMPOSITE_ENCODER: &str = "kotlinx/serialization/encoding/CompositeEncoder";
 pub(super) const DECODER: &str = "kotlinx/serialization/encoding/Decoder";
 pub(super) const COMPOSITE_DECODER: &str = "kotlinx/serialization/encoding/CompositeDecoder";
+
+pub(super) const REFERENCE_ARRAY_SERIALIZER: &str =
+    "kotlinx/serialization/internal/ReferenceArraySerializer";
+
+/// The runtime serializers constructed over the serializers of a type's arguments, with how many
+/// `KSerializer` operands each constructor takes.
+const STANDARD_SERIALIZER_CONSTRUCTORS: [(&str, usize); 6] = [
+    ("kotlinx/serialization/internal/ArrayListSerializer", 1),
+    ("kotlinx/serialization/internal/LinkedHashSetSerializer", 1),
+    ("kotlinx/serialization/internal/LinkedHashMapSerializer", 2),
+    ("kotlinx/serialization/internal/PairSerializer", 2),
+    ("kotlinx/serialization/internal/TripleSerializer", 3),
+    ("kotlinx/serialization/internal/MapEntrySerializer", 2),
+];
+
+/// The constructor requirements for every runtime serializer a file may construct.
+fn standard_constructor_signatures() -> Vec<(&'static str, Vec<Ty>)> {
+    let any = Ty::nullable(Ty::obj("kotlin/Any"));
+    let serializer_of = |name: &str| Ty::obj_args(KSERIALIZER, &[Ty::ty_param(name, any)]);
+    let mut signatures: Vec<_> = STANDARD_SERIALIZER_CONSTRUCTORS
+        .into_iter()
+        .map(|(class, arity)| {
+            let operands = ["A", "B", "C"][..arity]
+                .iter()
+                .map(|name| serializer_of(name))
+                .collect();
+            (class, operands)
+        })
+        .collect();
+    // `ReferenceArraySerializer<T : Any, E : T?>(KClass<T>, KSerializer<E>)`.
+    let element_class = Ty::ty_param("T", Ty::obj("kotlin/Any"));
+    let element = Ty::ty_param("E", Ty::nullable(element_class));
+    signatures.push((
+        REFERENCE_ARRAY_SERIALIZER,
+        vec![
+            Ty::obj_args("kotlin/reflect/KClass", &[element_class]),
+            Ty::obj_args(KSERIALIZER, &[element]),
+        ],
+    ));
+    signatures
+}
 
 /// The primitives `encode<T>Element` and `decode<T>Element` take and return directly, with the
 /// two member names.
@@ -357,7 +407,32 @@ impl SerializationRuntime {
                     })
                 })
                 .collect::<Result<_, String>>()?,
+            standard_constructors: standard_constructor_signatures()
+                .into_iter()
+                .map(|(class, params)| {
+                    let class = type_name(class);
+                    Ok(StandardConstructor {
+                        class,
+                        function: runtime.function(&RuntimeFunction {
+                            declaration: RuntimeDeclaration::Constructor(class),
+                            name: CONSTRUCTOR_NAME,
+                            params,
+                            ret: Ty::obj_name(class),
+                            appended: Vec::new(),
+                        })?,
+                    })
+                })
+                .collect::<Result<_, String>>()?,
         })
+    }
+
+    /// The bound constructor of the runtime serializer `class`.
+    pub(super) fn standard_constructor(&self, class: TypeName) -> &BoundRuntimeFunction {
+        self.standard_constructors
+            .iter()
+            .find(|constructor| constructor.class == class)
+            .map(|constructor| &constructor.function)
+            .unwrap_or_else(|| panic!("`{class}` is not a bound runtime serializer"))
     }
 
     /// The bindings recorded for the file.
@@ -377,6 +452,7 @@ impl SerializationRuntime {
     ) -> ExprId {
         let call = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target: function.target,
                 default_provider: None,
                 params: function.params.clone(),
@@ -642,6 +718,14 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
                 owner,
                 name,
                 function: bound(ret, params, 100 + index as u32),
+            })
+            .collect(),
+        standard_constructors: standard_constructor_signatures()
+            .into_iter()
+            .enumerate()
+            .map(|(index, (class, params))| StandardConstructor {
+                class: type_name(class),
+                function: bound(Ty::obj(class), params, 200 + index as u32),
             })
             .collect(),
         missing_field: bound(Ty::Unit, vec![Ty::Int, Ty::Int, Ty::Null], 4),

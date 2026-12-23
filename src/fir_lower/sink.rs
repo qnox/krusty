@@ -216,7 +216,8 @@ impl<'a> CommonIrBodySink<'a> {
         )?;
         finalize_constructor_field_indices(index, self.ir)?;
         super::annotation_constructions::publish_element_defaults(self.ir);
-        finalize_interface_delegations(index, self.ir)?;
+        let forwarder_methods = finalize_interface_delegations(index, self.ir)?;
+        super::delegated_calls::rewrite_same_file_delegated_calls(self.ir, &forwarder_methods);
         super::inherited_superclass_members::finalize_inherited_superclass_members(index, self.ir)?;
         finalize_data_classes(index, self.ir)?;
         super::module_declarations::publish_referenced(index, self.ir, redeclares_dependency)?;
@@ -226,6 +227,7 @@ impl<'a> CommonIrBodySink<'a> {
         // null. Record that source evaluation order in common IR before any backend consumes it.
         super::safe_call_equality::fold_safe_call_equalities(self.ir);
         super::version_wrappers::publish(index, self.source, self.ir, &mut self.lowering_context)?;
+        super::delegated_calls::rewrite_same_file_delegated_calls(self.ir, &forwarder_methods);
         // Every inline lambda reaching a backend carries whether it leaves non-locally.
         self.ir.record_lambda_exits();
         // Every type operation, array literal and array read carries what each KLIB platform
@@ -1632,6 +1634,7 @@ impl<'a> CommonIrBodySink<'a> {
             .and_then(|root| body.statement(*root))
             .map_or(OriginId::from_raw(0), |statement| statement.origin);
         let expected_result = self.ir.functions[function as usize].ret;
+        let header_line = body.header_line();
         let close_line = body.close_line();
         let lowered = lower_body_with_context(body, index, self.ir, &mut self.lowering_context)
             .map_err(FirFileLoweringFailure::Body)?;
@@ -1736,6 +1739,9 @@ impl<'a> CommonIrBodySink<'a> {
             self.ir.facts_mut(function).continuation_ordinal = Some(ordinal);
         }
         self.ir.functions[function as usize].body = Some(body);
+        if header_line != 0 && self.ir.function_position(function).signature_line.is_none() {
+            self.ir.function_position_mut(function).signature_line = Some(header_line);
+        }
         if close_line != 0 {
             self.ir.function_position_mut(function).close_line = Some(close_line);
         }

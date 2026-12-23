@@ -10,11 +10,20 @@ impl FirCall {
                 receiver,
                 declared_receiver,
                 parameters,
+                declared_parameters,
+                inline_modifiers,
                 declared_result,
                 overridden_results,
                 ..
             } => {
-                (parameters.len() + overridden_results.len()) * std::mem::size_of::<ResolvedTy>()
+                (parameters.len()
+                    + declared_parameters
+                        .as_deref()
+                        .map_or(0, <[ResolvedTy]>::len)
+                    + overridden_results.len())
+                    * std::mem::size_of::<ResolvedTy>()
+                    + inline_modifiers.len()
+                        * std::mem::size_of::<crate::types::InlineParameterModifier>()
                     + usize::from(receiver.is_some()) * std::mem::size_of::<ResolvedTy>()
                     + usize::from(declared_receiver.is_some()) * std::mem::size_of::<ResolvedTy>()
                     + usize::from(declared_result.is_some()) * std::mem::size_of::<ResolvedTy>()

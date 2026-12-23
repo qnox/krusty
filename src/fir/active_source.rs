@@ -910,6 +910,39 @@ impl ActiveSourceDeclarations {
         })
     }
 
+    pub(crate) fn class_initializer_declaration(
+        &self,
+        class: DeclId,
+        index: u32,
+    ) -> Option<DeclarationId> {
+        self.first_bound(ActiveDeclarationRef::ClassInitializer { class, index })
+    }
+
+    pub(crate) fn enum_entry_initializer_declaration(
+        &self,
+        class: DeclId,
+        entry: u32,
+        index: u32,
+    ) -> Option<DeclarationId> {
+        self.first_bound(ActiveDeclarationRef::EnumEntryInitializer {
+            class,
+            entry,
+            index,
+        })
+    }
+
+    pub(crate) fn constructor_declaration(
+        &self,
+        class: DeclId,
+        secondary: Option<u32>,
+    ) -> Option<DeclarationId> {
+        let binding = match secondary {
+            Some(index) => ActiveDeclarationRef::SecondaryConstructor { class, index },
+            None => ActiveDeclarationRef::PrimaryConstructor { class },
+        };
+        self.first_bound(binding)
+    }
+
     pub(crate) fn source_member_declaration(
         &self,
         file: &File,

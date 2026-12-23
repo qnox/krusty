@@ -9,7 +9,14 @@ use super::*;
 pub(crate) use krusty::jvm::method_descriptors::jvm_tys;
 pub(crate) use krusty::jvm::method_descriptors::{ir_method_desc, jvm_declared_ty, jvm_value_ty};
 
-pub(super) fn jvm_function_params(ir: &IrFile, function: krusty::ir::FunId) -> Vec<Ty> {
+/// An instance expression's JVM operand type: its recorded physical type when lowering
+/// specialized one, else its nominal classifier.
+pub(super) fn instance_jvm_ty(ir: &IrFile, expr: ExprId, nominal: krusty::types::TypeName) -> Ty {
+    ir.physical_type(expr)
+        .map_or(Ty::obj_name(nominal), |physical| jvm_value_ty(&physical))
+}
+
+pub(crate) fn jvm_function_params(ir: &IrFile, function: krusty::ir::FunId) -> Vec<Ty> {
     let mut parameters = jvm_tys(&ir.functions[function as usize].params);
     for (parameter, physical) in parameters.iter_mut().enumerate() {
         let ordinal = u32::try_from(parameter).expect("too many JVM function parameters");

@@ -109,7 +109,7 @@ impl CheckedModule {
                 &super::backend_handoff::source_read_objects(&file.ir),
             ) {
                 diags.set_file(file.raw_source as u32);
-                diags.error(Span::new(0, 0), format!("internal error: {error}"));
+                diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
                 return;
             }
             if let Err(identity) = super::builtin_implementations::record_checked(
@@ -118,7 +118,7 @@ impl CheckedModule {
                 represented,
             ) {
                 diags.set_file(file.raw_source as u32);
-                diags.error(
+                diags.internal_error(
                     Span::new(0, 0),
                     format!(
                         "internal error: transformed IR has no builtin implementation facts for external member {identity:?}"
@@ -343,7 +343,7 @@ pub(super) fn emit_program<B: Backend>(
                 &file.callables,
                 &|classifier| backend.represents_dependency_classifier(classifier),
             ) {
-                diags.error(Span::new(0, 0), format!("internal error: {error}"));
+                diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
                 return;
             }
             checked.push((retained.raw_source, state, file));
@@ -389,22 +389,15 @@ pub(super) fn emit_program<B: Backend>(
             backend.enable_library_floating_point_text(target.state);
             anchor_of(state, source)
         });
-    // The functions the target's C runtime calls are emitted with the program: no body calls them.
-    let runtime_export_anchor = checked
-        .last()
-        .filter(|_| !last.symbols.runtime_export_roots().is_empty())
-        .map(|(_, state, source)| anchor_of(state, source));
-    // First, so a class the runtime makes through an exported factory is laid out before any body
-    // that calls a member of it is lowered: a unit publishes the layouts it lays out only to the
-    // units after it. Its objects are published after the sources, so a
-    // declined program still emits nothing.
-    let mut runtime_export_artifacts = Vec::new();
-    if let Some(anchor) = runtime_export_anchor.filter(|_| !diags.has_errors()) {
+    // The functions the target's C runtime calls are emitted with the program's own roots, in the
+    // one unit that closes them: no body calls them, and a class a root and a runtime export both
+    // reach is materialized once, with the members of both.
+    let mut runtime_exports = Vec::new();
+    if !last.symbols.runtime_export_roots().is_empty() && !diags.has_errors() {
         let platform = last.symbols.semantic_platform();
-        let mut realizations = Vec::new();
         for root in last.symbols.runtime_export_roots() {
             let Some((_, realization)) = platform.external_callable_by_dependency(root) else {
-                diags.error(
+                diags.internal_error(
                     Span::new(0, 0),
                     format!(
                         "internal error: the provider cannot realize the runtime export {root:?}"
@@ -412,22 +405,8 @@ pub(super) fn emit_program<B: Backend>(
                 );
                 return;
             };
-            realizations.push(realization);
+            runtime_exports.push(realization);
         }
-        dependency_body_emission::emit_dependency_roots(
-            dependency_body_emission::DependencyRoots {
-                uses: &[],
-                anchor,
-                runtime: &realizations.iter().collect::<Vec<_>>(),
-            },
-            &last.symbols,
-            backend,
-            target.state,
-            target.dependency_support,
-            diags,
-        )
-        .into_iter()
-        .for_each(|artifact| runtime_export_artifacts.push(artifact));
     }
     let uses = checked
         .iter()
@@ -437,16 +416,17 @@ pub(super) fn emit_program<B: Backend>(
             is_source: true,
         })
         .collect::<Vec<_>>();
-    dependency_body_emission::emit_dependencies(
+    // Published after the sources, so a declined program still emits nothing: the unit the
+    // runtime exports share with the program's roots is no object of its own.
+    let dependency_artifacts = dependency_body_emission::emit_dependencies(
         &uses,
+        &runtime_exports.iter().collect::<Vec<_>>(),
         &last.symbols,
         backend,
         target.state,
         target.dependency_support,
         diags,
-    )
-    .into_iter()
-    .for_each(|artifact| artifacts(ArtifactOrigin::DependencySupport, artifact));
+    );
     drop(uses);
     for (raw_source, _, file) in checked {
         if diags.has_errors() {
@@ -456,7 +436,7 @@ pub(super) fn emit_program<B: Backend>(
         let initializer_requests = match crate::backend::initializer_declarations(&file) {
             Ok(requests) => requests,
             Err(reason) => {
-                diags.error(Span::new(0, 0), format!("internal error: {reason}"));
+                diags.internal_error(Span::new(0, 0), format!("internal error: {reason}"));
                 return;
             }
         };
@@ -473,7 +453,7 @@ pub(super) fn emit_program<B: Backend>(
             .for_each(|artifact| artifacts(ArtifactOrigin::Source(raw_source), artifact));
     }
     if !diags.has_errors() {
-        runtime_export_artifacts
+        dependency_artifacts
             .into_iter()
             .for_each(|artifact| artifacts(ArtifactOrigin::DependencySupport, artifact));
     }

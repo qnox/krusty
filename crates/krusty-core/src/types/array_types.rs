@@ -50,6 +50,22 @@ impl Ty {
         })
     }
 
+    /// `Array<out element>`: the type of an array whose elements may be any subtype of `element`,
+    /// as a reference `vararg` accepts it when a whole array is passed for it.
+    pub fn spread_array(element: Ty) -> Ty {
+        Ty::obj_args_name(wk::array(), &[Ty::out_projection(element)])
+    }
+
+    /// The type a whole array must have to fill a `vararg` parameter whose declared array type is
+    /// `self`: a reference array is read through its element, so `Array<out E>` fits; a primitive
+    /// array keeps its declared type.
+    pub fn vararg_whole_array_expectation(self) -> Ty {
+        match self.array_read_elem() {
+            Some(element) if self.is_reference_array() => Ty::spread_array(element),
+            _ => self,
+        }
+    }
+
     /// Whether this type is any array — a primitive specialized array (`kotlin/IntArray`, …) or a boxed
     /// `Array<T>` (`Obj("kotlin/Array", [T])`). The single array-ness predicate; consumers must use this
     /// instead of pattern-matching a specific spelling so the representation can migrate under them.
@@ -99,6 +115,24 @@ impl Ty {
     pub fn is_unsigned_array(self) -> bool {
         matches!(self.kind(), TyKind::Obj(n, _)
             if prim_array_element(n).is_some_and(|element| element.is_unsigned()))
+    }
+
+    /// The unsigned array classifier type (`kotlin.UByteArray`, `kotlin.UShortArray`,
+    /// `kotlin.UIntArray`, or `kotlin.ULongArray`) if this type or its upper/lower bound denotes an
+    /// unsigned specialized array, and `None` otherwise.
+    pub fn unsigned_array_ty(self) -> Option<Ty> {
+        match self.kind() {
+            TyKind::Obj(n, _)
+                if prim_array_element(n).is_some_and(|element| element.is_unsigned()) =>
+            {
+                Some(Ty::obj_name(n))
+            }
+            TyKind::TyParam(_, inner)
+            | TyKind::Var(_, inner)
+            | TyKind::PlatformNullable(inner)
+            | TyKind::MutabilityFlexible(inner) => inner.unsigned_array_ty(),
+            _ => None,
+        }
     }
 
     /// Whether a generated `toString` renders a property of this type by its CONTENTS (`[1, 2]`),
@@ -174,5 +208,39 @@ mod tests {
         assert_eq!(list.array_read_elem(), None);
         assert!(!list.is_array());
         assert!(!list.is_reference_array());
+    }
+
+    #[test]
+    fn unsigned_array_ty_extracts_classifier_across_bounds_and_wrappers() {
+        for name in [
+            "kotlin/UByteArray",
+            "kotlin/UShortArray",
+            "kotlin/UIntArray",
+            "kotlin/ULongArray",
+        ] {
+            let expected = Ty::obj(name);
+            assert_eq!(expected.unsigned_array_ty(), Some(expected), "{name}");
+            assert_eq!(
+                Ty::platform_nullable(expected).unsigned_array_ty(),
+                Some(expected),
+                "{name}!"
+            );
+            assert_eq!(
+                Ty::mutability_flexible(expected).unsigned_array_ty(),
+                Some(expected),
+                "flex {name}"
+            );
+            assert_eq!(
+                Ty::ty_param("T", expected).unsigned_array_ty(),
+                Some(expected),
+                "T : {name}"
+            );
+        }
+        assert_eq!(Ty::obj("kotlin/IntArray").unsigned_array_ty(), None);
+        assert_eq!(
+            Ty::obj_args("kotlin/Array", &[Ty::UInt]).unsigned_array_ty(),
+            None
+        );
+        assert_eq!(Ty::String.unsigned_array_ty(), None);
     }
 }

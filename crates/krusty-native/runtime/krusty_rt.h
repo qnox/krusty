@@ -168,6 +168,20 @@ _Static_assert(offsetof(KType, reference_context_offsets) == 176, "KType.referen
 _Static_assert(offsetof(KType, reference_context_count) == 184, "KType.reference_context_count moved");
 _Static_assert(offsetof(KType, nominal) == 188, "KType.nominal moved");
 _Static_assert(sizeof(KType) == 192, "KType changed size");
+
+/* The walk member `field` of `type`, or of the nearest superclass that has one. A class of the
+   program inherits the walk thunks of the class it extends, which dispatch VIRTUALLY on a slot
+   every subclass table shares (see `KType::walk_iterator`), so a subclass of a library class is
+   walked through its own `iterator()` or `get()` without a thunk of its own. NULL when no class
+   up the chain has one. Identity is the `super` chain, never a name. */
+#define KT_WALK(type, field)                                                                       \
+    ({                                                                                             \
+        const KType *kt_walk_type_ = (type);                                                       \
+        while (kt_walk_type_ != NULL && kt_walk_type_->field == NULL) {                            \
+            kt_walk_type_ = kt_walk_type_->super;                                                  \
+        }                                                                                          \
+        kt_walk_type_ == NULL ? NULL : kt_walk_type_->field;                                       \
+    })
 _Static_assert(offsetof(KMapMembers, entries) == 56, "KMapMembers.entries moved");
 
 /* What a descriptor publishes about its class's names, in `KType.class_names`.
@@ -593,6 +607,7 @@ KRef kt_mutable_list_of(KRef elements);
 KRef kt_mutable_list_copy_of(KRef elements);
 kt_boolean kt_mutable_list_add(KRef self, KRef value);
 void kt_mutable_list_add_at(KRef self, kt_int index, KRef value);
+void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum);
 /* Answers the element that was there, as Kotlin's `set` does. */
 KRef kt_mutable_list_set(KRef self, kt_int index, KRef value);
 KRef kt_mutable_list_remove_at(KRef self, kt_int index);
@@ -1377,6 +1392,7 @@ kt_int    kt_number_to_int(KRef value);
 kt_long   kt_number_to_long(KRef value);
 kt_float  kt_number_to_float(KRef value);
 kt_double kt_number_to_double(KRef value);
+kt_char   kt_number_to_char(KRef value);
 
 /* `toString` on each of the four, reading the bits as the value they stand for. */
 KRef kt_ubyte_to_string(kt_byte value);

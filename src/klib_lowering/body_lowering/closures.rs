@@ -59,17 +59,19 @@ impl<'a> BodyLowering<'a> {
             if !inputs.captures.is_empty() {
                 return unsupported("a bound adapted reference that captures enclosing values");
             }
-            if function.regular_parameters.len() < bound_values.len() {
+            // A bound reference's adapter takes the bound values first: its extension receiver,
+            // when it declares one, then its regular parameters.
+            let leading = function
+                .extension_receiver
+                .iter()
+                .chain(&function.regular_parameters)
+                .collect::<Vec<_>>();
+            if leading.len() < bound_values.len() {
                 return Err(mismatch(
                     "a bound reference has more bound values than parameters",
                 ));
             }
-            for (ordinal, (parameter, value)) in function
-                .regular_parameters
-                .iter()
-                .zip(bound_values)
-                .enumerate()
-            {
+            for (ordinal, (parameter, value)) in leading.iter().zip(bound_values).enumerate() {
                 let expected = self.semantic(parameter.ty)?;
                 let actual = self.ty(self.arena.expr(*value), "bound reference value")?;
                 let lowered = self.expression(*value)?;
@@ -94,7 +96,12 @@ impl<'a> BodyLowering<'a> {
                 inputs.cells.push(None);
             }
             let mut remaining = function.clone();
-            remaining.regular_parameters.drain(..bound_values.len());
+            let bound_regular = if remaining.extension_receiver.take().is_some() {
+                bound_values.len() - 1
+            } else {
+                bound_values.len()
+            };
+            remaining.regular_parameters.drain(..bound_regular);
             bound_function = Some(remaining);
         }
         for (capture, cell) in inputs
@@ -121,7 +128,19 @@ impl<'a> BodyLowering<'a> {
             types,
             &inputs.captures,
         )?;
-        if header.params()[inputs.captures.len()..] != *signature.params
+        // The closure is invoked with the function type's arguments, so each declared parameter
+        // takes a supertype of the type's: Compose declares `$composer` as `Composer?` for the
+        // function type's `Composer`.
+        let declared = &header.params()[inputs.captures.len()..];
+        if declared.len() != signature.params.len()
+            || !declared
+                .iter()
+                .zip(signature.params.iter())
+                .all(|(declared, invoked)| {
+                    declared == invoked
+                        || *declared == crate::types::Ty::nullable(*invoked)
+                        || self.is_supertype_of(*declared, *invoked)
+                })
             || header.result() != signature.ret
         {
             return Err(mismatch(
@@ -190,7 +209,14 @@ impl<'a> BodyLowering<'a> {
     ) -> Lowered<ClosureInputs> {
         let mut inputs = ClosureInputs::default();
         let mut seen = HashSet::default();
-        for symbol in self.lexical_inputs(self.arena.lexical_references_in_body(function)) {
+        let return_value = self
+            .constructed_return
+            .as_ref()
+            .map(|returned| (&returned.target, &returned.instance));
+        let references = self
+            .arena
+            .lexical_references_with_return_value(function, return_value);
+        for symbol in self.lexical_inputs(references) {
             if !seen.insert(symbol.clone()) {
                 continue;
             }
@@ -353,6 +379,7 @@ impl<'a> BodyLowering<'a> {
         statements: &[KlibIrStatement],
         enclosing_returns: Vec<(KlibIrSymbol, Ty)>,
     ) -> Lowered<ExprId> {
+        let inherited = self.inherited_null_proofs();
         let mut lowering = BodyLowering::new(
             self.arena,
             function,
@@ -365,7 +392,17 @@ impl<'a> BodyLowering<'a> {
             .instance_storage
             .as_ref()
             .and_then(super::instance_storage::InstanceStorageFrame::nested);
+        lowering.constructed_return = self
+            .constructed_return
+            .as_ref()
+            .filter(|constructed| {
+                enclosing_returns
+                    .iter()
+                    .any(|(target, _)| target == &constructed.target)
+            })
+            .cloned();
         lowering.enclosing_returns = enclosing_returns;
+        lowering.null_proven = inherited;
         lowering.object_members = self.object_members.clone();
         lowering.local_classes = self.local_classes.clone();
         lowering.local_functions = self.local_functions.clone();
