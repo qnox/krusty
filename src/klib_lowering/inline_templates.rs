@@ -952,6 +952,10 @@ impl CallLinker for TemplateCalls<'_, '_> {
         crate::erased_upper_bound::same_erased_upper_bound(self.callees.source, operand, target)
     }
 
+    fn held_as_reference(&self, ty: Ty) -> bool {
+        super::type_evidence::held_as_reference(self.callees.source, ty)
+    }
+
     fn constructor_bound(&self, parameters: &KlibTypeParameters, argument: Ty, bound: Ty) -> bool {
         self.callees.constructor_bound(parameters, argument, bound)
     }
