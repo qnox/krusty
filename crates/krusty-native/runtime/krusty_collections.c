@@ -639,7 +639,8 @@ static void kt_mutable_list_reserve(KRef self) {
 
 /* `ArrayList.ensureCapacity(minCapacity)`: the backing storage grows to at least that many slots,
    which counts as a modification (an iterator taken before it fails afterwards), and a request the
-   storage already satisfies changes nothing. A negative request is out of memory, as it is there. */
+   storage already satisfies changes nothing, a negative request included. Like the standard
+   library's, it does not check mutability. */
 void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum) {
     KMutableList *list = (KMutableList *)self;
     if (minimum <= kt_length_of(list->elements)) {
