@@ -14,6 +14,7 @@ mod builtin_realizations;
 mod classifier_records;
 mod classifier_signatures;
 mod collection_roles;
+mod compiled_entries;
 mod declaration_bodies;
 mod declaration_signatures;
 mod direct_c_calls;
@@ -445,6 +446,10 @@ impl SymbolSource for KlibLibraries {
         Some(contract)
     }
 
+    fn publishes_klib_class(&self, classifier: crate::types::TypeName) -> bool {
+        self.inventory.class_body_contract(classifier).is_some()
+    }
+
     fn external_callable(
         &self,
         identity: crate::fir::ExternalCallableId,
@@ -457,19 +462,8 @@ impl SymbolSource for KlibLibraries {
         // The class and its callable signatures link independently. The selected callable's
         // header must be authenticated against the class that serializes it.
         if let Some((owner, class)) = self.inventory.dependency_declaring_class(bound) {
-            realization.klib_body_class_contract = Some(crate::libraries::KlibBodyClassContract {
-                module: linked.module.clone(),
-                signature: class.signature.clone(),
-                classifier: owner,
-                parameters: class.type_parameters.klib_body_parameters(),
-                kind: class.shape.kind,
-                modality: class.modality,
-                is_value: class.is_value,
-                is_inner: class.shape.outer_instance.is_some(),
-                is_expect: class.expect,
-                is_external: class.is_external,
-                primary_constructor: class.primary_constructor.clone(),
-            });
+            realization.klib_body_class_contract =
+                Some(class.body_contract(owner, linked.module.clone()));
         }
         realization.dependency_callable = Some(linked);
         Some(realization)

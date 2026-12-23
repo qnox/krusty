@@ -1506,6 +1506,14 @@ impl<'a> FileLowering<'a> {
                     this,
                     model::THROWABLE_CAUSE_OFFSET as i32,
                 );
+                // The stack the throwable was made on, taken where Kotlin/Native's `Throwable`
+                // takes it: once its own storage is written.
+                body.runtime_call_unchecked(
+                    "kt_throwable_capture_stack",
+                    &[any()],
+                    Ty::Unit,
+                    &[this],
+                )?;
             }
             // The prefix parameters that BACK a field, written after the base's constructor has
             // run — the same place the primary writes its own parameter-backed fields. A field
@@ -1912,6 +1920,14 @@ impl<'a> FileLowering<'a> {
                     this,
                     model::THROWABLE_CAUSE_OFFSET as i32,
                 );
+                // The stack the throwable was made on, taken where Kotlin/Native's `Throwable`
+                // takes it: once its own storage is written.
+                body.runtime_call_unchecked(
+                    "kt_throwable_capture_stack",
+                    &[any()],
+                    Ty::Unit,
+                    &[this],
+                )?;
             }
             if !declaration.explicit_param_stores {
                 let mut next_field = 0;
