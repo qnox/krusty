@@ -3413,6 +3413,7 @@ fn analysis_limit_diagnostics() -> DiagnosticIndex {
                 MAX_OPEN_DOCUMENTS
             ),
             file: 0,
+            notes: Vec::new(),
         }],
         "",
         &mut DiagnosticBudget::default(),
@@ -4212,6 +4213,7 @@ mod tests {
             kind: DiagnosticKind::Compiler,
             msg: message.to_string(),
             file: 0,
+            notes: Vec::new(),
         }])
     }
 
@@ -5113,6 +5115,7 @@ mod tests {
                 kind: DiagnosticKind::Compiler,
                 msg: maximum_message,
                 file: 0,
+                notes: Vec::new(),
             }])],
             Vec::new(),
             false,
@@ -6537,6 +6540,7 @@ mod tests {
                         kind: DiagnosticKind::Compiler,
                         msg: "boom".to_string(),
                         file: 0,
+                        notes: Vec::new(),
                     }],
                     ..DocumentAnalysis::empty()
                 })
@@ -6576,6 +6580,7 @@ mod tests {
                     kind: DiagnosticKind::Compiler,
                     msg: "boom".to_string(),
                     file: 0,
+                    notes: Vec::new(),
                 }],
                 ..DocumentAnalysis::empty()
             }],
@@ -6643,6 +6648,7 @@ mod tests {
                     kind: DiagnosticKind::Compiler,
                     msg: "boom".to_string(),
                     file: 0,
+                    notes: Vec::new(),
                 }],
                 ..DocumentAnalysis::empty()
             }],
@@ -6884,6 +6890,7 @@ mod tests {
                 kind: DiagnosticKind::Compiler,
                 msg: "same message".to_string(),
                 file: 0,
+                notes: Vec::new(),
             },
             Diagnostic {
                 span: krusty::diag::Span::new(2, 3),
@@ -6894,6 +6901,7 @@ mod tests {
                 kind: DiagnosticKind::Compiler,
                 msg: "same message".to_string(),
                 file: 0,
+                notes: Vec::new(),
             },
         ];
         let mut budget = DiagnosticBudget::default();
@@ -6939,6 +6947,7 @@ mod tests {
             kind: DiagnosticKind::Compiler,
             msg: "bounded".to_string(),
             file: 0,
+            notes: Vec::new(),
         };
         let mut entry_limited = DiagnosticBudget {
             entries: MAX_SOURCE_SET_DIAGNOSTIC_ENTRIES,
@@ -6987,6 +6996,7 @@ mod tests {
                 kind: DiagnosticKind::Compiler,
                 msg: "late source diagnostic".to_string(),
                 file: 0,
+                notes: Vec::new(),
             })
             .collect();
         let mut position_budget = DiagnosticBudget::default();
@@ -7005,6 +7015,7 @@ mod tests {
                 kind: DiagnosticKind::Compiler,
                 msg: large_message.clone(),
                 file: 0,
+                notes: Vec::new(),
             })
             .collect();
         let mut output_budget = DiagnosticBudget::default();
@@ -7187,6 +7198,7 @@ mod tests {
                     kind: DiagnosticKind::Compiler,
                     msg: "swept boom".to_string(),
                     file: 0,
+                    notes: Vec::new(),
                 }],
                 text_hash: 3,
                 text: "val broken = 1\n".to_string(),
@@ -7232,6 +7244,7 @@ mod tests {
                     kind: DiagnosticKind::Compiler,
                     msg: "will be deleted".to_string(),
                     file: 0,
+                    notes: Vec::new(),
                 }],
                 text_hash: 1,
                 text: "x\n".to_string(),
@@ -7360,6 +7373,7 @@ mod tests {
                     kind: DiagnosticKind::Compiler,
                     msg: "indexed".to_string(),
                     file: 0,
+                    notes: Vec::new(),
                 }],
                 text_hash: 1,
                 text: "x".to_string(),
@@ -7428,6 +7442,7 @@ mod tests {
                     kind: DiagnosticKind::Compiler,
                     msg: "stale disk diagnostic".to_string(),
                     file: 0,
+                    notes: Vec::new(),
                 }],
                 text_hash: 1,
                 text: "x".to_string(),
@@ -7470,6 +7485,7 @@ mod tests {
                     kind: DiagnosticKind::Compiler,
                     msg: "swept boom".to_string(),
                     file: 0,
+                    notes: Vec::new(),
                 }],
                 text_hash: 1,
                 text: "val x = 1\n".to_string(),
@@ -7523,6 +7539,7 @@ mod tests {
                     kind: DiagnosticKind::Compiler,
                     msg: "swept boom".to_string(),
                     file: 0,
+                    notes: Vec::new(),
                 }],
                 text_hash: 1,
                 text: "val x = 1\n".to_string(),
@@ -7578,6 +7595,7 @@ mod tests {
                     kind: DiagnosticKind::Compiler,
                     msg: "swept boom".to_string(),
                     file: 0,
+                    notes: Vec::new(),
                 }],
                 text_hash: 1,
                 text: "val x = 1\n".to_string(),
@@ -7634,6 +7652,7 @@ mod tests {
                     kind: DiagnosticKind::Compiler,
                     msg: "stale from disk".to_string(),
                     file: 0,
+                    notes: Vec::new(),
                 }],
                 text_hash: 1,
                 text: "fun a() {}\n".to_string(),
@@ -7674,6 +7693,7 @@ mod tests {
                     kind: DiagnosticKind::Compiler,
                     msg: "removed diagnostic".to_string(),
                     file: 0,
+                    notes: Vec::new(),
                 }],
                 text_hash: 1,
                 text: "x\n".to_string(),

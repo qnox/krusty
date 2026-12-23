@@ -64,6 +64,7 @@ mod local_increments;
 mod operator_containment;
 mod outer_values;
 mod session;
+mod static_c_function;
 #[cfg(test)]
 mod substitution_tests;
 pub use session::BodyCheckSession;
@@ -1562,6 +1563,9 @@ impl BodyFirChecker<'_> {
                                 binding,
                             } => {
                                 let origin = self.expression_origin(expression)?;
+                                if let Some(span) = self.file.expr_span(expression) {
+                                    self.body.add_capture_use(span, name);
+                                }
                                 self.body.add_capture(FirCapture {
                                     origin,
                                     enclosing_depth,
@@ -2485,6 +2489,11 @@ impl BodyFirChecker<'_> {
                             enclosing_depth,
                             binding,
                         } => {
+                            if let Some(span) =
+                                self.file.stmt_spans.get(statement.0 as usize).copied()
+                            {
+                                self.body.add_capture_use(span, name);
+                            }
                             self.body.add_capture(FirCapture {
                                 origin,
                                 enclosing_depth,
