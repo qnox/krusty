@@ -3035,3 +3035,6 @@ fn native_official_dependency_calls_a_default_body_of_a_private_nested_interface
         "DependencyPrivateNestedInterfaceDefaultBody",
     );
 }
+
+#[path = "native_dependency_constructor_arguments.rs"]
+mod dependency_constructor_arguments;

@@ -3331,3 +3331,6 @@ fn wasm_library_dependency_body_reads_annotation_property_runs() {
         );
     }
 }
+
+#[path = "wasm_dependency_constructor_arguments.rs"]
+mod dependency_constructor_arguments;
