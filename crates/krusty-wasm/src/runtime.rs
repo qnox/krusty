@@ -67,7 +67,6 @@ use super::host::Host;
 use super::identity::IdentityObjects;
 use super::objects::ObjectRoot;
 use super::string_builders::StringBuilders;
-use super::type_objects::{TypeDescription, TypeObject, TypeObjects};
 
 /// Where a host write's bytes are staged in linear memory. The first 16 bytes are left for the
 /// host's own use (a WASI iovec).
@@ -137,7 +136,6 @@ pub(super) struct Runtime {
     pub(super) functions: FunctionShapes,
     pub(super) callable_references: CallableReferences,
     /// The `KType` objects `typeOf` sites make.
-    type_objects: TypeObjects,
     /// What a class literal evaluates to.
     pub(super) class_tokens: ClassTokens,
     /// The JavaScript functions a `wasm-js` module imports.
@@ -277,7 +275,6 @@ impl Runtime {
             builtin_instance_tests: BuiltinInstances::default(),
             functions: FunctionShapes::default(),
             callable_references,
-            type_objects: TypeObjects::default(),
             constants: HashMap::default(),
             root_any_table: None,
         };
@@ -300,22 +297,6 @@ impl Runtime {
             .hashing
             .define(module, &runtime.objects, runtime.string, runtime.chars);
         runtime
-    }
-
-    /// The `KType` object describing `description`.
-    pub(super) fn type_object(
-        &mut self,
-        module: &mut Module,
-        description: TypeDescription,
-    ) -> Result<TypeObject, String> {
-        let string = self.string_type();
-        self.type_objects.object(
-            module,
-            &mut self.objects,
-            string,
-            self.hashing.string_hash,
-            description,
-        )
     }
 
     /// Push a new `String` holding `units`.
