@@ -290,14 +290,9 @@ pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
             } else {
                 LambdaParent::Elided
             }),
-            None => (ir.class_id_by_name(owner).is_none()
-                && owner
-                    .exact_nested_owner()
-                    .and_then(|parent| owner.nested_segment_within(parent))
-                    .is_some_and(|segment| {
-                        !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit())
-                    }))
-            .then_some(LambdaParent::Elided),
+            // No lambda registered this owner, so it is a scope the class name passes through
+            // (a function or property name), not a lambda whose class was inlined away.
+            None => None,
         })
         .collect::<Vec<_>>();
         let parents = realized_parents(ir, &provenance.parents, enclosure, lambdas);
@@ -565,6 +560,18 @@ mod tests {
             ordinal: 0,
         });
         let local_id = ir.add_class(local_class);
+        // The lambda whose class was inlined away still has its nominal class name registered.
+        let lambda = ir.add_fun(IrFunction {
+            name: "lambda".to_string(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        ir.lambda_class_names
+            .insert(lambda, type_name("sample/Holder$2"));
 
         ir.local_class_name_provenance.insert(
             local_id,
