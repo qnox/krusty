@@ -1492,16 +1492,6 @@ pub(super) fn scalar_member(
             _ => None,
         };
     }
-    // `ArrayList.ensureCapacity(minCapacity)` takes its argument as a number, not boxed.
-    if owner.classifier_matches("kotlin/collections/ArrayList") && name == "ensureCapacity" {
-        if let [Ty::Int] = params {
-            return Some((
-                "kt_mutable_list_ensure_capacity",
-                vec![reference, Ty::Int],
-                Ty::Unit,
-            ));
-        }
-    }
     let text_owner = owner.classifier_matches("kotlin/String")
         || owner.classifier_matches("kotlin/CharSequence")
         || owner.classifier_matches("kotlin/text/StringBuilder");

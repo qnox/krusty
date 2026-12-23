@@ -1026,8 +1026,8 @@ fn wasm_subclass_and_library_iterator_share_a_primitive_iterator_type() {
 #[test]
 fn wasm_array_list_ensure_capacity_matches_the_jvm() {
     expect_wasm_box(
-        include_str!("box_regressions/arrayListEnsureCapacity.kt"),
-        "arrayListEnsureCapacity",
+        include_str!("box_regressions/arrayListEnsureCapacityGrowth.kt"),
+        "arrayListEnsureCapacityGrowth",
     );
 }
 
