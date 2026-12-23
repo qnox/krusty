@@ -650,7 +650,6 @@ intrinsics/kt12125_inc_2.kt
 intrinsics/kt8666.kt
 ir/kt52677.kt
 ir/privateSignatures/enumEntryArguments.kt
-ir/privateSignatures/privateLeakThroughInline.kt
 ir/serializationRegressions/anonFakeOverride.kt
 javaInterop/objectMethods/cloneableClassWithoutClone.kt
 jdk/kt1397.kt

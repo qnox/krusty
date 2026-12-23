@@ -1487,6 +1487,21 @@ pub enum InlineLambdaPlacement {
     Invoked,
     /// The body hands it to an object it constructs, whose method runs the lambda's body.
     Retained,
+    /// The body does both: the lambda's body runs in the caller's frame at each invoke and again
+    /// in the method of the object, each as its own copy, as kotlinc's inliner splices it.
+    InvokedAndRetained,
+}
+
+impl InlineLambdaPlacement {
+    /// The lambda's body runs in the caller's frame.
+    pub fn runs_in_frame(self) -> bool {
+        matches!(self, Self::Invoked | Self::InvokedAndRetained)
+    }
+
+    /// The lambda's body runs in the method of an object the callee constructs.
+    pub fn runs_in_object(self) -> bool {
+        matches!(self, Self::Retained | Self::InvokedAndRetained)
+    }
 }
 
 /// One lowered source file (`IrFile`) — its arenas. Index-based, bulk-freeable.

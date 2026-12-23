@@ -24,7 +24,7 @@ struct Uses {
 
 /// Where the body of the same-module function `callee` places the lambdas bound to the parameters
 /// at `parameters` (positions among the call's operands, a dispatch receiver excluded). `Err`
-/// names a use the inliner does not place, and a parameter both invoked and retained.
+/// names a use the inliner does not place.
 pub(super) fn placements(
     ir: &IrFile,
     callee: u32,
@@ -52,10 +52,7 @@ pub(super) fn placements(
                     "inline lambda {position} of {} has a use the inliner does not place",
                     function.name
                 )),
-                (true, true, false) => Err(format!(
-                    "inline lambda {position} of {} is both invoked and retained",
-                    function.name
-                )),
+                (true, true, false) => Ok(InlineLambdaPlacement::InvokedAndRetained),
                 (true, false, false) => Ok(InlineLambdaPlacement::Invoked),
                 (false, true, false) => Ok(InlineLambdaPlacement::Retained),
                 (false, false, false) => Ok(InlineLambdaPlacement::Unused),
@@ -89,6 +86,16 @@ fn collect(ir: &IrFile, body: ExprId, index: u32, seen: &mut HashSet<ExprId>, us
                     uses.retained = true;
                 } else {
                     collect(ir, capture, index, seen, uses);
+                }
+            }
+        }
+        IrExpr::New { args, .. } => {
+            // An anonymous object the body constructs reads what it captures in its methods.
+            for &argument in args {
+                if reads(ir, argument, index) {
+                    uses.retained = true;
+                } else {
+                    collect(ir, argument, index, seen, uses);
                 }
             }
         }
@@ -246,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn a_parameter_both_invoked_and_retained_is_refused() {
+    fn a_parameter_both_invoked_and_retained_runs_in_the_frame_and_the_object() {
         let mut ir = IrFile::default();
         let parameter = ir.add_expr(IrExpr::GetValue(0));
         let object = lambda(&mut ir, vec![parameter], None);
@@ -259,7 +266,28 @@ mod tests {
         callee(&mut ir, body);
         assert_eq!(
             placements(&ir, 0, &[0]),
-            Err("inline lambda 0 of callee is both invoked and retained".to_owned())
+            Ok(vec![InlineLambdaPlacement::InvokedAndRetained])
+        );
+    }
+
+    #[test]
+    fn a_parameter_captured_by_an_object_the_body_constructs_is_retained() {
+        let mut ir = IrFile::default();
+        let parameter = ir.add_expr(IrExpr::GetValue(0));
+        let object = ir.add_expr(IrExpr::New {
+            internal: type_name("Holder"),
+            args: vec![parameter],
+            ctor_params: None,
+            declared_params: None,
+            ctor_desc: None,
+            external_target: None,
+            defaults: Box::default(),
+            default_prefix_count: 0,
+        });
+        callee(&mut ir, object);
+        assert_eq!(
+            placements(&ir, 0, &[0]),
+            Ok(vec![InlineLambdaPlacement::Retained])
         );
     }
 

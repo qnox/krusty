@@ -348,7 +348,8 @@ fn inline_parameter_arguments(ir: &IrFile, call: ExprId) -> Vec<ExprId> {
         .filter(|&(_, &argument)| {
             !is_suspend_literal(ir, argument)
                 || suspending_callee
-                    && recorded_placement(ir, argument) == Some(InlineLambdaPlacement::Invoked)
+                    && recorded_placement(ir, argument)
+                        .is_some_and(InlineLambdaPlacement::runs_in_frame)
         })
         .map(|(_, &argument)| argument)
         .collect()
