@@ -2002,8 +2002,27 @@ impl KlibDeclarationBodies {
         let Some((_, arena, function)) = self.function_with_trees(identity) else {
             return Vec::new();
         };
-        arena
-            .emitted_typed_calls(function, forms)
+        let mut calls = arena.emitted_typed_calls(function, forms);
+        // A constructor runs its class's initializers, and a top-level function's file its own.
+        if function.constructor {
+            if let Some((arena, class)) =
+                self.module_class_declaring(&identity.module, &ir_signature(&identity.declaration))
+            {
+                calls.extend(
+                    arena.emitted_typed_calls_from(arena.class_initializer_roots(class), forms),
+                );
+            }
+        }
+        if let Some(file) = self.top_level_file(identity) {
+            for initializer in self.module_file_initializers(&identity.module, file, false) {
+                calls.extend(
+                    initializer
+                        .arena
+                        .emitted_typed_calls_from(vec![initializer.initializer], forms),
+                );
+            }
+        }
+        calls
             .into_iter()
             .filter_map(|call| {
                 let resolved = inherited(&call.callee.signature);

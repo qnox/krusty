@@ -211,6 +211,32 @@ impl KlibIrArena {
             .collect()
     }
 
+    /// [`Self::emitted_typed_calls`] of the bodies reached from `roots`, as a class or file
+    /// initializer is, which has no type parameters of its own to bind.
+    pub(crate) fn emitted_typed_calls_from<'a>(
+        &'a self,
+        roots: Vec<KlibIrExprId>,
+        forms: EmittedCallForms,
+    ) -> Vec<KlibTypedCall<'a>> {
+        self.emitted_walk(roots, forms, HashSet::default())
+            .typed_calls
+            .into_iter()
+            .map(|access| KlibTypedCall {
+                callee: &access.symbol,
+                arguments: access
+                    .type_arguments
+                    .iter()
+                    .map(|argument| match self.ty((*argument)?) {
+                        KlibIrType::Simple { classifier, .. } => {
+                            Some(KlibTypeArgument::Class(classifier))
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
     fn emitted_function_walk<'a>(
         &'a self,
         function: &'a KlibIrFunction,

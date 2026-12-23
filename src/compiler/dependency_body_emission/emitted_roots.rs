@@ -1980,6 +1980,8 @@ fn type_of_bound_classes(
             continue;
         };
         pending.extend(body.callables.iter().cloned());
+        // An inline callee is expanded into its caller, so its body is not a separate callable.
+        pending.extend(body.typed_calls.iter().map(|call| call.callee.clone()));
         if !body.typed_calls.is_empty() {
             walked.push((identity, body));
         }
