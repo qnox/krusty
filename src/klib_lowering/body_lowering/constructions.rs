@@ -289,7 +289,8 @@ impl BodyLowering<'_> {
             ty,
             super::ConstructorRole::Allocation,
         )?;
-        self.construct(operands, ty)
+        let construction = self.construct(operands, ty)?;
+        Ok(self.typed(construction, ty))
     }
 
     pub(super) fn constructor_reference_call(
@@ -308,13 +309,22 @@ impl BodyLowering<'_> {
                 "a constructor reference does not forward the selected constructor's parameters",
             ));
         }
-        let declaration = match (operands.external_target, operands.program) {
-            (Some(declaration), None) => {
+        let declaration = match (
+            operands.external_target,
+            operands.program,
+            operands.local_access,
+        ) {
+            (Some(declaration), None, None) => {
                 crate::ir::IrConstructorReferenceDeclaration::External(declaration)
             }
-            (None, Some(declaration)) => {
+            (None, Some(declaration), None) => {
                 crate::ir::IrConstructorReferenceDeclaration::Module(declaration)
             }
+            // A class private to its library has no declaration a provider publishes; its
+            // constructor is the one the construction itself selects by place.
+            (None, None, Some(access)) => crate::ir::IrConstructorReferenceDeclaration::Local(
+                super::super::same_library_class::construction_target(access),
+            ),
             _ => {
                 return unsupported(
                     "a constructor reference without a checked declaration identity",
@@ -375,7 +385,7 @@ impl BodyLowering<'_> {
             };
             return self.array_initialization(ty, *size, *initializer, *initializer_type);
         }
-        // A class the target lays out runs its constructor's own statements in this unit.
+        // An allocating entry runs the selected constructor in this unit.
         if let Some(function) = body {
             let callee = if defaults.is_empty() {
                 Callee::Local(function)

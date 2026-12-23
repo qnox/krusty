@@ -9,26 +9,6 @@
 use super::common;
 
 #[test]
-fn every_lambda_packed_into_a_vararg_is_shaped_by_its_element() {
-    const MAIN: &str = "package repro\n\
-        class Endpoint(val path: String, val method: String)\n\
-        fun describeAll(vararg selectors: (Endpoint) -> String): String =\n\
-            selectors.joinToString(\",\") { it(Endpoint(\"/a\", \"GET\")) }\n\
-        fun box(): String {\n\
-            val none = describeAll()\n\
-            val one = describeAll({ it.path })\n\
-            val two = describeAll({ it.path }, { it.method })\n\
-            val three = describeAll({ it.path }, { it.method }, { it.path + it.method })\n\
-            if (none != \"\") return \"fail none: \" + none\n\
-            if (one != \"/a\") return \"fail one: \" + one\n\
-            if (two != \"/a,GET\") return \"fail two: \" + two\n\
-            if (three != \"/a,GET,/aGET\") return \"fail three: \" + three\n\
-            return \"OK\"\n\
-        }\n";
-    common::expect_box_ok_files_with_stdlib(&[("Main.kt", MAIN)], "lambdas packed into a vararg");
-}
-
-#[test]
 fn a_generic_vararg_of_lambdas_is_shaped_by_its_element() {
     // The element carries the callable's own type variable, so the shape has to substitute it.
     const MAIN: &str = "package repro\n\

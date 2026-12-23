@@ -340,7 +340,10 @@ impl BodyLowering<'_> {
             _ => None,
         };
         let parameters = self.header.type_parameters();
-        self.linker.is_subtype(parameters, target, actual)
+        // Every type is a subtype of `Any?`, and of `Any` once its nullability is dropped: a
+        // type test on a value read at the root type narrows it to any type, a primitive included.
+        (actual.non_null() == Ty::obj_name(crate::types::wk::any()) && !target.is_nullable())
+            || self.linker.is_subtype(parameters, target, actual)
             // Any class can implement an interface besides its own supertypes, so a value of a
             // class type narrows to every interface: `this is CachedNames` on a
             // `SerialDescriptor` smart casts it to the unrelated interface.
