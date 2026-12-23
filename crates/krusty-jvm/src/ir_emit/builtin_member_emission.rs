@@ -178,17 +178,7 @@ impl Emitter<'_> {
                 ) && !logical.is_nullable()
                     && ir_ty_to_jvm(&logical) == semantic
                 {
-                    return Some(match semantic {
-                        Ty::Int => "java/lang/Integer",
-                        Ty::Long => "java/lang/Long",
-                        Ty::Boolean => "java/lang/Boolean",
-                        Ty::Char => "java/lang/Character",
-                        Ty::Double => "java/lang/Double",
-                        Ty::Float => "java/lang/Float",
-                        Ty::Byte => "java/lang/Byte",
-                        Ty::Short => "java/lang/Short",
-                        _ => return None,
-                    });
+                    return super::scalar_coercion::scalar_box_owner(semantic);
                 }
             }
             if let krusty::ir::IrExpr::TypeOp {
