@@ -2034,12 +2034,15 @@ impl Emitter<'_> {
         expression: u32,
         stack_height: i32,
     ) -> Option<InlineResultCoercionOwner> {
-        inline_stack_coercion_owner(self.ir, expression, stack_height)
-            .map(InlineResultCoercionOwner::StackBracket)
-            .or_else(|| {
-                spliced_lambda_result_owner(self.ir, expression)
-                    .map(InlineResultCoercionOwner::LambdaFrame)
-            })
+        inline_stack_coercion_owner(self.ir, expression, stack_height, &|block, stmts| {
+            self.delayed_stack_marker(block, stmts).is_some()
+                || self.expansion_requires_empty_stack(block)
+        })
+        .map(InlineResultCoercionOwner::StackBracket)
+        .or_else(|| {
+            spliced_lambda_result_owner(self.ir, expression)
+                .map(InlineResultCoercionOwner::LambdaFrame)
+        })
     }
 
     fn close_or_defer_inline_stack(
@@ -2273,6 +2276,7 @@ fn inline_stack_coercion_owner(
     ir: &krusty::ir::IrFile,
     mut expression: u32,
     stack_height: i32,
+    brackets_library_expansion: &dyn Fn(u32, &[u32]) -> bool,
 ) -> Option<u32> {
     if stack_height == 0 {
         return None;
@@ -2282,7 +2286,8 @@ fn inline_stack_coercion_owner(
             return None;
         };
         let has_lambda_frame = opens_spliced_lambda_frame(ir, stmts);
-        if ir.external_inline_expansions.contains(&expression)
+        if (ir.external_inline_expansions.contains(&expression)
+            && brackets_library_expansion(expression, stmts))
             || (ir.is_inline_copy(expression) && has_lambda_frame)
         {
             return Some(expression);
@@ -2351,8 +2356,14 @@ mod tests {
         });
         ir.mark_inline_copy(owner);
 
-        assert_eq!(inline_stack_coercion_owner(&ir, owner, 1), Some(owner));
-        assert_eq!(inline_stack_coercion_owner(&ir, owner, 0), None);
+        assert_eq!(
+            inline_stack_coercion_owner(&ir, owner, 1, &|_, _| true),
+            Some(owner)
+        );
+        assert_eq!(
+            inline_stack_coercion_owner(&ir, owner, 0, &|_, _| true),
+            None
+        );
 
         let first_wrapper = ir.add_expr(IrExpr::Block {
             stmts: Vec::new(),
@@ -2363,7 +2374,7 @@ mod tests {
             value: Some(first_wrapper),
         });
         assert_eq!(
-            inline_stack_coercion_owner(&ir, second_wrapper, 1),
+            inline_stack_coercion_owner(&ir, second_wrapper, 1, &|_, _| true),
             Some(owner)
         );
 
@@ -2372,7 +2383,10 @@ mod tests {
             stmts: vec![effect],
             value: Some(owner),
         });
-        assert_eq!(inline_stack_coercion_owner(&ir, effectful_wrapper, 1), None);
+        assert_eq!(
+            inline_stack_coercion_owner(&ir, effectful_wrapper, 1, &|_, _| true),
+            None
+        );
     }
 
     #[test]
