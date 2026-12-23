@@ -21,6 +21,9 @@ use krusty_native::{CraneliftBackend, Entry, NativeTarget};
 use super::box_lane::{self, Lane, ModuleCase, Outcome};
 use super::box_ratchet::Platform;
 
+#[path = "kotlin_box_native_conformance/projected_library_types.rs"]
+mod projected_library_types;
+
 /// The prefix the native backend puts on every decline; what follows names the construct.
 const DECLINE_PREFIX: &str = "krusty: the native backend does not support ";
 
