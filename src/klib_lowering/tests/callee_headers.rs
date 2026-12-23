@@ -797,8 +797,9 @@ impl Record {
             crate::libraries::KlibBodyCallableShape {
                 class_contract: None,
                 accessor: None,
-                compiled_parameters: None,
+                contract: None,
                 name: self.name,
+                compiled_parameters: None,
                 kind: ExternalCallableKind::TopLevel,
                 visibility: crate::types::Visibility::Public,
                 semantic_role: None,

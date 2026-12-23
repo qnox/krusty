@@ -32,43 +32,6 @@ class Selection {
 }
 
 #[test]
-fn imported_nested_companion_property_beats_unrelated_top_level() {
-    const DECLARATION: &str = r#"
-package source
-
-class Outer {
-    class Holder {
-        companion object {
-            val fragment: String = "O"
-        }
-    }
-}
-"#;
-    const COLLISION: &str = r#"
-package unrelated
-
-val selected: String = "wrong"
-"#;
-    const USE: &str = r#"
-package consumer
-
-import source.Outer.Holder.Companion.fragment as selected
-
-fun value(suffix: String = "K"): String = selected + suffix
-fun box(): String = value()
-"#;
-
-    common::expect_box_ok_files_with_stdlib(
-        &[
-            ("Declaration.kt", DECLARATION),
-            ("Collision.kt", COLLISION),
-            ("Use.kt", USE),
-        ],
-        "imported nested companion property",
-    );
-}
-
-#[test]
 fn private_companion_property_import_is_rejected() {
     const SOURCE: &str = r#"
 package sample

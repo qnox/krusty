@@ -1197,6 +1197,7 @@ mod tests {
                 declaration_modifiers: None,
                 class_contract: None,
                 accessor: None,
+                contract: None,
             },
             None,
             None,

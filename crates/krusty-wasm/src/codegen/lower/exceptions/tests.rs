@@ -62,6 +62,7 @@ fn declaration() -> BackendCallableFact {
         target_scheme: None,
         annotations: Box::new([]),
         signature_polymorphic: false,
+        contract: None,
     }
 }
 

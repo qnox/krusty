@@ -52,7 +52,7 @@ pub use member_property_selection::ShadowingKotlinProperty;
 mod member_specialization;
 mod overload_selection;
 pub(super) use overload_selection::parameter_at_least_as_specific;
-mod postponed_lambda_selection;
+pub(crate) mod postponed_lambda_selection;
 mod property_candidates;
 mod property_references;
 mod receiver_function_shapes;

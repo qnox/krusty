@@ -551,17 +551,6 @@ impl ProductionSignatureSemantics<'_> {
         self.record_source_finding_at(owner, (file, span), report.into(), None)
     }
 
-    fn record_unresolved_reference_at(
-        &self,
-        declaration: crate::fir::DeclarationId,
-        source: crate::fir::SourceFileId,
-        span: Span,
-        spelling: &str,
-    ) -> crate::fir::DiagnosticId {
-        let report = crate::diagnostic_wording::unresolved_reference(spelling);
-        self.record_source_finding_at(declaration, (source.raw(), span), report.into(), None)
-    }
-
     fn record_top_level_context_call_failure(
         &self,
         scope: crate::fir::SignatureScope,
@@ -765,7 +754,7 @@ impl ProductionSignatureSemantics<'_> {
         source: crate::fir::SourceFileId,
         span: Span,
         identity: crate::diag::DiagnosticIdentity,
-        message: String,
+        finding: impl Into<crate::diag::Finding>,
     ) -> crate::fir::DiagnosticId {
         let file = source.raw();
         let mut diagnostics = self.diagnostics.borrow_mut();
@@ -779,7 +768,7 @@ impl ProductionSignatureSemantics<'_> {
             declaration,
             file,
             span,
-            message,
+            finding.into(),
             identity,
         ));
         crate::fir::DiagnosticId::from_raw(diagnostics.len() as u32)
