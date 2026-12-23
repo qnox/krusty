@@ -2,13 +2,6 @@
 
 use super::*;
 
-/// Whether an argument of exactly the parameter's type takes the top specificity rank. A type
-/// parameter is not such evidence: whether `X` fits better than its bound is decided by comparing
-/// the declarations, so two overloads over `X` and `Right` stay tied.
-pub(super) fn is_exact_argument_rank(expected: Ty, actual: Ty) -> bool {
-    expected == actual && !matches!(expected.kind(), TyKind::TyParam(..) | TyKind::Var(..))
-}
-
 /// The call-site signature's parameters, before inference binds its variables, in the order of
 /// the scored shape. `None` when the shape names a parameter the signature does not declare.
 fn shaped_declared_parameters(
@@ -1472,15 +1465,14 @@ impl Checker<'_> {
             );
         }
         // A producer argument its parameter's class cannot be reached from makes the candidate
-        // a misfit, kept only when it is the sole kind: a lone one still reports the mismatch.
-        call_applicability::retain_preferred(&mut applicable, |candidate| {
-            !unreachable_results.contains(&candidate.2)
-        });
-        // kotlinc ranks a candidate that takes a callable reference only by discarding its
-        // result (Unit adaptation) below one that takes the reference as it is.
-        call_applicability::retain_preferred(&mut applicable, |candidate| {
-            !discarded_reference_results.contains(&candidate.2)
-        });
+        // a misfit, and kotlinc ranks a candidate that takes a callable reference only by
+        // discarding its result (Unit adaptation) below one that takes it as it is. Each is kept
+        // only when it is the sole kind: a lone one still reports the mismatch.
+        call_applicability::retain_result_preferred(
+            &mut applicable,
+            |candidate| unreachable_results.contains(&candidate.2),
+            |candidate| discarded_reference_results.contains(&candidate.2),
+        );
         // kotlinc ranks a visibility error below every resolved candidate, on any tower rung: an
         // invisible candidate leaves the call to a visible one and is reported, or silenced by a
         // `@Suppress`, only when nothing visible applies. The invisible candidates then compete as
@@ -1580,54 +1572,20 @@ impl Checker<'_> {
             &mut applicable,
             |(_, _, _, _, _, candidate, _, _)| candidate.kind == crate::libraries::FnKind::Member,
         );
-        let best = applicable
-            .iter()
-            .filter(|(_, _, _, missing_context, _, _, _, _)| !has_context || !*missing_context)
-            .map(|(rank, ..)| rank.0)
-            .max()?;
         let nearest_receiver = applicable
             .iter()
-            .filter(|(rank, _, _, missing_context, _, _, _, _)| {
-                rank.0 == best && (!has_context || !missing_context)
-            })
+            .filter(|(_, _, _, missing_context, _, _, _, _)| !has_context || !missing_context)
             .map(|(_, _, _, _, _, candidate, _, _)| tower_receiver_rank(candidate))
             .min()?;
         let selecting_extension = applicable
             .iter()
             .all(|(_, _, _, _, _, candidate, _, _)| candidate.is_extension());
-        // A candidate with more exact argument fits ranks above another only where its declaration
-        // is also the more specific one. kotlinc compares declarations, never counts exact fits, so
-        // candidates whose declarations are incomparable (`f(Any, Int)` beside `f(String, Number)`)
-        // stay together for the specificity and ambiguity steps below.
-        let source = self.fed_source();
-        let in_scope = applicable
+        let mut maximal = applicable
             .into_iter()
             .filter(|(_, _, _, missing_context, _, candidate, _, _)| {
                 (!has_context || !missing_context)
                     && tower_receiver_rank(candidate) == nearest_receiver
             })
-            .collect::<Vec<_>>();
-        let retained = crate::symbol_resolver::retain_not_outranked(
-            &source,
-            &in_scope,
-            |(rank, ..)| rank.0,
-            |(_, generic, _, _, _, candidate, _, parameters)| {
-                let receiver = candidate
-                    .is_extension()
-                    .then(|| candidate.semantic_receiver())
-                    .flatten()
-                    .map(|receiver| {
-                        crate::types::ty_subst(receiver, &crate::types::TyParamBindings::default())
-                    });
-                let member_owner = (candidate.kind == crate::libraries::FnKind::Member)
-                    .then_some(candidate.callable.owner);
-                (receiver, parameters, *generic, member_owner)
-            },
-        );
-        let mut maximal = in_scope
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, entry)| retained.contains(&index).then_some(entry))
             .collect::<Vec<_>>();
         let declared_receiver = |candidate: &SelectedCallable| {
             candidate
