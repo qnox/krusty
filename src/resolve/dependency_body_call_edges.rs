@@ -138,6 +138,20 @@ impl BodyGraph {
                 if !visited.insert(identity.clone()) {
                     continue;
                 }
+                // A `lateinit` property's `isInitialized` is lowered to a null check of its field:
+                // its own body is never called, so the walk reaches nothing through it.
+                if source
+                    .external_callable_by_dependency(&identity)
+                    .is_some_and(|(_, realization)| {
+                        realization
+                            .klib_body_callable()
+                            .is_some_and(crate::klib_lowering::is_lateinit_initialization)
+                    })
+                {
+                    continue;
+                }
+                // The references of the body's tree are bound now, so lowering only looks them up.
+                source.bind_klib_body_references(&identity);
                 let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
                 classifier_roots.extend(bodies.type_classifiers_in_body(&identity).iter().copied());
                 classifier_roots.extend(emitted.hierarchy_roots.iter().copied());
@@ -385,6 +399,9 @@ impl BodyGraph {
                 // Emission emits each member dispatch reaches with the class, though no walked body
                 // calls it.
                 pending.extend(initialization.dispatched_members().unwrap_or_default());
+                // The interface defaults the class inherits wait, as an object's do, for a walked
+                // body to call a declaration one implements, as emission holds them.
+                inherited_defaults.extend(initialization.inherited_defaults().unwrap_or_default());
             }
             if expansions == 0 {
                 break;

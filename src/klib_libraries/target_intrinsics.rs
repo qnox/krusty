@@ -19,11 +19,16 @@ use crate::metadata::semantic::{
 };
 use crate::types::{type_name, Ty, TypeName};
 
-use super::declaration_signatures::SignedFunction;
+pub(super) use package_facts::LoadedIntrinsics;
+
+use super::declaration_signatures::LoadedFunction;
 
 mod atomic_array_elements;
 mod char_array_text;
 mod ir_annotation_arguments;
+mod native_memory_access;
+pub(crate) use native_memory_access::is_native_memory_access_ir;
+mod package_facts;
 mod runtime_bindings;
 pub(crate) use runtime_bindings::{
     is_runtime_entry_ir, runtime_entry_symbol, runtime_export_symbol,
@@ -32,7 +37,7 @@ mod unchecked_array_elements;
 mod wasm_imports;
 mod wasm_operations;
 
-pub(crate) use ir_annotation_arguments::ir_string_annotation;
+pub(crate) use ir_annotation_arguments::{ir_string_annotation, names_annotation};
 pub(crate) use wasm_imports::wasm_import;
 use wasm_operations::authenticate_ir;
 pub(super) use wasm_operations::is_wasm_operation;
@@ -90,8 +95,13 @@ impl KlibIntrinsicCallable {
 }
 
 /// Authenticated intrinsic declarations keyed only by exact KLIB module plus serialized identity.
+///
+/// The serialized IR authenticates some of them when the libraries open. The metadata of a package
+/// authenticates the others, and is consulted only when an identity of that package is asked for.
 #[derive(Clone, Debug, Default)]
 pub struct KlibIntrinsicFacts {
+    /// Authenticated from the metadata of the package each identity names.
+    loaded: Option<package_facts::LoadedIntrinsicsHandle>,
     callables: HashMap<KlibDependencyCallable, KlibIntrinsicCallable>,
     /// Native's atomic accesses through a property reference to a backing field. The reference is
     /// not a value, so these never become ordinary calls: body lowering realizes the field access.
@@ -110,8 +120,8 @@ impl KlibIntrinsicFacts {
         EMPTY.get_or_init(Self::default)
     }
 
-    pub(super) fn insert(&mut self, signed: &SignedFunction) {
-        let (Some(module), Some(shape)) = (&signed.module, &signed.target_intrinsic) else {
+    pub(super) fn insert(&mut self, loaded: &LoadedFunction) {
+        let (Some(module), Some(shape)) = (&loaded.module, &loaded.target_intrinsic) else {
             return;
         };
         // `GCUnsafeCall` predicates are exact Native realizations, not operations shared by KLIB
@@ -130,7 +140,7 @@ impl KlibIntrinsicFacts {
         }
         let identity = KlibDependencyCallable {
             module: module.clone(),
-            declaration: KlibDeclarationSignature::Public(signed.signature.clone()),
+            declaration: KlibDeclarationSignature::Public(loaded.signature.clone()),
         };
         self.callables.insert(
             identity.clone(),
@@ -210,7 +220,9 @@ impl KlibIntrinsicFacts {
     }
 
     pub(crate) fn get(&self, identity: &KlibDependencyCallable) -> Option<&KlibIntrinsicCallable> {
-        self.callables.get(identity)
+        self.callables
+            .get(identity)
+            .or_else(|| self.published_callable(identity))
     }
 
     #[cfg(test)]
@@ -254,15 +266,17 @@ impl KlibIntrinsicFacts {
 
     #[cfg(test)]
     pub(crate) fn all_callables(&self) -> impl Iterator<Item = &KlibIntrinsicCallable> {
-        self.callables.values()
+        self.every_callable().into_iter()
     }
 
+    /// How many declarations are authenticated. Loads every package.
     pub fn len(&self) -> usize {
-        self.callables.len()
+        self.every_callable().len()
     }
 
+    /// Whether none is authenticated. Loads every package.
     pub fn is_empty(&self) -> bool {
-        self.callables.is_empty()
+        self.every_callable().is_empty()
     }
 }
 
@@ -393,6 +407,26 @@ fn ir_unit(arena: &KlibIrArena, id: crate::metadata::klib_ir::tree::KlibIrTypeId
         && signature.member_id().is_none()
         && signature.package().segments() == ["kotlin"]
         && signature.declaration().segments() == ["Unit"]
+}
+
+/// Whether `constructor` is an annotation constructor that an intrinsic authentication
+/// ([`authenticate_atomic_field`], [`atomic_array_elements::authenticate`], [`authenticate_ir`])
+/// reads: each of them recognizes its declarations by one of these annotations, so a function
+/// carrying none is no intrinsic and needs no look at its IR. A new authentication that reads
+/// another annotation lists it here.
+pub(crate) fn is_intrinsic_annotation(constructor: &KlibIrSignature) -> bool {
+    [
+        (
+            &["kotlin", "wasm", "internal"][..],
+            &["WasmOp", "<init>"][..],
+        ),
+        (
+            &["kotlin", "native", "internal"],
+            &["TypedIntrinsic", "<init>"],
+        ),
+    ]
+    .into_iter()
+    .any(|(package, declaration)| names_annotation(constructor, package, declaration))
 }
 
 /// The packages whose `WasmOp` declarations the Wasm stdlib realizes as one instruction: the
@@ -733,6 +767,7 @@ fn native_continuation(
                             receiver: false,
                             context_count: 0,
                             suspend: false,
+                            ..
                         },
                     } if internal == "kotlin/coroutines/Continuation"
                         && matches!(args.as_slice(), [argument] if names_formal(argument))
@@ -781,6 +816,7 @@ fn is_nullable_any(ty: &KotlinType) -> bool {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                ..
             },
         } if internal == "kotlin/Any" && args.is_empty()
     )
@@ -859,6 +895,7 @@ fn wasm_intercepted_continuation(
                     receiver: false,
                     context_count: 0,
                     suspend: false,
+                    ..
                 },
             } if internal == "kotlin/coroutines/Continuation"
                 && matches!(
@@ -1554,6 +1591,7 @@ fn exact_type(ty: &KotlinType, classifier: &str) -> bool {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                ..
             },
         } if internal == classifier && args.is_empty()
     )
@@ -2592,6 +2630,7 @@ mod tests {
             name: "T".to_owned(),
             id: element,
             nullable: false,
+            type_annotations: Box::default(),
         };
         let generic = |name: &str, annotation: AnnotationApplication| {
             let mut copy = declaration(
@@ -2652,6 +2691,7 @@ mod tests {
             name: "T".to_owned(),
             id: element,
             nullable: true,
+            type_annotations: Box::default(),
         };
         assert!(authenticate(wasm, internal, &nullable).is_none());
         let mut bounded = generic("wasm_array_copy", excluded.clone());
@@ -2683,12 +2723,14 @@ mod tests {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                ..KotlinFunctionTypeShape::default()
             },
         };
         let formal = KotlinType::Param {
             name: "T".to_owned(),
             id: result,
             nullable: false,
+            type_annotations: Box::default(),
         };
         let generic = |name: &str, annotation: AnnotationApplication| {
             let mut intercepted = declaration(name, &["kotlin/Int"], "kotlin/Int", annotation);
@@ -2743,6 +2785,7 @@ mod tests {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                ..KotlinFunctionTypeShape::default()
             },
         };
         assert!(authenticate(wasm, internal, &nullable).is_none());

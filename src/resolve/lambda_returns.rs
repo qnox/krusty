@@ -380,7 +380,8 @@ impl Checker<'_> {
         label_span: Option<Span>,
     ) {
         if self.return_is_prohibited(target) {
-            self.diags.error(span, "'return' is prohibited here.");
+            self.diags
+                .report_error(span, crate::diagnostic_wording::return_not_allowed());
         } else if target == Some(ReturnTarget::Function)
             && self.lambda_returns.inferred_expression_body
         {
@@ -639,6 +640,8 @@ impl Checker<'_> {
                 };
                 let result = super::conditional_branch::branch_value_expression(self.file, body);
                 self.expect_lambda_value(lambda, result, expected, produced);
+                // The tail is committed to the result position as a labelled `return` is.
+                self.narrow_platform_value(expected, body, super::PlatformNarrowing::Declaration);
                 // A lambda whose every result is `Unit` (a statement tail such as an assignment or
                 // a declaration, an `else`-less `if`, a `Unit` call) returns `Unit` itself, a
                 // subtype of the expected function type, as kotlinc infers it. Likewise, an
@@ -893,6 +896,15 @@ impl Checker<'_> {
             .statement(statement)
             .map(|label| Span::new(label.lo, label.lo + 1))
             .unwrap_or(self.file.stmt_spans[statement.0 as usize]);
+        self.diags.error(span, "unresolved label.".to_string());
+    }
+
+    /// Report a `this@label` that names no enclosing receiver. kotlinc words it `unresolved label.`
+    /// and anchors it on the `@label` that follows `this`, like an unresolved `return@label`.
+    pub(super) fn report_unresolved_this_label(&mut self, expression: ExprId, label: &str) {
+        let written = self.span(expression);
+        let at = written.lo + "this".len() as u32;
+        let span = Span::new(at, at + 1 + label.len() as u32);
         self.diags.error(span, "unresolved label.".to_string());
     }
 

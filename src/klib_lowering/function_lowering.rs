@@ -1163,7 +1163,7 @@ fn cross_check(
         }
         let selected_index = index - usize::from(receiver_index.is_some_and(|slot| index > slot));
         let chosen = &selected.params()[selected_index];
-        if ty != chosen {
+        if !same_type_ignoring_type_use_annotations(*ty, *chosen) {
             return Err(mismatch(format!(
                 "parameter {index} is {ty:?} serialized and {chosen:?} selected"
             )));
@@ -1187,13 +1187,21 @@ fn cross_check(
         }
         checked.push(chosen.clone());
     }
-    if ret != selected.ret() {
+    if !same_type_ignoring_type_use_annotations(ret, selected.ret()) {
         return Err(mismatch(format!(
             "the result is {ret:?} serialized and {:?} selected",
             selected.ret()
         )));
     }
     Ok(checked)
+}
+
+/// Whether a serialized type and a selected one are one type. A type-use annotation on a function
+/// type (`@DisallowComposableCalls () -> T`) is written in the metadata, but an older producer
+/// serializes the function type without it; the annotation is no part of the type's identity.
+pub(super) fn same_type_ignoring_type_use_annotations(serialized: Ty, selected: Ty) -> bool {
+    crate::types::ty_without_type_use_annotations(serialized)
+        == crate::types::ty_without_type_use_annotations(selected)
 }
 
 /// The exact classifier carried by a serialized companion-extension marker. A malformed marker
@@ -1306,11 +1314,22 @@ fn mismatch(detail: String) -> KlibBodyDeclineReason {
 /// The frame of a function the compiler adds to run part of a file's initialization: no receiver
 /// or parameters, and a `Unit` result.
 pub(super) fn initialization_header(name: &str) -> FunctionHeader {
+    support_entry_header(name, Vec::new(), Vec::new(), Ty::Unit)
+}
+
+/// The frame of a compiler-generated support entry exported for cross-unit static access or file
+/// initialization.
+pub(super) fn support_entry_header(
+    name: &str,
+    params: Vec<Ty>,
+    identities: Vec<IrParameterIdentity>,
+    ret: Ty,
+) -> FunctionHeader {
     FunctionHeader {
         name: name.to_owned(),
-        params: Vec::new(),
-        ret: Ty::Unit,
-        identities: Vec::new(),
+        params,
+        ret,
+        identities,
         context_count: 0,
         extension_receiver: false,
         suspend: false,

@@ -186,6 +186,30 @@ impl<'a> StreamedModuleSymbols<'a> {
         })
     }
 
+    /// Apply exact checked source parent types for diagnostics that inspect written inheritance.
+    /// Target and synthetic hierarchy edges need not correspond to a source parent occurrence.
+    pub(crate) fn checked_written_parents(&self, receiver: Ty) -> Option<Vec<Ty>> {
+        let owner = receiver.kotlin_class_internal()?;
+        let declaration = self.index.classifier_in_source(owner, self.source_file)?;
+        let parents = self
+            .index
+            .classifier_header(declaration)?
+            .checked_parents
+            .as_ref()?;
+        let shape = self.stable_classifier(owner)?;
+        let templates = parents
+            .explicit_superclass
+            .into_iter()
+            .chain(parents.supertypes.iter().copied().flatten())
+            .map(|parent| parent.get())
+            .collect::<Vec<_>>();
+        Some(crate::assignable::applied_supertype_templates(
+            &shape.type_parameters,
+            &templates,
+            receiver,
+        ))
+    }
+
     /// The `actual typealias` of the `expect` classifier `internal`, whichever source sees the
     /// alias: a common source types the `expect` classifier as its own, yet every target realizes
     /// what the alias names.

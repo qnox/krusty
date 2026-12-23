@@ -145,7 +145,7 @@ impl Checker<'_> {
                     "Condition type mismatch: inferred type is '{actual}' but '{expected}' was expected."
                 ),
             ),
-            "interface delegation" => (
+            "interface delegation" | "loop variable" => (
                 names::TYPE_MISMATCH,
                 format!("Type mismatch: inferred type is '{actual}', but '{expected}' was expected."),
             ),
@@ -190,7 +190,8 @@ impl Checker<'_> {
         if expected.mentions_pending() || actual.mentions_pending() {
             return None;
         }
-        let context = [expected, actual];
+        // The written value comes first in the message, so its captures are numbered first.
+        let context = [actual, expected];
         let actual_name = match actual.kind() {
             TyKind::Null => "Nothing?".to_string(),
             _ => self.diagnostic_type_name(actual, &context),

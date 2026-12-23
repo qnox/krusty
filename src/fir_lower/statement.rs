@@ -256,6 +256,7 @@ impl BodyLowering<'_> {
         {
             return Err(FirLoweringFailure::MissingLocalClass(declaration));
         }
+        let delegate_line = resolved.delegate_line;
         let class = self
             .ir
             .checked_classifier_classes
@@ -287,12 +288,16 @@ impl BodyLowering<'_> {
             return Err(FirLoweringFailure::MissingLocalClass(declaration));
         }
         let receiver = self.ir.add_expr(IrExpr::GetValue(0));
-        Ok(self.ir.add_expr(IrExpr::SetField {
+        let store = self.ir.add_expr(IrExpr::SetField {
             receiver,
             class,
             index: field,
             value,
-        }))
+        });
+        if let Some(line) = delegate_line {
+            self.ir.set_source_line(store, line);
+        }
+        Ok(store)
     }
 
     fn local_class_declaration(
@@ -520,6 +525,7 @@ impl BodyLowering<'_> {
                     receiver,
                     crossinline_parameter,
                     inlined: false,
+                    shared_cell: capture.shared_cell,
                 }),
                 provenance: crate::ir::IrCtorParameterProvenance::Capture,
                 capture_identity: capture.capture_identity,

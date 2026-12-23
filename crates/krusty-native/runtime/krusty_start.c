@@ -162,6 +162,37 @@ static KRef kt_string_decoded(const char *bytes, size_t length) {
     return kt_string_of((KRef)storage, out, (kt_int)decoded);
 }
 
+/* `ByteArray.decodeToString` for the range `start until start + size`, which the standard library has
+   already checked against the array. Ill-formed bytes become U+FFFD like any other outside text. */
+KRef Kotlin_ByteArray_unsafeStringFromUtf8(KRef array, kt_int start, kt_int size) {
+    const char *elements = (const char *)((unsigned char *)(KArray *)array + sizeof(KArray));
+    return kt_string_decoded(elements + start, (size_t)size);
+}
+
+/* `ThrowCharacterCodingException`, which the standard library exports to the runtime
+   (`@ExportForCppRuntime`) and which overrides this default; it throws the `CharacterCodingException`
+   a strict decode raises. A program that never decodes strictly carries only this stand-in. */
+__attribute__((weak)) void ThrowCharacterCodingException(void) {
+    KT_SYS_FAIL("krusty: CharacterCodingException is not linked\n");
+}
+
+/* `ByteArray.decodeToString(throwOnInvalidSequence = true)` over `start until start + size`: the
+   same decode, except that bytes no UTF-8 sequence holds raise instead of becoming U+FFFD. */
+KRef Kotlin_ByteArray_unsafeStringFromUtf8OrThrow(KRef array, kt_int start, kt_int size) {
+    const unsigned char *elements =
+        (const unsigned char *)((unsigned char *)(KArray *)array + sizeof(KArray)) + start;
+    for (size_t at = 0; at < (size_t)size;) {
+        size_t bad;
+        size_t step = kt_utf8_sequence(elements + at, (size_t)size - at, &bad);
+        if (step == 0) {
+            ThrowCharacterCodingException();
+            return NULL;
+        }
+        at += step;
+    }
+    return kt_string_decoded((const char *)elements, (size_t)size);
+}
+
 static size_t kt_c_length(const char *text) {
     size_t length = 0;
     while (text[length] != '\0') {

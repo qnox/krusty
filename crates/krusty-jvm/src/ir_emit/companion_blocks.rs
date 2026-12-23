@@ -379,8 +379,7 @@ fn emit_interface_storage_class(
         clinit.ret_void();
         clinit.ensure_locals(e.frame.max());
         clinit.link();
-        e.cw.add_method(0x0008, "<clinit>", "()V", &clinit);
-        if !lines.is_empty() {
+        if env.run.add_method(e.cw, 0x0008, "<clinit>", "()V", &clinit) && !lines.is_empty() {
             e.cw.set_method_lines("<clinit>", "()V", &lines);
         }
     }

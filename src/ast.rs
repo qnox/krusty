@@ -418,6 +418,9 @@ pub enum Stmt {
     /// `for (name in start <op> end (step s)?) body` over an integer range.
     For {
         name: String,
+        /// Span of the variable's name, where a mismatch with its declared type is reported.
+        name_span: Span,
+        ty: Option<TypeRef>,
         range: ForRange,
         body: ExprId,
         label: Option<String>,
@@ -425,6 +428,9 @@ pub enum Stmt {
     /// `for (name in iterable) body` over an array (element iteration).
     ForEach {
         name: String,
+        /// Span of the variable's name, where a mismatch with its declared type is reported.
+        name_span: Span,
+        ty: Option<TypeRef>,
         iterable: ExprId,
         body: ExprId,
         label: Option<String>,
@@ -1004,6 +1010,15 @@ impl std::ops::Deref for ClassDecl {
     }
 }
 
+/// A `context(…)` clause written on a class while `ContextParameters` is enabled.
+#[derive(Clone, Debug)]
+pub struct RejectedContextClause {
+    /// The `context` keyword the clause starts at.
+    pub span: Span,
+    /// The legacy-receiver entries written without a name, in source order.
+    pub unnamed: Vec<Span>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ClassDecl {
     pub name: String,
@@ -1022,6 +1037,9 @@ pub struct ClassDecl {
     /// constructor inputs and implicit receivers of every instance body; they are not ordinary
     /// primary-constructor parameters or properties.
     pub context_params: Vec<Param>,
+    /// A context clause the language does not allow on a class, kept for the checker to report.
+    /// The classifier carries none of its parameters, so its body checks as if it were absent.
+    pub rejected_context: Option<RejectedContextClause>,
     /// Source names of enclosing declaration type parameters visible to a parser-hoisted local or
     /// anonymous classifier. These are uses of the enclosing declarations' semantic parameters,
     /// never declarations owned by this classifier. Pass 1 consumes this compact lexical inventory
@@ -1077,6 +1095,8 @@ pub struct ClassDecl {
     /// `fun interface Name { fun m(…): R }` — a SAM (single-abstract-method) interface; a lambda is
     /// convertible to it.
     pub is_fun_interface: bool,
+    /// The declaration wrote `external`: its values are owned by the host, not by Kotlin.
+    pub is_external: bool,
     /// Inheritance modality (`final` / `open` / `abstract` / `sealed`). Replaces the old
     /// `is_open` + `is_abstract` + `is_sealed` booleans; read via the `is_open()` / `is_abstract()` /
     /// `is_sealed()` accessors (which preserve the prior bool semantics, incl. `sealed ⟹ abstract+open`).
@@ -1378,6 +1398,8 @@ pub struct PropDecl {
     pub is_lateinit: bool,
     /// The written `lateinit` modifier, when this property came from source.
     pub lateinit_span: Option<Span>,
+    /// The written `const` modifier, when this property came from source.
+    pub const_span: Option<Span>,
     /// `true` if the source declaration carried the `external` modifier.
     pub is_external: bool,
     /// `true` if the source declaration carried the `expect` modifier.
@@ -2167,6 +2189,14 @@ impl File {
         &self.expr_arena[id.0 as usize]
     }
 
+    /// 1-based start line of parsed expression `expr`, when recorded.
+    pub fn expr_line(&self, expr: ExprId) -> Option<u32> {
+        self.expr_lines
+            .get(expr.0 as usize)
+            .copied()
+            .filter(|&line| line != 0)
+    }
+
     pub fn stmt(&self, id: StmtId) -> &Stmt {
         &self.stmt_arena[id.0 as usize]
     }
@@ -2326,17 +2356,24 @@ impl File {
                 access,
                 element,
                 indices,
+            } => {
+                fe(*receiver)
+                    || fe(*access)
+                    || fe(*element)
+                    || indices.iter().any(|&index| fe(index))
             }
-            | Expr::SafeIndexIncDec {
+            Expr::SafeIndexIncDec {
                 receiver,
                 access,
                 element,
                 indices,
+                updated,
                 ..
             } => {
                 fe(*receiver)
                     || fe(*access)
                     || fe(*element)
+                    || fe(*updated)
                     || indices.iter().any(|&index| fe(index))
             }
             Expr::Call { callee, args } => fe(*callee) || args.iter().any(|&a| fe(a)),
