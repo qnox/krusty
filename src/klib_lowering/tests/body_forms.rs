@@ -1242,6 +1242,53 @@ fn klib_ordinary_upcast_uses_explicit_class_evidence() {
     );
 }
 
+/// A function value used as a function type of the same arity whose arguments it does not fit
+/// (`(CharSequence) -> Unit` as `(Any) -> Unit`) is the class used as its function type that a
+/// producer plugin serializes without a cast; one of another arity is no function of that type
+/// and declines.
+#[test]
+fn a_function_class_adapts_to_a_function_type_of_its_arity_only() {
+    let build = |name: &str, body: &mut Body| {
+        if name != "f" {
+            return Some(Vec::new());
+        }
+        let value = body.param(0);
+        let call = body.call("g", vec![value], T::Unit);
+        Some(vec![KlibIrStatement::Expression(call)])
+    };
+    let demo_same = demo(
+        &[
+            ("g", &[T::Function1AnyUnit], T::Unit),
+            ("f", &[T::Function1CharSequenceUnit], T::Unit),
+        ],
+        build,
+    );
+    // The class model: a function type is an instance of its function classifier.
+    struct FunctionClasses;
+    impl crate::assignable::TypeOracle for FunctionClasses {
+        fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
+            vec![crate::libraries::function_classifiers::supertype_classifier(ty)]
+        }
+    }
+    let facts = KlibCalleeFacts::default().with_type_oracle(&FunctionClasses);
+    let mut unit = DependencyBodyUnit::default();
+    unit.lower_function(demo_same.callable("f"), &demo_same.bodies, &facts)
+        .expect("a function of the same arity adapts to the function type");
+    validated(unit.ir());
+
+    let demo_other = demo(
+        &[
+            ("g", &[T::Function1AnyUnit], T::Unit),
+            ("f", &[T::Function0Int], T::Unit),
+        ],
+        build,
+    );
+    assert_eq!(
+        demo_other.declined("f", &[]),
+        "the KLIB body of `demo.f` (it converts a value implicitly)"
+    );
+}
+
 /// A function invocation passes a value of a subtype of the function type's parameter with no
 /// cast node, as `suspendCoroutine` passes its `SafeContinuation` to its
 /// `(Continuation<T>) -> Unit` block. The value is one of the parameter type by subsumption,

@@ -600,12 +600,9 @@ impl BodyLowering<'_> {
                             asserted
                         }
                     }
-                    FirTypeOperation::SafeCast(plan) => self.safe_cast_expression(
-                        operand_id,
-                        target.get(),
-                        plan.erased,
-                        plan.trusts_smart_cast,
-                    )?,
+                    FirTypeOperation::SafeCast(plan) => {
+                        self.safe_cast_expression(operand_id, target.get(), plan)?
+                    }
                     FirTypeOperation::Is(plan) => self.type_test(
                         false,
                         operand,

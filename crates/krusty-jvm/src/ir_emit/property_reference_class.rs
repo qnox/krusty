@@ -584,7 +584,7 @@ pub(super) fn emit_prop_ref_class(
     }
     let fq = c.fq_name();
     let superclass = c.superclass();
-    let mut cw = property_reference_writer(ir, c, facade, env, opts);
+    let mut cw = property_reference_writer(ir, c, env, opts);
 
     let target = PropertyReferenceTarget::new(ir, pr, realization, facade, &fq);
     emit_property_reference_constructor(
@@ -720,7 +720,7 @@ fn emit_bound_prop_ref_class(
 ) -> Vec<u8> {
     let fq = c.fq_name();
     let superclass = c.superclass();
-    let mut cw = property_reference_writer(ir, c, facade, env, opts);
+    let mut cw = property_reference_writer(ir, c, env, opts);
 
     let realization = env
         .property_reference_realizations
@@ -844,7 +844,7 @@ fn emit_toplevel_prop_ref_class(
     let call_owner_is_interface = StaticOwner::of(pr.call_owner_internal).is_interface(ir);
     let fq = c.fq_name();
     let superclass = c.superclass();
-    let mut cw = property_reference_writer(ir, c, facade, env, opts);
+    let mut cw = property_reference_writer(ir, c, env, opts);
 
     let prop_jvm = ir_ty_to_jvm(&pr.prop_ty);
     let prop_desc = type_descriptor(prop_jvm);
@@ -1069,7 +1069,6 @@ fn emit_toplevel_prop_ref_class(
 fn property_reference_writer(
     ir: &IrFile,
     c: &krusty::ir::IrClass,
-    facade: &str,
     env: &EmitEnv,
     opts: &EmitOptions,
 ) -> ClassWriter {
@@ -1080,7 +1079,7 @@ fn property_reference_writer(
         super::enclosure::in_inline_function_scope(ir, c),
     ));
     cw.set_access(0x1000 | 0x0010 | 0x0020 | public); // SYNTHETIC | FINAL | SUPER
-    super::enclosure::enclose_class(ir, env, c, facade, &mut cw);
+    super::enclosure::enclose_class(env, c, &mut cw);
     cw
 }
 
