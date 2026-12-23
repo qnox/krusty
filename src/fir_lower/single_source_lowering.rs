@@ -43,7 +43,6 @@ pub fn lower_and_realize_counted_loops(
         IrFile::default(),
         |ir, symbols, index| {
             ir.range_runtime = symbols.range_runtime();
-            ir.number_runtime = symbols.number_runtime();
             let module = crate::backend::BackendModuleFacts::from_resolved_index(index)
                 .expect("backend facts of the lowered module");
             let classifiers = crate::backend::CheckedBackendClassifiers::new(

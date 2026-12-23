@@ -377,7 +377,6 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         suspend_funs: _,
         coroutine_runtime: _,
         range_runtime: _,
-        number_runtime: _,
         interface_delegation_forwarders: _,
         interface_delegation_origins: _,
         unlooped_tailrec: _,

@@ -400,7 +400,6 @@ pub(crate) struct PassTwoSymbols {
     pub(super) libraries: std::sync::Arc<dyn SemanticPlatform>,
     coroutine_runtime: Option<crate::ir::IrCoroutineRuntime>,
     range_runtime: crate::ir::IrRangeRuntime,
-    number_runtime: crate::ir::number_runtime::IrNumberRuntime,
     plugin_runtime: PluginRuntimeInventory,
     char_sequence_protocol: Option<crate::fir::CharSequenceProtocol>,
     enum_entries_factory: Option<crate::fir::EnumEntriesFactory>,
@@ -433,11 +432,6 @@ impl PassTwoSymbols {
     /// The declarations resolution selected for range realization.
     pub(crate) fn range_runtime(&self) -> &crate::ir::IrRangeRuntime {
         &self.range_runtime
-    }
-
-    /// The `Number` conversions resolution selected for reads of an erased generic number.
-    pub(crate) fn number_runtime(&self) -> &crate::ir::number_runtime::IrNumberRuntime {
-        &self.number_runtime
     }
 
     /// The `CharSequence` members resolution selected for a builder that reads an appended
@@ -514,12 +508,6 @@ impl SymbolTable {
         range_runtime::selected(&*self.libraries)
     }
 
-    /// The `Number` conversions the handoff selects, for tests that realize number reads.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn number_runtime(&self) -> crate::ir::number_runtime::IrNumberRuntime {
-        number_runtime::selected(&*self.libraries)
-    }
-
     pub(crate) fn libraries_for_source(
         &self,
         source: crate::fir::SourceFileId,
@@ -561,7 +549,6 @@ impl SymbolTable {
         };
         let coroutine_runtime = coroutine_runtime::selected(&*self.libraries);
         let range_runtime = range_runtime::selected(&*self.libraries);
-        let number_runtime = number_runtime::selected(&*self.libraries);
         let plugin_runtime = PluginRuntimeInventory::freeze(
             &*self.libraries,
             &self
@@ -577,7 +564,6 @@ impl SymbolTable {
             libraries: std::sync::Arc::from(self.libraries),
             coroutine_runtime,
             range_runtime,
-            number_runtime,
             plugin_runtime,
             char_sequence_protocol,
             enum_entries_factory,

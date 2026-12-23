@@ -2334,7 +2334,6 @@ pub struct IrFile {
     pub coroutine_runtime: Option<IrCoroutineRuntime>,
     /// The stdlib declarations range realization calls on its own, selected by the handoff.
     pub range_runtime: IrRangeRuntime,
-    pub number_runtime: number_runtime::IrNumberRuntime,
     /// Functions that exist only to forward an interface member to its delegate (`: I by d`).
     /// A suspend forwarder threads its own continuation into that one call. It is not a user tail
     /// call: a reference-carrier value class still forwards, and the backend checkcasts the carrier

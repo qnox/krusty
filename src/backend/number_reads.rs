@@ -43,7 +43,7 @@ pub fn realize(ir: &mut IrFile, policy: NumberReads, exact_wrapper: bool) -> Res
         }
         // The checker selects every conversion; a missing one is a compiler inconsistency, not a
         // program that keeps the read the fix replaces.
-        let Some(conversion) = ir.number_runtime.conversion(target).cloned() else {
+        let Some(conversion) = ir.range_runtime.numbers.conversion(target).cloned() else {
             return Err(format!(
                 "no `kotlin.Number` conversion was selected for a read as `{target:?}`"
             ));

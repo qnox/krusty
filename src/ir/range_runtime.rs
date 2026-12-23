@@ -32,6 +32,8 @@ pub struct IrRangeRuntime {
     /// The member `toUInt()`/`toULong()` of each unsigned class that widens to a wider one, which
     /// kotlinc's `RangeContainsLowering` converts a narrower operand with.
     pub unsigned_widenings: Vec<UnsignedWidening>,
+    /// The `kotlin.Number` conversions a read of an erased generic number calls.
+    pub numbers: super::number_runtime::IrNumberRuntime,
 }
 
 /// An unsigned class's member conversion to a wider unsigned type, as resolution selected it.
