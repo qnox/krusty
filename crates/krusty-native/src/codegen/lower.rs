@@ -17,6 +17,7 @@ mod arrays;
 use arrays::IndexCheck;
 mod boxed;
 mod c_abi;
+mod c_globals;
 mod calls;
 mod carrier;
 mod class_statics;
@@ -2311,6 +2312,17 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     && let Some(member) = self.struct_member_getter(*target) =>
             {
                 self.struct_member_read(member, *receiver, *result)
+            }
+            IrExpr::Checked(ref checked_op)
+                if let IrCheckedOperation::ExternalPropertyRead {
+                    target,
+                    receiver: None,
+                    result,
+                    ..
+                } = &**checked_op
+                    && let Some(function) = self.dereferencing_getter(*target) =>
+            {
+                self.dereferenced_c_read(&function, *result)
             }
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::ExternalPropertyWrite {

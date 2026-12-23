@@ -587,7 +587,9 @@ fn specialize_property_reference_target(
             property_type,
             ..
         } => {
-            specialize_resolved_ty(reflection_owner, bindings);
+            if let Some(owner) = reflection_owner {
+                specialize_resolved_ty(owner, bindings);
+            }
             specialize_resolved_ty(property_type, bindings);
         }
         FirPropertyReferenceTarget::External {

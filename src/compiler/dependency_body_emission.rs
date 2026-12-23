@@ -108,6 +108,7 @@ pub(super) struct DependencyUse<'s, 'a> {
 /// the last use's module, the one every earlier module of the program precedes.
 pub(super) fn emit_dependencies<B: Backend>(
     uses: &[DependencyUse<'_, '_>],
+    runtime: &[&crate::libraries::ExternalCallableRealization],
     symbols: &PassTwoSymbols,
     backend: &B,
     state: &mut B::State,
@@ -133,7 +134,7 @@ pub(super) fn emit_dependencies<B: Backend>(
                 origins: source.origins,
                 facts: module_facts,
             },
-            runtime: &[],
+            runtime,
             bound_objects: &[],
         },
         symbols,
@@ -245,10 +246,11 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         |classifier| backend.represents_dependency_classifier(classifier);
     let dispatched_classes = backend.dispatched_dependency_classes();
     // The compilation's checked graph answers for the classes every file reaches; a program of
-    // several files extends it with every selected root, so its facts cover them all.
+    // several files, or with runtime exports no file selects, extends it with every selected
+    // root, so its facts cover them all.
     let program_facts;
     let checked_facts = match uses {
-        [only] => only.file.callables.klib_dependency_facts(),
+        [only] if runtime.is_empty() => only.file.callables.klib_dependency_facts(),
         _ => {
             let mut read_objects: Vec<crate::types::TypeName> = Vec::new();
             for use_ in uses.iter().filter(|use_| use_.is_source) {
@@ -266,13 +268,8 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 &read_objects,
             ) {
                 Ok(facts) => facts,
-                Err(identity) => {
-                    diags.internal_error(
-                        Span::new(0, 0),
-                        format!(
-                            "internal error: checked KLIB body graph has no exact member facts for {identity:?}"
-                        ),
-                    );
+                Err(error) => {
+                    diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
                     return Vec::new();
                 }
             };
@@ -1299,6 +1296,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 facts: module_facts,
                 is_source: false,
             }],
+            &[],
             symbols,
             backend,
             state,
@@ -1659,7 +1657,16 @@ fn prepare_bodyless_externals(
                 }
             }
         } else {
-            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            let emitted = match crate::klib_lowering::emitted_body(bodies, &identity) {
+                Ok(emitted) => emitted,
+                Err(reason) => {
+                    prep.diags.internal_error(
+                        Span::new(0, 0),
+                        format!("internal error: invalid KLIB body {identity:?}: {reason}"),
+                    );
+                    return false;
+                }
+            };
             // A local class's superclass delegation links its constructor in the delegation
             // role, which this walk decides as the unit's linker does.
             for delegation in &emitted.superclass_delegations {
