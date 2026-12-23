@@ -79,7 +79,7 @@ impl BodyLowering<'_> {
             if accessors.setter.is_some() {
                 return unsupported("a reference to a mutable property private to its file");
             }
-            return self.emitted_property_reference(&emitted, &bound, ty);
+            return self.emitted_property_reference(&emitted, None, &bound, ty);
         }
         let getter = self.reflected_accessor(accessors.getter, false)?;
         let setter = accessors
