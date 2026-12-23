@@ -754,7 +754,10 @@ fn cyclic_parameters(names: &[String], bounds: &[Vec<Ty>]) -> Vec<Vec<usize>> {
     fn mentioned(ty: Ty, names: &[String], out: &mut Vec<usize>) {
         let ty = ty.non_null();
         if let TyKind::TyParam(name, _) = ty.kind() {
-            if let Some(position) = names.iter().position(|candidate| candidate == name.as_str()) {
+            if let Some(position) = names
+                .iter()
+                .position(|candidate| candidate == name.as_str())
+            {
                 out.push(position);
             }
         }
@@ -3050,7 +3053,10 @@ mod cyclic_parameter_tests {
     #[test]
     fn a_chain_of_dependent_parameters_has_no_cycle() {
         // E : T?, T : Any
-        let bounds = vec![vec![Ty::nullable(parameter("T"))], vec![Ty::obj("kotlin/Any")]];
+        let bounds = vec![
+            vec![Ty::nullable(parameter("T"))],
+            vec![Ty::obj("kotlin/Any")],
+        ];
         assert_eq!(
             cyclic_parameters(&names(&["E", "T"]), &bounds),
             vec![Vec::<usize>::new(), Vec::new()]
