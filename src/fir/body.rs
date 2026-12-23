@@ -48,6 +48,8 @@ mod indexed_iteration;
 pub use indexed_iteration::{FirBuiltinIterableKind, FirIndexedMembers};
 mod conversions;
 mod source_forms;
+mod statements;
+pub use statements::*;
 mod with_index;
 pub use conversions::{FirConversion, FirConversionKind};
 pub use source_forms::FirSourceForm;
@@ -769,6 +771,9 @@ pub struct FirCastPlan {
     /// The parameter names the target's function types were written with, interned in the body
     /// ([`FirBody::cast_parameter_names`]); `None` when the target spells none.
     pub parameter_names: Option<FirCastParameterNamesId>,
+    /// The type flow narrowed the operand read to, when it differs from the stored type the cast
+    /// takes the operand at.
+    pub narrowed_operand: Option<Ty>,
 }
 
 /// Resolver-finalized facts used only by runtime type tests. Casts and null assertions carry no
@@ -1404,6 +1409,7 @@ pub enum FirExprKind {
         lhs: FirExprId,
         rhs: FirExprId,
         zero_divisor: Option<crate::ir::ZeroDivisorCheck>,
+        source_operator: bool,
     },
     /// Source `==`/`!=` with the equality mode the checker selected from the static operand types.
     Equality {
@@ -1598,95 +1604,6 @@ pub struct FirIteratorContextArgument {
     pub receiver: FirReceiver,
 }
 
-/// Checked statement shapes. Assignments and convention operations are already represented as
-/// selected expression nodes, so this enum contains no source-name-based write variant.
-#[derive(Clone, Debug, PartialEq)]
-pub enum FirStatementKind {
-    Local {
-        target: LocalValueId,
-        ty: ResolvedTy,
-        mutable: bool,
-        lateinit: bool,
-        /// The source omitted an initializer (`var value: T`), so the initializer expression is
-        /// the parser's semantic zero placeholder rather than a written expression.
-        deferred: bool,
-        initializer: Option<FirExprId>,
-        conversion: Option<FirConversion>,
-    },
-    /// One initializer evaluation followed by the checker-selected component calls. A positional
-    /// underscore has neither a target nor a component expression. A name-based underscore still
-    /// carries the property read it must evaluate before discarding the value.
-    Destructure {
-        initializer: FirExprId,
-        entries: Box<[FirDestructureEntry]>,
-    },
-    /// The checker-selected superclass/peer action of a primary or secondary constructor. The
-    /// target, argument mapping, omitted defaults, and vararg packing are final; lowering only
-    /// chooses their representation.
-    ConstructorDelegation(FirConstructorCall),
-    /// Evaluate one already-resolved interface-delegate value in a named classifier's primary
-    /// constructor and store it into that delegation's generated field. The classifier and ordinal
-    /// are stable identities; lowering only materializes storage and assignment.
-    InterfaceDelegationInitializer {
-        classifier: DeclarationId,
-        delegation: u32,
-        value: FirExprId,
-    },
-    Expression(FirExprId),
-    Loop {
-        target: ControlTargetId,
-        header: FirLoopHeader,
-        body: FirExprId,
-    },
-    /// A checked local type alias has no runtime realization. All uses after this declaration already
-    /// carry their expanded semantic [`ResolvedTy`], so retaining the alias spelling or its syntax
-    /// would only reintroduce source lookup into later phases.
-    LocalTypeAlias,
-    LocalDeclaration {
-        declaration: DeclarationId,
-        captures: Box<[FirLocalClassCapture]>,
-        /// The capture fields in kotlinc's first-use order, which the JVM backend lays the
-        /// fields and constructor prefix out in. Every other phase keeps field order.
-        capture_order: Box<[u32]>,
-    },
-    LocalFunction {
-        declaration: BodyLocalCallableDeclarationId,
-        callable: LocalCallableId,
-        suspend: bool,
-        operator: bool,
-        /// The source declared this local function `tailrec`. Carried like `suspend` because it is
-        /// a fact about the DECLARATION that lowering needs and cannot recover from the body: a
-        /// self-call in a tail position looks the same whether or not the author asked for the
-        /// loop, and only this says the constant-stack promise was made.
-        tailrec: bool,
-        body: Box<FirBody>,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum FirDestructureEntry {
-    Ignored {
-        origin: OriginId,
-        /// The property read a name-based `_ = prop` must evaluate. `None` for a positional `_`,
-        /// which performs no `componentN` call.
-        component: Option<FirExprId>,
-    },
-    Binding {
-        origin: OriginId,
-        target: LocalValueId,
-        ty: ResolvedTy,
-        mutable: bool,
-        component: FirExprId,
-        conversion: Option<FirConversion>,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct FirStatement {
-    pub origin: OriginId,
-    pub kind: FirStatementKind,
-}
-
 /// One checked body unit. Its arenas are body-local and are moved as a single value into lowering;
 /// parser ids and unresolved types cannot be represented here.
 #[derive(Clone, Debug, PartialEq)]
@@ -1720,9 +1637,14 @@ pub struct FirBody {
     /// Checked execution-scope fact; nested callable bodies own their own value.
     pub(super) direct_suspension: bool,
     debug_value_names: HashMap<LocalValueId, Box<str>>,
+    /// Calls whose value carries kotlinc's `EnhancedNullability`: a Java result enhanced to not-null
+    /// by the declarations it overrides. The checker decides it for every consumer; targets realize it.
+    enhanced_results: HashSet<FirExprId>,
     /// Loop variables a destructuring `for ((a, b) in xs)` binds: compiler-generated containers
     /// that only the prepended destructuring reads, with no source identity.
     destructuring_loop_containers: HashSet<LocalValueId>,
+    /// Operand-snapshot compiler temporaries that lowering may fold when constant.
+    foldable_temporaries: HashSet<LocalValueId>,
     /// Line-only source metadata for debug output; see `debug_lines`.
     debug_lines: debug_lines::FirBodyDebugLines,
     /// Naming provenance of each expression the reference compiler realizes as a class of its own
@@ -1823,7 +1745,9 @@ impl FirBody {
             source_lambda: None,
             direct_suspension: false,
             debug_value_names: HashMap::default(),
+            enhanced_results: HashSet::default(),
             destructuring_loop_containers: HashSet::default(),
+            foldable_temporaries: HashSet::default(),
             debug_lines: Default::default(),
             generated_class_provenance: HashMap::default(),
             settled_class_names: HashMap::default(),
@@ -2041,6 +1965,14 @@ impl FirBody {
             previous.is_none(),
             "a FIR value may publish its debug name only once"
         );
+    }
+
+    pub fn mark_enhanced_result(&mut self, expression: FirExprId) {
+        self.enhanced_results.insert(expression);
+    }
+
+    pub fn is_enhanced_result(&self, expression: FirExprId) -> bool {
+        self.enhanced_results.contains(&expression)
     }
 
     pub fn debug_value_name(&self, value: LocalValueId) -> Option<&str> {
@@ -2878,6 +2810,8 @@ impl FirBody {
                 .map(|name| std::mem::size_of::<LocalValueId>() + name.len())
                 .sum::<usize>()
             + self.destructuring_loop_containers.len() * std::mem::size_of::<LocalValueId>()
+            + self.foldable_temporaries.len() * std::mem::size_of::<LocalValueId>()
+            + self.enhanced_results.len() * std::mem::size_of::<FirExprId>()
             + self.debug_lines.payload_bytes()
             + self.default_values.len() * std::mem::size_of::<FirDefaultValue>()
             + self.context_receiver_types.len() * std::mem::size_of::<ResolvedTy>()

@@ -440,6 +440,7 @@ impl BodyLowering<'_, '_, '_> {
             lhs,
             rhs,
             zero_divisor,
+            ..
         } = operation
         else {
             unreachable!("primitive binary operations are dispatched by their expression kind");

@@ -190,6 +190,19 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// The static function that fills the arguments a call of the dependency member `callee`
+    /// leaves out and calls the member through its dispatch receiver, when the member is bodyless
+    /// (an interface function) and so exports no default-argument entry of its own. `linked` is
+    /// the call's link of `callee`.
+    fn default_forwarder(
+        &mut self,
+        _ir: &mut IrFile,
+        _callee: &KlibPublicIdSignature,
+        _linked: &LinkedCallee,
+    ) -> Lowered<Option<FunId>> {
+        Ok(None)
+    }
+
     /// The same authenticated primitive call shape that dependency planning treats as a leaf.
     /// Template linkers retain their ordinary checked external-call boundary by default.
     fn common_primitive(
@@ -257,6 +270,14 @@ pub(super) trait CallLinker {
     /// Such calls must remain callable edges; only a compiler builtin without either obligation
     /// may be folded into a common-IR operation.
     fn requires_declaration(&self, callee: &KlibPublicIdSignature) -> Lowered<bool>;
+
+    /// The positions, among a call's receivers and arguments, of the operands that `callee`'s
+    /// declared contract promises non-null once the call returns normally
+    /// (`returns() implies (value != null)`), which kotlinc's smart cast reads as the bare value
+    /// afterwards. A linker that knows no contract proves none.
+    fn non_null_after_return(&self, _callee: &KlibPublicIdSignature) -> Lowered<Vec<usize>> {
+        Ok(Vec::new())
+    }
 
     /// Whether the serialized declaration of `member`, a function or a property accessor, carries
     /// a body. A function this unit declares gets its body only when its queued entry is lowered,
@@ -515,6 +536,19 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// The read-only property private to its file that a property reference names through its
+    /// getter `getter` and its `property` symbol: the delegate handle of such a property's own
+    /// getter, which the unit emits as a function of its own. A getter that does not prove the
+    /// property declines with the reason it fails; a template linker emits no such function.
+    fn link_file_private_property(
+        &mut self,
+        _ir: &mut IrFile,
+        _getter: &crate::metadata::klib_ir::KlibIrSignature,
+        _property: &KlibIrSymbol,
+    ) -> Lowered<EmittedProperty> {
+        unsupported("a reference to a property private to its file")
+    }
+
     /// The static storage of the top-level property whose backing field is `field`, which a body
     /// of that property's own library reads or writes. `None` leaves the access to the body's
     /// instance storage frame. Template linkers materialize no storage.
@@ -634,9 +668,8 @@ pub(super) struct LinkedConstructor {
     pub(super) target: ConstructorTarget,
     pub(super) declaration: super::constructor_calls::ConstructorDeclaration,
     pub(super) materialized: Option<crate::ir::IrConstructorTarget>,
-    /// The function this unit runs as an allocation of a class the target lays out itself, whose
-    /// constructor runs statements of its own after its delegation: the target's class has no
-    /// place for them, as kotlinc's has.
+    /// The local allocating entry this unit runs for the selected constructor, either a value
+    /// class construction or the template of a constructor whose storage the target lays out.
     pub(super) body: Option<crate::ir::FunId>,
 }
 
@@ -644,9 +677,9 @@ pub(super) struct LinkedConstructor {
 pub(super) struct EmittedProperty {
     /// The property's declared spelling.
     pub(super) name: Box<str>,
-    /// The emitted getter, a member of `owner`.
+    /// The emitted getter: a member of `owner`, or a top-level function when there is none.
     pub(super) getter: crate::ir::FunId,
-    pub(super) owner: Ty,
+    pub(super) owner: Option<Ty>,
     pub(super) ret: Ty,
 }
 
@@ -818,6 +851,7 @@ pub(super) struct BodyLowering<'a> {
     /// The declarations enclosing this closure whose `return`s its body may name, innermost last,
     /// with their result types: a non-local return, valid only where the closure is inlined.
     enclosing_returns: Vec<(KlibIrSymbol, Ty)>,
+    constructed_return: Option<blocks::ConstructedReturn>,
     /// The values the closures and local declarations nested in this body mention.
     nested_reads: HashSet<&'a KlibIrSymbol>,
     /// `nested_reads` was computed for this body's statements, so a local absent from it is known
@@ -858,6 +892,7 @@ impl<'a> BodyLowering<'a> {
             member_result: None,
             object_members: HashMap::default(),
             enclosing_returns: Vec::new(),
+            constructed_return: None,
             local_classes: HashMap::default(),
             local_functions: HashMap::default(),
             nested_reads: HashSet::default(),
@@ -876,6 +911,7 @@ impl<'a> BodyLowering<'a> {
         fields: &[&'a crate::metadata::klib_ir::tree::KlibIrField],
         properties: Vec<(&'a KlibIrSymbol, &'a KlibIrSymbol)>,
         value: bool,
+        explicit_receiver: Option<Ty>,
     ) -> Self {
         let declared = &self.ir.classes[class as usize].fields;
         self.instance_storage = Some(instance_storage::InstanceStorageFrame::member(
@@ -886,7 +922,7 @@ impl<'a> BodyLowering<'a> {
                 .zip(declared)
                 .map(|(field, declared)| (&field.base.symbol, declared.ty, declared.is_final())),
             properties,
-            self.header.value_receiver(),
+            explicit_receiver.or_else(|| self.header.value_receiver()),
             value,
         ));
         self
@@ -985,10 +1021,7 @@ impl<'a> BodyLowering<'a> {
                     return self.construct_declared_local_class(id);
                 }
                 let ty = self.ty(expression, "constructor call")?;
-                (
-                    self.constructor_call(access, *constructor_type_arguments, ty)?,
-                    ty,
-                )
+                return self.constructor_call(access, *constructor_type_arguments, ty);
             }
             KlibIrExprKind::DelegatingConstructorCall(_) => {
                 return unsupported("a delegating constructor call")
@@ -1786,15 +1819,18 @@ impl<'a> BodyLowering<'a> {
         {
             return self.expression(value);
         }
-        let mut value = if !member && self.header.erases_result() {
-            // An erased body leaves the smart cast of its result to a type parameter out with the
-            // parameter (`checkNotNull` returns its `value: T?` as `T` after its `null` test), and
-            // Kotlin's inliner casts the inlined result to the call's result type implicitly.
-            let lowered = self.expression(value)?;
-            self.implicit_cast_of(lowered, expected, expected)?
-        } else {
-            self.operand(value, expected)?
-        };
+        let mut value =
+            if let Some(value) = self.constructed_return_value(target, value, expected)? {
+                value
+            } else if !member && self.header.erases_result() {
+                // An erased body leaves the smart cast of its result to a type parameter out with the
+                // parameter (`checkNotNull` returns its `value: T?` as `T` after its `null` test), and
+                // Kotlin's inliner casts the inlined result to the call's result type implicitly.
+                let lowered = self.expression(value)?;
+                self.implicit_cast_of(lowered, expected, expected)?
+            } else {
+                self.operand(value, expected)?
+            };
         if !member && self.header.body_result() != self.header.result() {
             value = self.declared_value(value, self.header.result());
         }
@@ -1817,7 +1853,10 @@ impl<'a> BodyLowering<'a> {
         else {
             return Err(KlibBodyDeclineReason::ForeignReturnTarget);
         };
-        let value = self.operand(value, result)?;
+        let value = match self.constructed_return_value(target, value, result)? {
+            Some(value) => value,
+            None => self.operand(value, result)?,
+        };
         let returned = self.ir.add_expr(IrExpr::Return(Some(value)));
         let depth = u32::try_from(frames + 1).expect("a closure nesting fits u32");
         self.ir.checked_return_depths.insert(returned, depth);

@@ -317,47 +317,6 @@ impl ProductionSignatureSemantics<'_> {
         self.classifier_types.get(&owner).copied().map(Ty::obj_name)
     }
 
-    fn contextual_callable_reference_type(
-        &self,
-        scope: crate::fir::SignatureScope,
-        natural_parameters: &[Ty],
-        result: Ty,
-        expected: Option<crate::fir::ResolvedTy>,
-    ) -> Result<Option<crate::fir::ResolvedTy>, crate::fir::DiagnosticId> {
-        let Some(expected) = expected else {
-            return Ok(None);
-        };
-        let TyKind::Fun(expected) = expected.get().non_null().kind() else {
-            return Err(Self::failure());
-        };
-        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-        let source = self.source_over(&module);
-        let oracle = crate::symbol_resolver::SourceOracle(&source);
-        let context = crate::assignable::TyCtx::new();
-        if !super::callable_reference_selection::is_compatible(
-            natural_parameters,
-            result,
-            false,
-            expected,
-            true,
-            |actual, target| crate::assignable::is_subtype(&context, &oracle, actual, target),
-        ) {
-            return Err(Self::failure());
-        }
-        let plan: Vec<_> = (0..natural_parameters.len())
-            .map(super::callable_reference_selection::AdaptedRefArgument::Value)
-            .collect();
-        let contextual = super::callable_reference_selection::realize_expected_shape(
-            expected,
-            natural_parameters,
-            result,
-            &plan,
-        );
-        crate::fir::ResolvedTy::new(contextual)
-            .map(Some)
-            .map_err(|_| Self::failure())
-    }
-
     pub(super) fn declaration_extension_receiver(
         &self,
         declaration: crate::fir::DeclarationId,
@@ -549,17 +508,6 @@ impl ProductionSignatureSemantics<'_> {
         };
         let report = crate::diagnostic_wording::uninitialized_variable(spelling);
         self.record_source_finding_at(owner, (file, span), report.into(), None)
-    }
-
-    fn record_unresolved_reference_at(
-        &self,
-        declaration: crate::fir::DeclarationId,
-        source: crate::fir::SourceFileId,
-        span: Span,
-        spelling: &str,
-    ) -> crate::fir::DiagnosticId {
-        let report = crate::diagnostic_wording::unresolved_reference(spelling);
-        self.record_source_finding_at(declaration, (source.raw(), span), report.into(), None)
     }
 
     fn record_top_level_context_call_failure(
@@ -765,7 +713,7 @@ impl ProductionSignatureSemantics<'_> {
         source: crate::fir::SourceFileId,
         span: Span,
         identity: crate::diag::DiagnosticIdentity,
-        message: String,
+        finding: impl Into<crate::diag::Finding>,
     ) -> crate::fir::DiagnosticId {
         let file = source.raw();
         let mut diagnostics = self.diagnostics.borrow_mut();
@@ -779,7 +727,7 @@ impl ProductionSignatureSemantics<'_> {
             declaration,
             file,
             span,
-            message,
+            finding.into(),
             identity,
         ));
         crate::fir::DiagnosticId::from_raw(diagnostics.len() as u32)

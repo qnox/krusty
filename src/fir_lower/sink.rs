@@ -1634,6 +1634,7 @@ impl<'a> CommonIrBodySink<'a> {
             .and_then(|root| body.statement(*root))
             .map_or(OriginId::from_raw(0), |statement| statement.origin);
         let expected_result = self.ir.functions[function as usize].ret;
+        let header_line = body.header_line();
         let close_line = body.close_line();
         let lowered = lower_body_with_context(body, index, self.ir, &mut self.lowering_context)
             .map_err(FirFileLoweringFailure::Body)?;
@@ -1738,6 +1739,9 @@ impl<'a> CommonIrBodySink<'a> {
             self.ir.facts_mut(function).continuation_ordinal = Some(ordinal);
         }
         self.ir.functions[function as usize].body = Some(body);
+        if header_line != 0 && self.ir.function_position(function).signature_line.is_none() {
+            self.ir.function_position_mut(function).signature_line = Some(header_line);
+        }
         if close_line != 0 {
             self.ir.function_position_mut(function).close_line = Some(close_line);
         }
