@@ -93,6 +93,10 @@ pub struct Bridge {
     /// not come from an override edge leave this absent. A backend may attach ABI policy to this
     /// identity without recovering the declaration from `name`.
     pub overridden_owner: Option<TypeName>,
+    /// Whether the overridden declaration comes from a dependency rather than the current module,
+    /// which controls how the JVM debug-info boundary spells anonymous context parameters on the
+    /// bridge's `LocalVariableTable`.
+    pub overridden_is_external: bool,
     /// Provider-normalized collection ABI role of the exact overridden declaration.
     pub collection_barrier: Option<crate::libraries::CollectionBarrier>,
     /// The parameters visible on this bridge, one per erased parameter. These are frozen before a

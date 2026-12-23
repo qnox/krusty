@@ -2390,7 +2390,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             // source omitted the redundant `open` modifier.
                             is_open: property_header.flags.has(DeclarationFlags::OPEN)
                                 || property_header.flags.has(DeclarationFlags::ABSTRACT),
-                            context_params,
+                            context_params: symbolic_context_params,
                             context_param_names: property_header
                                 .context_parameters
                                 .iter()

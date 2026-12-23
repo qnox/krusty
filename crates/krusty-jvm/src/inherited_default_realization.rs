@@ -212,6 +212,13 @@ pub(crate) fn inherited_default_bridges(
             kind,
             target_function: None,
             overridden_owner: Some(default.declaring_interface),
+            overridden_is_external: matches!(
+                default.function,
+                Some(krusty::fir::ResolvedFunctionOverrideTarget::External(_))
+            ) || matches!(
+                default.accessor,
+                Some(krusty::fir::ResolvedPropertyOverrideTarget::External(_))
+            ),
             collection_barrier: None,
             parameters: default
                 .parameter_identities

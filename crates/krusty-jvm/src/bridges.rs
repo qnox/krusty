@@ -336,7 +336,7 @@ fn declaration_order(
 }
 
 /// The name a bridge for a dependency's member function starts from.
-pub(super) fn external_function_name(
+fn external_function_name(
     ir: &IrFile,
     callables: &krusty::backend::CheckedBackendCallables,
     target: krusty::fir::ExternalCallableId,
@@ -361,7 +361,7 @@ pub(super) fn external_function_name(
     external_method_name(callables, target)
 }
 
-pub(super) fn external_method_name(
+fn external_method_name(
     callables: &krusty::backend::CheckedBackendCallables,
     target: krusty::fir::ExternalCallableId,
 ) -> Result<String, SkipReason> {
@@ -842,6 +842,10 @@ fn superclass_method_bridges(
         {
             return Err(SkipReason::Bridges);
         }
+        let overridden_is_external = matches!(
+            edge.overridden,
+            krusty::fir::ResolvedFunctionOverrideTarget::External(_)
+        );
         let parameters: Vec<BridgeParameter> = parameter_identities
             .into_iter()
             .zip(declared_parameters)
@@ -860,6 +864,7 @@ fn superclass_method_bridges(
             if existing.collection_barrier.is_none() && edge.collection_barrier.is_some() {
                 existing.collection_barrier = edge.collection_barrier;
                 existing.overridden_owner = Some(edge.overridden_owner);
+                existing.overridden_is_external = overridden_is_external;
                 existing.parameters = parameters;
             }
             continue;
@@ -901,6 +906,7 @@ fn superclass_method_bridges(
             kind: BridgeKind::Function,
             target_function: own_fid,
             overridden_owner: Some(edge.overridden_owner),
+            overridden_is_external,
             collection_barrier: edge.collection_barrier,
             parameters,
             name: bridge_name,
@@ -977,7 +983,7 @@ fn property_bridges(
                     .unwrap_or_else(|| source_getter.clone())
             }
             krusty::fir::ResolvedPropertyOverrideTarget::External(target) => {
-                external_method_name(callables, target)?
+                external_function_name(ir, callables, target)?
             }
         };
         let target_getter = if let Some(function) = edge.implementation_getter {
@@ -990,7 +996,7 @@ fn property_bridges(
                         .unwrap_or_else(|| source_getter.clone())
                 }
                 krusty::fir::ResolvedPropertyOverrideTarget::External(target) => {
-                    external_method_name(callables, target)?
+                    external_function_name(ir, callables, target)?
                 }
             }
         };
@@ -1034,45 +1040,41 @@ fn property_bridges(
         let implementation_receiver = edge.implementation_receiver.map(bridge_erasure);
         let getter_results =
             PropertyGetterResults::of(ir, callables, target, edge, override_results)?;
-        let contexts = if target.active_cid.is_some() {
-            context_parameter_types(ir, edge.implementation)
-        } else {
-            edge.implementation_contexts.clone()
-        };
-        // An accessor of a property with context parameters takes them before its value, so the
-        // accessor bridges below, which take the value alone, cannot stand in for it. Where the
-        // override and the declaration agree on every erased type, the override's own accessors
-        // already have the declaration's descriptors and nothing bridges.
-        if !contexts.is_empty()
+        let declared_contexts: Vec<Ty> = edge
+            .declared_contexts
+            .iter()
+            .copied()
+            .map(bridge_erasure)
+            .collect();
+        let implementation_contexts: Vec<Ty> = edge
+            .implementation_contexts
+            .iter()
+            .copied()
+            .map(bridge_erasure)
+            .collect();
+        let same_contexts =
+            same_erased_parameter_descriptors(&declared_contexts, &implementation_contexts);
+        // As for a function: `Z` over `Z?` shares a descriptor before value classes are erased,
+        // but each getter is named by its own value-class result (`getP-<hash>()I` beside the
+        // supertype's `getP-<other hash>()LZ;`), so the supertype's getter needs its bridge.
+        if same_contexts
             && krusty::jvm::names::same_type_descriptor(
-                getter_results.declared,
-                getter_results.implementation,
+                bridge_erasure(getter_results.declared),
+                bridge_erasure(getter_results.implementation),
             )
             && !value_class_result_difference(
                 ir,
                 getter_results.declared,
                 getter_results.implementation,
             )
-        {
-            continue;
-        }
-        // As for a function: `Z` over `Z?` shares a descriptor before value classes are erased,
-        // but each getter is named by its own value-class result (`getP-<hash>()I` beside the
-        // supertype's `getP-<other hash>()LZ;`), so the supertype's getter needs its bridge.
-        if krusty::jvm::names::same_type_descriptor(
-            getter_results.declared,
-            getter_results.implementation,
-        ) && !value_class_result_difference(
-            ir,
-            getter_results.declared,
-            getter_results.implementation,
-        ) && match (declared_receiver, implementation_receiver) {
-            (None, None) => true,
-            (Some(declared), Some(implementation)) => {
-                krusty::jvm::names::same_type_descriptor(declared, implementation)
+            && match (declared_receiver, implementation_receiver) {
+                (None, None) => true,
+                (Some(declared), Some(implementation)) => {
+                    krusty::jvm::names::same_type_descriptor(declared, implementation)
+                }
+                _ => false,
             }
-            _ => false,
-        } && bridge_getter == target_getter
+            && bridge_getter == target_getter
             && !internal_getter_bridge
             && !internal_setter_bridge
         {
@@ -1081,10 +1083,12 @@ fn property_bridges(
         // A Kotlin superclass that already overrides the getter owns its final special bridge;
         // this class keeps only an erased bridge whose descriptor is not that final method, which
         // the inherited-bridge pass decides.
-        let bridge_descriptor = method_descriptor(
-            &declared_receiver.into_iter().collect::<Vec<_>>(),
-            bridge_erasure(getter_results.declared),
-        );
+        let mut descriptor_params = declared_contexts;
+        if let Some(receiver) = declared_receiver {
+            descriptor_params.push(receiver);
+        }
+        let bridge_descriptor =
+            method_descriptor(&descriptor_params, bridge_erasure(getter_results.declared));
         if bridge_getter != target_getter
             && inherited::inherits_final_special_bridge(
                 ir,
@@ -1114,6 +1118,20 @@ fn property_bridges(
                 krusty::fir::ResolvedPropertyOverrideTarget::External(_) => u32::MAX,
             }),
         };
+        let setter_target = edge
+            .implementation_setter
+            .map(|function| ir.functions[function as usize].name.clone())
+            .unwrap_or_else(|| property_setter_name(&edge.name));
+        let names = PropertyBridgeNames {
+            getter_name: bridge_getter,
+            getter_target: target_getter,
+            setter_target,
+            internal_getter: internal_getter_bridge,
+            internal_setter: internal_setter_bridge,
+            overridden_getter_internal,
+            overridden_setter_internal,
+            declared_here,
+        };
         let pushed_before = sink.bridges.len();
         if let (Some(declared), Some(implementation)) =
             (edge.declared_receiver, edge.implementation_receiver)
@@ -1121,45 +1139,15 @@ fn property_bridges(
             push_member_extension_accessor_bridges(
                 ir,
                 target,
-                sink.bridges,
                 edge,
-                declared,
-                implementation,
-            );
-            let pushed = sink.bridges.len() - pushed_before;
-            sink.order.resize(sink.order.len() + pushed, position);
-            sink.meta.resize(
-                sink.meta.len() + pushed,
-                DerivedBridgeMeta {
-                    declared_here,
-                    module_internal_overridden: false,
-                    physical_name: false,
-                },
-            );
-            continue;
+                (declared, implementation),
+                getter_results,
+                names,
+                sink,
+            )?;
+        } else {
+            push_property_bridge(ir, target, edge, getter_results, names, sink)?;
         }
-        let setter_target = edge
-            .implementation_setter
-            .map(|function| ir.functions[function as usize].name.clone())
-            .unwrap_or_else(|| property_setter_name(&edge.name));
-        push_property_bridge(
-            ir,
-            target,
-            edge,
-            getter_results,
-            PropertyBridgeNames {
-                getter_name: bridge_getter,
-                getter_target: target_getter,
-                setter_target,
-                internal_getter: internal_getter_bridge,
-                internal_setter: internal_setter_bridge,
-                overridden_getter_internal,
-                overridden_setter_internal,
-                declared_here,
-                contexts,
-            },
-            sink,
-        )?;
         sink.order.resize(
             sink.order.len() + sink.bridges.len() - pushed_before,
             position,
@@ -1183,36 +1171,79 @@ pub(super) fn value_class_result_difference(ir: &IrFile, declared: Ty, implement
         })
 }
 
-/// The context parameters the module property `target` declares, which its accessors take before
-/// the value.
-fn context_parameter_types(
-    ir: &IrFile,
-    target: krusty::fir::ResolvedPropertyOverrideTarget,
-) -> Vec<Ty> {
-    match target {
-        krusty::fir::ResolvedPropertyOverrideTarget::Module(property) => {
-            match ir.local_property_layouts.get(&property) {
-                Some(krusty::ir::IrLocalPropertyLayout::Member {
-                    context_parameters, ..
-                }) => context_parameters.clone(),
-                _ => Vec::new(),
-            }
-        }
-        krusty::fir::ResolvedPropertyOverrideTarget::External(_) => Vec::new(),
+fn same_erased_parameter_descriptors(left: &[Ty], right: &[Ty]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(&a, &b)| {
+            krusty::jvm::names::same_type_descriptor(bridge_erasure(a), bridge_erasure(b))
+        })
+}
+
+fn edge_context_parameters(
+    edge: &krusty::ir::IrPropertyOverride,
+) -> Result<(Vec<BridgeParameter>, Vec<Ty>), SkipReason> {
+    if edge.declared_context_identities.len() != edge.declared_contexts.len()
+        || edge.declared_contexts.len() != edge.implementation_contexts.len()
+    {
+        return Err(SkipReason::Bridges);
+    }
+    let parameters = edge
+        .declared_contexts
+        .iter()
+        .zip(&edge.declared_context_identities)
+        .map(|(ty, identity)| BridgeParameter {
+            identity: identity.clone(),
+            semantic: *ty,
+        })
+        .collect();
+    let erased = edge
+        .declared_contexts
+        .iter()
+        .copied()
+        .map(bridge_erasure)
+        .collect();
+    Ok((parameters, erased))
+}
+
+fn property_derived_meta(
+    edge: &krusty::ir::IrPropertyOverride,
+    declared_here: bool,
+    accessor_internal: bool,
+) -> DerivedBridgeMeta {
+    let overridden_is_module = matches!(
+        edge.overridden,
+        krusty::fir::ResolvedPropertyOverrideTarget::Module(_)
+    );
+    DerivedBridgeMeta {
+        declared_here,
+        module_internal_overridden: accessor_internal && overridden_is_module,
+        physical_name: accessor_internal && !overridden_is_module,
     }
 }
 
-/// A member-extension property's accessors are ordinary methods taking the receiver
-/// (`getX(receiver)`, `setX(receiver, value)`), so their bridges have the function shape: the
-/// overridden declaration's erased receiver and type delegating to the implementation's accessors.
+/// A member-extension property's accessors are ordinary methods taking any context parameters
+/// before the receiver (`getX(contexts..., receiver)`, `setX(contexts..., receiver, value)`), so
+/// their bridges have the function shape: the overridden declaration's erased context parameters,
+/// receiver, and type delegating to the implementation's accessors.
 fn push_member_extension_accessor_bridges(
     ir: &IrFile,
     target: &BridgeTargetClass<'_>,
-    bridges: &mut Vec<Bridge>,
     edge: &krusty::ir::IrPropertyOverride,
-    declared_receiver: Ty,
-    implementation_receiver: Ty,
-) {
+    (declared_receiver, implementation_receiver): (Ty, Ty),
+    getter_results: PropertyGetterResults,
+    names: PropertyBridgeNames,
+    sink: &mut DerivedBridgeSink<'_>,
+) -> Result<(), SkipReason> {
+    let (context_parameters, erased_declared_contexts) = edge_context_parameters(edge)?;
+    let same_contexts =
+        same_erased_parameter_descriptors(&erased_declared_contexts, &edge.implementation_contexts);
+    let overridden_is_external = matches!(
+        edge.overridden,
+        krusty::fir::ResolvedPropertyOverrideTarget::External(_)
+    );
+    let same_receiver = krusty::jvm::names::same_type_descriptor(
+        bridge_erasure(declared_receiver),
+        bridge_erasure(implementation_receiver),
+    );
     let own = |accessor: Option<u32>| {
         target
             .active_cid
@@ -1222,54 +1253,139 @@ fn push_member_extension_accessor_bridges(
         own(edge.implementation_getter),
         own(edge.implementation_setter),
     );
-    let receiver = BridgeParameter {
+    let receiver_param = BridgeParameter {
         identity: krusty::fir::ResolvedParameterIdentity::ExtensionReceiver,
         semantic: declared_receiver,
     };
-    let accessor = |name, target_function, erased_ret, concrete_ret| Bridge {
-        kind: BridgeKind::Function,
-        target_function,
-        overridden_owner: None,
-        collection_barrier: None,
-        parameters: vec![receiver.clone()],
-        name,
-        erased_params: vec![bridge_erasure(declared_receiver)],
-        erased_ret,
-        concrete_params: vec![implementation_receiver],
-        concrete_ret,
-        target_ret: None,
-        barrier_plan: None,
-        special: false,
-        module_name_bridge: false,
-        target_name: None,
-        property_implementation: None,
-        suspends: false,
-    };
-    let mut accessors = vec![accessor(
-        property_getter_name(&edge.name),
-        getter,
-        bridge_erasure(edge.declared_type),
-        edge.implementation_type,
-    )];
-    if let (Some(value), true) = (&edge.overridden_setter_value, edge.implementation_mutable) {
-        let mut setter = accessor(property_setter_name(&edge.name), setter, Ty::Unit, Ty::Unit);
-        setter.parameters.push(BridgeParameter {
-            identity: value.clone(),
-            semantic: edge.declared_type,
+    let getter_parameters: Vec<BridgeParameter> = context_parameters
+        .into_iter()
+        .chain(std::iter::once(receiver_param))
+        .collect();
+    let erased_getter_params: Vec<Ty> = erased_declared_contexts
+        .into_iter()
+        .chain(std::iter::once(bridge_erasure(declared_receiver)))
+        .collect();
+    let concrete_getter_params: Vec<Ty> = edge
+        .implementation_contexts
+        .iter()
+        .copied()
+        .chain(std::iter::once(implementation_receiver))
+        .collect();
+    let erased_getter_ret = bridge_erasure(getter_results.declared);
+    let has_getter = (!names.internal_getter
+        && names.getter_name == names.getter_target
+        && same_contexts
+        && same_receiver
+        && krusty::jvm::names::same_type_descriptor(
+            erased_getter_ret,
+            bridge_erasure(getter_results.implementation),
+        )
+        && !value_class_result_difference(
+            ir,
+            getter_results.declared,
+            getter_results.implementation,
+        ))
+        || sink.bridges.iter().any(|existing| {
+            existing.name == names.getter_name
+                && same_erased_parameter_descriptors(&existing.erased_params, &erased_getter_params)
+                && krusty::jvm::names::same_type_descriptor(
+                    bridge_erasure(existing.erased_ret),
+                    erased_getter_ret,
+                )
         });
-        setter
-            .erased_params
-            .push(bridge_erasure(edge.declared_type));
-        setter.concrete_params.push(edge.implementation_type);
-        accessors.push(setter);
+    if !has_getter {
+        let target_name = (names.internal_getter || names.getter_name != names.getter_target)
+            .then_some(names.getter_target);
+        sink.meta.push(property_derived_meta(
+            edge,
+            names.declared_here,
+            names.overridden_getter_internal,
+        ));
+        sink.bridges.push(Bridge {
+            kind: BridgeKind::Function,
+            target_function: getter,
+            overridden_owner: None,
+            overridden_is_external,
+            collection_barrier: None,
+            parameters: getter_parameters.clone(),
+            name: names.getter_name.clone(),
+            erased_params: erased_getter_params.clone(),
+            erased_ret: erased_getter_ret,
+            concrete_params: concrete_getter_params.clone(),
+            concrete_ret: getter_results.implementation,
+            target_ret: None,
+            barrier_plan: None,
+            special: false,
+            module_name_bridge: names.internal_getter,
+            target_name,
+            property_implementation: None,
+            suspends: false,
+        });
     }
-    for bridge in accessors {
-        if !bridges.iter().any(|existing| {
-            existing.name == bridge.name && existing.erased_params == bridge.erased_params
-        }) {
-            bridges.push(bridge);
-        }
+    let Some(value) = edge
+        .overridden_setter_value
+        .clone()
+        .filter(|_| edge.implementation_mutable)
+    else {
+        return Ok(());
+    };
+    let sname = setter_name_with_getter_suffix(&edge.name, &names.getter_name);
+    let erased_setter_value = bridge_erasure(edge.declared_type);
+    let erased_setter_params: Vec<Ty> = erased_getter_params
+        .into_iter()
+        .chain(std::iter::once(erased_setter_value))
+        .collect();
+    let has_setter = (!names.internal_setter
+        && sname == names.setter_target
+        && same_contexts
+        && same_receiver
+        && krusty::jvm::names::same_type_descriptor(
+            erased_setter_value,
+            bridge_erasure(edge.implementation_type),
+        ))
+        || sink.bridges.iter().any(|existing| {
+            existing.name == sname
+                && same_erased_parameter_descriptors(&existing.erased_params, &erased_setter_params)
+        });
+    if !has_setter {
+        let setter_target_name =
+            (names.internal_setter || sname != names.setter_target).then_some(names.setter_target);
+        sink.meta.push(property_derived_meta(
+            edge,
+            names.declared_here,
+            names.overridden_setter_internal,
+        ));
+        sink.bridges.push(Bridge {
+            kind: BridgeKind::Function,
+            target_function: setter,
+            overridden_owner: None,
+            overridden_is_external,
+            collection_barrier: None,
+            parameters: getter_parameters
+                .into_iter()
+                .chain(std::iter::once(BridgeParameter {
+                    identity: value,
+                    semantic: edge.declared_type,
+                }))
+                .collect(),
+            name: sname,
+            erased_params: erased_setter_params,
+            erased_ret: Ty::Unit,
+            concrete_params: concrete_getter_params
+                .into_iter()
+                .chain(std::iter::once(edge.implementation_type))
+                .collect(),
+            concrete_ret: Ty::Unit,
+            target_ret: None,
+            barrier_plan: None,
+            special: false,
+            module_name_bridge: names.internal_setter,
+            target_name: setter_target_name,
+            property_implementation: None,
+            suspends: false,
+        });
     }
+    Ok(())
 }
 
 /// `getV$main` or `getP-HASH$lib1` shares its suffix with `setV$main` / `setP-HASH$lib1`.
@@ -1295,8 +1411,6 @@ struct PropertyBridgeNames {
     overridden_getter_internal: bool,
     overridden_setter_internal: bool,
     declared_here: bool,
-    /// The context parameters both accessors take before the value, which a bridge forwards.
-    contexts: Vec<Ty>,
 }
 
 fn push_property_bridge(
@@ -1316,27 +1430,14 @@ fn push_property_bridge(
         overridden_getter_internal,
         overridden_setter_internal,
         declared_here,
-        contexts,
     } = names;
-    // The bridge names its context parameters after the overridden property's declaration, so the
-    // checked edge must carry one identity per context.
-    if edge.declared_context_identities.len() != contexts.len() {
-        return Err(SkipReason::Bridges);
-    }
-    let context_parameters = || {
-        contexts
-            .iter()
-            .zip(&edge.declared_context_identities)
-            .map(|(ty, identity)| BridgeParameter {
-                identity: identity.clone(),
-                semantic: *ty,
-            })
-            .collect::<Vec<_>>()
-    };
-    let erased_contexts = contexts
-        .iter()
-        .map(|ty| bridge_erasure(*ty))
-        .collect::<Vec<_>>();
+    let (context_parameters, erased_declared_contexts) = edge_context_parameters(edge)?;
+    let same_contexts =
+        same_erased_parameter_descriptors(&erased_declared_contexts, &edge.implementation_contexts);
+    let overridden_is_external = matches!(
+        edge.overridden,
+        krusty::fir::ResolvedPropertyOverrideTarget::External(_)
+    );
     let own = |accessor: Option<u32>| {
         target
             .active_cid
@@ -1349,14 +1450,26 @@ fn push_property_bridge(
     // A boxed getter can need one bridge per overridden slot (`getSize()I` for an `Int` slot and
     // `getSize()Object` for a type parameter's), so a recorded bridge covers this one only when its
     // descriptor is the same.
-    let has_getter = sink.bridges.iter().any(|b| {
-        b.name == getter_name
-            && b.erased_params.len() == contexts.len()
-            && krusty::jvm::names::same_type_descriptor(
-                bridge_erasure(b.erased_ret),
-                bridge_erasure(getter_results.declared),
-            )
-    });
+    let has_getter = (!internal_getter_bridge
+        && getter_name == getter_target
+        && same_contexts
+        && krusty::jvm::names::same_type_descriptor(
+            bridge_erasure(getter_results.declared),
+            bridge_erasure(getter_results.implementation),
+        )
+        && !value_class_result_difference(
+            ir,
+            getter_results.declared,
+            getter_results.implementation,
+        ))
+        || sink.bridges.iter().any(|b| {
+            b.name == getter_name
+                && same_erased_parameter_descriptors(&b.erased_params, &erased_declared_contexts)
+                && krusty::jvm::names::same_type_descriptor(
+                    bridge_erasure(b.erased_ret),
+                    bridge_erasure(getter_results.declared),
+                )
+        });
     if !has_getter {
         let target_name =
             (internal_getter_bridge || getter_name != getter_target).then_some(getter_target);
@@ -1370,25 +1483,22 @@ fn push_property_bridge(
             && !overridden_getter_internal
             && !target.is_value
             && getter_name != property_getter_name(&edge.name);
-        let overridden_is_module = matches!(
-            edge.overridden,
-            krusty::fir::ResolvedPropertyOverrideTarget::Module(_)
-        );
-        sink.meta.push(DerivedBridgeMeta {
+        sink.meta.push(property_derived_meta(
+            edge,
             declared_here,
-            module_internal_overridden: overridden_getter_internal && overridden_is_module,
-            physical_name: overridden_getter_internal && !overridden_is_module,
-        });
+            overridden_getter_internal,
+        ));
         sink.bridges.push(Bridge {
             kind: BridgeKind::PropertyGetter,
             target_function: getter,
             overridden_owner: None,
+            overridden_is_external,
             collection_barrier: None,
-            parameters: context_parameters(),
+            parameters: context_parameters.clone(),
             name: getter_name.clone(),
-            erased_params: erased_contexts.clone(),
+            erased_params: erased_declared_contexts.clone(),
             erased_ret: getter_results.declared,
-            concrete_params: contexts.clone(),
+            concrete_params: edge.implementation_contexts.clone(),
             concrete_ret: getter_results.implementation,
             target_ret: None,
             barrier_plan: None,
@@ -1415,35 +1525,36 @@ fn push_property_bridge(
     // bridge afterwards. It has to be recorded now, with `target_name` equal to that Kotlin name,
     // or the value-class retain drops it as a duplicate of the public setter.
     let sname = setter_name_with_getter_suffix(&edge.name, &getter_name);
+    let erased_setter_params: Vec<Ty> = erased_declared_contexts
+        .into_iter()
+        .chain(std::iter::once(setter_param))
+        .collect();
     let has_setter = (!internal_setter_bridge
         && sname == setter_target
-        && krusty::jvm::names::same_type_descriptor(setter_param, edge.implementation_type))
+        && same_contexts
+        && krusty::jvm::names::same_type_descriptor(
+            setter_param,
+            bridge_erasure(edge.implementation_type),
+        ))
         || sink.bridges.iter().any(|b| {
             b.name == sname
-                && b.erased_params.len() == contexts.len() + 1
-                && krusty::jvm::names::same_type_descriptor(
-                    bridge_erasure(b.erased_params[contexts.len()]),
-                    setter_param,
-                )
+                && same_erased_parameter_descriptors(&b.erased_params, &erased_setter_params)
         });
     if !has_setter {
         let setter_target_name =
             (internal_setter_bridge || sname != setter_target).then_some(setter_target);
-        let overridden_is_module = matches!(
-            edge.overridden,
-            krusty::fir::ResolvedPropertyOverrideTarget::Module(_)
-        );
-        sink.meta.push(DerivedBridgeMeta {
+        sink.meta.push(property_derived_meta(
+            edge,
             declared_here,
-            module_internal_overridden: overridden_setter_internal && overridden_is_module,
-            physical_name: overridden_setter_internal && !overridden_is_module,
-        });
+            overridden_setter_internal,
+        ));
         sink.bridges.push(Bridge {
             kind: BridgeKind::PropertySetter,
             target_function: setter,
             overridden_owner: None,
+            overridden_is_external,
             collection_barrier: None,
-            parameters: context_parameters()
+            parameters: context_parameters
                 .into_iter()
                 .chain([BridgeParameter {
                     identity: value,
@@ -1451,13 +1562,10 @@ fn push_property_bridge(
                 }])
                 .collect(),
             name: sname,
-            erased_params: contexts
-                .iter()
-                .copied()
-                .chain([edge.declared_type])
-                .collect(),
+            erased_params: erased_setter_params,
             erased_ret: Ty::Unit,
-            concrete_params: contexts
+            concrete_params: edge
+                .implementation_contexts
                 .iter()
                 .copied()
                 .chain([edge.implementation_type])
@@ -1536,5 +1644,546 @@ fn property_implementation(
             Some(BridgePropertyImplementation { property, accessor })
         }
         krusty::fir::ResolvedPropertyOverrideTarget::External(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{derive_bridges, BridgeKind, IrFile, OverrideBridgeFacts, SuperclassSources, Ty};
+    use crate::abstract_builtin_overrides::AbstractBuiltinOverrides;
+    use crate::checked_classifiers::CheckedClassifiers;
+    use crate::function_argument_arrays::FunctionArgumentArrays;
+    use crate::ir_emit::JvmDefaultMode;
+    use crate::override_results::box_scalar_override_results;
+    use crate::property_realizations::PropertyRealizations;
+    use krusty::backend::{
+        BackendClassifierFact, BackendClassifierSource, BackendModuleFacts, CheckedBackendCallables,
+    };
+    use krusty::fir::{
+        DeclarationFlags, DeclarationId, PropertyId, ResolvedParameterIdentity,
+        ResolvedPropertyOverrideTarget,
+    };
+    use krusty::ir::{
+        IrCheckedProperty, IrClass, IrFunction, IrLocalPropertyLayout, IrPropertyOverride,
+    };
+    use krusty::jvm::classpath::Classpath;
+    use krusty::types::{type_name, Visibility};
+    use std::sync::Arc;
+
+    struct NoClassifiers;
+
+    impl BackendClassifierSource for NoClassifiers {
+        fn classifier(&self, _: krusty::types::TypeName) -> Option<Arc<BackendClassifierFact>> {
+            None
+        }
+    }
+
+    fn member_function(name: &str, params: Vec<Ty>, ret: Ty) -> IrFunction {
+        IrFunction {
+            name: name.to_string(),
+            params,
+            ret,
+            body: None,
+            is_static: false,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        }
+    }
+
+    fn record_checked_property(
+        ir: &mut IrFile,
+        property: PropertyId,
+        class: u32,
+        name: &str,
+        ty: Ty,
+        mutable: bool,
+    ) {
+        let mut flags = DeclarationFlags::default().with(DeclarationFlags::OVERRIDE, true);
+        if mutable {
+            flags = flags.with(DeclarationFlags::MUTABLE, true);
+        }
+        ir.checked_properties.insert(
+            property,
+            IrCheckedProperty {
+                declaration: DeclarationId::from_raw(property.raw()),
+                declaration_source: None,
+                annotations: Box::default(),
+                diagnostic_span: None,
+                getter_diagnostic_span: None,
+                setter_diagnostic_span: None,
+                source_order: property.raw(),
+                decl_line: 1,
+                decl_start_line: 1,
+                accessor_lines: Default::default(),
+                initialization_order: None,
+                class: Some(class),
+                name: name.to_string(),
+                ty,
+                storage_ty: None,
+                visibility: Visibility::Public,
+                flags,
+                initializer: None,
+                has_constant_initializer: false,
+                script_effect: false,
+                delegate: None,
+                delegate_plan: None,
+                getter: None,
+                setter: None,
+                getter_declaration: None,
+                setter_declaration: None,
+                getter_inline: false,
+                setter_inline: false,
+            },
+        );
+    }
+
+    #[test]
+    fn context_property_overrides_derive_bridges_for_plain_and_member_extension_accessors() {
+        let any = Ty::obj("kotlin/Any");
+        let nullable_any = Ty::nullable(any);
+        let t_param = Ty::ty_param("T", nullable_any);
+        let v_param = Ty::ty_param("V", nullable_any);
+        let r_param = Ty::ty_param("R", nullable_any);
+        let string = Ty::obj("kotlin/String");
+        let char_sequence = Ty::obj("java/lang/CharSequence");
+        let base_owner = type_name("sample/Base");
+        let child_owner = type_name("sample/Child");
+
+        let mut ir = IrFile::default();
+        let mut child = IrClass::synthetic(child_owner);
+        child.is_source_declared = true;
+        child.superclass = base_owner;
+
+        let plain_getter = ir.add_fun(member_function("getPlainVar", vec![string], Ty::Int));
+        let plain_setter = ir.add_fun(member_function(
+            "setPlainVar",
+            vec![string, Ty::Int],
+            Ty::Unit,
+        ));
+        let ext_getter = ir.add_fun(member_function(
+            "getExtVar",
+            vec![string, char_sequence],
+            Ty::Int,
+        ));
+        let ext_setter = ir.add_fun(member_function(
+            "setExtVar",
+            vec![string, char_sequence, Ty::Int],
+            Ty::Unit,
+        ));
+        let same_ext_getter = ir.add_fun(member_function(
+            "getSameExtVar",
+            vec![string, string],
+            Ty::Int,
+        ));
+        let same_ext_setter = ir.add_fun(member_function(
+            "setSameExtVar",
+            vec![string, string, Ty::Int],
+            Ty::Unit,
+        ));
+        child.methods.extend([
+            plain_getter,
+            plain_setter,
+            ext_getter,
+            ext_setter,
+            same_ext_getter,
+            same_ext_setter,
+        ]);
+        let child_cid = ir.add_class(child);
+
+        let base_plain = PropertyId::from_raw(1);
+        let child_plain = PropertyId::from_raw(2);
+        let base_ext = PropertyId::from_raw(3);
+        let child_ext = PropertyId::from_raw(4);
+        let base_same_ext = PropertyId::from_raw(5);
+        let child_same_ext = PropertyId::from_raw(6);
+
+        record_checked_property(&mut ir, child_plain, child_cid, "plainVar", Ty::Int, true);
+        record_checked_property(&mut ir, child_ext, child_cid, "extVar", Ty::Int, true);
+        record_checked_property(
+            &mut ir,
+            child_same_ext,
+            child_cid,
+            "sameExtVar",
+            Ty::Int,
+            true,
+        );
+
+        ir.local_property_layouts.insert(
+            child_plain,
+            IrLocalPropertyLayout::Member {
+                class: child_cid,
+                owner: child_owner,
+                backing_field: None,
+                getter: Some(plain_getter),
+                setter: Some(plain_setter),
+                interface: false,
+                name: "plainVar".to_string(),
+                ty: Ty::Int,
+                mutable: true,
+                private: false,
+                context_parameters: vec![string],
+                property: 0,
+            },
+        );
+        ir.local_property_layouts.insert(
+            child_ext,
+            IrLocalPropertyLayout::MemberExtension {
+                owner: child_owner,
+                interface: false,
+                name: "extVar".to_string(),
+                getter: ext_getter,
+                setter: Some(ext_setter),
+                receiver: char_sequence,
+                ty: Ty::Int,
+                context_parameters: vec![string],
+                dispatched: true,
+            },
+        );
+        ir.local_property_layouts.insert(
+            child_same_ext,
+            IrLocalPropertyLayout::MemberExtension {
+                owner: child_owner,
+                interface: false,
+                name: "sameExtVar".to_string(),
+                getter: same_ext_getter,
+                setter: Some(same_ext_setter),
+                receiver: string,
+                ty: Ty::Int,
+                context_parameters: vec![string],
+                dispatched: true,
+            },
+        );
+
+        ir.property_overrides.insert(
+            child_owner,
+            vec![
+                IrPropertyOverride {
+                    implementation: ResolvedPropertyOverrideTarget::Module(child_plain),
+                    implementation_getter: None,
+                    implementation_setter: None,
+                    implementation_owner: child_owner,
+                    overridden: ResolvedPropertyOverrideTarget::Module(base_plain),
+                    overridden_owner: base_owner,
+                    overridden_is_interface: false,
+                    name: "plainVar".to_string(),
+                    declared_type: v_param,
+                    applied_type: Ty::Int,
+                    implementation_type: Ty::Int,
+                    declared_receiver: None,
+                    implementation_receiver: None,
+                    declared_contexts: vec![t_param],
+                    implementation_contexts: vec![string],
+                    declared_context_identities: vec![ResolvedParameterIdentity::ContextValue {
+                        ordinal: 0,
+                        source_name: "c".into(),
+                    }],
+                    overridden_setter_value: Some(ResolvedParameterIdentity::PropertySetterValue),
+                    implementation_mutable: true,
+                    has_kotlin_superclass_override: false,
+                    depth: 1,
+                },
+                IrPropertyOverride {
+                    implementation: ResolvedPropertyOverrideTarget::Module(child_ext),
+                    implementation_getter: Some(ext_getter),
+                    implementation_setter: Some(ext_setter),
+                    implementation_owner: child_owner,
+                    overridden: ResolvedPropertyOverrideTarget::Module(base_ext),
+                    overridden_owner: base_owner,
+                    overridden_is_interface: false,
+                    name: "extVar".to_string(),
+                    declared_type: v_param,
+                    applied_type: Ty::Int,
+                    implementation_type: Ty::Int,
+                    declared_receiver: Some(r_param),
+                    implementation_receiver: Some(char_sequence),
+                    declared_contexts: vec![t_param],
+                    implementation_contexts: vec![string],
+                    declared_context_identities: vec![ResolvedParameterIdentity::ContextValue {
+                        ordinal: 0,
+                        source_name: "ctx".into(),
+                    }],
+                    overridden_setter_value: Some(ResolvedParameterIdentity::PropertySetterValue),
+                    implementation_mutable: true,
+                    has_kotlin_superclass_override: false,
+                    depth: 1,
+                },
+                IrPropertyOverride {
+                    implementation: ResolvedPropertyOverrideTarget::Module(child_same_ext),
+                    implementation_getter: Some(same_ext_getter),
+                    implementation_setter: Some(same_ext_setter),
+                    implementation_owner: child_owner,
+                    overridden: ResolvedPropertyOverrideTarget::Module(base_same_ext),
+                    overridden_owner: base_owner,
+                    overridden_is_interface: false,
+                    name: "sameExtVar".to_string(),
+                    declared_type: Ty::Int,
+                    applied_type: Ty::Int,
+                    implementation_type: Ty::Int,
+                    declared_receiver: Some(string),
+                    implementation_receiver: Some(string),
+                    declared_contexts: vec![t_param],
+                    implementation_contexts: vec![string],
+                    declared_context_identities: vec![
+                        ResolvedParameterIdentity::AnonymousContextParameter { ordinal: 0 },
+                    ],
+                    overridden_setter_value: Some(ResolvedParameterIdentity::PropertySetterValue),
+                    implementation_mutable: true,
+                    has_kotlin_superclass_override: false,
+                    depth: 1,
+                },
+            ],
+        );
+
+        let classpath = Classpath::default();
+        let callables = CheckedBackendCallables::default();
+        let module = BackendModuleFacts::from_classifiers([], [])
+            .expect("an empty module classifier inventory is valid");
+        let classifiers = CheckedClassifiers::new(&ir, &NoClassifiers);
+        let abstract_overrides = AbstractBuiltinOverrides::default();
+        let override_results =
+            box_scalar_override_results(&ir, &callables, &PropertyRealizations::default())
+                .expect("override results");
+        assert!(override_results.boxes(plain_getter));
+        assert!(override_results.boxes(ext_getter));
+        assert!(!override_results.boxes(same_ext_getter));
+
+        let mut argument_arrays = FunctionArgumentArrays::default();
+        let _ = OverrideBridgeFacts {
+            callables: &callables,
+            override_results: &override_results,
+            jvm_default: JvmDefaultMode::Disable,
+        };
+        derive_bridges(
+            &mut ir,
+            &callables,
+            &override_results,
+            &mut argument_arrays,
+            JvmDefaultMode::Disable,
+            &SuperclassSources {
+                classpath: &classpath,
+                module: &module,
+                classifiers: &classifiers,
+                abstract_overrides: &abstract_overrides,
+                module_name: "main",
+            },
+        )
+        .expect("bridge derivation succeeds");
+
+        let bridges = &ir.classes[child_cid as usize].bridges;
+        assert_eq!(bridges.len(), 6);
+
+        assert_eq!(bridges[0].kind, BridgeKind::PropertyGetter);
+        assert_eq!(bridges[0].name, "getPlainVar");
+        assert_eq!(bridges[0].erased_params, vec![nullable_any]);
+        assert_eq!(bridges[0].concrete_params, vec![string]);
+        assert_eq!(bridges[0].erased_ret, v_param);
+        assert_eq!(bridges[0].concrete_ret, Ty::nullable(Ty::Int));
+        assert_eq!(bridges[0].parameters[0].semantic, t_param);
+
+        assert_eq!(bridges[1].kind, BridgeKind::PropertySetter);
+        assert_eq!(bridges[1].name, "setPlainVar");
+        assert_eq!(bridges[1].erased_params, vec![nullable_any, nullable_any]);
+        assert_eq!(bridges[1].concrete_params, vec![string, Ty::Int]);
+        assert_eq!(bridges[1].parameters[0].semantic, t_param);
+        assert_eq!(
+            bridges[1].parameters[1].identity,
+            ResolvedParameterIdentity::PropertySetterValue
+        );
+
+        assert_eq!(bridges[2].kind, BridgeKind::Function);
+        assert_eq!(bridges[2].name, "getExtVar");
+        assert_eq!(bridges[2].erased_params, vec![nullable_any, nullable_any]);
+        assert_eq!(bridges[2].concrete_params, vec![string, char_sequence]);
+        assert_eq!(bridges[2].erased_ret, nullable_any);
+        assert_eq!(bridges[2].concrete_ret, Ty::nullable(Ty::Int));
+        assert_eq!(bridges[2].parameters[0].semantic, t_param);
+        assert_eq!(
+            bridges[2].parameters[1].identity,
+            ResolvedParameterIdentity::ExtensionReceiver
+        );
+
+        assert_eq!(bridges[3].kind, BridgeKind::Function);
+        assert_eq!(bridges[3].name, "setExtVar");
+        assert_eq!(
+            bridges[3].erased_params,
+            vec![nullable_any, nullable_any, nullable_any]
+        );
+        assert_eq!(
+            bridges[3].concrete_params,
+            vec![string, char_sequence, Ty::Int]
+        );
+
+        assert_eq!(bridges[4].kind, BridgeKind::Function);
+        assert_eq!(bridges[4].name, "getSameExtVar");
+        assert_eq!(bridges[4].erased_params, vec![nullable_any, string]);
+        assert_eq!(bridges[4].concrete_params, vec![string, string]);
+        assert_eq!(bridges[4].erased_ret, Ty::Int);
+        assert_eq!(bridges[4].concrete_ret, Ty::Int);
+
+        assert_eq!(bridges[5].kind, BridgeKind::Function);
+        assert_eq!(bridges[5].name, "setSameExtVar");
+        assert_eq!(
+            bridges[5].erased_params,
+            vec![nullable_any, string, Ty::Int]
+        );
+        assert_eq!(bridges[5].concrete_params, vec![string, string, Ty::Int]);
+    }
+
+    struct TestCallables(
+        Vec<(
+            krusty::fir::ExternalCallableId,
+            krusty::libraries::ExternalCallableRealization,
+        )>,
+    );
+
+    impl krusty::symbol_source::SymbolSource for TestCallables {
+        fn external_callable(
+            &self,
+            identity: krusty::fir::ExternalCallableId,
+        ) -> Option<krusty::libraries::ExternalCallableRealization> {
+            self.0
+                .iter()
+                .find(|(id, _)| *id == identity)
+                .map(|(_, realization)| realization.clone())
+        }
+    }
+
+    #[test]
+    fn external_value_class_context_property_override_emits_no_redundant_bridges() {
+        let slots_owner = type_name("sample/Slots");
+        let child_owner = type_name("sample/IdSlots");
+        let id_owner = type_name("sample/Id");
+        let id_ty = Ty::obj("sample/Id");
+
+        let mut ir = IrFile::default();
+        let mut id_class = IrClass::synthetic(id_owner);
+        id_class.is_value = true;
+        ir.add_class(id_class);
+
+        let mut child = IrClass::synthetic(child_owner);
+        child.is_source_declared = true;
+        child.superclass = slots_owner;
+
+        let slot_getter = ir.add_fun(member_function("getSlot", vec![Ty::Int], id_ty));
+        let slot_setter = ir.add_fun(member_function("setSlot", vec![Ty::Int, id_ty], Ty::Unit));
+        child.methods.extend([slot_getter, slot_setter]);
+        let child_cid = ir.add_class(child);
+
+        let child_slot = PropertyId::from_raw(1);
+        record_checked_property(&mut ir, child_slot, child_cid, "slot", id_ty, true);
+        ir.local_property_layouts.insert(
+            child_slot,
+            IrLocalPropertyLayout::Member {
+                class: child_cid,
+                owner: child_owner,
+                backing_field: None,
+                getter: Some(slot_getter),
+                setter: Some(slot_setter),
+                interface: false,
+                name: "slot".to_string(),
+                ty: id_ty,
+                mutable: true,
+                private: false,
+                context_parameters: vec![Ty::Int],
+                property: 0,
+            },
+        );
+
+        let overridden_target = krusty::fir::ExternalCallableId::from_raw(1);
+        ir.property_overrides.insert(
+            child_owner,
+            vec![IrPropertyOverride {
+                implementation: ResolvedPropertyOverrideTarget::Module(child_slot),
+                implementation_getter: Some(slot_getter),
+                implementation_setter: Some(slot_setter),
+                implementation_owner: child_owner,
+                overridden: ResolvedPropertyOverrideTarget::External(overridden_target),
+                overridden_owner: slots_owner,
+                overridden_is_interface: false,
+                name: "slot".to_string(),
+                declared_type: id_ty,
+                applied_type: id_ty,
+                implementation_type: id_ty,
+                declared_receiver: None,
+                implementation_receiver: None,
+                declared_contexts: vec![Ty::Int],
+                implementation_contexts: vec![Ty::Int],
+                declared_context_identities: vec![ResolvedParameterIdentity::ContextValue {
+                    ordinal: 0,
+                    source_name: "unit".into(),
+                }],
+                overridden_setter_value: Some(ResolvedParameterIdentity::PropertySetterValue),
+                implementation_mutable: true,
+                has_kotlin_superclass_override: false,
+                depth: 1,
+            }],
+        );
+
+        let mut external_getter = krusty::libraries::LibraryCallable::library(
+            slots_owner,
+            "getSlot",
+            vec![Ty::Int],
+            id_ty,
+            id_ty,
+            "(I)I",
+        );
+        external_getter.physical_name = Some("getSlot-wg9vVgU".to_string());
+        let provider = TestCallables(vec![(
+            overridden_target,
+            krusty::libraries::ExternalCallableRealization {
+                callable: external_getter,
+                kind: krusty::libraries::ExternalCallableKind::Member,
+                declaration_owner: None,
+                parameter_identities: Box::new([]),
+                declaration_signature: None,
+                dependency_callable: None,
+                direct_c_function: None,
+                struct_member: None,
+                klib_body_companion_receiver: None,
+                klib_body_type_parameters: Box::new([]),
+                klib_body_declaration_modifiers: None,
+                klib_body_class_contract: None,
+                klib_body_accessor: None,
+                klib_body_vararg_index: None,
+                klib_body_parameter_defaults: None,
+                declares_parameter_defaults: false,
+                default_parameters: Default::default(),
+                composable_parameters: Default::default(),
+                target_scheme: None,
+            },
+        )]);
+
+        let classpath = Classpath::default();
+        let callables = CheckedBackendCallables::freeze(&ir, &provider)
+            .expect("external property override callable freezes cleanly");
+        let module = BackendModuleFacts::from_classifiers([], [])
+            .expect("an empty module classifier inventory is valid");
+        let classifiers = CheckedClassifiers::new(&ir, &NoClassifiers);
+        let abstract_overrides = AbstractBuiltinOverrides::default();
+        let override_results =
+            box_scalar_override_results(&ir, &callables, &PropertyRealizations::default())
+                .expect("override results");
+        let mut argument_arrays = FunctionArgumentArrays::default();
+        derive_bridges(
+            &mut ir,
+            &callables,
+            &override_results,
+            &mut argument_arrays,
+            JvmDefaultMode::Disable,
+            &SuperclassSources {
+                classpath: &classpath,
+                module: &module,
+                classifiers: &classifiers,
+                abstract_overrides: &abstract_overrides,
+                module_name: "main",
+            },
+        )
+        .expect("bridge derivation succeeds");
+
+        let bridges = &ir.classes[child_cid as usize].bridges;
+        assert!(
+            bridges.is_empty(),
+            "expected no redundant bridges, got {bridges:?}",
+        );
     }
 }

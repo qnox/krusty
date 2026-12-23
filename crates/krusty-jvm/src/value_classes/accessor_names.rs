@@ -261,6 +261,7 @@ mod tests {
             special: false,
             module_name_bridge: false,
             target_name: None,
+            overridden_is_external: false,
             property_implementation,
             suspends: false,
         }

@@ -946,13 +946,34 @@ pub(super) fn resolved_local_variable(
 
 /// Local-variable spellings of a bridge. A named overridden parameter keeps that declaration's
 /// spelling. An unnamed parameter — a Java binary declaration publishes none — is kotlinc's
-/// positional `pN` in this table only. The ordinal is the recorded identity, not a descriptor
-/// reconstruction, and it does not become a source or reflection name.
+/// positional `pN` in this table only. An anonymous context parameter on a same-module
+/// overridden declaration takes `$context-<Type>`, while an external metadata-loaded declaration
+/// keeps `<unused var>` as kotlinc's lazy metadata deserializer and `BridgeLowering` emit it.
 pub(super) fn bridge_local_variables(
     identities: &[krusty::fir::ResolvedParameterIdentity],
     semantic_types: &[krusty::types::Ty],
     function_name: &str,
+    overridden_is_external: bool,
 ) -> Vec<Option<String>> {
+    if overridden_is_external {
+        assert_eq!(
+            identities.len(),
+            semantic_types.len(),
+            "one semantic type per provider-published parameter identity"
+        );
+        return identities
+            .iter()
+            .map(|identity| match identity {
+                krusty::fir::ResolvedParameterIdentity::AnonymousContextParameter { .. } => {
+                    Some("<unused var>".to_string())
+                }
+                krusty::fir::ResolvedParameterIdentity::Unnamed { ordinal } => {
+                    Some(format!("p{ordinal}"))
+                }
+                _ => resolved_local_variable(identity, function_name),
+            })
+            .collect();
+    }
     resolved_local_variables(identities, semantic_types, function_name)
         .into_iter()
         .zip(identities)
@@ -1515,8 +1536,43 @@ mod tests {
                 ],
                 &[Ty::String, Ty::String],
                 "map",
+                false,
             ),
             vec![Some("named".to_string()), Some("p1".to_string())]
+        );
+        assert_eq!(
+            bridge_local_variables(
+                &[
+                    ResolvedParameterIdentity::AnonymousContextParameter { ordinal: 0 },
+                    ResolvedParameterIdentity::AnonymousContextParameter { ordinal: 1 },
+                    ResolvedParameterIdentity::ExtensionReceiver,
+                ],
+                &[Ty::nullable(Ty::obj("kotlin/Any")), Ty::String, Ty::String],
+                "getFoo",
+                false,
+            ),
+            vec![
+                Some("$context-Any".to_string()),
+                Some("$context-String".to_string()),
+                Some("$this$getFoo".to_string()),
+            ]
+        );
+        assert_eq!(
+            bridge_local_variables(
+                &[
+                    ResolvedParameterIdentity::AnonymousContextParameter { ordinal: 0 },
+                    ResolvedParameterIdentity::AnonymousContextParameter { ordinal: 1 },
+                    ResolvedParameterIdentity::ExtensionReceiver,
+                ],
+                &[Ty::nullable(Ty::obj("kotlin/Any")), Ty::String, Ty::String],
+                "getFoo",
+                true,
+            ),
+            vec![
+                Some("<unused var>".to_string()),
+                Some("<unused var>".to_string()),
+                Some("$this$getFoo".to_string()),
+            ]
         );
         assert_eq!(
             resolved_local_variable(&ResolvedParameterIdentity::Unnamed { ordinal: 1 }, "map"),

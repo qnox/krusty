@@ -320,38 +320,40 @@ pub(super) fn box_scalar_override_results(
             continue;
         }
         let owner = declaration.fq_name;
-        let Some(edges) = ir.function_overrides.get(&owner) else {
-            continue;
-        };
-        for edge in edges {
-            let Some(function) = crate::bridges::implementation_function(ir, edge) else {
-                continue;
-            };
-            let dependency_boxed_result = match edge.overridden {
-                krusty::fir::ResolvedFunctionOverrideTarget::External(target) if !edge.suspend => {
-                    external_boxed_result(callables, target, edge.declared_result)?.is_some()
+        if let Some(edges) = ir.function_overrides.get(&owner) {
+            for edge in edges {
+                let Some(function) = crate::bridges::implementation_function(ir, edge) else {
+                    continue;
+                };
+                let dependency_boxed_result = match edge.overridden {
+                    krusty::fir::ResolvedFunctionOverrideTarget::External(target)
+                        if !edge.suspend =>
+                    {
+                        external_boxed_result(callables, target, edge.declared_result)?.is_some()
+                    }
+                    _ => false,
+                };
+                // A big-arity function type is realized as `FunctionN`, whose single `invoke` takes
+                // the arguments packed in an array: kotlinc's vararg-bridge lowering detaches the
+                // override from the arity-specific `invoke`, so its scalar result keeps its unboxed
+                // JVM carrier and only the packed bridge returns the box.
+                let packed_function_invoke =
+                    krusty::libraries::function_classifiers::classifier(edge.overridden_owner)
+                        .is_some_and(|function| {
+                            !function.is_reflective()
+                                && krusty::jvm::names::uses_function_n(function.arity())
+                        });
+                let result = ir.functions[function as usize].ret;
+                if edge.implementation_owner == owner
+                    && ir.classes[class].methods.contains(&function)
+                    && scalar_result(result)
+                    && !ir.suspend_funs.contains(&function)
+                    && !packed_function_invoke
+                    && (scalar_over_reference(result, edge.declared_result)
+                        || dependency_boxed_result)
+                {
+                    results.boxed.insert(function);
                 }
-                _ => false,
-            };
-            // A big-arity function type is realized as `FunctionN`, whose single `invoke` takes
-            // the arguments packed in an array: kotlinc's vararg-bridge lowering detaches the
-            // override from the arity-specific `invoke`, so its scalar result keeps its unboxed
-            // JVM carrier and only the packed bridge returns the box.
-            let packed_function_invoke =
-                krusty::libraries::function_classifiers::classifier(edge.overridden_owner)
-                    .is_some_and(|function| {
-                        !function.is_reflective()
-                            && krusty::jvm::names::uses_function_n(function.arity())
-                    });
-            let result = ir.functions[function as usize].ret;
-            if edge.implementation_owner == owner
-                && ir.classes[class].methods.contains(&function)
-                && scalar_result(result)
-                && !ir.suspend_funs.contains(&function)
-                && !packed_function_invoke
-                && (scalar_over_reference(result, edge.declared_result) || dependency_boxed_result)
-            {
-                results.boxed.insert(function);
             }
         }
         box_scalar_property_overrides(ir, callables, owner, &mut results)?;
@@ -383,7 +385,6 @@ fn property_override_boxes_scalar(
 ) -> Result<bool, SkipReason> {
     Ok(edge.implementation_owner == owner
         && scalar_result(edge.implementation_type)
-        && edge.implementation_receiver.is_none()
         && (scalar_over_reference(edge.implementation_type, edge.declared_type)
             || external_boxed_getter(callables, edge.overridden, edge.declared_type)?))
 }
@@ -398,10 +399,12 @@ pub(crate) fn boxed_property_override_result(
     let Some(declared) = ir.checked_properties.get(&property) else {
         return Ok(boxed_other_file_property_result(ir, property));
     };
-    let Some(krusty::ir::IrLocalPropertyLayout::Member { owner, .. }) =
-        ir.local_property_layouts.get(&property)
-    else {
-        return Ok(None);
+    let owner = match ir.local_property_layouts.get(&property) {
+        Some(
+            krusty::ir::IrLocalPropertyLayout::Member { owner, .. }
+            | krusty::ir::IrLocalPropertyLayout::MemberExtension { owner, .. },
+        ) => owner,
+        _ => return Ok(None),
     };
     if !ir
         .classes
@@ -446,22 +449,28 @@ fn box_scalar_property_overrides(
         else {
             continue;
         };
-        let Some(krusty::ir::IrLocalPropertyLayout::Member {
-            owner: declaring,
-            getter,
-            property: index,
-            ..
-        }) = ir.local_property_layouts.get(&property)
-        else {
-            continue;
-        };
-        if *declaring != owner {
-            continue;
-        }
-        results.boxed_properties.insert(property);
-        results.boxed_members.insert((owner, *index));
-        if let Some(getter) = getter {
-            results.boxed.insert(*getter);
+        match ir.local_property_layouts.get(&property) {
+            Some(krusty::ir::IrLocalPropertyLayout::Member {
+                owner: declaring,
+                getter,
+                property: index,
+                ..
+            }) if *declaring == owner => {
+                results.boxed_properties.insert(property);
+                results.boxed_members.insert((owner, *index));
+                if let Some(getter) = getter {
+                    results.boxed.insert(*getter);
+                }
+            }
+            Some(krusty::ir::IrLocalPropertyLayout::MemberExtension {
+                owner: declaring,
+                getter,
+                ..
+            }) if *declaring == owner => {
+                results.boxed_properties.insert(property);
+                results.boxed.insert(*getter);
+            }
+            _ => {}
         }
     }
     Ok(())

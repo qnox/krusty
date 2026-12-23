@@ -318,13 +318,29 @@ pub(crate) fn project_finalized_signatures(index: &ResolvedModuleIndex, table: &
                     property.ty,
                     resolved_result(index, property.stable_declaration),
                 );
-                let Some(mut result) = resolved_result(index, property.stable_declaration) else {
+                let Some(declaration) = property.stable_declaration else {
                     continue;
                 };
+                let Some(signature) = index.signature(declaration) else {
+                    continue;
+                };
+                let mut result = signature.result.get();
                 if anonymous {
                     result = classifier_relative_type(result, &class.type_parameters.type_params);
                 }
                 property.ty = result;
+                property.context_params = signature
+                    .parameters
+                    .iter()
+                    .map(|parameter| {
+                        let ty = parameter.get();
+                        if anonymous {
+                            classifier_relative_type(ty, &class.type_parameters.type_params)
+                        } else {
+                            ty
+                        }
+                    })
+                    .collect();
             }
         }
         for property in class.member_ext_props.values_mut().flatten() {

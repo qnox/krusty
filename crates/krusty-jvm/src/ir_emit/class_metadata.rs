@@ -432,7 +432,10 @@ impl<'a> JvmClassRealization<'a> {
         self.ir.functions.get(fid as usize).map(|function| {
             (
                 function.name.clone(),
-                ir_method_desc(&function.params, &function.ret),
+                ir_method_desc(
+                    &function.params,
+                    &self.override_results.physical_result(self.ir, fid),
+                ),
             )
         })
     }
