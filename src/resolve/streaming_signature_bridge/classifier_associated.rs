@@ -54,7 +54,8 @@ impl ProductionSignatureSemantics<'_> {
         let resolved_type_arguments: Vec<_> = type_arguments.iter().map(|a| a.get()).collect();
         let argument_names = crate::fir::probe_argument_names(arguments);
         self.with_resolver(scope, |resolver| {
-            let (receiver, raw_candidates) = resolver.classifier_call_candidates(classifier, spelling)?;
+            let (receiver, raw_candidates) =
+                resolver.classifier_call_candidates(classifier, spelling)?;
             let candidates = Self::structurally_applicable_call_candidates(
                 raw_candidates,
                 &argument_names,
@@ -106,13 +107,11 @@ impl ProductionSignatureSemantics<'_> {
                             beside_reference,
                         )
                         .unwrap_or_else(|| selected.applied_params().to_vec());
-                    let bounds = if beside_reference {
-                        crate::symbol_resolver::contextual_call_parameters::integer_literal_lower_bounds(
-                            &selected, &kinds,
-                        )
-                    } else {
-                        crate::fir::IntegerLiteralBounds::EMPTY
-                    };
+                    let bounds = crate::symbol_resolver::integer_literal_lower_bounds_beside(
+                        &selected,
+                        &kinds,
+                        beside_reference,
+                    );
                     let parameters = parameters
                         .get(selected.context_count.min(parameters.len())..)
                         .unwrap_or_default()
