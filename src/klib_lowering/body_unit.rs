@@ -2199,8 +2199,8 @@ impl<'s> Linker<'_, 's> {
                 .generic_signature()
                 .map(|signature| signature.formal_bounds.clone()),
             class_type_parameters,
-            parameter_defaults: Vec::new(),
-            vararg: None,
+            parameter_defaults: parameter_defaults(declaration),
+            vararg: parameter_vararg(declaration),
             edge: self.external_member_edge(identity)?,
         })
     }

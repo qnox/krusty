@@ -423,6 +423,24 @@ fn an_uninlined_dependency_references_a_suspend_function() {
     atomicfu_consumer_runs(SUSPEND_REFERENCE, &["-Xklib-ir-inliner=disabled"]);
 }
 
+const OVERRIDE_OF_INTERFACE_MEMBER_DEFAULTS: &str =
+    include_str!("box_regressions/multimodule/DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults.kt");
+
+/// A library body calls an override and leaves out arguments an interface member declares.
+#[test]
+fn a_dependency_body_calls_an_override_of_an_interface_member_leaving_defaults() {
+    atomicfu_consumer_runs(OVERRIDE_OF_INTERFACE_MEMBER_DEFAULTS, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_body_calls_an_override_of_an_interface_member_leaving_defaults() {
+    atomicfu_consumer_runs(
+        OVERRIDE_OF_INTERFACE_MEMBER_DEFAULTS,
+        &["-Xklib-ir-inliner=disabled"],
+    );
+}
+
 const PRIVATE_INTERFACE_MEMBER: &str = include_str!(
     "box_regressions/multimodule/DependencyOverrideOfAPrivateNestedInterfaceMember.kt"
 );
