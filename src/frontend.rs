@@ -1595,6 +1595,18 @@ where
             &pass1_headers,
             diags,
         );
+        no_expect_for_actual::report_ambiguous_actuals(
+            &mismatches.ambiguous_expects,
+            &files,
+            &pass1_headers,
+            session.reference(),
+            target,
+            &no_expect_for_actual::ModuleNames {
+                sources,
+                compilation: session.module_name(),
+            },
+            diags,
+        );
         pass1_headers.exclude_declaration_subtrees(
             &matched
                 .iter()

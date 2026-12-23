@@ -50,6 +50,9 @@ const GENERIC_CONSTRUCTOR_REFERENCE: &str =
 const PRIVATE_SETUP: &str = include_str!(
     "box_regressions/multimodule/DependencyBuildsAnObjectLiteralThroughAPrivateSetup.kt"
 );
+const PRIVATE_CLASS_PARAMETER: &str = include_str!(
+    "box_regressions/multimodule/DependencyConstructsPrivateClassTakingPrivateClass.kt"
+);
 const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
 const NESTED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNestedLambdas.kt");
@@ -175,6 +178,11 @@ fn a_dependency_references_a_generic_class_constructor() {
 #[test]
 fn a_dependency_builds_an_object_literal_through_a_private_setup() {
     atomicfu_consumer_runs(PRIVATE_SETUP, &[]);
+}
+
+#[test]
+fn a_dependency_constructs_a_private_class_taking_a_private_class() {
+    atomicfu_consumer_runs(PRIVATE_CLASS_PARAMETER, &[]);
 }
 
 #[test]
@@ -421,6 +429,24 @@ fn a_dependency_references_a_suspend_function() {
 #[test]
 fn an_uninlined_dependency_references_a_suspend_function() {
     atomicfu_consumer_runs(SUSPEND_REFERENCE, &["-Xklib-ir-inliner=disabled"]);
+}
+
+const OVERRIDE_OF_INTERFACE_MEMBER_DEFAULTS: &str =
+    include_str!("box_regressions/multimodule/DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults.kt");
+
+/// A library body calls an override and leaves out arguments an interface member declares.
+#[test]
+fn a_dependency_body_calls_an_override_of_an_interface_member_leaving_defaults() {
+    atomicfu_consumer_runs(OVERRIDE_OF_INTERFACE_MEMBER_DEFAULTS, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_body_calls_an_override_of_an_interface_member_leaving_defaults() {
+    atomicfu_consumer_runs(
+        OVERRIDE_OF_INTERFACE_MEMBER_DEFAULTS,
+        &["-Xklib-ir-inliner=disabled"],
+    );
 }
 
 const PRIVATE_INTERFACE_MEMBER: &str = include_str!(
