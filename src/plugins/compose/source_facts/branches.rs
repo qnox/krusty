@@ -96,10 +96,8 @@ fn branched_statement(
             let mut direct = Vec::new();
             let (block, braced) = source_block(ir, result);
             for statement in result_statements(ir, block) {
-                let call = super::initializing_call(ir, statement, calls);
-                if calls.contains_key(&call) {
-                    super::value_calls(ir, call, calls, &mut direct);
-                }
+                let value = super::initializing_call(ir, statement);
+                super::value_calls(ir, value, calls, &mut direct);
             }
             results.push(BranchResult {
                 owner,

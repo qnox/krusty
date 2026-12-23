@@ -7,8 +7,11 @@
 //! the frame contributes suspension points to it. The callee's declaration says neither, so the
 //! answer is read from the body the emitter splices, before lowering starts.
 
+mod compiled_callee;
+
 use crate::default_call_operands::DefaultCallOperands;
 use crate::inline_lambda_placement::InlineBody;
+use crate::suspend::cps::call_arguments;
 use krusty::fx_hash::{HashMap, HashSet};
 use krusty::ir::{for_each_child, Callee, ExprId, InlineLambdaPlacement, IrExpr, IrFile};
 use krusty::jvm::classpath::Classpath;
@@ -31,7 +34,7 @@ pub(crate) fn record(
     let suspend_set: HashSet<u32> = ir.suspend_funs.iter().copied().collect();
     let mut recorded = HashMap::default();
     for call in emitted_calls(ir) {
-        let IrExpr::Call { args, .. } = &ir.exprs[call as usize] else {
+        let Some(args) = call_arguments(ir, call) else {
             continue;
         };
         let lambdas: Vec<usize> = (0..args.len())
@@ -59,6 +62,10 @@ pub(crate) fn record(
                     "where {}.{}{} places its suspend lambdas: {reason}",
                     body.owner, body.name, body.descriptor
                 )
+            })?
+        } else if let Some(callee) = ir.compiled_inline_call(call) {
+            compiled_callee::placements(ir, callee, &lambdas).map_err(|reason| {
+                format!("where a same-module callee places its suspend lambdas: {reason}")
             })?
         } else {
             vec![InlineLambdaPlacement::Invoked; lambdas.len()]
@@ -133,7 +140,10 @@ fn emitted_calls(ir: &IrFile) -> Vec<ExprId> {
         if !seen.insert(expression) {
             continue;
         }
-        if matches!(ir.exprs[expression as usize], IrExpr::Call { .. }) {
+        if matches!(
+            ir.exprs[expression as usize],
+            IrExpr::Call { .. } | IrExpr::MethodCall { .. }
+        ) {
             calls.push(expression);
         }
         for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));

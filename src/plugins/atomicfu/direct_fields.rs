@@ -59,6 +59,52 @@ pub(super) fn rewrite(
     }
 }
 
+/// Lower the atomics properties are delegated to. The field keeps the property's value under the
+/// name kotlinc's transform gives it, `x$volatile`, no longer the delegate the property's accessors
+/// forward to. On the JVM every access to it is volatile.
+pub(super) fn rewrite_delegates(
+    ir: &mut IrFile,
+    slots: &[DirectAtomic],
+    operations: &[DirectOperation],
+    representation: FieldRepresentation,
+    volatile: bool,
+) {
+    // The receiver and the property reference a delegate's accessor passes identify the property
+    // the atomic is the storage of, so nothing reads them once the accessor reads the field.
+    let identifying = operations
+        .iter()
+        .filter_map(|operation| match &ir.exprs[operation.expression as usize] {
+            IrExpr::Call { args, .. } => Some(args.iter().take(2).copied().collect::<Vec<_>>()),
+            _ => None,
+        })
+        .flatten()
+        .collect::<Vec<_>>();
+    rewrite(ir, slots, operations, representation);
+    for expression in identifying {
+        ir.exprs[expression as usize] = IrExpr::Const(IrConst::Null);
+    }
+    for slot in slots {
+        // The property no longer has a delegate field; its metadata records no storage, as
+        // kotlinc's, whose transform removes the delegate before they are written.
+        for property in &mut ir.classes[slot.class as usize].properties {
+            if property.delegate_field == Some(slot.field) {
+                property.delegate_field = None;
+            }
+        }
+        let storage = &mut ir.classes[slot.class as usize].fields[slot.field as usize];
+        let property = storage
+            .name
+            .strip_suffix("$delegate")
+            .unwrap_or(&storage.name);
+        storage.name = format!("{property}$volatile");
+        storage.flags = storage
+            .flags
+            .with_property_delegate(false)
+            .with_compiler_generated(true)
+            .with_is_atomic(volatile || representation == FieldRepresentation::NativeAtomic);
+    }
+}
+
 fn retarget_field(ir: &mut IrFile, slot: &DirectAtomic, representation: FieldRepresentation) {
     let (store, initial) = slot.initializer;
     let initial = if slot.array {
@@ -107,7 +153,11 @@ impl Lowering<'_> {
         let class_ty = Ty::obj_name(self.ir.classes[self.operation.class as usize].fq_name);
         let storage = self.operation.value.storage();
         let receiver = self.operation.instance;
-        let instance = self.capture(receiver, class_ty);
+        let instance = if self.operation.delegated {
+            receiver
+        } else {
+            self.capture(receiver, class_ty)
+        };
         if self.operation.op == AtomicOp::Size {
             let array = self.array(instance);
             return Some(self.ir.add_expr(IrExpr::Call {
@@ -134,7 +184,11 @@ impl Lowering<'_> {
             .copied()
             .map(|argument| {
                 let stored = self.stored(argument);
-                self.capture(stored, storage)
+                if self.operation.delegated {
+                    stored
+                } else {
+                    self.capture(stored, storage)
+                }
             })
             .collect::<Vec<_>>();
         match self.operation.op {

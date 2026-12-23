@@ -168,6 +168,20 @@ _Static_assert(offsetof(KType, reference_context_offsets) == 176, "KType.referen
 _Static_assert(offsetof(KType, reference_context_count) == 184, "KType.reference_context_count moved");
 _Static_assert(offsetof(KType, nominal) == 188, "KType.nominal moved");
 _Static_assert(sizeof(KType) == 192, "KType changed size");
+
+/* The walk member `field` of `type`, or of the nearest superclass that has one. A class of the
+   program inherits the walk thunks of the class it extends, which dispatch VIRTUALLY on a slot
+   every subclass table shares (see `KType::walk_iterator`), so a subclass of a library class is
+   walked through its own `iterator()` or `get()` without a thunk of its own. NULL when no class
+   up the chain has one. Identity is the `super` chain, never a name. */
+#define KT_WALK(type, field)                                                                       \
+    ({                                                                                             \
+        const KType *kt_walk_type_ = (type);                                                       \
+        while (kt_walk_type_ != NULL && kt_walk_type_->field == NULL) {                            \
+            kt_walk_type_ = kt_walk_type_->super;                                                  \
+        }                                                                                          \
+        kt_walk_type_ == NULL ? NULL : kt_walk_type_->field;                                       \
+    })
 _Static_assert(offsetof(KMapMembers, entries) == 56, "KMapMembers.entries moved");
 
 /* What a descriptor publishes about its class's names, in `KType.class_names`.

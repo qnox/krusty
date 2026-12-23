@@ -427,7 +427,12 @@ impl Body<'_> {
             return self.direct_method_call(class, function, receiver, args);
         }
         let tables = &self.file_classes()?.tables;
-        if tables.table(class).direct_methods.contains(&function) {
+        // A private interface member reaches no implementor's table: it is the member itself
+        // that runs.
+        if tables.table(class).direct_methods.contains(&function)
+            || (self.ir.classes[class as usize].is_interface
+                && self.ir.method_visibility(function) == krusty::types::Visibility::Private)
+        {
             return self.direct_method_call(class, function, receiver, args);
         }
         let key = function_key(self.ir, class, function);

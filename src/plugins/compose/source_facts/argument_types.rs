@@ -3,6 +3,7 @@
 //! stability from the argument's own type.
 
 use super::*;
+use crate::ir::{IrBindingStability, IrTypeOp};
 
 /// The expression behind each of `site`'s tracked arguments, or `None` for one the call omits: a
 /// library receiver, the declared arguments, then a member's dispatch receiver.
@@ -80,7 +81,7 @@ pub(super) fn argument_stability(
             .get(index)
             .copied()
             .flatten()
-            .and_then(|argument| ir.logical_type(argument))
+            .and_then(|argument| stability_type(ir, caller, argument))
             .ok_or("a call argument whose type's stability is decided when it runs")?;
         crate::plugins::compose::class_stability::parameter_stability_reads(ir, runtime, ty)
     };
@@ -143,4 +144,80 @@ fn forwarded_stability(
         ),
     };
     crate::plugins::compose::class_stability::parameter_stability_reads(ir, runtime, ty)
+}
+
+/// The type kotlinc's `stabilityOf` reads for `argument`: its own type, or for a read of an
+/// immutable local its initializer's, however far that local is captured from. A `val` declared as
+/// an interface and initialized with a class is as stable as the class.
+fn stability_type(ir: &IrFile, caller: FunId, argument: ExprId) -> Option<Ty> {
+    let mut function = caller;
+    let mut value = argument;
+    // Whether the read `value` is already known to read an immutable binding: a lambda's capture
+    // of one was published stable where the lambda was lowered.
+    let mut immutable = false;
+    loop {
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = ir.exprs[value as usize]
+        {
+            value = arg;
+        }
+        let IrExpr::GetValue(index) = ir.exprs[value as usize] else {
+            return ir.logical_type(value);
+        };
+        // Only a binding source wrote as immutable is as stable as its initializer.
+        if !immutable && ir.binding_read_stability.get(&value) != Some(&IrBindingStability::Stable)
+        {
+            return ir.logical_type(value);
+        }
+        if let Some((owner, captures)) = lambda_owner(ir, function) {
+            if let Some(&captured) = captures.get(index as usize) {
+                function = owner;
+                value = captured;
+                immutable = true;
+                continue;
+            }
+        }
+        match super::call_values::local_initializer(ir, function, index) {
+            Some(initializer) => {
+                value = initializer;
+                immutable = false;
+            }
+            None => return ir.logical_type(value),
+        }
+    }
+}
+
+/// The function whose body creates the lambda `implementation` is, and the values it captures.
+fn lambda_owner(ir: &IrFile, implementation: FunId) -> Option<(FunId, &[ExprId])> {
+    ir.functions
+        .iter()
+        .enumerate()
+        .find_map(|(owner, function)| {
+            let mut pending = function.body.into_iter().collect::<Vec<_>>();
+            while let Some(expression) = pending.pop() {
+                if let IrExpr::Lambda {
+                    impl_fn, captures, ..
+                } = &ir.exprs[expression as usize]
+                {
+                    if *impl_fn == implementation {
+                        return Some((owner as FunId, captures.as_slice()));
+                    }
+                }
+                // The lambda's inlined copy is not its owner's own body: a lambda met there
+                // belongs to the lambda's implementation, scanned through its own function.
+                let inlined = match &ir.exprs[expression as usize] {
+                    IrExpr::Lambda { inline_body, .. } => *inline_body,
+                    _ => None,
+                };
+                crate::ir::for_each_child(&ir.exprs, expression, &mut |child| {
+                    if Some(child) != inlined {
+                        pending.push(child);
+                    }
+                });
+            }
+            None
+        })
 }
