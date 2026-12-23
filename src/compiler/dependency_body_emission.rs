@@ -1916,10 +1916,12 @@ impl BodylessExternalPreparation<'_, '_> {
                 return false;
             }
         }
-        // An abstract member of a non-public interface of its own library has no provider
-        // declaration: the unit installs the interface with that member, which every call of it
-        // dispatches through.
-        if self.bodies.is_library_private(&callee) {
+        // An abstract member of a non-public interface of its own library, or of a class private to
+        // its library file, has no provider declaration: the unit lowers that classifier whole, so
+        // the member is a slot of its dispatch table, which every call of it dispatches through.
+        if self.bodies.is_library_private(&callee)
+            || self.bodies.is_abstract_member_of_local_class(&callee)
+        {
             return true;
         }
         // An abstract member has no body on any target: a call of it dispatches through its

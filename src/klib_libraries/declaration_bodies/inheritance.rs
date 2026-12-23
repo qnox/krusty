@@ -865,23 +865,10 @@ impl KlibDeclarationBodies {
                 }
                 KlibIrSignature::TypeParameter { .. } => None,
             })
+            // `wanted` already chose the member functions; the linkage rule is the one shared with
+            // the callee edges.
             .filter_map(|declaration| {
-                match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(function) => Some(function),
-                    // A public signature of a class private to its library is linked as a
-                    // file-local declaration of the library itself.
-                    KlibCalleeOrigin::Missing
-                        if self
-                            .module_local_function(&identity.module, &ir_signature(&declaration))
-                            .is_some() =>
-                    {
-                        Some(KlibDependencyCallable {
-                            module: identity.module.clone(),
-                            declaration,
-                        })
-                    }
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                }
+                self.reached_callable(&identity.module, &declaration, |_| true)
             })
             .collect()
     }
