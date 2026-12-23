@@ -717,6 +717,14 @@ fn native_library_generic_any_override_uses_the_canonical_vtable_slot() {
     );
 }
 
+/// A default lambda an inline function expands keeps the values of its own parameters and of the
+/// callee's parameters it captures: each answers what the program computes under kotlinc.
+#[test]
+fn native_an_inlined_default_lambda_restores_its_parameters_and_captures() {
+    let source = include_str!("box_regressions/inlineDefaultLambdaParametersAndCaptures.kt");
+    expect_native_klib_box(source, "nativeInlineDefaultLambdaParametersAndCaptures");
+}
+
 #[test]
 fn native_a_hash_set_copies_the_collection_it_is_given() {
     let source = include_str!("box_regressions/hashSetCopyConstructor.kt");

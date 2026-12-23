@@ -999,6 +999,16 @@ fun box(): String = if (2.0.pow(3.0) == 8.0) "OK" else "pow"
     );
 }
 
+/// A default lambda an inline function expands keeps the values of its own parameters and of the
+/// callee's parameters it captures: each answers what the program computes under kotlinc.
+#[test]
+fn wasm_an_inlined_default_lambda_restores_its_parameters_and_captures() {
+    expect_wasm_box(
+        include_str!("box_regressions/inlineDefaultLambdaParametersAndCaptures.kt"),
+        "inlineDefaultLambdaParametersAndCaptures",
+    );
+}
+
 #[test]
 fn wasm_math_floor_and_ceil_round_toward_the_right_infinity() {
     expect_wasm_box(
