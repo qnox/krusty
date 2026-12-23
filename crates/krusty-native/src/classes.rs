@@ -172,23 +172,26 @@ pub(super) fn field_storage_ty(
     index: u32,
 ) -> Result<Ty, Unsupported> {
     let declaration = &ir.classes[class as usize];
-    if values.is_value_class(declaration.fq_name)
+    let storage = if values.is_value_class(declaration.fq_name)
         && !is_carried_without_coordinate(declaration)
         && value_field(ir, class)? == index
     {
-        return values.underlying(declaration.fq_name).ok_or_else(|| {
+        values.underlying(declaration.fq_name).ok_or_else(|| {
             format!(
                 "a value class with no checked underlying type (`{}`)",
                 declaration.fq_name()
             )
-        });
-    }
-    Ok(super::captures::physical_ty(
-        ir,
-        class,
-        index,
-        declaration.fields[index as usize].ty,
-    ))
+        })?
+    } else {
+        super::captures::physical_ty(ir, class, index, declaration.fields[index as usize].ty)
+    };
+    // A `Unit` field holds the runtime `Unit` singleton as a traced reference slot so `Unit`
+    // delegates and properties store a valid reference without a zero-byte field representation.
+    Ok(if storage == Ty::Unit {
+        Ty::nullable(Ty::obj("kotlin/Any"))
+    } else {
+        storage
+    })
 }
 
 /// Whether a class is an enum: it extends `kotlin.Enum`, which no file declares.
@@ -232,19 +235,6 @@ const THROWABLE_REFERENCE_OFFSETS: &[u32] = &[
 /// [`crate::intrinsics::throwable_descriptor`]'s to know — this adds only the LAYOUT, which
 /// is a fact about emitting a subclass rather than about naming the base.
 pub(super) fn external_base(superclass: TypeName) -> Option<ExternalBase> {
-    // `kotlin.Number` carries NO state — every member it declares is an abstract conversion — so a
-    // subclass of it is laid out exactly as a subclass of `kotlin.Any` is, and it contributes
-    // `Any`'s own three slots. A caller reaching one of those conversions through a `Number`
-    // receiver is a separate question, answered where every runtime-known member is: the file knows
-    // the classes of its own that could stand behind the type, and a conversion takes no arguments.
-    if super::intrinsics::is_number_base(superclass) {
-        return Some(ExternalBase {
-            descriptor: "kt_type_number",
-            fields_end: HEADER_SIZE,
-            reference_offsets: &[],
-            any_slots: KOTLIN_ANY_SLOTS,
-        });
-    }
     // Each of these wears `KThrowable`'s layout and `Throwable`'s own `toString`; only the
     // descriptor — and so the position in the `catch`-matching chain — differs.
     let descriptor = super::intrinsics::throwable_descriptor(superclass)?;
@@ -297,7 +287,7 @@ pub(super) enum Slot {
     DeclaredBridge {
         parameters: Box<[Ty]>,
         result: Ty,
-        target_slot: u32,
+        target_slot: Option<u32>,
         target: FunId,
     },
     /// See [`class_tables::Slot::LaidOutBridge`].
@@ -1160,6 +1150,44 @@ mod tests {
     }
 
     #[test]
+    fn a_final_member_added_to_a_class_of_an_earlier_unit_is_called_directly() {
+        // The unit that owns the class laid out its table, which holds none of the members a later
+        // unit adds: a call reaches the added member by its own symbol, never through a slot.
+        let mut ir = IrFile::default();
+        let owned = class(&mut ir, "Owned", "kotlin/Any", 0);
+        ir.classes[owned as usize].fields = vec![field("value", Ty::Int)];
+        ir.classes[owned as usize].ownership = krusty::ir::ClassOwnership::EarlierUnit;
+        ir.classes[owned as usize].is_open = false;
+        let added = add_method(
+            &mut ir,
+            owned,
+            function("added", "Owned", vec![Ty::Int], Ty::Unit, false),
+        );
+        let model = build(&ir).expect("an earlier unit's class is laid out");
+        assert!(model.is_direct(added));
+        assert_eq!(model.layout(owned).fields[0].offset, 8);
+        assert_eq!(model.layout(owned).instance_size, 16);
+    }
+
+    #[test]
+    fn a_member_added_to_an_open_class_of_an_earlier_unit_is_not_called_directly() {
+        // A subclass may override the added member, so a call through the class's type must keep
+        // reaching it through a slot: only the members of a final class skip the earlier unit's
+        // table.
+        let mut ir = IrFile::default();
+        let owned = class(&mut ir, "Owned", "kotlin/Any", 0);
+        ir.classes[owned as usize].ownership = krusty::ir::ClassOwnership::EarlierUnit;
+        ir.classes[owned as usize].is_open = true;
+        let added = add_method(
+            &mut ir,
+            owned,
+            function("added", "Owned", vec![Ty::Int], Ty::Unit, false),
+        );
+        let model = build(&ir).expect("an open earlier-unit class keeps its slot path");
+        assert!(!model.is_direct(added));
+    }
+
+    #[test]
     fn an_override_that_changes_representation_takes_a_bridge_and_a_slot_of_its_own() {
         // `A.f(Any?)` takes a reference and `B.f(Int)` an unboxed integer, so `A`'s slot cannot
         // hold `B`'s body. It holds a bridge that forwards to the slot `B`'s own body took, which
@@ -1531,5 +1559,19 @@ mod tests {
             Some(0),
             "a familiar spelling without the recorded role remains an ordinary overload"
         );
+    }
+
+    #[test]
+    fn unit_typed_field_lays_out_as_traced_reference_slot() {
+        let mut ir = IrFile::default();
+        let mut holder = IrClass::synthetic(krusty::types::type_name("app/ByUnit"));
+        holder.fields = vec![field("s$delegate", Ty::Unit)];
+        let class = ir.add_class(holder);
+
+        let model = build(&ir).expect("layout");
+        let layout = model.layout(class);
+        assert_eq!(layout.fields.len(), 1);
+        assert_eq!(layout.fields[0].kind, CKind::Ref);
+        assert_eq!(layout.reference_offsets, vec![layout.fields[0].offset]);
     }
 }

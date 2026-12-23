@@ -94,9 +94,6 @@ fn value_defaulted_parameters(
 pub(crate) fn publish_external_inline_calls(ir: &mut IrFile, callables: &CheckedBackendCallables) {
     for raw in 0..ir.exprs.len() {
         let call = raw as ExprId;
-        if ir.call_inline_modifiers.contains_key(&call) {
-            continue;
-        }
         let Some(IrExpr::Call { callee, args, .. }) = ir.exprs.get(raw) else {
             continue;
         };
@@ -298,6 +295,15 @@ fn crossinline_literal_bodies(ir: &IrFile, call: ExprId) -> Vec<ExprId> {
         return Vec::new();
     };
     let args: Vec<Option<ExprId>> = match ir.expr(call) {
+        // A call of a `$default` stub takes its member's receiver as the first operand: the
+        // modifiers describe the declared parameters, so the operands are the ones after it.
+        krusty::ir::IrExpr::Call { .. } if ir.calls_default_stub(call) => ir
+            .compiled_inline_operands(call)
+            .expect("a call of a default stub is a compiled inline call")
+            .arguments
+            .into_iter()
+            .map(Some)
+            .collect(),
         krusty::ir::IrExpr::Call { args, .. } => args.iter().copied().map(Some).collect(),
         krusty::ir::IrExpr::MethodCall { args, .. } => args.clone(),
         _ => return Vec::new(),
@@ -486,6 +492,7 @@ mod tests {
     ) -> ExprId {
         ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target,
                 default_provider: None,
                 params: vec![Ty::Unit; args.len()],

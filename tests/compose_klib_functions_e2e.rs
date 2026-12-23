@@ -434,12 +434,12 @@ fn kotlinc_wasm_js_composes_a_call_of_a_krusty_written_composable() {
     // program; the shared Wasm reference helper compiles, links and runs the program.
     let main = work.join("Main.kt");
     std::fs::write(&main, format!("// WITH_COMPOSE\n{CONSUMER}")).expect("write the consumer");
-    let stdout = crate::reference_wasm_program::run_wasm_reference_program_against(
+    let stdout = crate::reference_wasm_program::run_wasm_reference_program_with_libraries(
         target,
         &work,
         &[main],
         &[],
-        &[library.as_path()],
+        &[library],
     )
     .expect("the Kotlin/Wasm reference compiler is provisioned")
     .unwrap_or_else(|failure| panic!("kotlinc-wasm rejected the consumer: {failure}"));

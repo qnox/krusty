@@ -587,7 +587,9 @@ fn specialize_property_reference_target(
             property_type,
             ..
         } => {
-            specialize_resolved_ty(reflection_owner, bindings);
+            if let Some(owner) = reflection_owner {
+                specialize_resolved_ty(owner, bindings);
+            }
             specialize_resolved_ty(property_type, bindings);
         }
         FirPropertyReferenceTarget::External {
@@ -695,7 +697,14 @@ fn specialize_checked_operation(
             specialize_ty(end_type, bindings);
             specialize_ty(result, bindings);
         }
-        IrCheckedOperation::RangeLoop { counter, .. } => specialize_ty(counter, bindings),
+        IrCheckedOperation::RangeLoop {
+            variable_ty,
+            counter,
+            ..
+        } => {
+            specialize_ty(variable_ty, bindings);
+            specialize_ty(counter, bindings);
+        }
         IrCheckedOperation::AtomicField { .. }
         // A designated field's storage type is its class's, which no inline binding names.
         | IrCheckedOperation::FieldDesignation { .. }

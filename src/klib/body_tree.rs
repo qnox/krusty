@@ -1032,7 +1032,15 @@ impl Translation<'_> {
                 self.push(logical, BodyKind::GetObject(*classifier))
             }
             // An enum constant read: Kotlin IR's `IrGetEnumValue` of the entry's own symbol.
-            IrExpr::EnumEntry { classifier, name } => {
+            IrExpr::EnumEntry {
+                self_receiver: Some(receiver),
+                ..
+            } => self.expr(*receiver),
+            IrExpr::EnumEntry {
+                classifier,
+                name,
+                self_receiver: None,
+            } => {
                 let logical = ir.logical_type(expression)?;
                 if !matches!(logical.kind(), TyKind::Obj(owner, arguments) if owner == *classifier && arguments.is_empty())
                 {
@@ -2083,6 +2091,7 @@ impl Translation<'_> {
                 variable,
                 variable_name,
                 destructuring_container: false,
+                variable_ty,
                 counter,
                 source,
                 unsigned_compare: None,
@@ -2092,6 +2101,7 @@ impl Translation<'_> {
             } => self.range_loop(RangeLoop {
                 variable: *variable,
                 variable_name: variable_name.as_deref(),
+                variable_ty: *variable_ty,
                 counter: *counter,
                 source,
                 body: *body,

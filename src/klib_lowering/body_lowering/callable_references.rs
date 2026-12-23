@@ -34,11 +34,17 @@ impl BodyLowering<'_> {
                 "a declaration reference with an inconsistent type application",
             ));
         }
-        let function_type = Ty::fun(
+        let function = self.arena.function(reference.invoke);
+        let suspend = function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0;
+        let (parameters, result) = (
             arguments[..reference.arity].to_vec(),
             arguments[reference.arity],
         );
-        let function = self.arena.function(reference.invoke);
+        let function_type = if suspend {
+            Ty::fun_suspend(parameters, result)
+        } else {
+            Ty::fun(parameters, result)
+        };
         let bound_count = usize::from(reference.receiver.is_some());
         let header =
             super::super::function_lowering::reference_header(self.arena, &reference, self.header)?;
@@ -136,7 +142,7 @@ impl BodyLowering<'_> {
                 function_type,
                 declaration_parameters,
                 declaration_result,
-                declaration_suspend: false,
+                declaration_suspend: suspend,
                 adaptation: None,
                 adapter_input_types: Box::default(),
                 reflection_owner: None,
@@ -168,11 +174,8 @@ impl BodyLowering<'_> {
                     false,
                     false,
                     crate::libraries::ExternalCallableKind::TopLevel
-                ) | (
-                    false,
-                    true,
-                    crate::libraries::ExternalCallableKind::Extension
-                ) | (true, _, crate::libraries::ExternalCallableKind::Member)
+                ) | (false, _, crate::libraries::ExternalCallableKind::Extension)
+                    | (true, _, crate::libraries::ExternalCallableKind::Member)
             );
         // A member takes its dispatch receiver apart from its parameters, in the wrapper's first
         // slot; a top-level function or extension declares every wrapper parameter itself.
@@ -196,7 +199,11 @@ impl BodyLowering<'_> {
             }
             (1, receiver, None)
         } else {
-            (0, None, reference.receiver.as_ref().map(|_| 0))
+            (
+                0,
+                None,
+                (linked.kind == crate::libraries::ExternalCallableKind::Extension).then_some(0),
+            )
         };
         // A member of a generic class declares its signature over the class's type parameters; a
         // reference applies the class at its receiver's type arguments, a star reading as its
@@ -257,13 +264,17 @@ impl BodyLowering<'_> {
             (declared_params.clone().into_boxed_slice(), declared_ret)
         } else {
             (
-                header.params()[receiver_slot.max(bound_count)..]
+                header.params()[receiver_slot
+                    .max(bound_count)
+                    .max(usize::from(extension_receiver.is_some()))..]
                     .to_vec()
                     .into_boxed_slice(),
                 declared_ret,
             )
         };
-        let receiver_type = (member || reference.receiver.is_some()).then(|| header.params()[0]);
+        let receiver_type =
+            (member || reference.receiver.is_some() || extension_receiver.is_some())
+                .then(|| header.params()[0]);
         let identity = match linked.target {
             LinkedReferenceTarget::External(declaration) => IrCallableReferenceTarget::External {
                 declaration,

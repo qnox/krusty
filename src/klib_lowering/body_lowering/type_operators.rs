@@ -31,6 +31,9 @@ impl BodyLowering<'_> {
             KlibIrTypeOperator::SamConversion => return self.sam_conversion(operand, argument, ty),
             KlibIrTypeOperator::ImplicitCast => return self.implicit_cast(target, argument, ty),
             KlibIrTypeOperator::SafeCast => return self.safe_cast(target, argument, ty),
+            KlibIrTypeOperator::ImplicitCoercionToUnit => {
+                return self.coercion_to_unit(target, argument, ty)
+            }
             KlibIrTypeOperator::InstanceOf | KlibIrTypeOperator::NotInstanceOf => {
                 if ty != Ty::Boolean {
                     return Err(mismatch("an `is` check is not typed `Boolean`"));
@@ -84,6 +87,25 @@ impl BodyLowering<'_> {
             self.ir.written_casts.insert(lowered);
         }
         Ok(self.typed(lowered, ty))
+    }
+
+    /// `argument` evaluated for its effect, as a `Unit` value: the coercion kotlinc states where a
+    /// value of another type stands for `Unit`, such as the result of a callable reference adapted
+    /// to a function type that returns `Unit`. An operand that never completes stays itself.
+    fn coercion_to_unit(&mut self, target: Ty, argument: KlibIrExprId, ty: Ty) -> Lowered<ExprId> {
+        if target != Ty::Unit || ty != Ty::Unit {
+            return Err(mismatch("a coercion to `Unit` is typed apart from `Unit`"));
+        }
+        let lowered = self.expression(argument)?;
+        if self.lowered_type(lowered) == Ty::Nothing {
+            return Ok(lowered);
+        }
+        let unit = self.ir.add_expr(IrExpr::UnitInstance);
+        let block = self.ir.add_expr(IrExpr::Block {
+            stmts: vec![lowered],
+            value: Some(unit),
+        });
+        Ok(self.typed(block, Ty::Unit))
     }
 
     /// What a cast to `target` checks when `target` is a type parameter, from the bounds this
@@ -156,10 +178,15 @@ impl BodyLowering<'_> {
         let arg = self.expression(argument)?;
         let actual = self.lowered_type(arg);
         let erased = self.cast_erasure(target, true)?;
+        let shape = crate::ir::SafeCastShape {
+            erased,
+            same_erased_upper_bound: self.linker.same_erased_upper_bound(actual, target),
+            reified_target: self.header.is_reified(target.non_null()),
+        };
         let locals = &mut self.locals;
         let cast = self
             .ir
-            .safe_cast(arg, actual, target, erased, || locals.anonymous_slot());
+            .safe_cast(arg, actual, target, shape, || locals.anonymous_slot());
         Ok(self.typed(cast, ty))
     }
 
@@ -313,7 +340,10 @@ impl BodyLowering<'_> {
             _ => None,
         };
         let parameters = self.header.type_parameters();
-        self.linker.is_subtype(parameters, target, actual)
+        // Every type is a subtype of `Any?`, and of `Any` once its nullability is dropped: a
+        // type test on a value read at the root type narrows it to any type, a primitive included.
+        (actual.non_null() == Ty::obj_name(crate::types::wk::any()) && !target.is_nullable())
+            || self.linker.is_subtype(parameters, target, actual)
             // Any class can implement an interface besides its own supertypes, so a value of a
             // class type narrows to every interface: `this is CachedNames` on a
             // `SerialDescriptor` smart casts it to the unrelated interface.

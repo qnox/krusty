@@ -1,7 +1,7 @@
 use super::*;
 use crate::ir::{
-    DeclarationAnnotations, FnParamInfo, IrCapturedDeclaration, IrCapturingCallable, IrFunction,
-    IrParameterIdentity, IrParameterRole, IrValueCapture, IrVarargParameter,
+    DeclarationAnnotations, FnParamInfo, FunId, IrCapturedDeclaration, IrCapturingCallable,
+    IrFunction, IrParameterIdentity, IrParameterRole, IrValueCapture, IrVarargParameter,
 };
 use crate::types::{InlineExpansionMode, InlineParameterModifier};
 
@@ -1228,4 +1228,302 @@ fn suspend_capture_on_template_lambda_without_inline_body_falls_back_to_closure_
     assert_eq!(plan.roots.len(), 1);
     assert!(plan.roots[0].inline_captures.is_empty());
     assert!(plan.functions.contains(&escaping));
+}
+
+#[test]
+fn captured_lambda_forwarded_to_compiled_inline_call_rebinds_captures() {
+    let mut ir = crate::ir::IrFile::default();
+    ir.set_same_module_inlining(crate::ir::SameModuleInlining::CompiledBodies);
+    let captured_tag = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Int(1)));
+    let actual_read = ir.add_expr(IrExpr::GetValue(0));
+    let actual_implementation = ir.add_fun(IrFunction {
+        name: "actual".to_string(),
+        params: vec![Ty::Int],
+        ret: Ty::Int,
+        body: Some(actual_read),
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: Vec::new(),
+    });
+    ir.facts_mut(actual_implementation).params =
+        Some(FnParamInfo::identities(vec![captured("tag", 0)]));
+    ir.lambda_own_params_from.insert(actual_implementation, 1);
+    let actual = ir.add_expr(IrExpr::Lambda {
+        impl_fn: actual_implementation,
+        arity: 0,
+        captures: vec![captured_tag],
+        sam: None,
+        inline_body: Some(actual_read),
+    });
+    ir.set_logical_type(actual, Ty::fun(Vec::new(), Ty::Int));
+
+    let callee_param = Ty::fun(Vec::new(), Ty::Int);
+    let callee_body = ir.add_expr(IrExpr::UnitInstance);
+    let callee = ir.add_fun(IrFunction {
+        name: "inner".to_string(),
+        params: vec![callee_param],
+        ret: Ty::Int,
+        body: Some(callee_body),
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: Vec::new(),
+    });
+    ir.inline_fns.insert(callee);
+    ir.facts_mut(callee).params = Some(FnParamInfo {
+        identities: vec![IrParameterIdentity::source("create".to_string())],
+        inline_modifiers: vec![InlineParameterModifier::None],
+        expansion_modes: vec![InlineExpansionMode::Splice],
+        ..FnParamInfo::default()
+    });
+
+    let forwarded_read = ir.add_expr(IrExpr::GetValue(0));
+    let call = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::Local(callee)),
+        dispatch_receiver: None,
+        args: vec![forwarded_read],
+    });
+    ir.record_compiled_inline_call(call, callee);
+    ir.call_declared_params
+        .insert(call, Box::new([callee_param]));
+
+    let escaping = ir.add_fun(IrFunction {
+        name: "escaping".to_string(),
+        params: vec![callee_param],
+        ret: Ty::Int,
+        body: Some(call),
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: Vec::new(),
+    });
+    let copy = ir.add_expr(IrExpr::Lambda {
+        impl_fn: escaping,
+        arity: 0,
+        captures: vec![actual],
+        sam: None,
+        inline_body: None,
+    });
+
+    let plan = plan(
+        &ir,
+        &[(copy, copy)],
+        &HashSet::default(),
+        &HashSet::default(),
+        &HashSet::from_iter([actual]),
+        &HashSet::default(),
+        &HashMap::default(),
+    )
+    .expect("forwarded compiled-inline argument plans capture transfer");
+    assert_eq!(plan.roots.len(), 1);
+    assert_eq!(plan.roots[0].inline_captures.len(), 1);
+
+    let suppressions = apply(
+        &mut ir,
+        plan,
+        &HashMap::default(),
+        &HashMap::default(),
+        super::EscapingLambdaCaller {
+            declaration: crate::fir::DeclarationId::from_raw(0),
+            enclosure: None,
+            is_default: false,
+            source_name: "caller",
+        },
+        super::EscapingInlineTemplate {
+            function: escaping,
+            source: Some((None, crate::fir::SourceFileId::from_raw(0))),
+            callee: crate::ir::IrInlineCallee::Module(crate::fir::CallableId::from_raw(0)),
+            callee_source_name: "outer",
+            callee_default_entry: false,
+        },
+    );
+
+    assert_eq!(suppressions, [actual_implementation]);
+    let IrExpr::Lambda {
+        impl_fn: specialized,
+        captures,
+        ..
+    } = ir.expr(copy)
+    else {
+        panic!("expected specialized lambda copy");
+    };
+    assert_eq!(captures, &[captured_tag]);
+    assert!(ir.specialized_functions[specialized].consumed_inline_capture);
+    let specialized_body = ir.functions[*specialized as usize]
+        .body
+        .expect("specialized body");
+    let IrExpr::Call { args, .. } = ir.expr(specialized_body) else {
+        panic!("expected forwarded compiled inline call");
+    };
+    let IrExpr::Lambda {
+        impl_fn: rebound_impl,
+        captures: rebound_captures,
+        sam: None,
+        inline_body: Some(_),
+        ..
+    } = ir.expr(args[0])
+    else {
+        panic!("forwarded argument must be rebound to a literal lambda");
+    };
+    assert_eq!(*rebound_impl, actual_implementation);
+    assert_eq!(rebound_captures.len(), 1);
+    assert!(matches!(ir.expr(rebound_captures[0]), IrExpr::GetValue(0)));
+}
+
+struct InlineCallSiteFixture {
+    ir: crate::ir::IrFile,
+    actual: ExprId,
+    actual_implementation: FunId,
+    copy: ExprId,
+    call: ExprId,
+    forwarded_read: ExprId,
+}
+
+fn inline_call_site_fixture(
+    modifier: Option<InlineParameterModifier>,
+    declared_param: Option<Ty>,
+) -> InlineCallSiteFixture {
+    let mut ir = crate::ir::IrFile::default();
+    let captured_tag = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Int(1)));
+    let actual_read = ir.add_expr(IrExpr::GetValue(0));
+    let actual_implementation = ir.add_fun(IrFunction {
+        name: "actual".to_string(),
+        params: vec![Ty::Int],
+        ret: Ty::Int,
+        body: Some(actual_read),
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: Vec::new(),
+    });
+    ir.facts_mut(actual_implementation).params =
+        Some(FnParamInfo::identities(vec![captured("tag", 0)]));
+    ir.lambda_own_params_from.insert(actual_implementation, 1);
+    let actual = ir.add_expr(IrExpr::Lambda {
+        impl_fn: actual_implementation,
+        arity: 0,
+        captures: vec![captured_tag],
+        sam: None,
+        inline_body: Some(actual_read),
+    });
+    let fn_ty = Ty::fun(Vec::new(), Ty::Int);
+    ir.set_logical_type(actual, fn_ty);
+
+    let forwarded_read = ir.add_expr(IrExpr::GetValue(0));
+    let call = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::External {
+            delegated_forwarder: None,
+            target: crate::fir::ExternalCallableId::from_raw(0),
+            default_provider: None,
+            params: vec![fn_ty],
+            ret: Ty::Int,
+            substitutions: Vec::new(),
+            defaults: Vec::new(),
+            extension_receiver_parameter: None,
+            operator: None,
+        }),
+        dispatch_receiver: None,
+        args: vec![forwarded_read],
+    });
+    ir.inline_call_sites.insert(call);
+    if let Some(modifier) = modifier {
+        ir.call_inline_modifiers.insert(call, Box::new([modifier]));
+    }
+    if let Some(declared_param) = declared_param {
+        ir.call_declared_params
+            .insert(call, Box::new([declared_param]));
+    }
+
+    let escaping = ir.add_fun(IrFunction {
+        name: "escaping".to_string(),
+        params: vec![fn_ty],
+        ret: Ty::Int,
+        body: Some(call),
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: Vec::new(),
+    });
+    let copy = ir.add_expr(IrExpr::Lambda {
+        impl_fn: escaping,
+        arity: 0,
+        captures: vec![actual],
+        sam: None,
+        inline_body: None,
+    });
+    InlineCallSiteFixture {
+        ir,
+        actual,
+        actual_implementation,
+        copy,
+        call,
+        forwarded_read,
+    }
+}
+
+#[test]
+fn captured_lambda_forwarded_to_external_inline_call_site_plans_transfer() {
+    let fn_ty = Ty::fun(Vec::new(), Ty::Int);
+    let mut fixture = inline_call_site_fixture(Some(InlineParameterModifier::None), Some(fn_ty));
+    let plan = plan(
+        &fixture.ir,
+        &[(fixture.copy, fixture.copy)],
+        &HashSet::default(),
+        &HashSet::default(),
+        &HashSet::from_iter([fixture.actual]),
+        &HashSet::default(),
+        &HashMap::default(),
+    )
+    .expect("forwarded external inline call site with modifier and declared param plans transfer");
+    assert_eq!(plan.roots.len(), 1);
+    assert_eq!(plan.roots[0].inline_captures.len(), 1);
+
+    let escaping_function = fixture.ir.functions.len() as FunId - 1;
+    let suppressions = apply(
+        &mut fixture.ir,
+        plan,
+        &HashMap::default(),
+        &HashMap::default(),
+        super::EscapingLambdaCaller {
+            declaration: crate::fir::DeclarationId::from_raw(0),
+            enclosure: None,
+            is_default: false,
+            source_name: "caller",
+        },
+        super::EscapingInlineTemplate {
+            function: escaping_function,
+            source: Some((None, crate::fir::SourceFileId::from_raw(0))),
+            callee: crate::ir::IrInlineCallee::Module(crate::fir::CallableId::from_raw(0)),
+            callee_source_name: "outer",
+            callee_default_entry: false,
+        },
+    );
+    assert_eq!(suppressions, [fixture.actual_implementation]);
+}
+
+#[test]
+fn external_inline_call_site_missing_modifiers_or_declared_params_declines_transfer() {
+    let fn_ty = Ty::fun(Vec::new(), Ty::Int);
+    for (modifier, declared) in [
+        (None, Some(fn_ty)),
+        (Some(InlineParameterModifier::None), None),
+        (Some(InlineParameterModifier::Noinline), Some(fn_ty)),
+        (
+            Some(InlineParameterModifier::None),
+            Some(Ty::ty_param("F", Ty::nullable(Ty::obj("kotlin/Any")))),
+        ),
+    ] {
+        let fixture = inline_call_site_fixture(modifier, declared);
+        assert!(!inline_call_spliced_argument(
+            &fixture.ir,
+            fixture.call,
+            fixture.forwarded_read
+        ));
+        let planned = plan(
+            &fixture.ir,
+            &[(fixture.copy, fixture.copy)],
+            &HashSet::default(),
+            &HashSet::default(),
+            &HashSet::from_iter([fixture.actual]),
+            &HashSet::default(),
+            &HashMap::default(),
+        );
+        assert!(planned.is_none());
+    }
 }

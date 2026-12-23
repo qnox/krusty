@@ -706,6 +706,19 @@ impl Body<'_> {
         finally: Option<u32>,
         result: Ty,
     ) -> Result<(), Unsupported> {
+        // Only a reified declaration's own template catches its unsubstituted parameter; every
+        // executed expansion catches the call's type argument instead. The template runs only if
+        // the declaration were called directly, which kotlinc rejects, so it traps as a template's
+        // type test does.
+        if catches.iter().any(|catch| {
+            catch.ty.non_null().is_ty_param()
+                && self
+                    .ir
+                    .is_reified_template_operation(self.scope, catch.ty.non_null())
+        }) {
+            self.code.unreachable();
+            return Ok(());
+        }
         if let Some(cleanup) = finally {
             return self.try_finally(body, catches, cleanup, result);
         }
