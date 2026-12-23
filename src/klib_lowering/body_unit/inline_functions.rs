@@ -1242,8 +1242,8 @@ mod tests {
         });
         ir.mark_unintercepted_suspension(suspension, Ty::Int, None);
 
-        assert!(!lambda_captures(&ir, suspension, slot));
-        assert!(lambda_captures(&ir, lambda, slot));
-        assert!(!lambda_captures(&ir, lambda, slot + 1));
+        assert_eq!(lambda_captures(&ir, suspension, slot), Ok(false));
+        assert_eq!(lambda_captures(&ir, lambda, slot), Ok(true));
+        assert_eq!(lambda_captures(&ir, lambda, slot + 1), Ok(false));
     }
 }
