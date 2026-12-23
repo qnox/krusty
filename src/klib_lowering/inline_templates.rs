@@ -871,6 +871,7 @@ impl CallLinker for TemplateCalls<'_, '_> {
         &self,
         symbol: &crate::metadata::klib_ir::KlibIrSymbol,
         supertypes: &[crate::types::Ty],
+        declared_supertypes: &[crate::metadata::id_signature::KlibPublicIdSignature],
         property: bool,
     ) -> Result<Vec<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
         use crate::metadata::id_signature::KlibDeclarationSignature;
@@ -892,19 +893,23 @@ impl CallLinker for TemplateCalls<'_, '_> {
             };
             KlibBodyDeclineReason::AmbiguousCalleeOrigin(Box::new(callee.clone()))
         };
-        let identities = match self.callees.references.get(self.module, &signature) {
-            KlibReferenceOrigin::Exact(binding) => vec![binding.declaration],
+        // An override symbol is the declaration itself, not a call: a declaration the producer
+        // serialized, or a fake override that stands for each declaration its class inherits.
+        // The prepared reference index only records calls, and resolves a fake override it
+        // records to the one declaration that call reaches, so it answers only when the
+        // declarations of the symbol are not found.
+        let mut identities = self
+            .callees
+            .declarations
+            .inherited_declarations(self.module, &signature, declared_supertypes)
+            .map_err(|()| ambiguous())?;
+        match self.callees.references.get(self.module, &signature) {
+            KlibReferenceOrigin::Exact(binding) if !identities.contains(&binding.declaration) => {
+                identities.push(binding.declaration)
+            }
             KlibReferenceOrigin::Ambiguous => return Err(ambiguous()),
-            // An override symbol is the declaration itself, not a call. The prepared reference
-            // index only records calls, so a member that this body does not call is still the
-            // declaration the producer published under that signature, or a fake override that
-            // stands for each declaration its class inherits.
-            KlibReferenceOrigin::Missing => self
-                .callees
-                .declarations
-                .inherited_declarations(self.module, &signature)
-                .map_err(|()| ambiguous())?,
-        };
+            _ => {}
+        }
         let mut overrides = Vec::new();
         for identity in identities {
             if let Some(record) = super::same_library_class::declared_override(

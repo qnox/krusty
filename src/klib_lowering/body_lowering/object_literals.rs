@@ -15,11 +15,12 @@ use crate::ir::{
     IrCtorParameterProvenance, IrExpr, IrField, IrFunction, IrFunctionOverride, IrProperty,
     IrPropertyOverride,
 };
+use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{
     KlibIrClass, KlibIrClassId, KlibIrExprId, KlibIrExprKind, KlibIrField, KlibIrFunction,
-    KlibIrMember, KlibIrMemberAccess, KlibIrStatement,
+    KlibIrMember, KlibIrMemberAccess, KlibIrStatement, KlibIrType,
 };
-use crate::metadata::klib_ir::KlibIrSymbol;
+use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol};
 use crate::types::{ContextParameterKind, Ty, TypeName};
 
 /// One enclosing value a class's instance stores: a value an object literal's constructor
@@ -1094,6 +1095,21 @@ impl<'a> BodyLowering<'a> {
                 declared.insert(id, member);
             }
         }
+        let serialized_supertypes = class
+            .supertypes
+            .iter()
+            .filter_map(|&supertype| match self.arena.ty(supertype) {
+                KlibIrType::Simple { classifier, .. } => match &classifier.signature {
+                    KlibIrSignature::Public(public) => Some(public.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let supertypes = ObjectSupertypes {
+            applied: supertypes,
+            declared: &serialized_supertypes,
+        };
         for member in &class.members {
             match member {
                 KlibIrMember::Function(id) if !self.arena.function(*id).constructor => {
@@ -1107,7 +1123,14 @@ impl<'a> BodyLowering<'a> {
                         storage,
                     )?;
                     self.ir.classes[class_id as usize].methods.push(fun);
-                    self.record_function_override(&function, fun, owner, supertypes, &params, ret)?;
+                    self.record_function_override(
+                        &function,
+                        fun,
+                        owner,
+                        &supertypes,
+                        &params,
+                        ret,
+                    )?;
                 }
                 KlibIrMember::Property(property) => {
                     let Some(getter_id) = property.getter else {
@@ -1140,8 +1163,14 @@ impl<'a> BodyLowering<'a> {
                         }
                         None => None,
                     };
-                    let dispatched =
-                        self.record_property_override(&name, &getter, fun, owner, supertypes, ret)?;
+                    let dispatched = self.record_property_override(
+                        &name,
+                        &getter,
+                        fun,
+                        owner,
+                        &supertypes,
+                        ret,
+                    )?;
                     self.ir.classes[class_id as usize]
                         .properties
                         .push(property_declaration(
@@ -1410,17 +1439,19 @@ impl<'a> BodyLowering<'a> {
         function: &KlibIrFunction,
         fun: FunId,
         owner: TypeName,
-        supertypes: &[Ty],
+        supertypes: &ObjectSupertypes,
         params: &[Ty],
         ret: Ty,
     ) -> Lowered<()> {
         use crate::fir::ResolvedFunctionOverrideTarget;
         let mut records = Vec::new();
         for symbol in &function.overridden {
-            for record in self
-                .linker
-                .dependency_overrides(symbol, supertypes, false)?
-            {
+            for record in self.linker.dependency_overrides(
+                symbol,
+                supertypes.applied,
+                supertypes.declared,
+                false,
+            )? {
                 if !records.iter().any(
                     |known: &super::super::same_library_class::MemberOverride| {
                         known.identity == record.identity
@@ -1514,14 +1545,22 @@ impl<'a> BodyLowering<'a> {
         getter: &KlibIrFunction,
         fun: FunId,
         owner: TypeName,
-        supertypes: &[Ty],
+        supertypes: &ObjectSupertypes,
         ty: Ty,
     ) -> Lowered<bool> {
         use crate::fir::ResolvedPropertyOverrideTarget;
         let mut dispatched = false;
+        // The getter realizes one declaration, the first it overrides; each declaration a fake
+        // override stands for is an edge it overrides.
+        let mut realized = None;
         let mut records = Vec::new();
         for symbol in &getter.overridden {
-            for record in self.linker.dependency_overrides(symbol, supertypes, true)? {
+            for record in self.linker.dependency_overrides(
+                symbol,
+                supertypes.applied,
+                supertypes.declared,
+                true,
+            )? {
                 if !records.iter().any(
                     |known: &super::super::same_library_class::MemberOverride| {
                         known.identity == record.identity
@@ -1541,12 +1580,13 @@ impl<'a> BodyLowering<'a> {
                 continue;
             }
             let target = ResolvedPropertyOverrideTarget::External(external);
+            let realized = *realized.get_or_insert(target);
             self.ir
                 .property_overrides
                 .entry(owner)
                 .or_default()
                 .push(IrPropertyOverride {
-                    implementation: target,
+                    implementation: realized,
                     implementation_getter: Some(fun),
                     implementation_setter: None,
                     implementation_owner: owner,
@@ -1571,6 +1611,14 @@ impl<'a> BodyLowering<'a> {
         }
         Ok(dispatched)
     }
+}
+
+/// The supertypes of an object literal's class, as its members override through them.
+struct ObjectSupertypes<'a> {
+    /// The supertypes as the checker applies them.
+    applied: &'a [Ty],
+    /// The supertypes as the KLIB serialized them, by their public signatures.
+    declared: &'a [KlibPublicIdSignature],
 }
 
 struct MemberFrame<'a> {

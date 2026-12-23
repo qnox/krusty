@@ -183,14 +183,34 @@ impl KlibDeclarationBodies {
         Ok(())
     }
 
-    /// Every serialized declaration the member `declaration` stands for: itself when a module
-    /// serializes it, else each declaration its fake override inherits.
+    /// Every serialized declaration the member `declaration` of a class stands for: itself when
+    /// a module serializes it, else each declaration its fake override inherits; and, as
+    /// kotlinc's fake-override builder does, the member each other direct supertype of the
+    /// class (`supertypes`) declares with the same signature, which the class's member
+    /// overrides although the serialized overridden symbols name only one declaration.
     pub(crate) fn inherited_declarations(
         &self,
         body_module: &str,
         declaration: &KlibDeclarationSignature,
+        supertypes: &[KlibPublicIdSignature],
     ) -> Result<Vec<KlibDependencyCallable>, ()> {
-        self.inherited(body_module, declaration)
+        let mut found = self.inherited(body_module, declaration)?;
+        for supertype in supertypes {
+            let Some(member) = as_member_of(declaration, supertype) else {
+                continue;
+            };
+            if member == *declaration {
+                continue;
+            }
+            for inherited in self.inherited(body_module, &member).unwrap_or_default() {
+                if !found.contains(&inherited) {
+                    found.push(inherited);
+                }
+            }
+        }
+        // Each of them overrides the declarations it redeclares in turn.
+        self.extend_overridden_closure(&mut found).map_err(|_| ())?;
+        Ok(found)
     }
 
     /// Every serialized declaration the fake override `declaration` inherits, through each
