@@ -203,7 +203,7 @@ impl Closure {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum JsResult {
     Direct,
     String {
@@ -214,6 +214,11 @@ pub(super) enum JsResult {
     },
     /// A nullable scalar, which the module reads as whether it is `null` and its value.
     Nullable(Scalar),
+    /// A JavaScript function, which the module's export `adapter` makes a Kotlin function value of.
+    JsFunction {
+        adapter: String,
+        nullable: bool,
+    },
 }
 
 pub(super) enum JsSource {
@@ -255,7 +260,8 @@ impl JsFunction {
 
     /// Whether the loader makes a Kotlin function value of a JavaScript function for this function.
     fn adapts_js_functions(&self) -> bool {
-        self.callbacks_have(|value| matches!(value, CallbackValue::JsFunction { .. }))
+        matches!(self.result, JsResult::JsFunction { .. })
+            || self.callbacks_have(|value| matches!(value, CallbackValue::JsFunction { .. }))
     }
 
     /// Whether the loader reads a Kotlin string out of the module for this function.
@@ -551,7 +557,7 @@ impl JsFunctions {
                 JsSource::GlobalBinding(_) => format!("{table}['{name}']()"),
                 JsSource::GlobalCall(_) => format!("{table}['{name}']({})", arguments.join(", ")),
             };
-            let result = match function.result {
+            let result = match &function.result {
                 JsResult::Direct => call,
                 JsResult::String { nullable } => format!("kotlinStringFromJs({call}, {nullable})"),
                 JsResult::Reference { nullable } => {
@@ -560,6 +566,9 @@ impl JsFunctions {
                 JsResult::Nullable(scalar) => format!(
                     "((value) => value === null ? [1, {}] : [0, value])({call})",
                     scalar.zero()
+                ),
+                JsResult::JsFunction { adapter, nullable } => format!(
+                    "kotlinJsFunction({call}, {nullable}, '{adapter}', {exports}.{adapter})"
                 ),
             };
             source.push_str(&format!(
