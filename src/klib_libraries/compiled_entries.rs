@@ -18,13 +18,14 @@ use std::borrow::Borrow;
 use std::sync::{Arc, OnceLock};
 
 use crate::fx_hash::{HashMap, HashSet};
-use crate::libraries::function_classifiers;
+use crate::libraries::{function_classifiers, CompiledConstructorEntry};
 use crate::metadata::id_signature::{
     compiled_constructor_signature, compiled_function_signature, constructor_signature,
     package_function_signature, CompiledSignatureTypes, KlibDeclarationPath, KlibPublicIdSignature,
     MetadataContainer, SignatureTree, SignatureType, TypeView,
 };
 use crate::metadata::klib_ir::semantic_types::annotation_classifier;
+use crate::metadata::klib_ir::signature_type::KlibIrSignatureType;
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrFunction, KlibIrNullability,
     KlibIrType, KlibIrTypeArgument, KlibIrTypeId, KlibIrVariance,
@@ -190,7 +191,7 @@ impl CompiledEntries {
         &self,
         container: MetadataContainer<'_>,
         constructors: &[KotlinConstructor],
-    ) -> Result<Vec<Option<KlibPublicIdSignature>>, PairingError> {
+    ) -> Result<Vec<Option<CompiledConstructorEntry>>, PairingError> {
         let Some(library) = &self.library else {
             return Ok(constructors.iter().map(|_| None).collect());
         };
@@ -217,7 +218,7 @@ impl CompiledEntries {
             .filter(|(_, declared)| **declared)
             .map(|(source, _)| source.clone())
             .collect();
-        let mut candidates: Vec<Vec<KlibPublicIdSignature>> = constructors
+        let mut candidates: Vec<Vec<CompiledConstructorEntry>> = constructors
             .iter()
             .zip(&sources)
             .zip(&settled)
@@ -233,7 +234,7 @@ impl CompiledEntries {
             .iter()
             .map(|entries| !entries.is_empty())
             .collect::<Vec<_>>();
-        let entries = settle_candidates(&mut settled, &mut candidates, |entry| entry);
+        let entries = settle_candidates(&mut settled, &mut candidates, |entry| &entry.signature);
         match (0..settled.len()).find(|&index| !settled[index] && had_candidate[index]) {
             None => Ok(entries),
             Some(index) => Err(unsettled_error(
@@ -289,23 +290,26 @@ impl Library {
         constructor: &KotlinConstructor,
         source: &KlibPublicIdSignature,
         taken: &HashSet<KlibPublicIdSignature>,
-    ) -> Vec<KlibPublicIdSignature> {
+    ) -> Vec<CompiledConstructorEntry> {
         self.functions_at(source)
             .iter()
             .filter(|candidate| !taken.contains(*candidate))
-            .filter(|candidate| {
-                self.trees
-                    .function(&KlibIrSignature::Public((*candidate).clone()))
-                    .and_then(|(arena, function)| {
-                        compiled_constructor_parameters(constructor, arena, function)
-                    })
-                    .and_then(|parameters| {
-                        compiled_constructor_signature(container, constructor, &parameters).ok()
-                    })
-                    .as_ref()
-                    == Some(*candidate)
+            .filter_map(|candidate| {
+                let (arena, function) = self
+                    .trees
+                    .function(&KlibIrSignature::Public(candidate.clone()))?;
+                let types = compiled_constructor_parameters(constructor, arena, function)?;
+                let signature =
+                    compiled_constructor_signature(container, constructor, &types).ok()?;
+                (&signature == candidate).then(|| CompiledConstructorEntry {
+                    signature,
+                    parameters: function
+                        .regular_parameters
+                        .iter()
+                        .map(|parameter| KlibIrSignatureType::read(arena, parameter.ty))
+                        .collect(),
+                })
             })
-            .cloned()
             .collect()
     }
 
