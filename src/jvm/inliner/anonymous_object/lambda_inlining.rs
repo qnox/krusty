@@ -150,12 +150,12 @@ fn prepared_body(
 pub(super) fn inline_into(
     method: &MethodNode,
     owner: &str,
-    for_inline: bool,
+    role: MethodRole,
     lambdas: &[FieldLambda<'_>],
     lines: &mut CopiedLines,
     caller: &SourceMap,
     objects: &mut NestedObjects<'_, '_>,
-) -> Result<MethodNode, RegenerationError> {
+) -> Result<Inlined, RegenerationError> {
     let inlining = |error: InlineError| RegenerationError::Inlining(Box::new(error));
     let (parameters, placed) = method_parameters(method, owner, lambdas)?;
     let fields: Vec<&str> = lambdas.iter().map(|lambda| lambda.field.as_str()).collect();
@@ -169,7 +169,7 @@ pub(super) fn inline_into(
             .map_err(inlining)?;
     let invokes = functional_arguments::mark_places(&mut node, &parameters, &constructors)
         .map_err(inlining)?;
-    if !for_inline
+    if !role.for_inline
         && invokes.iter().any(|invoke| {
             matches!(invoke, functional_arguments::InvokeTarget::Lambda(lambda)
                 if lambdas.get(*lambda).is_some_and(|it| it.lambda.suspend))
@@ -185,6 +185,7 @@ pub(super) fn inline_into(
         lambdas: &placed,
         inline_only: false,
         inline_markers: true,
+        keep_unmarked: role.keep_unmarked,
     };
     let mut method_lines = MethodLines {
         lines,
@@ -194,23 +195,49 @@ pub(super) fn inline_into(
         failed: None,
     };
     let lambda_expansion::Expanded {
-        mut node,
+        node,
         lambda_blocks,
+        unmarked,
     } = lambda_expansion::expand(&node, &context, invokes, &mut method_lines, None)
         .map_err(inlining)?;
-    super::super::try_blocks::order_around_finally_blocks(&mut node, lambda_blocks);
     if let Some(error) = method_lines.failed {
         return Err(error);
     }
-    let mut node = parameters.remap(&node, 0).map_err(inlining)?;
-    // The captured values were parameters only while the lambdas were placed.
-    node.desc = method.desc.clone();
-    node.max_locals = node.locals_top().max(parameters.real_size());
-    // The class writer's FixStack: the stack each lambda was inlined over is saved around it, in
-    // locals above every one the method uses.
-    let mut editable = EditableMethod::new(node);
-    fix_stack(&mut editable, owner).map_err(RegenerationError::FixStack)?;
-    Ok(editable.finish())
+    let finish = |mut node: MethodNode| -> Result<MethodNode, RegenerationError> {
+        super::super::try_blocks::order_around_finally_blocks(&mut node, lambda_blocks);
+        let mut node = parameters.remap(&node, 0).map_err(inlining)?;
+        // The captured values were parameters only while the lambdas were placed.
+        node.desc = method.desc.clone();
+        node.max_locals = node.locals_top().max(parameters.real_size());
+        // The class writer's FixStack: the stack each lambda was inlined over is saved around it,
+        // in locals above every one the method uses.
+        let mut editable = EditableMethod::new(node);
+        fix_stack(&mut editable, owner).map_err(RegenerationError::FixStack)?;
+        Ok(editable.finish())
+    };
+    Ok(Inlined {
+        unmarked: unmarked.map(&finish).transpose()?,
+        node: finish(node)?,
+    })
+}
+
+/// What a method of a copy is, for the inlining of its lambdas.
+#[derive(Clone, Copy)]
+pub(super) struct MethodRole {
+    /// The method is a `$$forInline` copy: only its machine takes the suspension points a suspend
+    /// lambda brings.
+    pub for_inline: bool,
+    /// The same body is kept without the suspend markers around the invokes of function values
+    /// the call does not inline.
+    pub keep_unmarked: bool,
+}
+
+/// A method with its lambdas inlined.
+pub(super) struct Inlined {
+    pub node: MethodNode,
+    /// The same body without the suspend markers around the invokes of function values the call
+    /// does not inline, when asked for.
+    pub unmarked: Option<MethodNode>,
 }
 
 /// The method's own parameters (`this` first), which stay where they are, then one slot per lambda

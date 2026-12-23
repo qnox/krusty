@@ -1,0 +1,52 @@
+//! A public inline function whose `crossinline` suspend parameter is captured by the anonymous
+//! objects it builds (a `Flow.map`) is inlined from its compiled body, as kotlinc does: each call
+//! regenerates the objects into `$inlined$` classes of its own, with the parameter's literal (a
+//! lambda or a callable reference) placed in the object that invokes it.
+
+use super::common;
+
+const PROGRAM: &str = include_str!("box_regressions/crossinlineSuspendObjectInPublicInline.kt");
+const STEM: &str = "crossinline_suspend_object_in_public_inline";
+
+fn byte_identical(class: &str) {
+    match common::byte_diff_against_kotlinc_cp(STEM, PROGRAM, class, &[common::stdlib_jar()]) {
+        None => eprintln!("skip ({class}: reference toolchain unavailable)"),
+        Some(Ok(())) => {}
+        Some(Err(e)) => panic!("{e}"),
+    }
+}
+
+#[test]
+fn the_program_runs() {
+    let jdk = common::jdk_modules();
+    let cp = [common::stdlib_jar(), jdk.clone()];
+    assert_eq!(
+        common::compile_and_run_box(PROGRAM, "Main", &cp, Some(jdk.as_path()))
+            .expect("the program must compile and run"),
+        "OK"
+    );
+}
+
+#[test]
+fn every_call_regenerates_the_objects_of_the_callee_like_kotlinc() {
+    let facade = "Crossinline_suspend_object_in_public_inlineKt";
+    for suffix in [
+        "",
+        "$map$1",
+        "$map$1$collect$1",
+        "$map$1$collect$2",
+        "$map$1$collect$2$emit$1",
+        "$fromLambda$$inlined$map$1",
+        "$fromLambda$$inlined$map$1$2",
+        "$fromReference$$inlined$map$1",
+        "$fromReference$$inlined$map$1$2",
+        "$flowOf$1",
+        "$flowOf$1$collect$1",
+        "$box$1",
+        "$box$1$1",
+        "$box$1$2",
+        "$blocking$$inlined$Continuation$1",
+    ] {
+        byte_identical(&format!("{facade}{suffix}"));
+    }
+}

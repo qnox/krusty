@@ -138,6 +138,9 @@ pub(super) struct Context<'a> {
     /// Whether each expanded lambda is bracketed by `InlineMarker.beforeInlineCall` and
     /// `afterInlineCall` (`addInlineMarker`), for FixStack to save the operand stack around it.
     pub inline_markers: bool,
+    /// Whether the body is also kept as it was before each invoke of a function value the call
+    /// does not inline was surrounded by suspend markers (see [`Expanded::unmarked`]).
+    pub keep_unmarked: bool,
 }
 
 /// kotlinc's `calcMarkerShift`: past the last inline marker variable, in the slots the prepared
@@ -441,10 +444,12 @@ pub fn expand(
         out.local_variables.push(local);
     }
     out.max_locals = sorter.max_locals();
+    let unmarked = context.keep_unmarked.then(|| out.clone());
     super::suspend_invoke_markers::surround_invokes(&mut out, &suspend_invokes)?;
     Ok(Expanded {
         node: out,
         lambda_blocks,
+        unmarked,
     })
 }
 
@@ -453,6 +458,9 @@ pub(super) struct Expanded {
     pub node: MethodNode,
     /// How many of its try/catch blocks, first in its table, come from the lambdas.
     pub lambda_blocks: usize,
+    /// The body before its non-inlined suspend invokes were surrounded by suspend markers, which
+    /// kotlinc adds only to the copy a state machine is built from.
+    pub unmarked: Option<MethodNode>,
 }
 
 /// The caller's scope numbering at one `invoke`, and the lambda's node as earlier expansions
@@ -652,10 +660,12 @@ fn inline_lambda(
         lambdas: &[],
         inline_only: false,
         inline_markers: false,
+        keep_unmarked: false,
     };
     let Expanded {
         mut node,
         lambda_blocks,
+        ..
     } = expand(&node, &context, invokes, &mut CallerLines, None)?;
     super::try_blocks::order_around_finally_blocks(&mut node, lambda_blocks);
     preparation::remove_closure_assertions(&mut node)?;

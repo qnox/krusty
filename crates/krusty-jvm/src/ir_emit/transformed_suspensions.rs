@@ -762,6 +762,13 @@ impl Emitter<'_> {
         self.transformed_suspensions.kept_for_inlining
     }
 
+    /// Whether `e` is an invoke of an inline lambda parameter in a body kept for inlining: the
+    /// inlining caller replaces it with the lambda's body, which may suspend, so the operands
+    /// below it are held in locals as they are across any other suspension.
+    pub(super) fn is_inlined_invoke(&self, e: ExprId) -> bool {
+        self.transformed_suspensions.inlined.contains(&e)
+    }
+
     /// Whether suspension point `e` is written between its markers.
     fn is_marked(&self, e: ExprId) -> bool {
         // A call inlined from its callee's compiled body is no suspension point: the body's own
