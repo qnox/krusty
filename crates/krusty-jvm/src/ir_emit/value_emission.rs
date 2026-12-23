@@ -1381,14 +1381,16 @@ impl super::Emitter<'_> {
                 erased,
                 kclass,
             } => {
-                self.emit_reified_class_token(name, *erased, code);
                 if *kclass {
+                    self.emit_reified_class_token(name, *erased, code);
                     let reflection = self.cw.methodref(
                         "kotlin/jvm/internal/Reflection",
                         "getOrCreateKotlinClass",
                         "(Ljava/lang/Class;)Lkotlin/reflect/KClass;",
                     );
                     code.invokestatic(reflection, 1, 1);
+                } else {
+                    self.emit_reified_java_class(name, *erased, code);
                 }
             }
             IrExpr::ReifiedTypeOp {
