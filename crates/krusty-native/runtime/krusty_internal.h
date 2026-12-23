@@ -123,12 +123,15 @@ struct KThread {
 /* `kt_check_uncaught` for a thread of another name: report what is in flight, if anything, as
    Kotlin reports an exception nothing caught on `thread`, and end the process with 134. */
 void kt_report_uncaught(const char *thread, size_t thread_length);
+/* Write the running thread's name (`main`, `Thread-<n>`) into `name`, of at least 20 bytes, and answer its length. */
+size_t kt_current_thread_name(char *name);
 
 /* The thread that holds the mutator lock, or NULL while every thread is in foreign code. */
 extern KThread *kt_running;
 
-/* The same for the calling thread, whose name is its own. Only the holder calls it. */
-void kt_end_on_uncaught_current(void);
+/* `kotlin.native.processUnhandledException`: run the program's hook on `thrown`, and end the process
+   on the exception the hook raises. */
+void Kotlin_processUnhandledException(KRef thrown);
 
 /* The thread ended: its workers (`krusty_workers.c`) end with it. */
 void kt_workers_thread_ended(KThread *thread);
