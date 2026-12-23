@@ -1,3 +1,4 @@
+// KOTLINC_VERSION: [2.5.0,)
 // A type variable that only the call's expected type has solved is bounded by it, not fixed to it:
 // the lambdas that produce the result keep their own types, and the platform value they return is
 // asserted non-null once, at the call result, as kotlinc does (`f(...)`), never at a lambda tail.
