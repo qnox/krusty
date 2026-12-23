@@ -152,6 +152,15 @@ pub(super) fn retain_inapplicable_delegate_convention(
     }
 }
 
+/// How an applicable member extension ranks: its applicability rank, and the result preferences
+/// overload selection narrows by before receiver specificity.
+#[derive(Clone, Copy)]
+pub(super) struct CandidateScore {
+    pub(super) rank: (usize, std::cmp::Reverse<usize>, bool),
+    pub(super) result: ResultPreference,
+}
+
+/// Keeps the candidates the selection admits and that the shared result preferences favor.
 pub(super) fn retain_selected(
     candidates: &mut Vec<MemberExtensionFunctionCandidate>,
     selection: MemberExtensionSelection,
@@ -159,6 +168,7 @@ pub(super) fn retain_selected(
     if selection.admits_only_operators() {
         candidates.retain(|candidate| candidate.is_operator);
     }
+    ResultPreference::retain_preferred(candidates, |candidate| candidate.score.result);
 }
 
 /// A formal's call-site solution, or `None` when it is still the formal itself.
@@ -407,8 +417,10 @@ pub(super) fn candidate(
         diagnostic_candidate: shape.diagnostic_candidate.clone(),
         priority: shape.priority,
         dispatch_receiver: shape.dispatch_receiver,
-        score: instantiated.score,
-        result_preference: instantiated.result_preference,
+        score: CandidateScore {
+            rank: instantiated.score,
+            result: instantiated.result_preference,
+        },
         physical_receiver: shape.function.physical_receiver,
         extension_receiver: instantiated.extension_receiver,
         params: instantiated.logical_params,
