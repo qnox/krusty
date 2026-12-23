@@ -14126,7 +14126,7 @@ impl<'a> Checker<'a> {
         match e {
             Some(ex) => {
                 let t = self.expr_declared(scope, ex, rt);
-                let actual = self.recorded_expression_type_for_expected(scope, ex, t, rt);
+                let actual = self.returned_value_type(scope, ex, t, rt);
                 self.narrow_platform_value(rt, ex, PlatformNarrowing::Declaration);
                 self.expect_assignable(rt, actual, self.span(ex), "return");
             }
