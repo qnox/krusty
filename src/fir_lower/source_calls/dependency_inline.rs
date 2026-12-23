@@ -133,6 +133,7 @@ impl BodyLowering<'_> {
                     declared,
                     direct,
                     &mut statements,
+                    None,
                 ))
             }
             _ => None,
@@ -147,6 +148,7 @@ impl BodyLowering<'_> {
                     specialized,
                     direct,
                     &mut statements,
+                    None,
                 ))
             }
             _ => None,

@@ -274,7 +274,7 @@ fn direct_suspend_callee(
 ) -> Option<u32> {
     match ir.expr(expression) {
         IrExpr::Call { callee, .. } => match &**callee {
-            Callee::Local(function) | Callee::ClassStatic { function, .. }
+            Callee::Local { function, .. } | Callee::ClassStatic { function, .. }
                 if suspend_set.contains(function) =>
             {
                 Some(*function)
@@ -349,6 +349,7 @@ fn pass_continuations(ir: &mut IrFile, suspend_set: &HashSet<u32>) {
                 index,
                 receiver,
                 mut args,
+                type_arguments,
             } if args.iter().all(Option::is_some) && args.len() + 1 == parameters => {
                 args.push(Some(continuation));
                 ir.add_expr(IrExpr::MethodCall {
@@ -356,6 +357,7 @@ fn pass_continuations(ir: &mut IrFile, suspend_set: &HashSet<u32>) {
                     index,
                     receiver,
                     args,
+                    type_arguments,
                 })
             }
             _ => continue,

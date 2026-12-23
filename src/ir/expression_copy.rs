@@ -631,7 +631,7 @@ mod tests {
         let mut ir = IrFile::default();
         let call_with = |ir: &mut IrFile, args: Vec<u32>| {
             ir.add_expr(IrExpr::Call {
-                callee: Box::new(Callee::Local(0)),
+                callee: Box::new(Callee::local(0)),
                 dispatch_receiver: None,
                 args,
             })

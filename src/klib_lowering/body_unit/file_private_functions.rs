@@ -82,7 +82,7 @@ impl Linker<'_, '_> {
         let parameter_defaults = parameter_defaults(declaration);
         let declared = &ir.functions[function as usize];
         Ok(LinkedCallee {
-            callee: Callee::Local(function),
+            callee: Callee::local(function),
             receiver: None,
             params: declared.params.clone(),
             ret: declared.ret,
