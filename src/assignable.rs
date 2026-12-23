@@ -47,17 +47,6 @@ pub trait TypeOracle {
         crate::types::TypeVariance::Invariant
     }
 
-    /// Exact declaration-site variance when the classifier and formal slot are known.
-    /// The ordinary assignability query may conservatively treat unknown slots as invariant;
-    /// a serialized declaration proof must distinguish that from an actual invariant formal.
-    fn declared_type_param_variance(
-        &self,
-        _internal: TypeName,
-        _index: usize,
-    ) -> Option<crate::types::TypeVariance> {
-        None
-    }
-
     /// Readable intersection upper bounds of one classifier type parameter. An empty declaration
     /// has Kotlin's implicit `Any?` bound.
     fn type_param_upper_bounds(&self, _internal: TypeName, _index: usize) -> Vec<Ty> {

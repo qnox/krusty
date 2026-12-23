@@ -642,16 +642,6 @@ impl crate::assignable::TypeOracle for MaterializedClassModel<'_> {
         }
     }
 
-    fn declared_type_param_variance(&self, owner: TypeName, index: usize) -> Option<TypeVariance> {
-        // A materialized class alone does not retain declared variances. Do not query
-        // another provider about its identity; the declaring class model owns that evidence.
-        if self.materialized(owner).is_some() {
-            return None;
-        }
-        self.public
-            .and_then(|public| public.declared_type_param_variance(owner, index))
-    }
-
     fn type_param_upper_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty> {
         match self.materialized(owner) {
             Some(class) => class
@@ -758,14 +748,6 @@ impl crate::assignable::TypeOracle for DeclaredClassModel<'_> {
         self.local_formals(arena, class)
             .and_then(|formals| formals.variances.get(index).copied())
             .unwrap_or(TypeVariance::Invariant)
-    }
-
-    fn declared_type_param_variance(&self, owner: TypeName, index: usize) -> Option<TypeVariance> {
-        let Some((arena, class)) = self.local_header(owner) else {
-            return self.materialized.declared_type_param_variance(owner, index);
-        };
-        self.local_formals(arena, class)
-            .and_then(|formals| formals.variances.get(index).copied())
     }
 
     fn type_param_upper_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty> {

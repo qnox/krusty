@@ -87,3 +87,31 @@ fn a_conversion_through_the_number_type_tells_the_two_apart() {
     expect_box_ok_with_stdlib(source, "NumberThroughTheType");
     expect_native_box(source, "NumberThroughTheType", "OK");
 }
+
+#[test]
+fn a_number_subclass_implements_interface_to_char_via_inherited_number_member() {
+    let source = "interface Some {\n\
+         \x20   fun toChar(): Char\n\
+         }\n\
+         class MyNumber(val value: Int) : Number(), Some {\n\
+         \x20   override fun toInt(): Int = value\n\
+         \x20   override fun toByte(): Byte = toInt().toByte()\n\
+         \x20   override fun toDouble(): Double = toInt().toDouble()\n\
+         \x20   override fun toFloat(): Float = toInt().toFloat()\n\
+         \x20   override fun toLong(): Long = toInt().toLong()\n\
+         \x20   override fun toShort(): Short = toInt().toShort()\n\
+         }\n\
+         fun readSome(some: Some): Char = some.toChar()\n\
+         fun box(): String {\n\
+         \x20   val n = MyNumber('*'.code)\n\
+         \x20   val throughSome = readSome(n)\n\
+         \x20   val direct = n.toInt().toChar()\n\
+         \x20   val anyValue: Any = n\n\
+         \x20   if (anyValue !is Number) return \"fail is Number\"\n\
+         \x20   return if (throughSome == '*' && direct == '*') \"OK\" else \"Fail: $throughSome $direct\"\n\
+         }\n";
+    // JVM `kotlinc` leaves `Some.toChar()` unimplemented on `java.lang.Number`
+    // (`AbstractMethodError`), while Kotlin/Native stdlib `kotlin.Number` provides
+    // `open fun toChar(): Char = toInt().toChar()`.
+    expect_native_box(source, "NumberSubclassInterfaceToChar", "OK");
+}

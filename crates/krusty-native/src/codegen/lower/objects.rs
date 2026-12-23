@@ -951,6 +951,11 @@ impl<'a> FileLowering<'a> {
             {
                 self.import_data("kt_type_enum")?
             }
+            (None, None)
+                if super::classifier_shapes::is_number(self.ir.classes[class as usize].fq_name) =>
+            {
+                self.import_data("kt_type_number")?
+            }
             (None, None) => {
                 let parent = self.ir.classes[class as usize].superclass;
                 match model::external_base(parent) {
@@ -2473,7 +2478,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         {
             return realized;
         }
-        if self.file.model.is_direct(fid) {
+        // A private interface member reaches no implementor's table: it is the member itself
+        // that runs.
+        if self.file.model.is_direct(fid)
+            || (self.file.ir.classes[class as usize].is_interface
+                && self.file.ir.method_visibility(fid) == krusty::types::Visibility::Private)
+        {
             return self.direct_method_call(fid, receiver, &arguments);
         }
         let key = model::function_key(self.file.ir, class, fid);

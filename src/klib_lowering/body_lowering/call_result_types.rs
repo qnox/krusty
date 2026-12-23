@@ -23,7 +23,6 @@ pub(super) fn checked_call_result(
     erased_receiver_formals: &[String],
     applied: Ty,
     serialized: Ty,
-    variance: &dyn Fn(crate::types::TypeName, usize) -> Option<crate::types::TypeVariance>,
     same_type: impl Fn(Ty, Ty) -> bool,
 ) -> Lowered<Ty> {
     let erased_class_formal = match declared.kind() {
@@ -35,7 +34,7 @@ pub(super) fn checked_call_result(
     if (erased_class_formal
         && matches!(serialized.kind(), TyKind::TyParam(_, bound) if bound == applied))
         || same_type(applied, serialized)
-        || out_projected_arguments(applied, serialized, variance, &same_type).is_some()
+        || writes_formal_arguments_as_one_representation(declared, applied, serialized, &same_type)
     {
         Ok(serialized)
     } else {
@@ -43,48 +42,65 @@ pub(super) fn checked_call_result(
     }
 }
 
-/// What kotlinc writes for a result whose class arguments it approximated upward: each invariant
-/// argument it could not keep exactly is the `out` projection of the argument the applied result
-/// has. The applied result with exactly those arguments projected is `serialized`; `None` when
-/// `serialized` is not that application.
-pub(super) fn out_projected_arguments(
+/// Whether `serialized` is `applied` with the arguments that the callee's own declaration leaves
+/// to a type parameter written as the representation a producer emits for them. A call's
+/// declared result says which arguments those are, so another callee's result never matches:
+///
+/// - an argument the declaration spells as a nullable type parameter (`arrayOfNulls<T>(n)`
+///   answers `Array<T?>`) may be serialized without the `?` the call's type argument carries,
+///   as the inlined `Array(n) { ... }` constructor does once its elements are stored;
+/// - an argument the declaration spells as a type parameter may be serialized projected out
+///   (`getContextual<T>(KClass<T>)` answers `KSerializer<T>?`, which a star-captured `KClass<*>`
+///   argument leaves as the `KSerializer<out Any>?` of the producer);
+/// - an argument the declaration itself spells as a star (the serialization plugin's
+///   `serializer(vararg)` is declared `KSerializer<*>`) may be serialized as that star, whatever
+///   argument the call applies.
+///
+/// Each argument is compared on its own with `same_type`; a nested argument is never tolerated.
+fn writes_formal_arguments_as_one_representation(
+    declared: Ty,
     applied: Ty,
     serialized: Ty,
-    variance: &dyn Fn(crate::types::TypeName, usize) -> Option<crate::types::TypeVariance>,
-    same_type: &dyn Fn(Ty, Ty) -> bool,
-) -> Option<Ty> {
-    use crate::types::TypeVariance;
-    match (applied.kind(), serialized.kind()) {
-        (TyKind::Nullable(applied), TyKind::Nullable(written)) => {
-            out_projected_arguments(applied, written, variance, same_type).map(|_| serialized)
-        }
-        (TyKind::Obj(owner, applied), TyKind::Obj(serialized_owner, written_arguments))
-            if owner == serialized_owner && applied.len() == written_arguments.len() =>
-        {
-            let mut projected = false;
-            for (index, (&exact, &written)) in applied.iter().zip(&written_arguments).enumerate() {
-                if same_type(exact, written) {
-                    continue;
-                }
-                match written.kind() {
-                    TyKind::OutProjection(inner)
-                        if !matches!(
-                            exact.kind(),
-                            TyKind::InProjection(_)
-                                | TyKind::OutProjection(_)
-                                | TyKind::StarProjection(_)
-                        ) && variance(owner, index) == Some(TypeVariance::Invariant)
-                            && same_type(exact, inner) =>
-                    {
-                        projected = true;
-                    }
-                    _ => return None,
-                }
-            }
-            projected.then_some(serialized)
-        }
-        _ => None,
+    same_type: &impl Fn(Ty, Ty) -> bool,
+) -> bool {
+    if applied.is_nullable() != serialized.is_nullable() {
+        return false;
     }
+    let (
+        TyKind::Obj(declared_name, declared_arguments),
+        TyKind::Obj(applied_name, applied_arguments),
+        TyKind::Obj(name, arguments),
+    ) = (
+        declared.non_null().kind(),
+        applied.non_null().kind(),
+        serialized.non_null().kind(),
+    )
+    else {
+        return false;
+    };
+    applied_name == name
+        && declared_name == name
+        && declared_arguments.len() == arguments.len()
+        && applied_arguments.len() == arguments.len()
+        && declared_arguments
+            .iter()
+            .zip(applied_arguments.iter())
+            .zip(arguments.iter())
+            .all(|((&declared, &applied), &serialized)| {
+                same_type(applied, serialized)
+                    || match (declared.kind(), serialized.kind()) {
+                        (TyKind::Nullable(inner), _)
+                            if matches!(inner.kind(), TyKind::TyParam(..)) =>
+                        {
+                            applied.is_nullable() && same_type(applied.non_null(), serialized)
+                        }
+                        (TyKind::TyParam(..), TyKind::OutProjection(inner)) => {
+                            same_type(applied, inner)
+                        }
+                        (TyKind::StarProjection(_), TyKind::StarProjection(_)) => true,
+                        _ => false,
+                    }
+            })
 }
 
 /// Whether `ty` names, at any depth, a type parameter of the declaration `callee`.
@@ -152,112 +168,12 @@ mod tests {
     use crate::klib_lowering::KlibBodyDeclineReason;
 
     #[test]
-    fn a_result_projects_only_its_invariant_arguments_it_has_exactly() {
-        use crate::types::{type_name, TypeVariance};
-        let holder = type_name("fixture/Holder");
-        let source = type_name("fixture/Source");
-        let variance = |owner: crate::types::TypeName, _: usize| {
-            if owner == source {
-                Some(TypeVariance::Out)
-            } else if owner == holder {
-                Some(TypeVariance::Invariant)
-            } else {
-                None
-            }
-        };
-        let exact_type = |left, right| left == right;
-        let any = Ty::nullable(Ty::obj("kotlin/Any"));
-        let applied = Ty::obj_args_name(holder, &[any]);
-        let projected = Ty::obj_args_name(holder, &[Ty::out_projection(any)]);
-        assert_eq!(
-            out_projected_arguments(applied, projected, &variance, &exact_type),
-            Some(projected),
-        );
-        assert_eq!(
-            out_projected_arguments(
-                Ty::nullable(applied),
-                Ty::nullable(projected),
-                &variance,
-                &exact_type
-            ),
-            Some(Ty::nullable(projected)),
-        );
-        // Nothing projected, another argument, and a covariant parameter are not approximations.
-        assert_eq!(
-            out_projected_arguments(applied, applied, &variance, &exact_type),
-            None
-        );
-        assert_eq!(
-            checked_call_result(applied, &[], applied, projected, &variance, exact_type),
-            Ok(projected),
-        );
-        let other = Ty::obj_args_name(holder, &[Ty::out_projection(Ty::String)]);
-        assert_eq!(
-            out_projected_arguments(applied, other, &variance, &exact_type),
-            None
-        );
-        assert_eq!(
-            checked_call_result(applied, &[], applied, other, &variance, exact_type),
-            Err(KlibBodyDeclineReason::SignatureMismatch(
-                "a call is typed apart from its callee's result".to_owned()
-            )),
-        );
-        let covariant = Ty::obj_args_name(source, &[any]);
-        let covariant_projected = Ty::obj_args_name(source, &[Ty::out_projection(any)]);
-        assert_eq!(
-            out_projected_arguments(covariant, covariant_projected, &variance, &exact_type),
-            None,
-        );
-    }
-
-    #[test]
-    fn a_result_projection_requires_known_invariance_and_an_unprojected_argument() {
-        use crate::types::{type_name, TypeVariance};
-        let holder = type_name("fixture/Holder");
-        let applied = Ty::obj_args_name(holder, &[Ty::String]);
-        let projected = Ty::obj_args_name(holder, &[Ty::out_projection(Ty::String)]);
-        let exact_type = |left, right| left == right;
-        let disagreement = Err(KlibBodyDeclineReason::SignatureMismatch(
-            "a call is typed apart from its callee's result".to_owned(),
-        ));
-        for declared in [None, Some(TypeVariance::In), Some(TypeVariance::Out)] {
-            let variance = |_, _| declared;
-            assert_eq!(
-                out_projected_arguments(applied, projected, &variance, &exact_type),
-                None,
-            );
-            assert_eq!(
-                checked_call_result(applied, &[], applied, projected, &variance, exact_type),
-                disagreement,
-            );
-        }
-        let invariant = |_, _| Some(TypeVariance::Invariant);
-        for argument in [
-            Ty::in_projection(Ty::String),
-            Ty::out_projection(Ty::String),
-            Ty::star_projection(Ty::String),
-        ] {
-            let applied = Ty::obj_args_name(holder, &[argument]);
-            let nested = Ty::obj_args_name(holder, &[Ty::out_projection(argument)]);
-            assert_eq!(
-                out_projected_arguments(applied, nested, &invariant, &exact_type),
-                None,
-            );
-            assert_eq!(
-                checked_call_result(applied, &[], applied, nested, &invariant, exact_type),
-                disagreement,
-            );
-        }
-    }
-
-    #[test]
     fn an_erased_receiver_can_only_represent_its_declared_class_formal() {
         let class_formals = ["fixture.Cell.E".to_owned()];
         let class_formal = Ty::ty_param(&class_formals[0], Ty::String);
         let method_formal = Ty::ty_param("fixture.Cell.read.E", Ty::String);
         let caller_formal = Ty::ty_param("fixture.Holder.E", Ty::String);
         let exact_type = |left, right| left == right;
-        let variance = |_, _| Some(crate::types::TypeVariance::Invariant);
 
         assert_eq!(
             checked_call_result(
@@ -265,7 +181,6 @@ mod tests {
                 &class_formals,
                 Ty::String,
                 caller_formal,
-                &variance,
                 exact_type,
             ),
             Ok(caller_formal),
@@ -280,21 +195,13 @@ mod tests {
                     &class_formals,
                     Ty::String,
                     caller_formal,
-                    &variance,
                     exact_type,
                 ),
                 disagreement,
             );
         }
         assert_eq!(
-            checked_call_result(
-                class_formal,
-                &[],
-                Ty::String,
-                caller_formal,
-                &variance,
-                exact_type
-            ),
+            checked_call_result(class_formal, &[], Ty::String, caller_formal, exact_type),
             disagreement,
         );
         assert_eq!(
@@ -303,7 +210,6 @@ mod tests {
                 &class_formals,
                 Ty::Int,
                 caller_formal,
-                &variance,
                 exact_type,
             ),
             disagreement,
@@ -314,10 +220,180 @@ mod tests {
                 &class_formals,
                 Ty::String,
                 Ty::String,
-                &variance,
                 exact_type
             ),
             Ok(Ty::String),
+        );
+    }
+
+    #[test]
+    fn a_call_may_write_its_formal_arguments_as_the_same_representation() {
+        let exact_type = |left, right| left == right;
+        let result = |declared: Ty, applied: Ty, serialized: Ty| {
+            checked_call_result(declared, &[], applied, serialized, exact_type)
+        };
+        let disagreement = Err(KlibBodyDeclineReason::SignatureMismatch(
+            "a call is typed apart from its callee's result".to_owned(),
+        ));
+        let any = Ty::obj("kotlin/Any");
+        let formal = Ty::ty_param("T", any);
+        let array = |argument| Ty::obj_args("kotlin/Array", &[argument]);
+        // `arrayOfNulls<String>` is declared `Array<T?>`, answers `Array<String?>`, and is
+        // serialized as `Array<String>`.
+        let declared = array(Ty::nullable(formal));
+        let nullable_elements = array(Ty::nullable(Ty::String));
+        let elements = array(Ty::String);
+        assert_eq!(result(declared, nullable_elements, elements), Ok(elements));
+        assert_eq!(
+            result(declared, elements, nullable_elements),
+            disagreement,
+            "the reverse direction"
+        );
+        assert_eq!(
+            result(declared, array(Ty::Int), elements),
+            disagreement,
+            "another element type"
+        );
+        assert_eq!(
+            result(declared, nullable_elements, Ty::nullable(elements)),
+            disagreement,
+            "a dropped outer `?`"
+        );
+        // An unrelated callee declares `List<T>`: its `String?` argument is not `String`.
+        let list = |argument| Ty::obj_args("kotlin/collections/List", &[argument]);
+        assert_eq!(
+            result(
+                list(formal),
+                list(Ty::nullable(Ty::String)),
+                list(Ty::String)
+            ),
+            disagreement
+        );
+        // A nested argument is compared whole.
+        assert_eq!(
+            result(
+                array(Ty::nullable(formal)),
+                array(array(Ty::nullable(Ty::String))),
+                array(array(Ty::String)),
+            ),
+            disagreement
+        );
+        // A star-captured argument leaves the serialized result projected out.
+        let serializer = |argument| Ty::nullable(Ty::obj_args("fixture/Serializer", &[argument]));
+        let declared = serializer(formal);
+        let applied = serializer(any);
+        let projected = serializer(Ty::out_projection(any));
+        assert_eq!(result(declared, applied, projected), Ok(projected));
+        assert_eq!(
+            result(declared, applied, projected.non_null()),
+            disagreement,
+            "a nullable result stays nullable"
+        );
+        assert_eq!(
+            result(declared, serializer(Ty::String), projected),
+            disagreement,
+            "another argument under the projection"
+        );
+        assert_eq!(
+            result(declared, projected, applied),
+            disagreement,
+            "the reverse direction"
+        );
+        assert_eq!(
+            result(
+                serializer(Ty::String),
+                serializer(Ty::String),
+                serializer(Ty::out_projection(Ty::String))
+            ),
+            disagreement,
+            "a declared concrete argument is never projected"
+        );
+        assert_eq!(
+            result(declared, applied, serializer(Ty::in_projection(any))),
+            disagreement,
+            "`in` is not `out`"
+        );
+        assert_eq!(
+            result(declared, applied, serializer(Ty::star_projection(any))),
+            disagreement,
+            "a star is not the applied argument"
+        );
+    }
+
+    #[test]
+    fn a_call_declared_starred_may_be_serialized_starred_argument_by_argument() {
+        let exact_type = |left, right| left == right;
+        let result = |declared: Ty, applied: Ty, serialized: Ty| {
+            checked_call_result(declared, &[], applied, serialized, exact_type)
+        };
+        let disagreement = Err(KlibBodyDeclineReason::SignatureMismatch(
+            "a call is typed apart from its callee's result".to_owned(),
+        ));
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let star = Ty::star_projection(any);
+        let serializer = |argument| Ty::obj_args("fixture/Serializer", &[argument]);
+        // `serializer(vararg)` is declared `Serializer<*>`; the object's own serializer is applied.
+        let declared = serializer(star);
+        assert_eq!(
+            result(declared, serializer(Ty::String), declared),
+            Ok(declared)
+        );
+        assert_eq!(
+            result(declared, serializer(Ty::String), serializer(Ty::String)),
+            Ok(serializer(Ty::String)),
+            "an exactly written result is as before"
+        );
+        assert_eq!(
+            result(declared, serializer(Ty::String), serializer(Ty::Int)),
+            disagreement,
+            "another argument is not the star"
+        );
+        // A nullable result stays nullable, in either direction.
+        assert_eq!(
+            result(
+                Ty::nullable(declared),
+                Ty::nullable(serializer(Ty::String)),
+                Ty::nullable(declared)
+            ),
+            Ok(Ty::nullable(declared))
+        );
+        assert_eq!(
+            result(
+                Ty::nullable(declared),
+                Ty::nullable(serializer(Ty::String)),
+                declared
+            ),
+            disagreement
+        );
+        assert_eq!(
+            result(declared, serializer(Ty::String), Ty::nullable(declared)),
+            disagreement
+        );
+        // A callee that declares the argument concretely never answers a star.
+        assert_eq!(
+            result(serializer(Ty::String), serializer(Ty::String), declared),
+            disagreement
+        );
+        // Each argument is its own: `Pair<String, Int>` is `Pair<*, Int>` where the callee declares
+        // the first argument starred, and not `Pair<*, Long>`.
+        let pair = |first, second| Ty::obj_args("fixture/Pair", &[first, second]);
+        let declared = pair(star, Ty::Int);
+        assert_eq!(
+            result(declared, pair(Ty::String, Ty::Int), declared),
+            Ok(declared)
+        );
+        assert_eq!(
+            result(declared, pair(Ty::String, Ty::Int), pair(star, Ty::Long)),
+            disagreement
+        );
+        assert_eq!(
+            result(
+                pair(star, Ty::Long),
+                pair(Ty::String, Ty::Int),
+                pair(star, Ty::Long)
+            ),
+            disagreement,
+            "the second argument is applied as an Int"
         );
     }
 }

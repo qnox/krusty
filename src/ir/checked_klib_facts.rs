@@ -184,13 +184,9 @@ impl TypeOracle for CheckedKlibTypeFacts {
     }
 
     fn type_param_variance(&self, owner: TypeName, index: usize) -> TypeVariance {
-        self.declared_type_param_variance(owner, index)
-            .unwrap_or_default()
-    }
-
-    fn declared_type_param_variance(&self, owner: TypeName, index: usize) -> Option<TypeVariance> {
         self.classifier(owner)
             .and_then(|classifier| classifier.type_param_variances().get(index).copied())
+            .unwrap_or_default()
     }
 
     fn type_param_upper_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty> {
@@ -214,54 +210,5 @@ impl TypeOracle for CheckedKlibTypeFacts {
         self.type_variable_bounds
             .get(name)
             .map_or_else(Vec::new, |bounds| bounds.to_vec())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::types::{type_name, TypeParameters};
-
-    #[test]
-    fn declared_variance_is_available_only_for_a_known_classifier_formal() {
-        let invariant = type_name("fixture/Invariant");
-        let contravariant = type_name("fixture/Contravariant");
-        let absent = type_name("fixture/Absent");
-        let record = |variance| {
-            let mut classifier = LibraryType::declaration_header();
-            classifier.type_parameters =
-                TypeParameters::new(vec!["T".into()], vec![Vec::new()], vec![variance]);
-            classifier.own_type_parameter_count = 1;
-            Arc::new(classifier)
-        };
-        let facts = CheckedKlibTypeFacts::from_records(
-            [
-                (invariant, record(TypeVariance::Invariant)),
-                (contravariant, record(TypeVariance::In)),
-            ]
-            .into_iter()
-            .collect(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-        );
-        assert_eq!(
-            facts.declared_type_param_variance(invariant, 0),
-            Some(TypeVariance::Invariant)
-        );
-        assert_eq!(
-            facts.declared_type_param_variance(contravariant, 0),
-            Some(TypeVariance::In)
-        );
-        assert_eq!(facts.declared_type_param_variance(invariant, 1), None);
-        assert_eq!(facts.declared_type_param_variance(absent, 0), None);
-        assert_eq!(
-            facts.type_param_variance(invariant, 1),
-            TypeVariance::Invariant
-        );
-        assert_eq!(
-            facts.type_param_variance(absent, 0),
-            TypeVariance::Invariant
-        );
     }
 }

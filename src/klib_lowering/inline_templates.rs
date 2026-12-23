@@ -104,14 +104,6 @@ impl TemplateCallees<'_> {
         super::type_evidence::classifier_parameter_bounds(Some(self.hierarchy()), owner, index)
     }
 
-    fn declared_classifier_parameter_variance(
-        &self,
-        owner: crate::types::TypeName,
-        index: usize,
-    ) -> Option<crate::types::TypeVariance> {
-        crate::assignable::TypeOracle::declared_type_param_variance(self.hierarchy(), owner, index)
-    }
-
     fn constructor_bound(
         &self,
         parameters: &super::klib_types::KlibTypeParameters,
@@ -409,7 +401,7 @@ fn lower_constructor(
         function: template,
     };
     let body = BodyLowering::new(arena, lowered, &header, &builtins, ir, &mut calls)?
-        .constructor_template_body(&this, statements)?;
+        .constructor_template_body(&this, statements, |lowering, _| lowering)?;
     ir.functions[template as usize].body = Some(body);
     publish_parameter_defaults(arena, lowered, &header, &builtins, ir, &mut calls, None)?;
     Ok(template)
@@ -810,15 +802,6 @@ impl CallLinker for TemplateCalls<'_, '_> {
 
     fn classifier_parameter_bounds(&self, owner: crate::types::TypeName, index: usize) -> Vec<Ty> {
         self.callees.classifier_parameter_bounds(owner, index)
-    }
-
-    fn declared_classifier_parameter_variance(
-        &self,
-        owner: crate::types::TypeName,
-        index: usize,
-    ) -> Option<crate::types::TypeVariance> {
-        self.callees
-            .declared_classifier_parameter_variance(owner, index)
     }
 
     fn link_constructor(

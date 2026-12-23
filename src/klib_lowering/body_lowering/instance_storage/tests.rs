@@ -62,13 +62,6 @@ impl CallLinker for NoCalls {
     fn classifier_parameter_bounds(&self, _: TypeName, _: usize) -> Vec<Ty> {
         Vec::new()
     }
-    fn declared_classifier_parameter_variance(
-        &self,
-        _: TypeName,
-        _: usize,
-    ) -> Option<crate::types::TypeVariance> {
-        None
-    }
     fn constructor_bound(&self, _: &KlibTypeParameters, argument: Ty, bound: Ty) -> bool {
         argument == bound
     }
@@ -357,7 +350,7 @@ impl Fixture {
         operation: Operation,
     ) -> (IrFile, Lowered<ExprId>) {
         let purpose = if matches!(access, Access::ValueReadOnly) {
-            HeaderPurpose::PrivateClassMember(self.owner)
+            HeaderPurpose::PrivateClassMember(self.owner, crate::types::Visibility::Public)
         } else {
             HeaderPurpose::Body(None)
         };
@@ -407,6 +400,7 @@ impl Fixture {
                 &[&self.fields[0]],
                 Vec::new(),
                 true,
+                None,
             );
             if no_declared_receiver {
                 lowering.instance_storage.as_mut().unwrap().receiver = None;
