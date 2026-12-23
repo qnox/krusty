@@ -381,49 +381,6 @@ impl BodyLowering<'_> {
         Some(self.typed(coerced, target))
     }
 
-    /// Whether `left` and `right` are one type but for `out` projections of a type argument.
-    pub(super) fn equal_modulo_out_projections(left: Ty, right: Ty) -> bool {
-        if left == right {
-            return true;
-        }
-        match (left.kind(), right.kind()) {
-            (TyKind::Nullable(left), TyKind::Nullable(right)) => {
-                Self::equal_modulo_out_projections(left, right)
-            }
-            (TyKind::Fun(left), TyKind::Fun(right)) => {
-                left.params.len() == right.params.len()
-                    && left.context_count == right.context_count
-                    && left.has_receiver == right.has_receiver
-                    && left.suspend == right.suspend
-                    && left
-                        .params
-                        .iter()
-                        .zip(right.params.iter())
-                        .all(|(left, right)| Self::equal_modulo_out_projections(*left, *right))
-                    && Self::equal_modulo_out_projections(left.ret, right.ret)
-            }
-            (TyKind::Obj(left_name, left_args), TyKind::Obj(right_name, right_args)) => {
-                left_name == right_name
-                    && left_args.len() == right_args.len()
-                    && left_args
-                        .iter()
-                        .zip(right_args.iter())
-                        .all(|(left, right)| {
-                            let left = match left.kind() {
-                                TyKind::OutProjection(inner) => inner,
-                                _ => *left,
-                            };
-                            let right = match right.kind() {
-                                TyKind::OutProjection(inner) => inner,
-                                _ => *right,
-                            };
-                            Self::equal_modulo_out_projections(left, right)
-                        })
-            }
-            _ => false,
-        }
-    }
-
     /// `ty`'s classifier with every type argument a star projection.
     fn star_projected(ty: Ty) -> Ty {
         let TyKind::Obj(name, arguments) = ty.non_null().kind() else {

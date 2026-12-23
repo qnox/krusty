@@ -104,6 +104,14 @@ impl TemplateCallees<'_> {
         super::type_evidence::classifier_parameter_bounds(Some(self.hierarchy()), owner, index)
     }
 
+    fn classifier_parameter_variance(
+        &self,
+        owner: crate::types::TypeName,
+        index: usize,
+    ) -> crate::types::TypeVariance {
+        super::type_evidence::classifier_parameter_variance(Some(self.hierarchy()), owner, index)
+    }
+
     fn constructor_bound(
         &self,
         parameters: &super::klib_types::KlibTypeParameters,
@@ -802,6 +810,14 @@ impl CallLinker for TemplateCalls<'_, '_> {
 
     fn classifier_parameter_bounds(&self, owner: crate::types::TypeName, index: usize) -> Vec<Ty> {
         self.callees.classifier_parameter_bounds(owner, index)
+    }
+
+    fn classifier_parameter_variance(
+        &self,
+        owner: crate::types::TypeName,
+        index: usize,
+    ) -> crate::types::TypeVariance {
+        self.callees.classifier_parameter_variance(owner, index)
     }
 
     fn link_constructor(

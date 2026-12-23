@@ -326,7 +326,7 @@ impl BodyLowering<'_> {
             return None;
         }
         let proven = non_null.canonical_semantic();
-        let one_representation = Self::equal_modulo_out_projections(proven, expected);
+        let one_representation = super::super::type_evidence::same_representation(proven, expected);
         if !(super::is_value_of(proven, expected)
             || self.is_supertype_of(expected, proven)
             || one_representation)

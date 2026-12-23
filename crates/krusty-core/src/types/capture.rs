@@ -6,7 +6,7 @@
 //! for the star. A type that is stored (a declaration's inferred type, a published expression type)
 //! cannot name it, so it is approximated by the use-site projection that reads the same values.
 
-use super::{CaptureId, CaptureOrigin, Ty, TyKind, TypeName, TypeVariance};
+use super::{CaptureBounds, CaptureId, CaptureOrigin, Ty, TyKind, TypeName, TypeVariance};
 
 /// Which side of a value flow an occurrence is on, which decides the bound a capture approximates
 /// to there.
@@ -353,6 +353,21 @@ fn published_capture_argument(
     }
 }
 
+/// The bounds of the capture of `out X` or `*` that `ty` is the nullable form of.
+fn nullable_out_capture(ty: Ty) -> Option<CaptureBounds> {
+    let TyKind::Nullable(inner) = ty.kind() else {
+        return None;
+    };
+    let TyKind::Captured(_, bounds) = inner.kind() else {
+        return None;
+    };
+    matches!(
+        bounds.projection.kind(),
+        TyKind::StarProjection(_) | TyKind::OutProjection(_)
+    )
+    .then_some(*bounds)
+}
+
 fn published_argument(
     ty: Ty,
     classifier: TypeName,
@@ -407,6 +422,23 @@ fn approximate(ty: Ty, flow: Flow, projected: Projected, variance: Variance<'_>)
                             }) =>
                         {
                             approximate(bounds.upper, Flow::Read, projected, variance)
+                        }
+                        // An invariant formal holding the nullable form of a capture of `out X` or `*`
+                        // (`Serializer<Cap(out Any)?>`, a `T?` result over such a receiver) admits
+                        // exactly what the capture admits, which is nothing but null: kotlinc writes
+                        // it `in Nothing?`, not the `out Any?` its upper bound would read as.
+                        _ if variance.is_some_and(|variance| {
+                            variance(classifier, index) == TypeVariance::Invariant
+                        }) && nullable_out_capture(argument).is_some() =>
+                        {
+                            let bounds = nullable_out_capture(argument)
+                                .expect("the guard found a nullable out capture");
+                            Ty::in_projection(Ty::nullable(approximate(
+                                bounds.lower,
+                                Flow::Write,
+                                projected,
+                                variance,
+                            )))
                         }
                         // A contravariant formal takes what a capture of its projection admits, which
                         // nothing does for `out` and `*`: `In<Cap(out T)>` is `In<Nothing>`.
@@ -547,6 +579,29 @@ mod tests {
         assert_eq!(bounds.upper, any_nullable());
         assert_eq!(bounds.lower, Ty::Nothing);
         assert_eq!(captured_star(1).approximate_captures(), any_nullable());
+    }
+
+    #[test]
+    fn a_nullable_out_capture_in_an_invariant_slot_is_in_nothing() {
+        let any = Ty::obj("kotlin/Any");
+        let capture = Ty::captured(CaptureId(4), Ty::out_projection(any), any);
+        let serializer = |argument| Ty::obj_args("fixture/Serializer", &[argument]);
+        let invariant = |_: TypeName, _: usize| TypeVariance::Invariant;
+        let covariant = |_: TypeName, _: usize| TypeVariance::Out;
+        let nullable = serializer(Ty::nullable(capture));
+        assert_eq!(
+            nullable.approximate_result_captures_with(&invariant),
+            serializer(Ty::in_projection(Ty::nullable(Ty::Nothing)))
+        );
+        // A covariant slot reads the upper bound, and a non-null capture is not this case.
+        assert_eq!(
+            nullable.approximate_result_captures_with(&covariant),
+            serializer(Ty::nullable(any))
+        );
+        assert_eq!(
+            serializer(capture).approximate_result_captures_with(&invariant),
+            serializer(Ty::out_projection(any))
+        );
     }
 
     #[test]
