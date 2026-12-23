@@ -2068,6 +2068,44 @@ fn walk_value_class_overrides(
     Ok(())
 }
 
+/// The constructors a target's rewrites build for the calls the bodies reachable from `roots`
+/// make, by the declarations `added` names for each callee. A rewrite introduces them after the
+/// body's serialized edges were read, so the unit roots them like any other constructor, which
+/// lays out their superclasses beside them.
+pub(super) fn rewrite_added_constructors(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    roots: &[KlibBodyCallable<'_>],
+    added: &dyn Fn(&ExternalCallableRealization) -> Vec<crate::fir::ExternalCallableId>,
+) -> Vec<ExternalCallableRealization> {
+    let mut seen: HashSet<KlibDependencyCallable> = HashSet::default();
+    let mut pending: Vec<KlibDependencyCallable> =
+        roots.iter().map(|root| root.identity().clone()).collect();
+    let mut constructors: Vec<crate::fir::ExternalCallableId> = Vec::new();
+    while let Some(identity) = pending.pop() {
+        if !seen.insert(identity.clone()) {
+            continue;
+        }
+        let Ok(body) = crate::klib_lowering::emitted_body(bodies, &identity) else {
+            continue;
+        };
+        for callee in &body.callables {
+            if let Some((_, realization)) = platform.external_callable_by_dependency(callee) {
+                for constructor in added(&realization) {
+                    if !constructors.contains(&constructor) {
+                        constructors.push(constructor);
+                    }
+                }
+            }
+        }
+        pending.extend(body.callables.iter().cloned());
+    }
+    constructors
+        .into_iter()
+        .filter_map(|constructor| platform.external_callable(constructor))
+        .collect()
+}
+
 /// The objects the target reads for the classes the `typeOf` calls reachable from `roots` and
 /// from the emitted source are bound to. The unit roots them with its other objects, so it is cut
 /// once, with the hierarchy of each laid out beside it.

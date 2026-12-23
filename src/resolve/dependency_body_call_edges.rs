@@ -253,6 +253,18 @@ impl BodyGraph {
                 if realization.kind == crate::libraries::ExternalCallableKind::Member {
                     note_member(source, members, implementations, external)?;
                 }
+                // A target that answers `KType.arguments` builds the stdlib's projection list, whose
+                // constructor no serialized body names: the walk reaches it with the read, so its
+                // members' edges are frozen before a rewrite introduces the construction.
+                if crate::backend::target_calls::is_ktype_arguments_getter(&realization) {
+                    pending.extend(
+                        crate::resolve::selected_ktype_projection_list(source)
+                            .and_then(|construction| {
+                                source.external_callable(construction.constructor)
+                            })
+                            .and_then(|constructor| constructor.dependency_callable),
+                    );
+                }
                 let Some(selected) = realization.klib_body_callable() else {
                     continue;
                 };
