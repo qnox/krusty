@@ -29,15 +29,15 @@ class UnsignedAnySource : AnySource {
 
 fun box(): String {
     val comparable: ComparableSource = UnsignedSource()
-    if (comparable.getU() != 13u as Comparable<UInt>) return "function through Comparable: ${comparable.getU()}"
-    if (comparable.uProp != 14u as Comparable<UInt>) return "property through Comparable: ${comparable.uProp}"
+    if (comparable.getU() != 13u) return "function through Comparable: ${comparable.getU()}"
+    if (comparable.uProp != 14u) return "property through Comparable: ${comparable.uProp}"
 
     val score: AnySource = ScoreSource()
     if (score.get() != Score(21)) return "value class function through Any: ${score.get()}"
     if (score.prop != Score(22)) return "value class property through Any: ${score.prop}"
 
     val unsigned: AnySource = UnsignedAnySource()
-    if (unsigned.get() != 31u as Any) return "unsigned function through Any: ${unsigned.get()}"
-    if (unsigned.prop != 32u as Any) return "unsigned property through Any: ${unsigned.prop}"
+    if (unsigned.get() != 31u) return "unsigned function through Any: ${unsigned.get()}"
+    if (unsigned.prop != 32u) return "unsigned property through Any: ${unsigned.prop}"
     return "OK"
 }
