@@ -37849,7 +37849,7 @@ impl<'a> Checker<'a> {
         if let Some(miss) = self.unresolved_type_segments.get(&(r.span.lo, r.span.hi)) {
             match miss {
                 crate::symbol_resolver::ClassifierMiss::Unresolved(segment) => {
-                    let report = unresolved_reference(segment);
+                    let report = crate::diagnostic_wording::unresolved_type_reference(segment);
                     self.diags.report_error(r.span, report);
                 }
                 crate::symbol_resolver::ClassifierMiss::Ambiguous(candidates) => {

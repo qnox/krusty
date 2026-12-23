@@ -2778,7 +2778,6 @@ compiler/testData/diagnostics/tests/inference/substitutions/substitutionOfTypeEn
 compiler/testData/diagnostics/tests/inference/tooEagerSmartcast.kt
 compiler/testData/diagnostics/tests/inference/typeInferenceExpectedTypeMismatch.kt
 compiler/testData/diagnostics/tests/inference/typeMismatchOnUninferred.kt
-compiler/testData/diagnostics/tests/inference/underscoredInEnumMap.kt
 compiler/testData/diagnostics/tests/inference/underscoredTypeArgumentInErroneousCall.kt
 compiler/testData/diagnostics/tests/inference/underscoredTypeArgumentInTypeAliasedConstructor.kt
 compiler/testData/diagnostics/tests/inference/underscoredTypeArgumentInTypeAliasedSamConstructor.kt
