@@ -10,6 +10,7 @@ mod inherited_defaults;
 mod inherited_status;
 mod member_slots;
 mod published_recheck;
+pub(super) mod realizers;
 
 pub(super) use published_recheck::published_function_override_matches;
 
@@ -834,6 +835,7 @@ fn publish_inherited_interface_property_plans(
                     implementation: implementation_target,
                     implementation_owner: implementation.owner,
                     overridden,
+                    overridden_external_property: applied.getter.external_property_identity,
                     overridden_owner: supertype.classifier,
                     overridden_is_interface: true,
                     name: name.clone().into_boxed_str(),
@@ -1007,6 +1009,7 @@ fn append_property_override_edges(
                 implementation: implementation_target,
                 implementation_owner,
                 overridden,
+                overridden_external_property: applied.getter.external_property_identity,
                 overridden_owner: supertype.classifier,
                 overridden_is_interface,
                 name: name.into(),

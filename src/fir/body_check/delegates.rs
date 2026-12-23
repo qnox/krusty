@@ -311,7 +311,14 @@ impl BodyFirChecker<'_> {
                 .resolved_operator_call(expression, convention)
                 .cloned()
             {
-                self.local_operator_call_on_value(span, origin, &selected, operand, &[])?
+                self.local_operator_call_on_value(
+                    span,
+                    origin,
+                    crate::resolve::capture_field_order::CaptureReadSite::Expr(expression),
+                    &selected,
+                    operand,
+                    &[],
+                )?
             } else {
                 FirExprKind::Call(self.source_member_operator_call_on_value(
                     expression,
@@ -594,6 +601,7 @@ impl BodyFirChecker<'_> {
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
             substitutions: convention.substitutions.clone(),
+            delegated_forwarder: None,
         }))
     }
 
@@ -626,6 +634,7 @@ impl BodyFirChecker<'_> {
                     classifier: None,
                     context_binding: None,
                     singleton: None,
+                    object_receiver: None,
                     context_parameter: false,
                     context_receiver_role: None,
                     construction_sites: Vec::new(),
@@ -643,6 +652,7 @@ impl BodyFirChecker<'_> {
                         flow_identity: None,
                     }),
                     singleton: None,
+                    object_receiver: None,
                     context_parameter: true,
                     context_receiver_role: None,
                     construction_sites: Vec::new(),
@@ -659,6 +669,7 @@ impl BodyFirChecker<'_> {
                         classifier: *classifier,
                         companion_owner: None,
                     }),
+                    object_receiver: None,
                     context_parameter: false,
                     context_receiver_role: None,
                     construction_sites: Vec::new(),
@@ -863,6 +874,7 @@ fn selected_delegate_call(
             generic_sig,
             reified_type_parameter_ordinals,
             inline,
+            inline_modifiers,
             inline_body_plan,
             suspend,
             callable_declared_ret,
@@ -943,6 +955,15 @@ fn selected_delegate_call(
                 .map(resolved)
                 .collect::<Result<Vec<_>, _>>()?
                 .into_boxed_slice();
+            let (target_declared_parameters, target_inline_modifiers) =
+                super::calls::ExternalParameterSignature::from_selected(
+                    Some(declared_params),
+                    *inline,
+                    inline_modifiers,
+                    super::calls::ExternalReceiverParameter::None,
+                )
+                .map_err(failure)?
+                .resolve(resolved)?;
             Ok(FirDelegateCall {
                 target: FirCallTarget::External {
                     declaration,
@@ -952,6 +973,8 @@ fn selected_delegate_call(
                     declared_receiver: None,
                     declaring_receiver: None,
                     parameters: parameters.clone(),
+                    declared_parameters: target_declared_parameters,
+                    inline_modifiers: target_inline_modifiers,
                     result: resolved(*ret)?,
                     declared_result: callable_declared_ret.map(resolved).transpose()?,
                     overridden_results: published_overridden_results,
@@ -1083,6 +1106,15 @@ fn selected_delegate_call(
                 )?,
                 None => Box::new([]),
             };
+            let (target_declared_parameters, target_inline_modifiers) =
+                super::calls::ExternalParameterSignature::from_selected(
+                    callable.declared_params.as_deref(),
+                    callable.inline,
+                    &callable.inline_modifiers,
+                    super::calls::ExternalReceiverParameter::RemoveFromDeclared { slot: 0 },
+                )
+                .map_err(failure)?
+                .resolve(resolved)?;
             Ok(FirDelegateCall {
                 target: FirCallTarget::External {
                     declaration,
@@ -1095,6 +1127,8 @@ fn selected_delegate_call(
                     declared_receiver: callable.source_receiver.map(resolved).transpose()?,
                     declaring_receiver: None,
                     parameters: parameters.clone(),
+                    declared_parameters: target_declared_parameters,
+                    inline_modifiers: target_inline_modifiers,
                     result,
                     declared_result: callable.declared_ret.map(resolved).transpose()?,
                     overridden_results: callable
@@ -1140,8 +1174,10 @@ fn selected_delegate_call(
             declared_params,
             ret,
             inline,
+            inline_modifiers,
             inline_body_plan,
             suspend,
+            generic_sig,
             declared_ret,
             ..
         } => {
@@ -1189,9 +1225,25 @@ fn selected_delegate_call(
             } else {
                 let declaration = external_identity
                     .ok_or_else(|| failure(BodyCheckFailureKind::MissingStableCallTarget))?;
+                if *context_count > params.len() {
+                    return Err(failure(BodyCheckFailureKind::UnsupportedCallShape));
+                }
+                let extension_parameter = *context_count;
                 let mut parameters = params.clone();
-                let extension_parameter = (*context_count).min(parameters.len());
                 parameters.insert(extension_parameter, *extension_receiver);
+                let (target_declared_parameters, target_inline_modifiers) =
+                    super::calls::ExternalParameterSignature::from_selected(
+                        Some(declared_params),
+                        *inline,
+                        inline_modifiers,
+                        super::calls::ExternalReceiverParameter::InsertIntoBoth {
+                            slot: extension_parameter,
+                            generic_sig: generic_sig.as_deref(),
+                            selected_receiver: *extension_receiver,
+                        },
+                    )
+                    .map_err(failure)?
+                    .resolve(resolved)?;
                 (
                     FirCallTarget::External {
                         declaration,
@@ -1208,6 +1260,8 @@ fn selected_delegate_call(
                             .map(resolved)
                             .collect::<Result<Vec<_>, _>>()?
                             .into_boxed_slice(),
+                        declared_parameters: target_declared_parameters,
+                        inline_modifiers: target_inline_modifiers,
                         result: resolved(*ret)?,
                         declared_result: declared_ret.map(resolved).transpose()?,
                         overridden_results: Box::new([]),
@@ -1397,6 +1451,7 @@ mod tests {
                 flow_identity: Some(11),
             }),
             singleton: None,
+            object_receiver: None,
             context_parameter: true,
             context_receiver_role: None,
             construction_sites: Vec::new(),

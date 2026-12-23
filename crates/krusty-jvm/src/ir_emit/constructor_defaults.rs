@@ -116,6 +116,9 @@ pub(super) fn emit_constructor_default_stub(
     e.record_locals = true;
     e.regeneration_site = Some(super::bytecode_inline_call::RegenerationSite::constructor(
         &desc,
+        ir.class_id_by_name(owner_identity).is_some_and(|class| {
+            super::metadata_policy::in_public_inline_scope(ir, ir.classes[class as usize].enclosure)
+        }),
         env.signature_symbols,
     ));
     e.this_uninitialized = true;

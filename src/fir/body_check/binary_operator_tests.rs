@@ -477,3 +477,97 @@ fn a_kotlin_comparator_lambda_subtracts_its_applied_arguments() {
     assert_eq!(ty(lambda, lhs), Ty::Int);
     assert_eq!(ty(lambda, rhs), Ty::Int);
 }
+
+#[test]
+fn nullable_any_smart_cast_to_double_compares_as_nullable_double() {
+    let (body, _) = checked_function_body(
+        "fun eq(a: Any?, b: Any?): Boolean = a is Double && b is Double && a == b\n",
+        "eq",
+    );
+    let kind = (0..body.expression_count())
+        .filter_map(|raw| body.expr(FirExprId::from_raw(raw as u32)))
+        .find_map(|expression| match &expression.kind {
+            FirExprKind::NullableNumericComparison {
+                lhs_primitive,
+                rhs_primitive,
+                comparison,
+                ..
+            } => Some((lhs_primitive.get(), rhs_primitive.get(), comparison.get())),
+            _ => None,
+        })
+        .expect("checked NullableNumericComparison");
+    assert_eq!(kind, (Ty::Double, Ty::Double, Ty::Double));
+}
+
+#[test]
+fn non_null_any_smart_cast_to_double_unboxes_for_ieee_equality() {
+    let (body, _) = checked_function_body(
+        "fun eq(a: Any, b: Any): Boolean = a is Double && b is Double && a == b\n",
+        "eq",
+    );
+    let mode = (0..body.expression_count())
+        .filter_map(|raw| body.expr(FirExprId::from_raw(raw as u32)))
+        .find_map(|expression| match &expression.kind {
+            FirExprKind::Equality {
+                operation: FirBinaryOperation::Equal,
+                mode,
+                ..
+            } => Some(*mode),
+            _ => None,
+        })
+        .expect("checked Equality");
+    assert_eq!(mode, EqualityMode::Ieee754);
+}
+
+#[test]
+fn nullable_any_smart_cast_double_vs_int_widens_int_against_nullable_double() {
+    let (body, _) = checked_function_body(
+        "fun eq(a: Any?, b: Any?): Boolean = a is Double && b is Int && a == b\n",
+        "eq",
+    );
+    let comparison = (0..body.expression_count())
+        .filter_map(|raw| body.expr(FirExprId::from_raw(raw as u32)))
+        .find_map(|expression| match &expression.kind {
+            FirExprKind::NullablePrimitiveComparison {
+                primitive_ty,
+                nullable_first,
+                ..
+            } => Some((primitive_ty.get(), *nullable_first)),
+            _ => None,
+        })
+        .expect("checked NullablePrimitiveComparison");
+    assert_eq!(comparison, (Ty::Double, true));
+}
+
+#[test]
+fn when_subject_nullable_any_smart_cast_to_double_uses_nullable_ieee754() {
+    let (body, _) = checked_function_body(
+        "fun eq(a: Any?): Int = when (a) {\n    !is Double -> 0\n    0.0 -> 1\n    else -> 2\n}\n",
+        "eq",
+    );
+    let subject_eq = (0..body.expression_count())
+        .filter_map(|raw| body.expr(FirExprId::from_raw(raw as u32)))
+        .find_map(|expression| {
+            let FirExprKind::When { branches, .. } = &expression.kind else {
+                return None;
+            };
+            branches.iter().find_map(|branch| {
+                branch.conditions.iter().find_map(|cond| match cond {
+                    crate::fir::FirWhenCondition::SubjectEquals {
+                        numeric,
+                        nullable_ieee754,
+                        ..
+                    } => Some((
+                        nullable_ieee754.map(|t| t.get()),
+                        numeric.map(|n| n.subject_unbox.get()),
+                    )),
+                    _ => None,
+                })
+            })
+        })
+        .expect("checked when SubjectEquals");
+    assert_eq!(
+        subject_eq,
+        (Some(Ty::Double), Some(Ty::nullable(Ty::Double)))
+    );
+}

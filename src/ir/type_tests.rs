@@ -27,6 +27,21 @@ enum TestedOperand {
     Temporary(u32),
 }
 
+/// Checked facts governing how `value as? target` guards and binds its operand.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SafeCastShape {
+    pub erased: Option<Ty>,
+    pub same_erased_upper_bound: bool,
+    pub reified_target: bool,
+}
+
+fn runtime_target_erases_to_any(runtime_target: Ty, erased: Option<Ty>) -> bool {
+    let any = Some(crate::types::wk::any());
+    runtime_target.non_null().obj_internal() == any
+        || (runtime_target.is_ty_param()
+            && erased.is_some_and(|erasure| erasure.non_null().obj_internal() == any))
+}
+
 impl IrFile {
     /// The slot a lowered `operand` reads, when it is a read of a stable binding.
     pub(crate) fn stable_value_read(&self, operand: ExprId) -> Option<u32> {
@@ -74,7 +89,7 @@ impl IrFile {
         mut value: ExprId,
         operand_type: Ty,
         target: Ty,
-        erased: Option<Ty>,
+        shape: SafeCastShape,
         temporary: impl FnOnce() -> u32,
     ) -> ExprId {
         // A safe cast to either `Nothing` or `Nothing?` can never produce a non-null value. Fold
@@ -89,21 +104,6 @@ impl IrFile {
                 value: Some(null),
             });
         }
-        let storage_type = if operand_type == Ty::Unit {
-            let unit = self.add_expr(IrExpr::UnitInstance);
-            value = self.add_expr(IrExpr::Block {
-                stmts: vec![value],
-                value: Some(unit),
-            });
-            Ty::obj("kotlin/Unit")
-        } else if operand_type.scalar_value_repr().is_some() {
-            let any = Ty::obj("kotlin/Any");
-            value = self.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, any));
-            any
-        } else {
-            crate::types::stored_value_ty(operand_type)
-        };
-
         // A safe cast to a primitive tests and retains its nullable wrapper. Reference targets and
         // erased type parameters already have a reference representation of their own.
         let nullable_target = target.is_nullable();
@@ -113,32 +113,73 @@ impl IrFile {
         } else {
             target.nullable_boxed().unwrap_or(target)
         };
-        // kotlinc's `irLetS`: a read of an immutable binding is tested and cast in place; any other
-        // operand is evaluated once into a temporary.
-        let (declaration, operand_slot) = match self.stable_value_read(value) {
-            Some(slot) => (None, slot),
-            None => {
-                let temporary = temporary();
-                let declaration = self.add_expr(IrExpr::Variable {
-                    index: temporary,
-                    ty: storage_type,
-                    init: Some(value),
-                    named: false,
-                });
-                self.safe_cast_temporaries.insert(declaration);
-                (Some(declaration), temporary)
+        // kotlinc's `irLetS(..., irType = Any?)`: a read of an immutable binding is tested and cast
+        // in place; any other operand is materialized as a nullable `Any?` reference and evaluated
+        // once into a temporary.
+        let (declaration, operand_slot, read_type, effective_admits_null, effective_same_erased) =
+            match self.stable_value_read(value) {
+                Some(slot) => (
+                    None,
+                    slot,
+                    operand_type,
+                    admits_null_at_runtime(operand_type),
+                    shape.same_erased_upper_bound,
+                ),
+                None => {
+                    if operand_type == Ty::Unit {
+                        let unit = self.add_expr(IrExpr::UnitInstance);
+                        value = self.add_expr(IrExpr::Block {
+                            stmts: vec![value],
+                            value: Some(unit),
+                        });
+                    } else if operand_type.scalar_value_repr().is_some() {
+                        let any = Ty::obj("kotlin/Any");
+                        value =
+                            self.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, any));
+                    }
+                    let temporary = temporary();
+                    let temp_ty = Ty::nullable(Ty::obj("kotlin/Any"));
+                    let declaration = self.add_expr(IrExpr::Variable {
+                        index: temporary,
+                        ty: temp_ty,
+                        init: Some(value),
+                        named: false,
+                    });
+                    self.safe_cast_temporaries.insert(declaration);
+                    (
+                        Some(declaration),
+                        temporary,
+                        temp_ty,
+                        true,
+                        runtime_target_erases_to_any(runtime_target, shape.erased),
+                    )
+                }
+            };
+        let read = self.add_expr(IrExpr::GetValue(operand_slot));
+        self.set_logical_type(read, read_type);
+        let matches = if !shape.reified_target && effective_admits_null && effective_same_erased {
+            let null = self.add_expr(IrExpr::Const(IrConst::Null));
+            self.add_expr(IrExpr::primitive_bin_op(IrBinOp::RefNe, read, null))
+        } else {
+            let guard_target = if target.nullable_boxed().is_some() {
+                runtime_target.non_null()
+            } else {
+                runtime_target
+            };
+            // A primitive target always guards with `is T` on the non-null primitive: a `null`
+            // fails the guard and yields `null`, so `Int?` (the retained wrapper) is not tested.
+            let check = self.instance_check(false, read, guard_target);
+            if let IrExpr::TypeOp {
+                erased: test_erased,
+                ..
+            } = &mut self.exprs[check as usize]
+            {
+                *test_erased = shape.erased;
             }
+            check
         };
         let read = self.add_expr(IrExpr::GetValue(operand_slot));
-        let matches = self.instance_check(false, read, runtime_target);
-        if let IrExpr::TypeOp {
-            erased: test_erased,
-            ..
-        } = &mut self.exprs[matches as usize]
-        {
-            *test_erased = erased;
-        }
-        let read = self.add_expr(IrExpr::GetValue(operand_slot));
+        self.set_logical_type(read, read_type);
         // `as? T` yields `T?`. A concrete primitive already names its boxed wrapper (`Int?`).
         // A type parameter does not: an inline call later substitutes `T` with `Int`, and a
         // success cast recorded as bare `T` unboxes that match and then unboxes the `null`
@@ -148,8 +189,8 @@ impl IrFile {
         } else {
             runtime_target
         };
-        let cast =
-            self.add_expr(IrExpr::type_op(IrTypeOp::Cast, read, cast_target).with_erased(erased));
+        let cast = self
+            .add_expr(IrExpr::type_op(IrTypeOp::Cast, read, cast_target).with_erased(shape.erased));
         let null = self.add_expr(IrExpr::Const(IrConst::Null));
         let result = self.add_expr(IrExpr::When {
             branches: vec![(Some(matches), cast), (None, null)],
@@ -242,5 +283,168 @@ impl IrFile {
             }
             None => test,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SafeCastShape;
+    use crate::ir::{IrBinOp, IrBindingStability, IrConst, IrExpr, IrFile, IrTypeOp};
+    use crate::types::Ty;
+
+    fn stable_local(ir: &mut IrFile, slot: u32) -> u32 {
+        let value = ir.add_expr(IrExpr::GetValue(slot));
+        ir.binding_read_stability
+            .insert(value, IrBindingStability::Stable);
+        value
+    }
+
+    #[test]
+    fn non_local_safe_cast_to_any_binds_any_temp_and_guards_with_null_check() {
+        let mut ir = IrFile::default();
+        let arg = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
+        let unit_effect = ir.add_expr(IrExpr::Block {
+            stmts: vec![arg],
+            value: None,
+        });
+        let result = ir.safe_cast(
+            unit_effect,
+            Ty::Unit,
+            Ty::obj("kotlin/Any"),
+            SafeCastShape::default(),
+            || 9,
+        );
+        let IrExpr::Block { stmts, value } = ir.expr(result).clone() else {
+            panic!("expected block around temporary: {:?}", ir.expr(result));
+        };
+        let [decl] = stmts.as_slice() else {
+            panic!("expected one temporary declaration: {stmts:?}");
+        };
+        assert!(ir.safe_cast_temporaries.contains(decl));
+        let IrExpr::Variable { ty, .. } = ir.expr(*decl) else {
+            panic!("expected temporary Variable");
+        };
+        assert_eq!(*ty, Ty::nullable(Ty::obj("kotlin/Any")));
+        let IrExpr::When { branches, .. } = ir.expr(value.expect("when")) else {
+            panic!("expected When");
+        };
+        let Some(cond) = branches[0].0 else {
+            panic!("expected guard condition");
+        };
+        assert!(matches!(
+            ir.expr(cond),
+            IrExpr::PrimitiveBinOp { op: IrBinOp::RefNe, rhs, .. }
+                if matches!(ir.expr(*rhs), IrExpr::Const(IrConst::Null))
+        ));
+    }
+
+    #[test]
+    fn stable_local_safe_cast_reuses_binding_and_uses_same_erased_null_check() {
+        let mut ir = IrFile::default();
+        let any_nullable = Ty::nullable(Ty::obj("kotlin/Any"));
+        let local = stable_local(&mut ir, 0);
+        let result = ir.safe_cast(
+            local,
+            any_nullable,
+            Ty::obj("kotlin/Any"),
+            SafeCastShape {
+                erased: None,
+                same_erased_upper_bound: true,
+                reified_target: false,
+            },
+            || panic!("stable binding must not allocate a temporary"),
+        );
+        let IrExpr::When { branches, .. } = ir.expr(result) else {
+            panic!("expected direct When without temporary block");
+        };
+        let Some(cond) = branches[0].0 else {
+            panic!("expected guard condition");
+        };
+        assert!(matches!(
+            ir.expr(cond),
+            IrExpr::PrimitiveBinOp { op: IrBinOp::RefNe, rhs, .. }
+                if matches!(ir.expr(*rhs), IrExpr::Const(IrConst::Null))
+        ));
+    }
+
+    #[test]
+    fn stable_scalar_or_unit_local_reuses_binding_directly() {
+        let mut ir = IrFile::default();
+        let int_local = stable_local(&mut ir, 0);
+        let int_cast = ir.safe_cast(
+            int_local,
+            Ty::Int,
+            Ty::obj("kotlin/Any"),
+            SafeCastShape::default(),
+            || panic!("stable Int local must not allocate a temporary"),
+        );
+        assert!(matches!(ir.expr(int_cast), IrExpr::When { .. }));
+
+        let unit_local = stable_local(&mut ir, 1);
+        let unit_cast = ir.safe_cast(
+            unit_local,
+            Ty::Unit,
+            Ty::obj("kotlin/Any"),
+            SafeCastShape::default(),
+            || panic!("stable Unit local must not allocate a temporary"),
+        );
+        assert!(matches!(ir.expr(unit_cast), IrExpr::When { .. }));
+
+        let uint_local = stable_local(&mut ir, 2);
+        let uint_cast = ir.safe_cast(
+            uint_local,
+            Ty::UInt,
+            Ty::obj("kotlin/Any"),
+            SafeCastShape::default(),
+            || panic!("stable UInt local must not allocate a temporary"),
+        );
+        let IrExpr::When { branches, .. } = ir.expr(uint_cast) else {
+            panic!("expected When for stable UInt local");
+        };
+        let Some(guard) = branches[0].0 else {
+            panic!("expected guard for stable UInt local");
+        };
+        let IrExpr::TypeOp {
+            arg: guard_read, ..
+        } = ir.expr(guard)
+        else {
+            panic!("expected TypeOp guard: {:?}", ir.expr(guard));
+        };
+        assert_eq!(ir.logical_type(*guard_read), Some(Ty::UInt));
+        let IrExpr::TypeOp { arg: cast_read, .. } = ir.expr(branches[0].1) else {
+            panic!("expected TypeOp cast: {:?}", ir.expr(branches[0].1));
+        };
+        assert_eq!(ir.logical_type(*cast_read), Some(Ty::UInt));
+    }
+
+    #[test]
+    fn reified_safe_cast_retains_instance_of_guard() {
+        let mut ir = IrFile::default();
+        let tp = Ty::ty_param("T@reified", Ty::nullable(Ty::obj("kotlin/Any")));
+        let local = stable_local(&mut ir, 0);
+        let result = ir.safe_cast(
+            local,
+            Ty::nullable(Ty::obj("kotlin/Any")),
+            tp,
+            SafeCastShape {
+                erased: None,
+                same_erased_upper_bound: true,
+                reified_target: true,
+            },
+            || panic!("stable local must not allocate a temporary"),
+        );
+        let IrExpr::When { branches, .. } = ir.expr(result) else {
+            panic!("expected When");
+        };
+        let Some(cond) = branches[0].0 else {
+            panic!("expected guard condition");
+        };
+        assert!(matches!(
+            ir.expr(cond),
+            IrExpr::TypeOp {
+                op: IrTypeOp::InstanceOf,
+                ..
+            }
+        ));
     }
 }

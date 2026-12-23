@@ -31,6 +31,11 @@ pub struct IrWhenFacts {
     /// The guard and cast of an `as?` form one operation. The flag is whether the written target
     /// was nullable before the guard removed its outer nullability.
     pub safe_casts: HashMap<ExprId, bool>,
+    /// `Unit`-materialization blocks (`Block { [effect], UnitInstance }`) built by common
+    /// lowering around an exhaustive `Unit` `when` (or its subject-binding block). When a backend
+    /// lowers that `when` as a value-producing switch, each arm materializes `Unit.INSTANCE`
+    /// directly and the wrapper emits no trailing singleton.
+    pub unit_value_wrappers: HashSet<ExprId>,
 }
 
 impl InheritedFacts for IrWhenFacts {
@@ -42,6 +47,7 @@ impl InheritedFacts for IrWhenFacts {
             elvises,
             elvis_chain_links,
             safe_casts,
+            unit_value_wrappers,
         } = self;
         exhaustive.inherit(source, target);
         source_lines.inherit(source, target);
@@ -49,6 +55,7 @@ impl InheritedFacts for IrWhenFacts {
         elvises.inherit(source, target);
         elvis_chain_links.inherit(source, target);
         safe_casts.inherit(source, target);
+        unit_value_wrappers.inherit(source, target);
     }
 
     fn truncate_from(&mut self, first: ExprId) {
@@ -58,6 +65,7 @@ impl InheritedFacts for IrWhenFacts {
         self.elvises.truncate_from(first);
         self.elvis_chain_links.truncate_from(first);
         self.safe_casts.truncate_from(first);
+        self.unit_value_wrappers.truncate_from(first);
     }
 }
 
