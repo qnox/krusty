@@ -670,6 +670,23 @@ fn native_library_private_class_of_secondary_constructors_only_runs() {
 }
 
 #[test]
+fn native_library_secondary_constructor_reordering_its_super_arguments_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/secondaryConstructorWithReorderedSuperArguments.kt"
+    );
+    super::box_reference_classes::checked_box(
+        source,
+        "SecondaryConstructorWithReorderedSuperArguments",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "SecondaryConstructorWithReorderedSuperArguments"),
+        Outcome::Pass,
+        "a delegation whose arguments are reordered must evaluate its temporaries before the super call"
+    );
+}
+
+#[test]
 fn native_library_interface_private_member_called_by_a_default_runs() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyInterfacePrivateMemberCalledByDefault.kt"
