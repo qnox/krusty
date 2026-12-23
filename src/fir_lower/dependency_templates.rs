@@ -45,6 +45,15 @@ pub trait DependencyInlineTemplates {
     /// plugin replaces is the compiler's too, as kotlinc runs that plugin before its inliner.
     fn compiler_implemented(&self, target: ExternalCallableId) -> bool;
 
+    /// The getter of the dependency property `property`, and whether it must be inlined, when it
+    /// is declared `inline`: a read of the property is then a call of that getter, expanded from its template.
+    fn inline_property_getter(
+        &self,
+        _property: crate::fir::ExternalPropertyId,
+    ) -> Option<(ExternalCallableId, bool)> {
+        None
+    }
+
     /// Whether this source expands every inline dependency call, so that a must-inline call
     /// without a template is unsupported. A compilation that writes a library expands only the
     /// calls a compiler plugin lowers, and keeps the others for the program that links it.
@@ -68,6 +77,17 @@ impl std::fmt::Debug for DependencyTemplateCache {
     }
 }
 
+/// What a call of a dependency declaration that can be inlined becomes in this file.
+pub(crate) enum DependencyInlineDecision {
+    /// The call is expanded from the declaration's template.
+    Expand(DependencyInlineTemplate),
+    /// The call stays an ordinary call of the dependency declaration.
+    Ordinary,
+    /// The declaration must be inlined, this source expands every call, and no template exists:
+    /// the call has no legal form.
+    Unsupported,
+}
+
 impl DependencyTemplateCache {
     pub(crate) fn provide(&mut self, source: Rc<dyn DependencyInlineTemplates>) {
         self.source = Some(source);
@@ -82,11 +102,42 @@ impl DependencyTemplateCache {
             .is_some_and(|source| source.expands_every_call())
     }
 
+    /// The inline getter of the dependency property `property`, if it has one.
+    pub(crate) fn inline_property_getter(
+        &self,
+        property: crate::fir::ExternalPropertyId,
+    ) -> Option<(ExternalCallableId, bool)> {
+        self.source
+            .as_ref()
+            .and_then(|source| source.inline_property_getter(property))
+    }
+
     /// Whether `target`'s call is the compiler's to realize rather than its body's to expand.
     pub(crate) fn compiler_implemented(&self, target: ExternalCallableId) -> bool {
         self.source
             .as_ref()
             .is_some_and(|source| source.compiler_implemented(target))
+    }
+
+    /// How a call of the inlinable dependency declaration `target` is realized: expanded from its
+    /// template, an ordinary call, or unsupported. Every call of a dependency declaration, and
+    /// every read of a dependency property's inline getter, decides through this one rule.
+    pub(crate) fn inline_decision(
+        &mut self,
+        ir: &mut IrFile,
+        target: ExternalCallableId,
+        must_inline: bool,
+    ) -> DependencyInlineDecision {
+        if self.compiler_implemented(target) {
+            return DependencyInlineDecision::Ordinary;
+        }
+        match self.template(ir, target).cloned() {
+            Some(template) => DependencyInlineDecision::Expand(template),
+            None if must_inline && self.provides_templates() => {
+                DependencyInlineDecision::Unsupported
+            }
+            None => DependencyInlineDecision::Ordinary,
+        }
     }
 
     /// The template of `target` in `ir`, lowering it the first time it is asked for.

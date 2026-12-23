@@ -301,6 +301,7 @@ pub(super) fn lower_file(
     };
     let planned_tables = planned_tables(ir, plan, module_tables, module, &runtime.objects);
     let reach = std::cell::RefCell::new(FileReach::default());
+    let unprinted_values = objects::UnprintedValues::new(ir, callables);
     let delegates = local_delegates::prepare(ir, module, runtime);
     let context = FileContext {
         array_range_checks,
@@ -321,6 +322,7 @@ pub(super) fn lower_file(
         inert_singleton_bindings: &inert_singleton_bindings,
         properties: property_registry,
         reach: &reach,
+        unprinted_values: &unprinted_values,
         delegates: &delegates,
         class_initializers: &class_initializers,
     };
@@ -345,8 +347,20 @@ pub(super) fn lower_file(
         }
         if let Some(js) = js_code_functions::js_code_function(ir, callables, id as FunId)? {
             let import = if let Some(initializer) = js.dependency_initializer {
-                let initializer = indices[initializer as usize]
-                    .ok_or("a JavaScript function with an un-emitted file initializer")?;
+                let initializer = match initializer {
+                    js_code_functions::JsDependencyInitializer::Local(initializer) => indices
+                        [initializer as usize]
+                        .ok_or("a JavaScript function with an un-emitted file initializer")?,
+                    js_code_functions::JsDependencyInitializer::External(entry) => call_targets
+                        .instance(
+                            &krusty::backend::instance_links::InstanceEntry::DependencySupport(
+                                entry,
+                            ),
+                        )
+                        .ok_or(
+                            "a JavaScript function whose external file initializer is not linked",
+                        )?,
+                };
                 let import = module.declare();
                 let mut code = Code::default();
                 code.call(initializer);
@@ -502,7 +516,7 @@ pub(super) fn lower_file(
             }
         }
     }
-    if objects::holds_unprinted_values(ir, callables) {
+    if unprinted_values.first().is_some() {
         reach.bodiless_value(AnyMember::ToString);
     }
     class_literals::name_type_infos(module, runtime, classifiers);
@@ -576,6 +590,7 @@ struct FileContext<'a> {
     properties: &'a PropertyRegistry,
     /// What the file's bodies record for the module about calls through `kotlin.Any`'s slots.
     reach: &'a std::cell::RefCell<FileReach>,
+    unprinted_values: &'a objects::UnprintedValues<'a>,
     /// Local delegated-property accessors and the one object each property's convention receives.
     delegates: &'a local_delegates::Prepared,
     /// The class static plan and the initializer of each class it gives statics.
@@ -883,6 +898,7 @@ struct Body<'a> {
     properties: &'a PropertyRegistry,
     /// What this file's bodies record for the module about calls through `kotlin.Any`'s slots.
     reach: &'a std::cell::RefCell<FileReach>,
+    unprinted_values: &'a objects::UnprintedValues<'a>,
     delegates: &'a local_delegates::Prepared,
     class_initializers: &'a class_statics::ClassInitializers,
     code: Code,
@@ -960,6 +976,7 @@ impl<'a> Body<'a> {
             inert_singleton_bindings: context.inert_singleton_bindings,
             properties: context.properties,
             reach: context.reach,
+            unprinted_values: context.unprinted_values,
             delegates: context.delegates,
             class_initializers: context.class_initializers,
             code: Code::default(),
@@ -1134,6 +1151,11 @@ impl<'a> Body<'a> {
         if param == Ty::Unit {
             let unit = self.runtime.unit_object(self.module);
             self.code.global_get(unit);
+        } else if param == Ty::Nothing {
+            // A `Nothing` parameter keeps its reference slot (see `parameter_carrier_of`), and its
+            // argument produced no value. The call that reads it is unreachable, but it must
+            // still be well typed.
+            self.code.ref_null(NULL);
         }
     }
 
@@ -1146,6 +1168,12 @@ impl<'a> Body<'a> {
         } else {
             id
         };
+        if !self.runtime.library().safe_call_also_reboxes_primitive
+            && reference(target)
+            && self.emit_preserved_reference_value(id, target)?
+        {
+            return Ok(());
+        }
         let stored = match *self.ir.expr(id) {
             IrExpr::GetValue(slot) if !self.cells.contains_key(&slot) => {
                 self.values.get(&slot).copied()
@@ -1186,20 +1214,34 @@ impl<'a> Body<'a> {
         self.coerce_emitted_value(source, target)
     }
 
+    fn is_scalar_carrier(ty: Ty) -> bool {
+        matches!(
+            carrier(ty),
+            Ok(Some(
+                ValType::I32 | ValType::I64 | ValType::F32 | ValType::F64
+            ))
+        )
+    }
+
+    fn smart_cast_ref_matches_primitive(
+        &self,
+        leaf: u32,
+        inner_ty: Ty,
+        primitive: Ty,
+    ) -> Result<bool, Unsupported> {
+        let narrowed = self.ir.checked_type(leaf).unwrap_or(inner_ty);
+        let same_primitive = narrowed.non_null() == primitive;
+        let plain_reference = narrowed.non_null().boxed_ref().is_none()
+            && matches!(carrier(narrowed)?, Some(ValType::Ref { .. }));
+        Ok(same_primitive || plain_reference)
+    }
+
     /// Unwrap scalar smart-cast coercions over a reference operand so identity checks and erased
     /// reference reads see the original object reference instead of unboxing and re-boxing.
     pub(super) fn smart_cast_ref_operand(
         &self,
         mut operand: u32,
     ) -> Result<Option<(u32, Ty)>, Unsupported> {
-        let scalar = |ty: Ty| {
-            matches!(
-                carrier(ty),
-                Ok(Some(
-                    ValType::I32 | ValType::I64 | ValType::F32 | ValType::F64
-                ))
-            )
-        };
         let mut primitive = None;
         while let IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
@@ -1210,7 +1252,7 @@ impl<'a> Body<'a> {
         {
             if self.ir.declaration_result_coercions.contains(&operand)
                 || type_operand.is_nullable()
-                || !scalar(*type_operand)
+                || !Self::is_scalar_carrier(*type_operand)
                 || primitive.is_some_and(|primitive| primitive != *type_operand)
             {
                 return Ok(None);
@@ -1227,11 +1269,137 @@ impl<'a> Body<'a> {
         if !matches!(carrier(inner_ty)?, Some(ValType::Ref { .. })) {
             return Ok(None);
         }
-        let narrowed = self.ir.checked_type(operand).unwrap_or(inner_ty);
-        let same_primitive = narrowed.non_null() == primitive;
-        let plain_reference = narrowed.non_null().boxed_ref().is_none()
-            && matches!(carrier(narrowed)?, Some(ValType::Ref { .. }));
-        Ok((same_primitive || plain_reference).then_some((operand, inner_ty)))
+        Ok(self
+            .smart_cast_ref_matches_primitive(operand, inner_ty, primitive)?
+            .then_some((operand, inner_ty)))
+    }
+
+    /// Under `-Xjvm-platform-behavior`, keep the original guarded reference across an inline block
+    /// whose tail yields a reference-stored receiver (such as `value?.also {}`) instead of unboxing
+    /// and re-boxing it at the block's scalar completion type.
+    fn emit_preserved_reference_value(&mut self, id: u32, target: Ty) -> Result<bool, Unsupported> {
+        fn has_reference_tail(
+            body: &Body<'_>,
+            expr: u32,
+            primitive: Option<Ty>,
+            pending: &mut HashMap<u32, Ty>,
+        ) -> Result<bool, Unsupported> {
+            match body.ir.expr(expr) {
+                IrExpr::Block {
+                    stmts,
+                    value: Some(tail),
+                } if !body.diverges(expr) => {
+                    for &stmt in stmts {
+                        if let IrExpr::Variable {
+                            index, ty, init, ..
+                        } = body.ir.expr(stmt)
+                        {
+                            let is_cell = matches!(
+                                init,
+                                Some(init) if body.ir.shared_cell_element(*init).is_some()
+                            );
+                            if !is_cell && carrier(*ty)?.is_some() {
+                                let declared =
+                                    body.ir.erased_inline_declaration_type(stmt).unwrap_or(*ty);
+                                pending.insert(*index, declared);
+                            }
+                        }
+                    }
+                    has_reference_tail(body, *tail, primitive, pending)
+                }
+                IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    type_operand,
+                    ..
+                } if !body.ir.declaration_result_coercions.contains(&expr) => {
+                    if carrier(*type_operand)?.is_none() {
+                        return Ok(false);
+                    }
+                    let next_primitive = if Body::is_scalar_carrier(*type_operand) {
+                        if type_operand.is_nullable()
+                            || primitive.is_some_and(|existing| existing != *type_operand)
+                        {
+                            return Ok(false);
+                        }
+                        Some(*type_operand)
+                    } else if primitive.is_some() {
+                        // A scalar coercion wrapping a reference coercion cannot be proved an
+                        // identity-preserving smart-cast read.
+                        return Ok(false);
+                    } else {
+                        None
+                    };
+                    has_reference_tail(body, *arg, next_primitive, pending)
+                }
+                IrExpr::GetValue(slot) if !body.cells.contains_key(slot) => {
+                    let Some(declared) = pending
+                        .get(slot)
+                        .copied()
+                        .or_else(|| body.values.get(slot).map(|&(_, declared)| declared))
+                    else {
+                        return Ok(false);
+                    };
+                    if !matches!(carrier(declared)?, Some(ValType::Ref { .. })) {
+                        return Ok(false);
+                    }
+                    match primitive {
+                        Some(prim) => {
+                            let Some(inner_ty) = body.type_of(expr)? else {
+                                return Ok(false);
+                            };
+                            body.smart_cast_ref_matches_primitive(expr, inner_ty, prim)
+                        }
+                        None => Ok(true),
+                    }
+                }
+                _ => Ok(false),
+            }
+        }
+        let reference = matches!(
+            self.completing_type(id)?,
+            Some(ty) if matches!(carrier(ty), Ok(Some(ValType::Ref { .. })))
+        );
+        if reference && matches!(self.ir.expr(id), IrExpr::GetValue(_)) {
+            return Ok(false);
+        }
+        let mut pending = HashMap::default();
+        if !has_reference_tail(self, id, None, &mut pending)? {
+            return Ok(false);
+        }
+        match self.ir.expr(id).clone() {
+            IrExpr::Block {
+                stmts,
+                value: Some(tail),
+            } => {
+                for statement in stmts {
+                    self.statement(statement)?;
+                }
+                if !self.emit_preserved_reference_value(tail, target)? {
+                    self.value(tail, target)?;
+                }
+                Ok(true)
+            }
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => {
+                if !self.emit_preserved_reference_value(arg, target)? {
+                    self.value(arg, target)?;
+                }
+                Ok(true)
+            }
+            IrExpr::GetValue(slot) => {
+                let Some((local, declared)) = self.values.get(&slot).copied() else {
+                    return Ok(false);
+                };
+                self.code.local_get(local);
+                self.coerce_emitted_value(declared, target)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 
     /// The type `id` completes with. An inline body spliced at its call keeps the `Nothing` (or no
@@ -1320,7 +1488,7 @@ impl<'a> Body<'a> {
             } => IrExpr::type_op(op, arg, erased),
             node => node,
         };
-        if let Some(result) = self.class_is_instance_expression(id, &node) {
+        if let Some(result) = self.class_is_instance_expression(&node) {
             return result;
         }
         if let Some(result) = self.library_member_expression(id, &node) {
@@ -1360,7 +1528,7 @@ impl<'a> Body<'a> {
                 index,
                 init: Some(init),
                 ..
-            } if matches!(self.ir.expr(init), IrExpr::RefNew { .. }) => {
+            } if self.ir.shared_cell_element(init).is_some() => {
                 self.shared_cell_variable(index, init)?
             }
             IrExpr::Variable {
@@ -1634,6 +1802,23 @@ impl<'a> Body<'a> {
                 ));
                 self.direct_call(function, &frame, &args)?;
             }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver: None,
+                args,
+            } if let Callee::DependencySupportEntry { entry, params, .. } = &**call_callee => {
+                let function = self
+                    .calls
+                    .instance(
+                        &krusty::backend::instance_links::InstanceEntry::DependencySupport(
+                            entry.clone(),
+                        ),
+                    )
+                    .ok_or_else(|| {
+                        "a dependency support call whose entry was not linked".to_string()
+                    })?;
+                self.direct_call(function, params, &args)?;
+            }
             // Only a function whose whole body is the call realizes `js(…)`, by importing it.
             IrExpr::Call {
                 callee: ref call_callee,
@@ -1895,11 +2080,17 @@ impl<'a> Body<'a> {
             {
                 // Source calls carry the extension in the receiver slot. Linked KLIB calls
                 // record the same operand as the declaration header's first argument.
-                let receiver = match (dispatch_receiver, args.as_slice(), *extension_receiver_parameter) {
+                let receiver = match (
+                    dispatch_receiver,
+                    args.as_slice(),
+                    *extension_receiver_parameter,
+                ) {
                     (Some(receiver), [], None) => receiver,
                     (None, [receiver], Some(0)) => *receiver,
                     _ => {
-                        return Err("a JavaScript reference conversion with malformed operands".into())
+                        return Err(
+                            "a JavaScript reference conversion with malformed operands".into()
+                        )
                     }
                 };
                 self.js_reference_conversion(conversion, receiver, *ret)?;
@@ -1908,9 +2099,84 @@ impl<'a> Body<'a> {
                 callee: ref call_callee,
                 dispatch_receiver,
                 args,
+            } if let Callee::External {
+                target,
+                params,
+                ret,
+                defaults,
+                extension_receiver_parameter,
+                ..
+            } = &**call_callee
+                && let Some(operation) = self
+                    .callables
+                    .callable(*target)
+                    .and_then(|fact| fact.compiler_operation())
+                    .and_then(intrinsic_operations::member_operation) =>
+            {
+                intrinsic_operations::call_frame(
+                    operation,
+                    params,
+                    *ret,
+                    defaults,
+                    *extension_receiver_parameter,
+                )?;
+                self.intrinsic(operation, dispatch_receiver, &args)?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver: Some(receiver),
+                args,
+            } if function_values::is_function_value_invocation(self.ir, self.callables, id)
+                && let Callee::External { params, ret, .. } = &**call_callee =>
+            {
+                self.invoke_function(receiver, &args, params, *ret)?;
+            }
+            IrExpr::Call {
+                dispatch_receiver: Some(receiver),
+                args,
+                ..
+            } if let Some(member) = any_members::call_member(self.ir, self.callables, id) => {
+                self.dependency_any_member_call(member, receiver, &args)?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver: Some(receiver),
+                args,
+            } if let Callee::External {
+                target, defaults, ..
+            } = &**call_callee
+                && defaults.is_empty()
+                && self
+                    .callables
+                    .callable(*target)
+                    .is_some_and(string_builders::declared_by_string_builder) =>
+            {
+                self.string_builder_call(*target, receiver, &args)?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver,
+                args,
+            } if let Callee::External {
+                target,
+                params,
+                ret,
+                defaults,
+                extension_receiver_parameter: None,
+                ..
+            } = &**call_callee
+                && defaults.is_empty()
+                && self.scalar_operation_of(*target).is_some() =>
+            {
+                self.scalar_operation_call(id, *target, dispatch_receiver, params, *ret, &args)?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver,
+                args,
             } if let Callee::Intrinsic { operation, .. } = &**call_callee => {
                 if operation.enum_reflection_classifier().is_some_and(|classifier| {
-                    self.ir.is_reified_template_operation(self.scope, id, classifier)
+                    self.ir.is_reified_template_operation(self.scope, classifier)
                 }) {
                     // Only a reified declaration's own template reads the constants of its
                     // unsubstituted parameter. It keeps the arguments' effects, then traps as a
@@ -1930,6 +2196,13 @@ impl<'a> Body<'a> {
                 klib,
                 ..
             } => self.type_operation(id, op, arg, type_operand, klib.wasm)?,
+            IrExpr::NotNullAssert { operand, .. }
+                if let Some((erased, primitive)) = self.asserted_declaration_number(operand) =>
+            {
+                self.value(erased, objects::any())?;
+                self.require_nonnull_reference(REFERENCE)?;
+                self.number_read(primitive)?;
+            }
             IrExpr::NotNullAssert { operand, .. } => {
                 let operand_carrier = self.carrier_of(operand)?;
                 // `!!` on a nullable scalar reads the box back to its carrier. The box is keyed
@@ -2020,12 +2293,24 @@ impl<'a> Body<'a> {
                 index,
             } => {
                 self.guarded_field_read(receiver, class, index)?;
-                // A field that stores `kotlin.Unit`'s instance and is read where the checked use
-                // is `Unit` has no carrier there: the stored reference is discarded, as any value
-                // converted to a type without a carrier is.
-                let stored = self.ir.classes[class as usize].fields[index as usize].ty;
-                if carrier(stored)?.is_some() && self.carrier_of(id)?.is_none() {
-                    self.code.drop_();
+                // A field's storage instruction leaves its declared field type on the stack (with
+                // `Unit` fields stored as a singleton reference), whereas an inlined generic read
+                // (`WrapperDelegate<T>.value`) or `Unit` consumer may check at a substituted or
+                // carrier-free type.
+                let declared = self.ir.classes[class as usize].fields[index as usize].ty;
+                let stored = if declared == Ty::Unit
+                    && !self.ir.shared_class_capture_fields.contains_key(&(class, index))
+                {
+                    Ty::nullable(Ty::Unit)
+                } else {
+                    declared
+                };
+                match self.type_of(id)? {
+                    Some(target) => self.coerce_emitted_value(stored, target)?,
+                    None if carrier(stored)?.is_some() => {
+                        self.code.drop_();
+                    }
+                    None => {}
                 }
             }
             // The raw field a `lateinit` read would guard, for `::p.isInitialized` to compare with
@@ -2053,7 +2338,15 @@ impl<'a> Body<'a> {
             IrExpr::SingletonValue { classifier } => self.singleton(classifier)?,
             // The shared enum lowering realized every enum this file declares; a constant of
             // another file's enum is read through the entry that file exports.
-            IrExpr::EnumEntry { classifier, name } => {
+            IrExpr::EnumEntry {
+                self_receiver: Some(receiver),
+                ..
+            } => self.expression(receiver)?,
+            IrExpr::EnumEntry {
+                classifier,
+                name,
+                self_receiver: None,
+            } => {
                 let entry = self
                     .calls
                     .instance(
@@ -2090,16 +2383,9 @@ impl<'a> Body<'a> {
             )?,
             IrExpr::PropertyRead {
                 receiver: Some(receiver),
-                ty,
                 ..
             } => {
                 self.realized_property_read(id, receiver)?;
-                // A property stored as `kotlin.Unit`'s instance and read where the checked use is
-                // `Unit` has no carrier there: the stored reference is discarded, as any value
-                // converted to a type without a carrier is.
-                if carrier(ty)?.is_some() && self.carrier_of(id)?.is_none() {
-                    self.code.drop_();
-                }
             }
             IrExpr::PropertyWrite {
                 receiver: Some(receiver),
@@ -2376,11 +2662,12 @@ impl<'a> Body<'a> {
                 args,
                 params,
                 ret,
+                ..
             } => self.invoke_function(func, &args, &params, ret)?,
             IrExpr::KClassLiteral {
                 classifier, value, ..
-            } => self.class_literal(id, classifier, value)?,
-            IrExpr::LocalDelegateAccess(access) => self.local_delegate_access(access)?,
+            } => self.class_literal(classifier, value)?,
+            IrExpr::LocalDelegateAccess(access) => self.local_delegate_access(id, access)?,
             IrExpr::LocalPropertyReference(reference) => {
                 self.local_property_reference(&reference)?
             }

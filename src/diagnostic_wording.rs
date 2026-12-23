@@ -42,12 +42,12 @@ pub fn no_actual_for_expect(
                 std::borrow::Cow::Owned(format!("{}.{name}", package.render().replace('/', ".")))
             });
         format!(
-            "the 'expect' declaration '{name}' from '<{declaration_module}> for {platform}' has no \
+            "The 'expect' declaration '{name}' from '<{declaration_module}> for {platform}' has no \
              'actual' declaration in module '<{compilation_module}> for {platform}'."
         )
     } else {
         format!(
-            "the 'expect' declaration '{name}' has no 'actual' declaration in module \
+            "The 'expect' declaration '{name}' has no 'actual' declaration in module \
              '<{declaration_module}> for {platform}'."
         )
     }
@@ -215,6 +215,19 @@ pub fn unresolved_reference(name: &str) -> NamedMessage {
     }
 }
 
+/// The report for a type reference whose `segment` bound to no classifier: the `_` placeholder is
+/// `PLACEHOLDER_PROJECTION_IN_TYPEREF` (inference has no meaning in a type reference), any other
+/// spelling is `UNRESOLVED_REFERENCE`.
+pub(crate) fn unresolved_type_reference(segment: &str) -> NamedMessage {
+    if segment == "_" {
+        return NamedMessage {
+            name: names::PLACEHOLDER_PROJECTION_IN_TYPEREF,
+            message: "Type argument inference is not supported in type references.".to_string(),
+        };
+    }
+    unresolved_reference(segment)
+}
+
 /// `ARGUMENT_TYPE_MISMATCH`: an argument of type `actual` passed where `expected` is declared.
 pub fn argument_type_mismatch(actual: &str, expected: &str) -> NamedMessage {
     NamedMessage {
@@ -235,11 +248,60 @@ pub fn cannot_infer_parameter_type(type_parameter: &str) -> NamedMessage {
     }
 }
 
+/// `TYPE_INFERENCE_ONLY_INPUT_TYPES_ERROR`: an `@OnlyInputTypes` type parameter solved to a type
+/// no input of the call has.
+pub fn type_inference_only_input_types(type_parameter: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::TYPE_INFERENCE_ONLY_INPUT_TYPES_ERROR,
+        message: format!(
+            "Type inference failed. The value of the type parameter '{type_parameter}' must be mentioned in input types (argument types, receiver type, or expected type). Try to specify it explicitly."
+        ),
+    }
+}
+
 /// `ABSTRACT_SUPER_CALL`: `super.f()` where every `f` on that supertype is abstract.
 pub fn abstract_super_call() -> NamedMessage {
     NamedMessage {
         name: names::ABSTRACT_SUPER_CALL,
         message: "Abstract member cannot be accessed directly.".to_string(),
+    }
+}
+
+/// `DSL_SCOPE_VIOLATION`: a call or read that binds an implicit receiver a nearer receiver of the
+/// same `@DslMarker` shadows. `symbol` is the rendered declaration it selected.
+pub(crate) fn dsl_scope_violation(symbol: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::DSL_SCOPE_VIOLATION,
+        message: format!(
+            "'{symbol}' cannot be called in this context with an implicit receiver. Use an explicit receiver if necessary."
+        ),
+    }
+}
+
+/// `INSTANCE_ACCESS_BEFORE_SUPER_CALL`: a read of `this`, or of a member through it, in a
+/// constructor header before the supertype constructor has run.
+pub(crate) fn instance_access_before_super_call() -> NamedMessage {
+    NamedMessage {
+        name: names::INSTANCE_ACCESS_BEFORE_SUPER_CALL,
+        message: "Cannot access '<this>' before the instance has been initialized.".to_string(),
+    }
+}
+
+/// `RETURN_NOT_ALLOWED`: a `return` that would leave a frame it may not, such as one from a lambda
+/// that is not inlined into the function around it.
+pub(crate) fn return_not_allowed() -> NamedMessage {
+    NamedMessage {
+        name: names::RETURN_NOT_ALLOWED,
+        message: "'return' is prohibited here.".to_string(),
+    }
+}
+
+/// `UNRESOLVED_LABEL`: a `return@label` or `this@label` whose label names no enclosing lambda or
+/// receiver.
+pub(crate) fn unresolved_label() -> NamedMessage {
+    NamedMessage {
+        name: names::UNRESOLVED_LABEL,
+        message: "Unresolved label.".to_string(),
     }
 }
 
@@ -257,6 +319,14 @@ pub fn no_value_for_parameter(parameter: &str) -> NamedMessage {
     NamedMessage {
         name: names::NO_VALUE_FOR_PARAMETER,
         message: format!("No value passed for parameter '{parameter}'."),
+    }
+}
+
+/// `TOO_MANY_ARGUMENTS`: a call with more arguments than the callee `declaration` declares.
+pub fn too_many_arguments(declaration: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::TOO_MANY_ARGUMENTS,
+        message: format!("Too many arguments for '{declaration}'."),
     }
 }
 

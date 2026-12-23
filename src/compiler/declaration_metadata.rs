@@ -6,20 +6,6 @@
 use crate::ast;
 use crate::resolve::TypeInfo;
 
-fn applied_annotation(
-    annotation: &crate::types::AppliedAnnotation,
-) -> crate::ir::AppliedAnnotation {
-    crate::ir::AppliedAnnotation {
-        internal: annotation.internal,
-        written_order: Some(annotation.written.order.clone()),
-        values: annotation
-            .values
-            .iter()
-            .map(|(name, value)| (name.clone(), crate::ir::AnnoValue::from(value)))
-            .collect(),
-    }
-}
-
 pub(super) fn declaration_annotations(
     annotations: &[ast::AnnotationRef],
     info: &TypeInfo,
@@ -82,9 +68,7 @@ fn property_site_annotations(
 fn checked_annotations<'a>(
     applications: impl Iterator<Item = &'a crate::types::AppliedAnnotation>,
 ) -> crate::ir::DeclarationAnnotations {
-    crate::ir::DeclarationAnnotations::from_checked(
-        applications.map(|checked| (checked, applied_annotation(checked))),
-    )
+    crate::ir::DeclarationAnnotations::from_checked_applications(applications)
 }
 
 /// The checked annotations written on `property`'s accessors and on its setter's value parameter.

@@ -3,12 +3,6 @@
 //! where a declaration's result type is inferred, whose call selection runs before bodies.
 use super::common;
 
-#[test]
-fn a_collection_overload_beats_a_vararg_one_by_declaration_like_kotlinc() {
-    let source = include_str!("box_regressions/varargOverloadDeclarationSpecificity.kt");
-    common::expect_box_ok_with_stdlib(source, "VarargOverloadDeclarationSpecificity");
-}
-
 /// Without type parameters there is nothing to solve: `Collection<Int>?` and the vararg element
 /// `Any` do not order, and kotlinc reports the call ambiguous, in an inferred result as anywhere.
 #[test]

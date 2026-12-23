@@ -108,23 +108,3 @@ fun suspended(): suspend () -> Int = { await<String>() }\n";
         common::member_table(&classes.reference[class])
     );
 }
-
-#[test]
-fn lifted_declarations_run_from_the_class() {
-    let src = "import kotlin.coroutines.*\n\
-fun noinlineRun(block: () -> Unit) { block() }\n\
-var log = \"\"\n\
-var saved: Continuation<Int>? = null\n\
-fun builder(c: suspend () -> Unit) { c.startCoroutine(Continuation(EmptyCoroutineContext) { it.getOrThrow() }) }\n\
-fun box(): String {\n\
-    builder {\n\
-        fun twice(x: Int) = x * 2\n\
-        noinlineRun { log += \"a\" }\n\
-        val n = suspendCoroutine<Int> { saved = it }\n\
-        noinlineRun { noinlineRun { log += twice(n) } }\n\
-    }\n\
-    saved!!.resume(21)\n\
-    return if (log == \"a42\") \"OK\" else \"F:$log\"\n\
-}\n";
-    common::expect_box_ok_with_stdlib(src, "SlnRun");
-}

@@ -174,6 +174,7 @@ def misses(project):
 # anyway; any other reason is a refusal the support check made up front.
 RUNTIME_FALLBACKS = (
     ('krusty does not implement everything the module uses', 'unsupported'),
+    ('krusty does not implement everything the target uses', 'unsupported'),
     ('krusty failed with an internal error', 'internal'),
     ('krusty reported errors', 'errors'),
 )

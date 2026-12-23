@@ -15,7 +15,7 @@ use crate::libraries::{
     PropertyInfo, PropertyProducer, PropertyReadStability,
 };
 use crate::metadata::semantic::{KotlinFunction, KotlinModality, KotlinProperty};
-use crate::types::{stored_value_ty, SemanticCallableOwner, Ty, TypeName};
+use crate::types::{stored_value_ty, SemanticCallableOwner, Ty, TyKind, TypeName};
 
 /// Where a normalized function or property is declared and how a call reaches it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -153,6 +153,9 @@ pub(crate) fn declared_function(
     callable.visibility = function.visibility;
     callable.inline = inline;
     callable.suspend = function.is_suspend;
+    if function.is_suspend {
+        callable.declared_ret = declared_suspend_result(generic_sig.ret);
+    }
     callable.source_receiver = generic_sig.receiver;
     callable.generic_sig = Some(Box::new(generic_sig.clone()));
     callable.declared_params = Some(generic_sig.parameters_with_receiver(function.context_count));
@@ -219,6 +222,19 @@ pub(crate) fn declared_function(
     normalized
 }
 
+/// The declared result of a suspend function the member hierarchy publishes on the declarations
+/// that override it: a non-null classifier or a declared type parameter. `Unit`, a function type
+/// and a nullable result have no carrier to publish, since a nullable result crosses the
+/// continuation as a box.
+fn declared_suspend_result(result: Ty) -> Option<Ty> {
+    (!result.is_nullable()
+        && matches!(
+            result.non_null().kind(),
+            TyKind::Obj(..) | TyKind::TyParam(..) | TyKind::Var(..)
+        ))
+    .then_some(result)
+}
+
 /// The declared names of a property's accessors, as the publishing artifact names them.
 pub(crate) struct PropertyAccessorNames<'a> {
     pub(crate) getter: &'a str,
@@ -262,6 +278,7 @@ pub(crate) fn declared_property(
     let accessor =
         |name: &str,
          params: Vec<Ty>,
+         declared_params: Vec<Ty>,
          ret: Ty,
          assigned_values: usize,
          modifiers: &crate::metadata::semantic::KotlinAccessorModifiers| {
@@ -273,6 +290,7 @@ pub(crate) fn declared_property(
                 ret,
                 String::new(),
             );
+            callable.declared_params = Some(declared_params.into_boxed_slice());
             callable.declaration_owner = Some(declaration_owner);
             callable.owner_is_interface = placement.owner_is_interface();
             callable.is_abstract = modifiers.modality == KotlinModality::Abstract;
@@ -302,6 +320,7 @@ pub(crate) fn declared_property(
     let mut getter = accessor(
         accessors.getter,
         getter_params.clone(),
+        getter_params.clone(),
         ty,
         0,
         &property.getter_modifiers,
@@ -317,7 +336,15 @@ pub(crate) fn declared_property(
             .copied()
             .chain([stored_value_ty(ty)])
             .collect();
-        accessor(name, params, Ty::Unit, 1, &property.setter_modifiers)
+        let declared_params = getter_params.iter().copied().chain([ty]).collect();
+        accessor(
+            name,
+            params,
+            declared_params,
+            Ty::Unit,
+            1,
+            &property.setter_modifiers,
+        )
     });
     if !generic_sig.formals.is_empty() {
         if let Some(setter) = &mut setter {

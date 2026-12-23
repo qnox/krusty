@@ -88,7 +88,8 @@ impl super::ProductionSignatureSemantics<'_> {
         } else {
             Self::mapped_constructor_arguments(resolver, classifier, arguments, trailing_lambda)?
         };
-        let selected = resolver.select_constructor_declaration_with_type_arguments(
+        let selected = crate::resolve::receiver_capture::projection_capture::constructor_declaration_with_captured_arguments(
+            resolver,
             classifier,
             &selection_arguments.kinds,
             type_arguments,
