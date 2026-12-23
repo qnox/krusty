@@ -783,9 +783,10 @@ fn emit_bridge(
                 unbox_prim_from(cw, &mut code, *et, *ct);
             } else if et.is_jvm_scalar() && ct.is_reference() {
                 // The erased slot is a PRIMITIVE but the concrete override takes the generic
-                // reference (`B.foo(int)` bridged onto `foo(t: T)="…"` erased to `Object`):
-                // box the scalar before delegating, exactly as kotlinc's bridge does.
-                box_prim_free(cw, &mut code, *et);
+                // reference (`B.foo(int)` bridged onto `foo(t: T)="…"` erased to `Object` or a
+                // narrower bound such as `Number`): box the scalar and cast to that bound, as
+                // kotlinc's bridge does.
+                emit_boxed_scalar_bridge_adapter(cw, &mut code, *et, *ct);
             } else if et.is_jvm_scalar() && ct.is_jvm_scalar() {
                 emit_num_conv(*et, *ct, &mut code);
             }
@@ -872,7 +873,7 @@ fn emit_bridge(
         if er == Ty::Unit && cr_is_ref {
             code.pop();
         } else if er.is_reference() && cr.is_jvm_scalar() {
-            box_prim_free(cw, &mut code, cr);
+            emit_boxed_scalar_bridge_adapter(cw, &mut code, cr, er);
         } else if er.is_jvm_scalar() && cr.is_jvm_scalar() {
             emit_num_conv(cr, er, &mut code);
         } else if cr == Ty::Unit && er.is_reference() {
@@ -901,12 +902,7 @@ fn emit_bridge(
                 return;
             }
             unbox_prim_from(cw, &mut code, cr, er);
-        } else if er.is_reference()
-            && (!er.is_array() || !cr.is_array())
-            && cr_is_ref
-            && !krusty::jvm::names::same_type_descriptor(cr, er)
-            && krusty::jvm::names::instanceof_internal_name(er) != "java/lang/Object"
-        {
+        } else if er.is_reference() && cr_is_ref {
             // kotlinc's bridge materializes the delegated result at its own return type, and
             // `StackValue.coerce` casts between two different reference types unless the target is
             // `Object`: it does not consult the class hierarchy. So a `String` override bridged to
@@ -914,8 +910,7 @@ fn emit_bridge(
             // bridged to a narrower declaration and `Nothing`/`Nothing?`'s `Void` bridged to a
             // narrower class/interface/array. A bridge returning `Object` or an array
             // (`Array<String>` over `Array<out Any>`) takes the result as it is.
-            let ci = cw.class_ref(&krusty::jvm::names::instanceof_internal_name(er));
-            code.checkcast(ci);
+            emit_reference_bridge_cast(cw, &mut code, cr, er);
         }
     }
     let offsets = BridgeCodeOffsets {
@@ -1216,7 +1211,7 @@ fn emit_inherited_collection_bridge(
                     let method = cw.methodref(&owner, "box-impl", &box_descriptor);
                     code.invokestatic(method, i32::from(slot_words(*ty)), 1);
                 } else if ty.is_jvm_scalar() && super_param.is_reference() {
-                    box_prim_free(cw, &mut code, *ty);
+                    emit_boxed_scalar_bridge_adapter(cw, &mut code, *ty, *super_param);
                 }
                 slot += slot_words(*ty);
             }
@@ -1374,6 +1369,43 @@ fn emit_inherited_collection_bridge(
     );
 }
 
+/// Emit a `checkcast` from one reference bridge value to a distinct, non-`Object` reference
+/// target, matching `kotlinc`'s `StackValue.coerce` rule for bridge parameters and returns
+/// (leaving array-to-array conversions uncast).
+pub(super) fn emit_reference_bridge_cast(
+    cw: &mut ClassWriter,
+    code: &mut CodeBuilder,
+    source: Ty,
+    target: Ty,
+) {
+    if target.is_reference()
+        && source.is_reference()
+        && (!target.is_array() || !source.is_array())
+        && !krusty::jvm::names::same_type_descriptor(source, target)
+        && krusty::jvm::names::instanceof_internal_name(target) != "java/lang/Object"
+    {
+        let class_name = krusty::jvm::names::instanceof_internal_name(target);
+        let class_ref = cw.class_ref(&class_name);
+        code.checkcast(class_ref);
+    }
+}
+
+/// Box a scalar bridge operand or result and cast the wrapper to a narrower non-`Object` reference
+/// target (such as `Integer` to `Number` or `Comparable`). Unsigned scalars (`UInt.box-impl`)
+/// keep the `box-impl` result without an extra cast, matching `kotlinc`.
+pub(super) fn emit_boxed_scalar_bridge_adapter(
+    cw: &mut ClassWriter,
+    code: &mut CodeBuilder,
+    scalar: Ty,
+    target: Ty,
+) {
+    box_prim_free(cw, code, scalar);
+    if !scalar.is_unsigned() {
+        let boxed = jvm_declared_ty(&Ty::nullable(scalar));
+        emit_reference_bridge_cast(cw, code, boxed, target);
+    }
+}
+
 pub(super) fn adapt_inherited_result(
     cw: &mut ClassWriter,
     code: &mut CodeBuilder,
@@ -1385,15 +1417,9 @@ pub(super) fn adapt_inherited_result(
     }
     match (source.is_jvm_scalar(), target.is_jvm_scalar()) {
         (true, true) => emit_num_conv(source, target, code),
-        (true, false) => box_prim_free(cw, code, source),
+        (true, false) => emit_boxed_scalar_bridge_adapter(cw, code, source, target),
         (false, true) => unbox_prim_from(cw, code, source, target),
-        (false, false) => {
-            let target_descriptor = type_descriptor(target);
-            if target_descriptor != "Ljava/lang/Object;" {
-                let class_name = krusty::jvm::names::instanceof_internal_name(target);
-                code.checkcast(cw.class_ref(&class_name));
-            }
-        }
+        (false, false) => emit_reference_bridge_cast(cw, code, source, target),
     }
 }
 
@@ -1494,7 +1520,7 @@ fn emit_inherited_failure(
             load(ty, parameter_slot(params, index), code);
             // A scalar default answers the boxed result (`getOrDefault(Object, int): Integer`).
             if ty.is_jvm_scalar() && result.is_reference() {
-                box_prim_free(cw, code, ty);
+                emit_boxed_scalar_bridge_adapter(cw, code, ty, result);
                 emit_return(result, code);
             } else {
                 emit_return(ty, code);
