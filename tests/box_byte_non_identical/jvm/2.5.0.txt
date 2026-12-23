@@ -266,7 +266,6 @@ controlStructures/forInArray/forInInlineClassArrayWithUpcast.kt
 controlStructures/forNullableCharInString.kt
 controlStructures/kt2416.kt
 controlStructures/kt2597.kt
-controlStructures/kt3203_2.kt
 controlStructures/kt42455.kt
 controlStructures/tryCatchInExpressions/kt9644try.kt
 controlStructures/tryCatchInExpressions/nonLocalReturnInTryFinally.kt
