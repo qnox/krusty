@@ -1170,6 +1170,7 @@ mod tests {
         let owned = class(&mut ir, "Owned", "kotlin/Any", 0);
         ir.classes[owned as usize].fields = vec![field("value", Ty::Int)];
         ir.classes[owned as usize].ownership = krusty::ir::ClassOwnership::EarlierUnit;
+        ir.classes[owned as usize].is_open = false;
         let added = add_method(
             &mut ir,
             owned,
@@ -1179,6 +1180,24 @@ mod tests {
         assert!(model.is_direct(added));
         assert_eq!(model.layout(owned).fields[0].offset, 8);
         assert_eq!(model.layout(owned).instance_size, 16);
+    }
+
+    #[test]
+    fn a_member_added_to_an_open_class_of_an_earlier_unit_is_not_called_directly() {
+        // A subclass may override the added member, so a call through the class's type must keep
+        // reaching it through a slot: only the members of a final class skip the earlier unit's
+        // table.
+        let mut ir = IrFile::default();
+        let owned = class(&mut ir, "Owned", "kotlin/Any", 0);
+        ir.classes[owned as usize].ownership = krusty::ir::ClassOwnership::EarlierUnit;
+        ir.classes[owned as usize].is_open = true;
+        let added = add_method(
+            &mut ir,
+            owned,
+            function("added", "Owned", vec![Ty::Int], Ty::Unit, false),
+        );
+        let model = build(&ir).expect("an open earlier-unit class keeps its slot path");
+        assert!(!model.is_direct(added));
     }
 
     #[test]

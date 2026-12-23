@@ -168,9 +168,9 @@ pub(super) fn class_table(
         if function.dispatch_receiver.is_none() || function.is_static {
             continue;
         }
-        // An earlier unit owns the class's table, which holds none of the final members this unit
-        // adds: they are called directly.
-        if class.ownership == crate::ir::ClassOwnership::EarlierUnit {
+        // An earlier unit owns the class's table, which holds none of the members this unit adds
+        // to its final class: they are called directly.
+        if super::members::is_added_to_a_final_earlier_unit_class(class) {
             direct_methods.insert(fid);
             continue;
         }
