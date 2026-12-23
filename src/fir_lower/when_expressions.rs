@@ -120,13 +120,12 @@ impl BodyLowering<'_> {
         conversion: Option<FirConversion>,
         outer_conversions: &[FirConversion],
     ) -> Result<ExprId, FirLoweringFailure> {
-        if matches!(
-            conversion.map(|conversion| conversion.kind),
-            Some(FirConversionKind::CoerceToUnit)
-        ) {
+        if let Some(coercion) = conversion
+            .filter(|conversion| matches!(conversion.kind, FirConversionKind::CoerceToUnit))
+        {
             let lowered = self.expression(branch)?;
             let first_conversion = self.ir.exprs.len();
-            let converted = self.unit_value_after_effect(lowered, false);
+            let converted = self.unit_value_after_effect(lowered, false, coercion.origin);
             self.ir
                 .settle_positions_of(first_conversion..self.ir.exprs.len(), lowered);
             return Ok(converted);
@@ -150,7 +149,7 @@ impl BodyLowering<'_> {
                 FirConversionKind::CoerceToUnit => {
                     let prev = lowered;
                     let first_conversion = self.ir.exprs.len();
-                    lowered = self.unit_value_after_effect(prev, false);
+                    lowered = self.unit_value_after_effect(prev, false, outer.origin);
                     self.ir
                         .settle_positions_of(first_conversion..self.ir.exprs.len(), prev);
                     current_ty = Ty::Unit;

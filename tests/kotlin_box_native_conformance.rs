@@ -21,6 +21,9 @@ use krusty_native::{CraneliftBackend, Entry, NativeTarget};
 use super::box_lane::{self, Lane, ModuleCase, Outcome};
 use super::box_ratchet::Platform;
 
+#[path = "kotlin_box_native_conformance/projected_library_types.rs"]
+mod projected_library_types;
+
 /// The prefix the native backend puts on every decline; what follows names the construct.
 const DECLINE_PREFIX: &str = "krusty: the native backend does not support ";
 
@@ -608,6 +611,32 @@ fn native_class_member_overriding_an_interface_member_dispatches_virtually() {
 }
 
 #[test]
+fn native_array_list_ensure_capacity_grows_its_storage() {
+    let source = include_str!("box_regressions/arrayListEnsureCapacityGrowth.kt");
+    expect_native_klib_box(source, "nativeArrayListEnsureCapacityGrowth");
+}
+
+/// PLATFORM-SPECIFIC: only on Native is a built list an `ArrayList` (on the JVM `buildList`
+/// returns a `ListBuilder`, so the cast fails there). Kotlin/Native's `ArrayList.ensureCapacity`
+/// never checks mutability, unlike its writers: it returns early for a request the storage
+/// satisfies and otherwise registers a modification and grows. A built list therefore accepts the
+/// call while it still refuses a write.
+#[test]
+fn native_ensure_capacity_on_a_built_array_list_does_not_check_mutability() {
+    let source = "fun box(): String {\n\
+         \x20   val built = buildList<Int> { add(1) } as ArrayList<Int>\n\
+         \x20   built.ensureCapacity(1000)\n\
+         \x20   try {\n\
+         \x20       built.add(2)\n\
+         \x20       return \"a built list accepted a write\"\n\
+         \x20   } catch (e: UnsupportedOperationException) {\n\
+         \x20   }\n\
+         \x20   return if (built.size == 1 && built[0] == 1) \"OK\" else \"content ${built.size}\"\n\
+         }\n";
+    expect_native_only_box(source, "nativeEnsureCapacityOnBuiltList");
+}
+
+#[test]
 fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyConstructsPrivateClassBelowDependencyClass.kt"
@@ -1015,6 +1044,94 @@ fn native_a_worker_termination_without_processing_scheduled_jobs_drops_the_queue
     );
 }
 
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle. `Worker.start` is `external`, bound to the runtime by
+/// `@GCUnsafeCall("Kotlin_Worker_startInternal")`: the worker it makes runs the jobs sent to it on a
+/// thread of its own, in order, and wakes a thread parked on its own worker when it answers.
+#[test]
+fn native_a_started_worker_runs_jobs_on_its_own_thread() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.concurrent.Worker
+
+fun box(): String {
+    val main = Worker.current
+    val worker = Worker.start()
+    if (worker.id == main.id) return "same worker"
+    var log = ""
+    var onWorker = -1
+    worker.executeAfter(0) { log += "a"; onWorker = Worker.current.id }
+    worker.executeAfter(0) { log += "b"; main.executeAfter(0) {} }
+    if (!main.park(5_000_000, true)) return "no answer, log=" + log
+    if (log != "ab") return "log=" + log
+    if (onWorker != worker.id) return "ran on " + onWorker
+    worker.requestTermination(true)
+    return "OK"
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeStartedWorker",
+        &[("nativeStartedWorker.kt".to_string(), SOURCE.to_string())],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeStartedWorker");
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle; the expected log is kotlinc-native's (2.4.21). A started worker keeps its name and ends
+/// when its termination job has run, even though it sat idle until then; the termination future
+/// is consumed once the worker is over, and a worker whose `errorReporting` is off discards the
+/// exception of a job.
+#[test]
+fn native_a_started_worker_keeps_its_name_ends_when_idle_and_honours_error_reporting() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.Worker
+
+fun box(): String {
+    val log = StringBuilder()
+    val counter = AtomicInt(0)
+    val worker = Worker.start(name = "runner")
+    log.append(worker.name)
+    worker.executeAfter(0L) { counter.incrementAndGet() }
+    val future = worker.requestTermination(true)
+    future.result
+    log.append(";" + counter.value + ";" + future.state)
+    try {
+        worker.executeAfter(0L) { }
+        log.append(";accepted")
+    } catch (e: Throwable) {
+        log.append(";" + e.message)
+    }
+    val quiet = Worker.start(errorReporting = false)
+    quiet.executeAfter(0L) { throw RuntimeException("dropped") }
+    log.append(";" + (quiet.name == "worker " + quiet.id))
+    quiet.requestTermination(true).result
+    return if (log.toString() == "runner;1;INVALID;Worker is already terminated;true") "OK" else log.toString()
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let stem = "native_a_started_worker_keeps_its_name_ends_when_idle_and_honours_error_reporting";
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        stem,
+        &[(format!("{stem}.kt"), SOURCE.to_string())],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "{stem}");
+}
+
 /// A class inherits a stdlib interface's defaults through abstract classes, one of which also
 /// implements another interface: the interface table of the concrete class carries the record of
 /// the stdlib interface, so a call through it reaches the default and not another interface's slot.
@@ -1165,6 +1282,65 @@ fun box(): String {
         "nativeThrowingUnhandledExceptionHook",
         134,
         "Uncaught Kotlin exception: kotlin.RuntimeException: hook throws\n",
+    );
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle; the expected answer is kotlinc-native's (2.4.21). An exception a started worker's job
+/// leaves uncaught goes through the program's unhandled exception hook, which runs on the worker
+/// and lets the program carry on.
+#[test]
+fn native_a_worker_job_that_throws_runs_the_installed_unhandled_exception_hook() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.Worker
+import kotlin.native.setUnhandledExceptionHook
+
+fun box(): String {
+    val seen = AtomicInt(0)
+    setUnhandledExceptionHook { seen.incrementAndGet() }
+    val worker = Worker.start()
+    worker.executeAfter(0L) { throw RuntimeException("boom") }
+    worker.requestTermination(true).result
+    return if (seen.value == 1) "OK" else "seen=" + seen.value
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeWorkerJobHook",
+        &[("nativeWorkerJobHook.kt".to_string(), SOURCE.to_string())],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeWorkerJobHook");
+}
+
+/// PLATFORM-SPECIFIC: as above. With no hook installed, an exception a started worker's job leaves
+/// uncaught is reported in full and ends the program with status 134, as kotlinc-native does.
+#[test]
+fn native_a_worker_job_that_throws_without_a_hook_is_reported_and_terminates() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+
+import kotlin.native.concurrent.Worker
+
+fun box(): String {
+    val worker = Worker.start()
+    worker.executeAfter(0L) { throw IllegalStateException("outer", RuntimeException("inner")) }
+    worker.requestTermination(true).result
+    return "returned"
+}
+"#;
+    expect_native_exit_report(
+        SOURCE,
+        "nativeWorkerJobWithoutHook",
+        134,
+        "Uncaught Kotlin exception: kotlin.IllegalStateException: outer\nCaused by: kotlin.RuntimeException: inner\n",
     );
 }
 
@@ -1612,6 +1788,15 @@ fn native_official_dependency_reads_the_name_of_a_function_reference_runs() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt"),
         "DependencyReadsNameOfFunctionReference",
+    );
+}
+
+/// A library body compares a floating-point value with an operand its null or type test proved.
+#[test]
+fn native_official_dependency_compares_a_smart_cast_floating_point_operand_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyComparesSmartCastFloatingPoint.kt"),
+        "DependencyBodyComparesSmartCastFloatingPoint",
     );
 }
 
@@ -3328,5 +3513,16 @@ fn a_native_library_references_a_private_nested_class_constructor() {
             "box_regressions/multimodule/DependencyReferencesAPrivateNestedClassConstructor.kt"
         ),
         "DependencyReferencesAPrivateNestedClassConstructor",
+    );
+}
+
+/// `Nothing::class` has no instance to read a descriptor from, but Kotlin/Native still answers a
+/// class literal of it: equal to itself and distinct from other classes. The program is the
+/// portable regression every backend runs, which the JVM oracle checks first.
+#[test]
+fn native_a_class_literal_of_nothing_is_its_own_class() {
+    expect_native_klib_box(
+        include_str!("box_regressions/NothingClassLiteral.kt"),
+        "nativeNothingClassLiteral",
     );
 }
