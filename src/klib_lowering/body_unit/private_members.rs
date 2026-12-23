@@ -84,22 +84,39 @@ impl<'u, 's> Linker<'u, 's> {
         {
             return Ok(None);
         }
-        let crate::klib_libraries::LocatedMember::One { class, .. } =
-            self.sources.bodies.member_owner(identity)
-        else {
-            return Ok(None);
+        // The owner's kind decides whether a private member is a class member or an interface
+        // member. A class member takes the class path; once the owner is an interface, a member
+        // that cannot be authenticated as one the unit emits is declined here, not left to a
+        // later path that would decline with an unrelated message.
+        let class = match self.sources.bodies.member_owner(identity) {
+            crate::klib_libraries::LocatedMember::One { class, .. } => class,
+            crate::klib_libraries::LocatedMember::Missing => {
+                return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
+                    "a private member whose owner no library serializes",
+                ));
+            }
+            crate::klib_libraries::LocatedMember::Several => {
+                return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
+                    "a private member several libraries declare",
+                ));
+            }
         };
-        let crate::metadata::klib_ir::KlibIrSignature::Public(signature) =
-            &class.base.symbol.signature
-        else {
+        if crate::metadata::semantic::class_kind(class.base.flags)
+            != crate::libraries::TypeKind::Interface
+        {
             return Ok(None);
-        };
-        let Some(contract) = super::super::object_classifier(signature)
-            .and_then(|classifier| self.sources.callees.private_member_class(classifier))
-            .filter(|contract| contract.emits_default_members())
-        else {
-            return Ok(None);
-        };
+        }
+        let contract = match &class.base.symbol.signature {
+            crate::metadata::klib_ir::KlibIrSignature::Public(signature) => {
+                super::super::object_classifier(signature)
+                    .and_then(|classifier| self.sources.callees.private_member_class(classifier))
+                    .filter(|contract| contract.emits_default_members())
+            }
+            _ => None,
+        }
+        .ok_or(KlibBodyDeclineReason::UnsupportedDeclaration(
+            "a private member of an interface no support unit emits",
+        ))?;
         let (arena, declaration, header, class_formals) =
             private_class_member_header(contract, identity, self.sources.bodies)?;
         self.private_members.entry(identity.clone()).or_default();
@@ -199,6 +216,11 @@ impl<'u, 's> Linker<'u, 's> {
         else {
             return Ok(None);
         };
+        if crate::metadata::semantic::class_kind(class.base.flags)
+            == crate::libraries::TypeKind::Interface
+        {
+            return Ok(None);
+        }
         let crate::metadata::klib_ir::KlibIrSignature::Public(signature) =
             &class.base.symbol.signature
         else {
@@ -210,11 +232,10 @@ impl<'u, 's> Linker<'u, 's> {
             return Ok(None);
         };
         let callees: &'s super::super::KlibCalleeFacts<'s> = self.sources.callees;
-        let Some(object) = callees.read_class(classifier).or_else(|| {
-            callees
-                .private_member_class(classifier)
-                .filter(|class| !class.emits_default_members())
-        }) else {
+        let Some(object) = callees
+            .read_class(classifier)
+            .or_else(|| callees.private_member_class(classifier))
+        else {
             return Ok(None);
         };
         let header = super::super::class_headers::authenticate_private_member(
