@@ -57,6 +57,8 @@ const PRIVATE_SETUP: &str = include_str!(
 const PRIVATE_CLASS_PARAMETER: &str = include_str!(
     "box_regressions/multimodule/DependencyConstructsPrivateClassTakingPrivateClass.kt"
 );
+const RANGE_VALUE: &str =
+    include_str!("box_regressions/multimodule/DependencyBodyReturnsARangeValue.kt");
 const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
 const NESTED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNestedLambdas.kt");
@@ -130,6 +132,13 @@ fn a_dependency_stores_a_not_null_assertion_into_a_nullable_property() {
 #[test]
 fn a_dependency_template_folds_constants_of_other_types() {
     atomicfu_consumer_runs(TEMPLATE_CONSTANTS, &[]);
+}
+
+/// A library body returns a range value, built by kotlinc-native like the rest of the dependency
+/// programs.
+#[test]
+fn a_dependency_returns_a_range_value() {
+    atomicfu_consumer_runs(RANGE_VALUE, &[]);
 }
 
 /// A library suspend member of a generic class bounded by an interface and its nested class.

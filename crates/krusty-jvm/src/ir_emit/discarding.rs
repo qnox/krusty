@@ -667,7 +667,10 @@ mod tests {
 
         // 1. `!flag()`
         let c1 = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(flag_fn)),
+            callee: Box::new(Callee::Local {
+                function: flag_fn,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: None,
             args: vec![],
         });
@@ -700,12 +703,18 @@ mod tests {
         );
 
         let ic0 = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(int_fn)),
+            callee: Box::new(Callee::Local {
+                function: int_fn,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: None,
             args: vec![],
         });
         let ic1 = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(int_fn)),
+            callee: Box::new(Callee::Local {
+                function: int_fn,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: None,
             args: vec![],
         });
@@ -713,12 +722,18 @@ mod tests {
         add_discard_test_fn(&mut ir, "discardCallIntLt", vec![], int_lt);
 
         let lc0 = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(long_fn)),
+            callee: Box::new(Callee::Local {
+                function: long_fn,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: None,
             args: vec![],
         });
         let lc1 = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(long_fn)),
+            callee: Box::new(Callee::Local {
+                function: long_fn,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: None,
             args: vec![],
         });
@@ -758,12 +773,18 @@ mod tests {
 
         // 5. `!(flag() && flag())`
         let c_first = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(flag_fn)),
+            callee: Box::new(Callee::Local {
+                function: flag_fn,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: None,
             args: vec![],
         });
         let c_second = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(flag_fn)),
+            callee: Box::new(Callee::Local {
+                function: flag_fn,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: None,
             args: vec![],
         });

@@ -285,7 +285,7 @@ fn source_function(ir: &IrFile, call: ExprId) -> Option<u32> {
         IrExpr::Call {
             callee: call_callee,
             ..
-        } if let Callee::Local(function)
+        } if let Callee::Local { function, .. }
         | Callee::LocalDefault(function)
         | Callee::LocalWithDefaults { function, .. }
         | Callee::ClassStatic { function, .. }
@@ -756,7 +756,7 @@ mod tests {
 
     fn call_passing(ir: &mut IrFile, argument: krusty::ir::ExprId) -> krusty::ir::ExprId {
         ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(0)),
+            callee: Box::new(Callee::local(0)),
             dispatch_receiver: None,
             args: vec![argument],
         })

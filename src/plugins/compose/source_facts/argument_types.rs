@@ -61,7 +61,9 @@ pub(super) fn argument_stability(
         }
         IrExpr::Call { callee, .. } => match &**callee {
             Callee::External { params, .. } => (params.to_vec(), true),
-            Callee::Local(function) => (ir.functions[*function as usize].params.clone(), false),
+            Callee::Local { function, .. } => {
+                (ir.functions[*function as usize].params.clone(), false)
+            }
             _ => return Ok(none),
         },
         _ => return Ok(none),

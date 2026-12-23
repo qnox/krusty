@@ -35,7 +35,7 @@ fn generic_call_result_boundary_keeps_declared_and_selected_types() {
             else {
                 return None;
             };
-            let Callee::Local(function) = &**call_callee else {
+            let Callee::Local { function, .. } = &**call_callee else {
                 return None;
             };
             (ir.functions[*function as usize].name == "produce").then_some((

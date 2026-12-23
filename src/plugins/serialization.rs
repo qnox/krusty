@@ -406,6 +406,7 @@ fn call_generated_serializer(
         index,
         receiver,
         args: args.into_iter().map(Some).collect(),
+        type_arguments: Box::default(),
     });
     ir.set_logical_type(call, ret);
     declare_runtime_call(ir, call, &params);
