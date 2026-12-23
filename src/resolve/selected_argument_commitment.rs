@@ -590,6 +590,8 @@ impl Checker<'_> {
             argument_bindings.push(self.commit_non_vararg_argument(NonVarargExpectation {
                 scope,
                 call_sig,
+                call,
+                callee,
                 argument,
                 parameter,
                 vararg_element,
@@ -658,6 +660,8 @@ impl Checker<'_> {
                     self.commit_non_vararg_argument(NonVarargExpectation {
                         scope,
                         call_sig,
+                        call,
+                        callee,
                         argument,
                         parameter,
                         vararg_element,
@@ -699,6 +703,8 @@ impl Checker<'_> {
         let NonVarargExpectation {
             scope,
             call_sig,
+            call,
+            callee,
             argument,
             parameter,
             vararg_element,
@@ -718,11 +724,13 @@ impl Checker<'_> {
                 expected,
                 declared,
                 enhanced: !vararg_element
-                    && call_sig
+                    && (call_sig
                         .java_declared_nonnull_params
                         .get(parameter)
                         .copied()
-                        .unwrap_or(false),
+                        .unwrap_or(false)
+                        || matches!(callee, CalleeDeclaration::Member { member, .. }
+                            if self.parameter_expectation_is_enhanced(call, member, parameter))),
                 callback_declaration,
             },
             argument,
@@ -1075,6 +1083,8 @@ fn required_indexed_operator_argument_slots(
 struct NonVarargExpectation<'a, 'scope> {
     scope: &'a CheckerScope<'scope>,
     call_sig: &'a CallSig,
+    call: ExprId,
+    callee: CalleeDeclaration<'a>,
     argument: ExprId,
     parameter: usize,
     vararg_element: bool,
