@@ -898,11 +898,7 @@ impl Checker<'_> {
             } else if !deferred_property_header {
                 checker.check_callable_type_parameter_bounds(scope, &bp.type_param_bounds);
             }
-            checker.check_duplicate_param_names(
-                scope,
-                &bp.context_params,
-                bp.context_params.len(),
-            );
+            checker.check_duplicate_param_names(scope, &bp.context_params, bp.context_params.len());
             let initializer_scope = scope.child(ScopeKind::Block);
             if body_local_class {
                 checker.declare_property_initializer_class_storage_capture(

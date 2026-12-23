@@ -187,6 +187,7 @@ impl Checker<'_> {
                 default: self.span(expression),
                 modifiers: Vec::new(),
                 annotations: Vec::new(),
+                name: None,
             },
             kind,
         };
