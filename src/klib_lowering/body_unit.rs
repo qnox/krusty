@@ -1588,6 +1588,21 @@ impl<'s> CallLinker for Linker<'_, 's> {
         )
     }
 
+    fn classifier_parameter_variance(
+        &self,
+        owner: TypeName,
+        index: usize,
+    ) -> crate::types::TypeVariance {
+        crate::assignable::TypeOracle::type_param_variance(
+            &super::same_library_class::MaterializedClassModel {
+                classes: self.local_classes,
+                public: self.sources.callees.class_type_oracle(),
+            },
+            owner,
+            index,
+        )
+    }
+
     fn link_constructor(
         &mut self,
         ir: &mut IrFile,

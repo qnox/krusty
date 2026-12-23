@@ -92,7 +92,7 @@ impl Checker<'_> {
                 match types.as_slice() {
                     [] => None,
                     [ty] => Some(*ty),
-                    _ => Some(Ty::intersection(&types)),
+                    _ => Some(self.intersection_of(&types)),
                 }
             };
             let Some(mut ty) = proven(first) else {

@@ -71,6 +71,14 @@ impl<'a> CallCaptures<'a> {
                 self.next.set(next);
                 CaptureId(next)
             },
+            &|sub, sup| {
+                crate::assignable::is_subtype(
+                    &crate::assignable::TyCtx::new(),
+                    &crate::symbol_resolver::SourceOracle(self.source),
+                    sub,
+                    sup,
+                )
+            },
         )
     }
 }
@@ -133,6 +141,7 @@ pub(in crate::resolve) fn capture_projected_arguments(
     classifier: &impl Fn(TypeName) -> Option<Arc<LibraryType>>,
     variance: &impl Fn(TypeName, usize) -> TypeVariance,
     capture_id: &impl Fn(TypeName, usize, Ty) -> CaptureId,
+    subtype: &impl Fn(Ty, Ty) -> bool,
 ) -> Ty {
     match ty.kind() {
         // A value typed by a capture selects its members through the bound the capture reads.
@@ -141,7 +150,8 @@ pub(in crate::resolve) fn capture_projected_arguments(
         TyKind::Nullable(inner)
         | TyKind::PlatformNullable(inner)
         | TyKind::MutabilityFlexible(inner) => {
-            let captured = capture_projected_arguments(inner, classifier, variance, capture_id);
+            let captured =
+                capture_projected_arguments(inner, classifier, variance, capture_id, subtype);
             if captured == inner {
                 return ty;
             }
@@ -154,8 +164,13 @@ pub(in crate::resolve) fn capture_projected_arguments(
         // captured where that result constrains a call variable (`run { res() }` with
         // `res(): Box<*>` relates `Box<Cap>` to `Box<T>`).
         TyKind::Fun(signature) => {
-            let result =
-                capture_projected_arguments(signature.ret, classifier, variance, capture_id);
+            let result = capture_projected_arguments(
+                signature.ret,
+                classifier,
+                variance,
+                capture_id,
+                subtype,
+            );
             if result == signature.ret {
                 return ty;
             }
@@ -209,7 +224,9 @@ pub(in crate::resolve) fn capture_projected_arguments(
                 };
                 let bounds = ready
                     .iter()
-                    .map(|&index| formal_bound(&classifier, arguments.as_slice(), &captured, index))
+                    .map(|&index| {
+                        formal_bound(&classifier, arguments.as_slice(), &captured, index, subtype)
+                    })
                     .collect::<Vec<_>>();
                 for (&index, bound) in ready.iter().zip(bounds) {
                     let argument = arguments[index];
@@ -237,8 +254,13 @@ pub(in crate::resolve) fn capture_projected_arguments(
                             // unrolls once: inside its bound it stands as a capture bounded by
                             // the projection read, which approximates back to `A<*>`.
                             captured[index] = Ty::captured_argument(id, argument, bound, origin);
-                            let unrolled =
-                                formal_bound(&classifier, arguments.as_slice(), &captured, index);
+                            let unrolled = formal_bound(
+                                &classifier,
+                                arguments.as_slice(),
+                                &captured,
+                                index,
+                                subtype,
+                            );
                             Ty::captured_argument(id, argument, unrolled, origin)
                         }
                     };
@@ -263,7 +285,13 @@ fn is_use_site(argument: Ty) -> bool {
 /// application writes (`class Box<A, B : List<A>>` applied to `<String, *>` bounds `B` by
 /// `List<String>`). A projected formal already captured in `captured` reads as that capture; one
 /// not yet captured reads as its projection.
-fn formal_bound(classifier: &LibraryType, arguments: &[Ty], captured: &[Ty], index: usize) -> Ty {
+fn formal_bound(
+    classifier: &LibraryType,
+    arguments: &[Ty],
+    captured: &[Ty],
+    index: usize,
+    subtype: &impl Fn(Ty, Ty) -> bool,
+) -> Ty {
     let mut bindings =
         crate::resolve::source_type_resolution::projected_classifier_argument_bindings(
             classifier.type_params(),
@@ -297,7 +325,7 @@ fn formal_bound(classifier: &LibraryType, arguments: &[Ty], captured: &[Ty], ind
     match bounds.as_slice() {
         [] => Ty::nullable(Ty::obj("kotlin/Any")),
         [only] => *only,
-        _ => Ty::intersection(&bounds),
+        _ => super::super::intersection_reduction::reduced(&bounds, subtype),
     }
 }
 

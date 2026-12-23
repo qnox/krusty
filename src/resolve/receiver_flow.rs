@@ -49,7 +49,7 @@ impl Checker<'_> {
     /// (`check(this is B); field = x`).
     fn receiver_view_with_proof(&self, declared: Ty, narrowed: Ty) -> Ty {
         match self.declared_constituent_beside_proof(declared, narrowed) {
-            Some(kept) => Ty::intersection(&[narrowed, kept]),
+            Some(kept) => self.intersection_of(&[narrowed, kept]),
             None => narrowed,
         }
     }
@@ -519,7 +519,7 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         let path = self.expr_access_path(argument)?;
         let constituents = self.lookup_intersection_narrowing(scope, &path);
-        (constituents.len() > 1).then(|| Ty::intersection(&constituents))
+        (constituents.len() > 1).then(|| self.intersection_of(&constituents))
     }
 }
 
