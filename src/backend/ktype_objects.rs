@@ -236,9 +236,9 @@ impl Builder<'_> {
     fn list(&mut self, projections: Vec<ExprId>) -> ExprId {
         let element = Ty::obj("kotlin/reflect/KTypeProjection");
         let list_ty = Ty::obj_args("kotlin/collections/List", &[element]);
-        let (target, params, args) = match projections.len() {
-            0 => (self.construction.empty_list, Vec::new(), Vec::new()),
-            1 => (self.construction.single_list, vec![element], projections),
+        let (function, args) = match projections.len() {
+            0 => (self.construction.empty_list.clone(), Vec::new()),
+            1 => (self.construction.single_list.clone(), projections),
             _ => {
                 let array = Ty::array(element);
                 let vararg = self.add(
@@ -250,12 +250,12 @@ impl Builder<'_> {
                     },
                     array,
                 );
-                (self.construction.list, vec![array], vec![vararg])
+                (self.construction.list.clone(), vec![vararg])
             }
         };
         self.add(
             IrExpr::Call {
-                callee: Box::new(external(target, params, list_ty, element)),
+                callee: Box::new(external(function.function, function.instantiated(element), list_ty, element)),
                 dispatch_receiver: None,
                 args,
             },
