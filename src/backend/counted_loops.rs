@@ -116,6 +116,7 @@ pub fn realize(
         let mut realizer = Realizer {
             next_slot: next_slot.unwrap_or_else(|| ir.next_value_slot()),
             ir: &mut *ir,
+            callables,
             style,
             inlining,
             until_steps,
@@ -249,6 +250,7 @@ fn realize_memberships(
             let mut realizer = Realizer {
                 next_slot: next_slot.unwrap_or_else(|| ir.next_value_slot()),
                 ir: &mut *ir,
+                callables,
                 style,
                 inlining,
                 until_steps: UntilSteps::Built,
@@ -348,6 +350,7 @@ impl Operand {
 /// representation.
 struct Realizer<'a> {
     ir: &'a mut IrFile,
+    callables: &'a super::CheckedBackendCallables,
     style: CounterLoopStyle,
     inlining: HeaderInlining,
     until_steps: UntilSteps,

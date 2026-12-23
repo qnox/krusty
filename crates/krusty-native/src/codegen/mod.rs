@@ -21,6 +21,7 @@ use krusty::compilation_target::CompilationTarget;
 mod dependency_intrinsics;
 #[cfg(feature = "test-support")]
 mod driver_entries;
+mod interop_type_of;
 #[cfg(feature = "test-support")]
 pub use driver_entries::DriverEntry;
 mod lower;
@@ -266,6 +267,7 @@ impl Backend for CraneliftBackend {
             enums: krusty::backend::enums::Contract::KotlinNative,
             property_reference_values: false,
             number_reads: krusty::backend::number_reads::NumberReads::NonNullAlways,
+            target_calls: Some(interop_type_of::realize),
         })
     }
 

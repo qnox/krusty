@@ -104,6 +104,7 @@ fn nested_recapture_preserves_original_constructor_declaration_key() {
             slot: 7,
             ty,
             shared_cell: false,
+            direct_mutable: false,
             stable: true,
             crossinline_parameter: None,
             declared: CapturedDeclaration {

@@ -125,6 +125,7 @@ fn handoff(
                     } else {
                         krusty::backend::number_reads::NumberReads::NonNullAlways
                     },
+                    target_calls: None,
                 })
         }
 

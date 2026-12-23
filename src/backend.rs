@@ -42,6 +42,7 @@ pub mod receiver_property_accessors;
 pub mod reference_names;
 pub(crate) mod source_atomic_fields;
 mod source_class_members;
+pub mod target_calls;
 pub mod throwable_storage;
 pub use source_class_members::SourceMemberAnnotations;
 pub mod value_classes;
@@ -196,7 +197,7 @@ pub struct FloatingPointText {
 }
 
 /// Target-owned policy for common IR lowerings which run before emission closure.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy)]
 pub struct CommonIrPreparation {
     pub counted_loops: counted_loops::CountedLoopPolicy,
     pub enums: enums::Contract,
@@ -207,6 +208,11 @@ pub struct CommonIrPreparation {
     /// Realize the read of a number out of an erased generic result as a `Number` conversion
     /// call ([`number_reads::realize`]) instead of leaving it to the target's own box reads.
     pub number_reads: number_reads::NumberReads,
+    /// The target's own rewrite of the calls it realizes itself, run once the common lowerings
+    /// above have bound each call's type arguments: Native reads `kotlinx.cinterop.typeOf<T>()`
+    /// as the companion of `T`. It runs ahead of the emission closure because the dependency
+    /// units are cut and lowered from the bodies it leaves behind.
+    pub target_calls: Option<target_calls::TargetCallRealization>,
 }
 
 /// An unsupported checked shape or a failed invariant during common-IR preparation.

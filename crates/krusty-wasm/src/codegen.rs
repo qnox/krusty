@@ -155,6 +155,7 @@ impl Backend for WasmBackend {
             // that entry.
             property_reference_values: true,
             number_reads: krusty::backend::number_reads::NumberReads::UnderFix,
+            target_calls: None,
         })
     }
 
@@ -269,6 +270,7 @@ impl Backend for WasmBackend {
         signature: krusty::backend::DependencyCallableSignature<'_>,
     ) -> bool {
         lower::array_storage::calls::recognize(signature).is_some()
+            || lower::js_references::recognize(signature).is_some()
             || krusty::backend::throwable_storage::SuppressionAccessor::from_declaration(signature)
                 .is_some()
             || krusty::backend::throwable_storage::is_stack_getter(signature)
