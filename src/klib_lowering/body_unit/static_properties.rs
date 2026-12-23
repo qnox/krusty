@@ -588,7 +588,8 @@ fn accessors(property: &KlibIrProperty) -> IrStaticAccessors {
 }
 
 /// The constant a backing field is initialized with, of the field's own type `ty`: `null` for a
-/// nullable field, or a value of exactly that type. `None` when the initializer runs code, which
+/// nullable field, or a value of exactly that type, or of its non-null form, which a nullable
+/// field stores as the converted value. `None` when the initializer runs code, which
 /// the file's initialization stores instead.
 fn constant_initializer(
     ir: &mut IrFile,
@@ -616,14 +617,26 @@ fn constant_initializer(
     let (value, value_ty) = constant_value(constant, serialized)?;
     let stored = match value {
         IrConst::Null => ty.is_nullable(),
-        _ => value_ty == ty,
+        _ => value_ty == ty || (ty.is_nullable() && value_ty == ty.non_null()),
     };
     if !stored {
         return Err(KlibBodyDeclineReason::SignatureMismatch(
             "a top-level property's constant is not of its field's type".to_owned(),
         ));
     }
+    let is_null = matches!(value, IrConst::Null);
     let init = ir.add_expr(IrExpr::Const(value));
     ir.set_logical_type(init, value_ty);
-    Ok(Some(init))
+    if value_ty == ty || is_null {
+        return Ok(Some(init));
+    }
+    // The field is the nullable form of the constant's type: it stores the converted value, as a
+    // source `val flag: Int? = 15` does.
+    let converted = ir.add_expr(IrExpr::type_op(
+        crate::ir::IrTypeOp::ImplicitCoercion,
+        init,
+        ty,
+    ));
+    ir.set_logical_type(converted, ty);
+    Ok(Some(converted))
 }

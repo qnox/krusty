@@ -156,6 +156,7 @@ pub(super) enum LocalLink<'a> {
 
 /// One member function, declared before its body is lowered so an initializer can call it.
 pub(super) struct PreparedMember<'a> {
+    pub(super) function: &'a KlibIrFunction,
     pub(super) signature: KlibIrSignature,
     pub(super) symbol: &'a KlibIrSymbol,
     pub(super) statements: &'a [KlibIrStatement],
@@ -1259,6 +1260,7 @@ fn prepare_abstract_member<'a>(
         installed: installed_overrides,
     } = member_overrides(function, scope)?;
     Ok(PreparedMember {
+        function,
         signature: function.base.symbol.signature.clone(),
         symbol: &function.base.symbol,
         statements,
@@ -1998,6 +2000,7 @@ fn prepare_member<'a>(
         installed: installed_overrides,
     } = member_overrides(function, scope)?;
     Ok(PreparedMember {
+        function,
         signature: function.base.symbol.signature.clone(),
         symbol: &function.base.symbol,
         statements,
