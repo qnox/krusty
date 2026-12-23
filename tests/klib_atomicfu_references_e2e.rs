@@ -578,7 +578,6 @@ fn an_uninlined_dependency_references_a_private_nested_class_constructor() {
     );
 }
 
-<<<<<<< HEAD
 const GENERIC_INHERITED_THROUGH_PRIVATE: &str = include_str!(
     "box_regressions/multimodule/DependencyCallsAGenericMemberInheritedThroughAPrivateClass.kt"
 );
@@ -587,22 +586,10 @@ const GENERIC_INHERITED_THROUGH_PRIVATE: &str = include_str!(
 #[test]
 fn a_dependency_calls_a_generic_member_inherited_through_a_private_class() {
     atomicfu_consumer_runs(GENERIC_INHERITED_THROUGH_PRIVATE, &[]);
-=======
-const INLINE_LAMBDA_TO_CROSSINLINE: &str = include_str!(
-    "box_regressions/multimodule/DependencyBodyHandsAnInlineLambdaToACrossinlineParameter.kt"
-);
-
-/// A library body hands an inline lambda to another inline function's retained crossinline
-/// parameter.
-#[test]
-fn a_dependency_body_hands_an_inline_lambda_to_a_crossinline_parameter() {
-    atomicfu_consumer_runs(INLINE_LAMBDA_TO_CROSSINLINE, &[]);
->>>>>>> origin/claude/klib-inline-lambda-crossinline-on-5832
 }
 
 /// The same, from a producer whose inline functions are kept uninlined.
 #[test]
-<<<<<<< HEAD
 fn an_uninlined_dependency_calls_a_generic_member_inherited_through_a_private_class() {
     atomicfu_consumer_runs(
         GENERIC_INHERITED_THROUGH_PRIVATE,
@@ -624,11 +611,3 @@ fn a_dependency_constructor_literal_reads_a_library_object() {
 fn a_dependency_constructor_literal_returns_early() {
     atomicfu_consumer_runs(LITERAL_RETURNS, &[]);
 }
-=======
-fn an_uninlined_dependency_body_hands_an_inline_lambda_to_a_crossinline_parameter() {
-    atomicfu_consumer_runs(
-        INLINE_LAMBDA_TO_CROSSINLINE,
-        &["-Xklib-ir-inliner=disabled"],
-    );
-}
->>>>>>> origin/claude/klib-inline-lambda-crossinline-on-5832

@@ -902,6 +902,7 @@ impl Expansion {
         let Some((impl_fn, captures, args)) = suspension_lambda(ir, site) else {
             return Ok(());
         };
+        let (captures, args) = (captures.to_vec(), args.to_vec());
         // The block's implementation belongs to the shared inline template this site was copied
         // from. An earlier expansion of the template consumed it, which cleared the function's
         // body; the copy of the lambda here holds a body that expansion rewrote, so the body the
