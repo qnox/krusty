@@ -88,6 +88,7 @@ impl BodyFirChecker<'_> {
             | FirExprKind::When { .. }
             | FirExprKind::Try { .. } => true,
             FirExprKind::ClassStorageSharedWrite { .. }
+            | FirExprKind::ClassStorageCaptureSharedWrite { .. }
             | FirExprKind::ConstructorCaptureSharedWrite { .. }
             | FirExprKind::CapturedClassStorageSharedWrite { .. }
             | FirExprKind::CapturedValueWrite { .. }
@@ -580,6 +581,7 @@ impl BodyFirChecker<'_> {
         if let Some(narrowing) = self.info.platform_narrowings.get(&expression).copied() {
             if narrowing == PlatformNarrowing::Declaration
                 && is_value_boundary(self.file.expr(expression))
+                && !merges_into_any(self.file.expr(expression), target.get())
             {
                 self.guard_platform_conditional(expression, value, target)?;
             } else {
@@ -1027,9 +1029,7 @@ impl BodyFirChecker<'_> {
         let Some(expression) = self.body.expr_mut(value) else {
             return;
         };
-        if expression.ty.get().is_platform_nullable()
-            && expression.ty.get().non_null() == target.get().non_null()
-        {
+        if expression.ty.get().is_platform_nullable() {
             expression.ty = target;
         }
     }
@@ -1220,6 +1220,7 @@ impl BodyFirChecker<'_> {
                     | FirExprKind::ClassStorageRead { .. }
                     | FirExprKind::ClassStorageSharedRead { .. }
                     | FirExprKind::ConstructorCaptureRead { .. }
+                    | FirExprKind::ClassStorageCaptureRead { .. }
                     | FirExprKind::EnclosingClassStorageRead { .. }
                     | FirExprKind::CapturedClassStorageRead { .. }
             )
@@ -1281,6 +1282,13 @@ impl BodyFirChecker<'_> {
             Expr::Member { name, .. } | Expr::Name(name) => Some(name.clone()),
             _ => None,
         };
+        if let Some(target) = self.info.resolved_super_call(source) {
+            let producer = target.property_producer?;
+            let property = spelled.as_deref()?;
+            return Some(
+                property_platform_check_name(property, Some(&target.name), producer).into(),
+            );
+        }
         let message = match self.info.expr_lowers.get(&source)? {
             ExprLowering::MemberPropertyRead {
                 name,
@@ -1900,6 +1908,15 @@ impl BodyFirChecker<'_> {
                 .collect::<Result<Box<[_]>, _>>()?,
         })
     }
+}
+
+/// A conditional committed to exactly `Any` is checked once on its merged value. Any other declared
+/// type reaches every branch (`is_value_boundary`), but kotlinc infers a conditional's result
+/// against `Any` without pushing it down, so its branches keep their flexible types and the join
+/// is what the not-null cast guards (`checkNotNull`, not the per-call `checkNotNullExpressionValue`).
+fn merges_into_any(expression: &Expr, target: Ty) -> bool {
+    matches!(expression, Expr::If { .. } | Expr::When { .. })
+        && matches!(target.kind(), crate::types::TyKind::Obj(name, _) if crate::types::same(name, crate::types::wk::any()))
 }
 
 /// A conditional, a `try`, or a block producing its trailing value: the shapes whose value a

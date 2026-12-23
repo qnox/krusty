@@ -134,7 +134,7 @@ fn forwarder(
     Some(ResolvedDelegatedFunction {
         name: implementation.callable.name.clone().into_boxed_str(),
         parameter_identities,
-        type_parameters: delegated_type_parameters(implementation.generic_sig.as_ref())?,
+        type_parameters: delegated_type_parameters(source, implementation.generic_sig.as_ref())?,
         overridden: overridden.into_boxed_slice(),
         parameter_enhancements: vec![crate::libraries::TypeEnhancement::NONE; parameter_count]
             .into_boxed_slice(),

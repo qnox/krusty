@@ -58,6 +58,8 @@ impl BodyFirChecker<'_> {
             extension_receiver,
             params,
             physical_params,
+            declared_params,
+            inline_modifiers,
             context_args,
             ret,
             inline,
@@ -146,6 +148,17 @@ impl BodyFirChecker<'_> {
                         .into_vec(),
                     ..signature.clone()
                 });
+        let signature = super::ExternalParameterSignature::from_selected(
+            Some(declared_params),
+            *inline,
+            inline_modifiers,
+            super::ExternalReceiverParameter::InsertIntoBoth {
+                slot: extension_parameter,
+                generic_sig: generic_sig.as_deref(),
+                selected_receiver: *extension_receiver,
+            },
+        )
+        .map_err(|kind| self.failure(self.file.expr_span(expression), kind))?;
         let (mut target, substitutions) = self.external_call_target_with_identity(
             expression,
             ExternalCallTarget {
@@ -158,6 +171,8 @@ impl BodyFirChecker<'_> {
                 declared_receiver: None,
                 declaring_receiver: None,
                 parameters: target_parameters,
+                declared_parameters: signature.declared_parameters,
+                inline_modifiers: signature.inline_modifiers,
                 result: *ret,
                 declared_result: *declared_ret,
                 overridden_results,

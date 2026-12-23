@@ -314,7 +314,7 @@ fn validate_expect_class(file: &File, class: &crate::ast::ClassDecl, diagnostics
             // the diagnostic for an implementation the header really carries.
             match file.init_blocks.get(body) {
                 Some(header) => diagnostics.error(header.keyword, body_message()),
-                None => diagnostics.error(
+                None => diagnostics.internal_error(
                     class.span,
                     "internal error: an init block in an expect classifier has no `init` keyword",
                 ),
