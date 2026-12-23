@@ -651,6 +651,15 @@ pub(super) fn score_with_declaration(
     })
 }
 
+/// Keep the candidates `preferred` accepts, unless it accepts none: a ranking that only demotes a
+/// candidate never leaves the call without one, so a lone demoted candidate still reports its own
+/// mismatch. Every "kept only when it is the sole kind" step of overload selection is this rule.
+pub(super) fn retain_preferred<T>(candidates: &mut Vec<T>, preferred: impl Fn(&T) -> bool) {
+    if candidates.iter().any(&preferred) {
+        candidates.retain(preferred);
+    }
+}
+
 /// Under `+EagerLambdaAnalysis` a lambda's analyzed result discriminates the applicable
 /// candidates before most-specific selection, as kotlinc's `EagerLambdaResolution` does: the
 /// candidates the result does not fit are dropped while one still fits. Without the feature the

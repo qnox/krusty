@@ -8,7 +8,8 @@
 //! - a two-word pure push or `dup2`, then `pop2`: both become `nop`; so do two one-word pushes
 //!   (or `dup`s) followed by `pop2`;
 //! - two one-word pure pushes, then `swap`: the pushes trade places and the `swap` goes, unless a
-//!   local variable's scope starts or ends between them (an inline frame's end);
+//!   local variable's scope starts or ends between them (an inlined lambda's frame end). The scope
+//!   of an inlined function's own frame marker (`$i$f$`) does not stop it;
 //! - `iconst_0`/`iconst_1`, then `i2l`: `lconst_0`/`lconst_1`;
 //! - `Intrinsics.compare(Int, Int)` followed by a zero comparison: compare the inputs directly.
 //!
@@ -124,6 +125,7 @@ pub(crate) fn optimize(method: &mut MethodNode) -> bool {
         method
             .local_variables
             .iter()
+            .filter(|local| !local.name.starts_with("$i$f$"))
             .flat_map(|local| [local.start, local.end]),
     );
     let nodes = &mut method.nodes;
@@ -452,6 +454,30 @@ mod tests {
             slot: 2,
         });
         assert_eq!(body.run(), None);
+    }
+
+    #[test]
+    fn a_swap_after_the_end_of_an_inlined_function_frame_still_trades_its_pushes() {
+        // A function frame's marker variable ends between the two loads, as the end of an inlined
+        // callee does inside a copied body: kotlinc's peephole still folds the `swap`.
+        let insns = [
+            var(ALOAD, 1),
+            var(ALOAD, 0),
+            Insn::Op(SWAP),
+            Insn::Op(PUTFIELD),
+        ];
+        let mut body = body(&ok(&insns), &[]);
+        body.method.local_variables.push(LocalVariable {
+            name: "$i$f$typeOrNull".into(),
+            desc: "I".into(),
+            start: body.labels[0],
+            end: body.labels[1],
+            slot: 2,
+        });
+        assert_eq!(
+            body.run(),
+            Some(vec![var(ALOAD, 0), var(ALOAD, 1), Insn::Op(PUTFIELD)])
+        );
     }
 
     #[test]

@@ -14,11 +14,15 @@
 use std::path::Path;
 use std::process::Command;
 
+use super::common::native_backend::{native_box_outcome, NativeBox};
 use krusty::conformance::TestTarget;
 use krusty_native::{CraneliftBackend, Entry, NativeTarget};
 
 use super::box_lane::{self, Lane, ModuleCase, Outcome};
 use super::box_ratchet::Platform;
+
+#[path = "kotlin_box_native_conformance/projected_library_types.rs"]
+mod projected_library_types;
 
 /// The prefix the native backend puts on every decline; what follows names the construct.
 const DECLINE_PREFIX: &str = "krusty: the native backend does not support ";
@@ -627,6 +631,23 @@ fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
 }
 
 #[test]
+fn native_library_interface_private_member_called_by_a_default_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyInterfacePrivateMemberCalledByDefault.kt"
+    );
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyInterfacePrivateMemberCalledByDefault",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyInterfacePrivateMemberCalledByDefault"),
+        Outcome::Pass,
+        "a private member of a library interface must run as the member itself"
+    );
+}
+
+#[test]
 fn native_library_object_literal_reads_a_lazy_delegated_property() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyBodyDelegatesObjectLiteralProperty.kt"),
@@ -697,6 +718,14 @@ fn native_library_generic_any_override_uses_the_canonical_vtable_slot() {
         Outcome::Pass,
         "generic KLIB implementation must dispatch its Any.toString override"
     );
+}
+
+/// A default lambda an inline function expands keeps the values of its own parameters and of the
+/// callee's parameters it captures: each answers what the program computes under kotlinc.
+#[test]
+fn native_an_inlined_default_lambda_restores_its_parameters_and_captures() {
+    let source = include_str!("box_regressions/inlineDefaultLambdaParametersAndCaptures.kt");
+    expect_native_klib_box(source, "nativeInlineDefaultLambdaParametersAndCaptures");
 }
 
 #[test]
@@ -989,6 +1018,94 @@ fn native_a_worker_termination_without_processing_scheduled_jobs_drops_the_queue
     );
 }
 
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle. `Worker.start` is `external`, bound to the runtime by
+/// `@GCUnsafeCall("Kotlin_Worker_startInternal")`: the worker it makes runs the jobs sent to it on a
+/// thread of its own, in order, and wakes a thread parked on its own worker when it answers.
+#[test]
+fn native_a_started_worker_runs_jobs_on_its_own_thread() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.concurrent.Worker
+
+fun box(): String {
+    val main = Worker.current
+    val worker = Worker.start()
+    if (worker.id == main.id) return "same worker"
+    var log = ""
+    var onWorker = -1
+    worker.executeAfter(0) { log += "a"; onWorker = Worker.current.id }
+    worker.executeAfter(0) { log += "b"; main.executeAfter(0) {} }
+    if (!main.park(5_000_000, true)) return "no answer, log=" + log
+    if (log != "ab") return "log=" + log
+    if (onWorker != worker.id) return "ran on " + onWorker
+    worker.requestTermination(true)
+    return "OK"
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeStartedWorker",
+        &[("nativeStartedWorker.kt".to_string(), SOURCE.to_string())],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeStartedWorker");
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle; the expected log is kotlinc-native's (2.4.21). A started worker keeps its name and ends
+/// when its termination job has run, even though it sat idle until then; the termination future
+/// is consumed once the worker is over, and a worker whose `errorReporting` is off discards the
+/// exception of a job.
+#[test]
+fn native_a_started_worker_keeps_its_name_ends_when_idle_and_honours_error_reporting() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.Worker
+
+fun box(): String {
+    val log = StringBuilder()
+    val counter = AtomicInt(0)
+    val worker = Worker.start(name = "runner")
+    log.append(worker.name)
+    worker.executeAfter(0L) { counter.incrementAndGet() }
+    val future = worker.requestTermination(true)
+    future.result
+    log.append(";" + counter.value + ";" + future.state)
+    try {
+        worker.executeAfter(0L) { }
+        log.append(";accepted")
+    } catch (e: Throwable) {
+        log.append(";" + e.message)
+    }
+    val quiet = Worker.start(errorReporting = false)
+    quiet.executeAfter(0L) { throw RuntimeException("dropped") }
+    log.append(";" + (quiet.name == "worker " + quiet.id))
+    quiet.requestTermination(true).result
+    return if (log.toString() == "runner;1;INVALID;Worker is already terminated;true") "OK" else log.toString()
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let stem = "native_a_started_worker_keeps_its_name_ends_when_idle_and_honours_error_reporting";
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        stem,
+        &[(format!("{stem}.kt"), SOURCE.to_string())],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "{stem}");
+}
+
 /// A class inherits a stdlib interface's defaults through abstract classes, one of which also
 /// implements another interface: the interface table of the concrete class carries the record of
 /// the stdlib interface, so a call through it reaches the default and not another interface's slot.
@@ -1019,6 +1136,185 @@ fn native_string_builder_delete_at_removes_one_unit() {
     expect_native_klib_box(
         include_str!("box_regressions/StringBuilderDeleteAt.kt"),
         "nativeStringBuilderDeleteAt",
+    );
+}
+
+/// Require the native backend to LOWER `src` and the program to END ABNORMALLY with exit status
+/// `code`, and its whole stderr, less the stack-frame lines kotlinc-native prints (`    at …`, its
+/// addresses differ on every run, and `    ... and N more …`), to be exactly `report`. A host
+/// without the Native KLIB or runtime fails the test: it must never pass without having run.
+fn expect_native_exit_report(src: &str, stem: &str, code: i32, report: &str) {
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    match native_box_outcome(src, stem, target) {
+        NativeBox::Exited {
+            code: ended,
+            stdout,
+            stderr,
+        } => {
+            assert_eq!(ended, Some(code), "{stem}: stderr {stderr:?}");
+            assert_eq!(stdout, "", "{stem}");
+            let frames_removed: String = stderr
+                .lines()
+                .filter(|line| !line.starts_with("    at ") && !line.starts_with("    ... and "))
+                .map(|line| format!("{line}\n"))
+                .collect();
+            assert_eq!(frames_removed, report, "{stem}");
+        }
+        NativeBox::Unavailable => panic!("{stem}: the Native target is unavailable"),
+        NativeBox::Declined(reason) => {
+            panic!("{stem}: the native backend must lower this program — {reason}")
+        }
+        NativeBox::Answered(answer) => {
+            panic!("{stem}: it ran to completion, answering {answer:?}")
+        }
+        failure => panic!(
+            "{stem}: the native backend ran it wrong — {}",
+            failure.as_failure()
+        ),
+    }
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.processUnhandledException` exists only on Native, so there is
+/// no JVM oracle. It is `external`, bound to the runtime by `@GCUnsafeCall`; with no hook
+/// installed it reports the exception, causes included, and ends the program as
+/// `terminateWithUnhandledException` does, which is how kotlinx.coroutines' last-resort handler
+/// uses it.
+#[test]
+fn native_processing_an_unhandled_exception_reports_it_and_terminates() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.processUnhandledException
+
+fun box(): String {
+    processUnhandledException(IllegalStateException("outer", RuntimeException("inner")))
+    return "returned"
+}
+"#;
+    expect_native_exit_report(
+        SOURCE,
+        "nativeProcessUnhandledException",
+        134,
+        "Uncaught Kotlin exception: kotlin.IllegalStateException: outer\nCaused by: kotlin.RuntimeException: inner\n",
+    );
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.setUnhandledExceptionHook` exists only on Native, so there is
+/// no JVM oracle; kotlinc-native 2.4.21 runs the hook on the exception and returns from
+/// `processUnhandledException` when the hook does. The hook is a Kotlin function the library
+/// exports to the runtime, which no Kotlin body calls.
+#[test]
+fn native_processing_an_unhandled_exception_runs_the_installed_hook_and_carries_on() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.processUnhandledException
+import kotlin.native.setUnhandledExceptionHook
+
+fun box(): String {
+    var seen = ""
+    setUnhandledExceptionHook { seen += it.message + ";" }
+    processUnhandledException(IllegalStateException("first"))
+    processUnhandledException(IllegalStateException("second"))
+    return if (seen == "first;second;") "OK" else "seen=" + seen
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeUnhandledExceptionHook",
+        &[(
+            "nativeUnhandledExceptionHook.kt".to_string(),
+            SOURCE.to_string(),
+        )],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeUnhandledExceptionHook");
+}
+
+/// PLATFORM-SPECIFIC: as above. kotlinc-native 2.4.21 reports the exception a hook raises, in place
+/// of the one it was given, and ends the program.
+#[test]
+fn native_an_unhandled_exception_hook_that_throws_is_reported_and_terminates() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.processUnhandledException
+import kotlin.native.setUnhandledExceptionHook
+
+fun box(): String {
+    setUnhandledExceptionHook { throw RuntimeException("hook throws") }
+    processUnhandledException(IllegalStateException("given"))
+    return "returned"
+}
+"#;
+    expect_native_exit_report(
+        SOURCE,
+        "nativeThrowingUnhandledExceptionHook",
+        134,
+        "Uncaught Kotlin exception: kotlin.RuntimeException: hook throws\n",
+    );
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle; the expected answer is kotlinc-native's (2.4.21). An exception a started worker's job
+/// leaves uncaught goes through the program's unhandled exception hook, which runs on the worker
+/// and lets the program carry on.
+#[test]
+fn native_a_worker_job_that_throws_runs_the_installed_unhandled_exception_hook() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.Worker
+import kotlin.native.setUnhandledExceptionHook
+
+fun box(): String {
+    val seen = AtomicInt(0)
+    setUnhandledExceptionHook { seen.incrementAndGet() }
+    val worker = Worker.start()
+    worker.executeAfter(0L) { throw RuntimeException("boom") }
+    worker.requestTermination(true).result
+    return if (seen.value == 1) "OK" else "seen=" + seen.value
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeWorkerJobHook",
+        &[("nativeWorkerJobHook.kt".to_string(), SOURCE.to_string())],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeWorkerJobHook");
+}
+
+/// PLATFORM-SPECIFIC: as above. With no hook installed, an exception a started worker's job leaves
+/// uncaught is reported in full and ends the program with status 134, as kotlinc-native does.
+#[test]
+fn native_a_worker_job_that_throws_without_a_hook_is_reported_and_terminates() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+
+import kotlin.native.concurrent.Worker
+
+fun box(): String {
+    val worker = Worker.start()
+    worker.executeAfter(0L) { throw IllegalStateException("outer", RuntimeException("inner")) }
+    worker.requestTermination(true).result
+    return "returned"
+}
+"#;
+    expect_native_exit_report(
+        SOURCE,
+        "nativeWorkerJobWithoutHook",
+        134,
+        "Uncaught Kotlin exception: kotlin.IllegalStateException: outer\nCaused by: kotlin.RuntimeException: inner\n",
     );
 }
 
@@ -1420,6 +1716,26 @@ fn native_official_dependency_adapted_function_references_run() {
     );
 }
 
+/// A library member returns `setOf` of an anonymous object as a set of its supertype.
+#[test]
+fn native_official_dependency_returns_a_set_of_an_anonymous_object_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyReturnsSetOfAnonymousObject.kt"),
+        "DependencyReturnsSetOfAnonymousObject",
+    );
+}
+
+/// A library body returns and calls an unbound reference to an extension function.
+#[test]
+fn native_official_dependency_lowers_an_unbound_reference_to_an_extension_function() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyReferencesExtensionFunctionAsReflectiveType.kt"
+        ),
+        "DependencyReferencesExtensionFunctionAsReflectiveType",
+    );
+}
+
 /// A library body adapts a reference bound to an extension function's receiver.
 #[test]
 fn native_official_dependency_bound_adapter_binds_the_extension_receiver_runs() {
@@ -1449,6 +1765,15 @@ fn native_official_dependency_reads_the_name_of_a_function_reference_runs() {
     );
 }
 
+/// A library body compares a floating-point value with an operand its null or type test proved.
+#[test]
+fn native_official_dependency_compares_a_smart_cast_floating_point_operand_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyComparesSmartCastFloatingPoint.kt"),
+        "DependencyBodyComparesSmartCastFloatingPoint",
+    );
+}
+
 /// A library member passes a reference to a generic class's constructor as an initializer.
 #[test]
 fn native_official_dependency_references_a_generic_class_constructor_runs() {
@@ -1467,6 +1792,18 @@ fn native_official_dependency_builds_an_object_literal_through_a_private_setup_r
             "box_regressions/multimodule/DependencyBuildsAnObjectLiteralThroughAPrivateSetup.kt"
         ),
         "DependencyBuildsAnObjectLiteralThroughAPrivateSetup",
+    );
+}
+
+/// A library member constructs a class private to its enclosing class whose constructor takes
+/// another such class.
+#[test]
+fn native_official_dependency_constructs_a_private_class_taking_a_private_class_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyConstructsPrivateClassTakingPrivateClass.kt"
+        ),
+        "DependencyConstructsPrivateClassTakingPrivateClass",
     );
 }
 
@@ -1655,6 +1992,18 @@ fn native_official_dependency_array_factory_with_no_elements_is_empty() {
     );
 }
 
+/// A library body calls an interface member with only the leading arguments: the call reaches the
+/// member's default entry through the interface.
+#[test]
+fn native_official_dependency_interface_call_leaving_defaults_runs_the_default_entry() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyCallsInterfaceMemberLeavingDefaults.kt"
+        ),
+        "DependencyBodyCallsInterfaceMemberLeavingDefaults",
+    );
+}
+
 /// A library body tests for a sealed interface private to its file and calls a member of it.
 #[test]
 fn native_official_dependency_uses_private_sealed_interface() {
@@ -1759,6 +2108,42 @@ fun box(): String {
         Some(NativeModulesOutcome::Answer("OK".into())),
     );
     compile_native_against_official_producer(&source, "integerConversionsFromOfficialKlib");
+}
+
+// PLATFORM-SPECIFIC: `kotlin.native.processUnhandledException` and its hook are Kotlin/Native
+// only. A library body, not the program, calls the runtime entry: the library's exported hook runner
+// must be emitted with it, and the program's own hook runs.
+#[test]
+fn native_a_library_body_processing_an_unhandled_exception_runs_the_programs_hook() {
+    let producer = r#"
+@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+import kotlin.native.processUnhandledException
+
+fun report(message: String) {
+    processUnhandledException(IllegalStateException(message))
+}
+"#;
+    let consumer = r#"
+@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+import kotlin.native.setUnhandledExceptionHook
+
+fun box(): String {
+    var seen = ""
+    setUnhandledExceptionHook { seen += it.message + ";" }
+    report("first")
+    report("second")
+    return if (seen == "first;second;") "OK" else "seen=" + seen
+}
+"#;
+    let source = format!("// MODULE: lib\n{producer}// MODULE: main(lib)\n{consumer}");
+    use super::kotlin_native_multimodule_support::{
+        kotlin_native_multimodule_outcome, NativeModulesOutcome,
+    };
+    assert_eq!(
+        kotlin_native_multimodule_outcome(&source),
+        Some(NativeModulesOutcome::Answer("OK".into())),
+    );
+    compile_native_against_official_producer(&source, "libraryProcessesUnhandledException");
 }
 
 fn compile_native_against_official_producer(source: &str, stem: &str) {
@@ -2868,6 +3253,14 @@ fn the_kotlinc_native_program_drives_a_compose_composition() {
     super::box_klib_bytes::assert_reference_composes(TestTarget::Native);
 }
 
+/// kotlinc-native runs the shared Compose `else if` chain regression. krusty's own Compose pass does
+/// not run on KLIB targets yet (#5528, #5591, #5480 and #5494 carry it), so the program's box lane
+/// is JVM until they land.
+#[test]
+fn the_kotlinc_native_program_runs_the_compose_else_if_chain_regression() {
+    super::box_klib_bytes::assert_reference_composes_else_if_chain(TestTarget::Native);
+}
+
 // PLATFORM-SPECIFIC: `kotlin.concurrent` field atomics on a property reference are Native-only.
 #[test]
 fn native_atomic_field_intrinsics_reach_companion_block_and_extension_storage() {
@@ -2961,6 +3354,15 @@ fn native_links_a_library_s_value_classes_from_its_klib() {
     );
 }
 
+/// A library body calls an override and leaves out arguments an interface member declares.
+#[test]
+fn native_official_dependency_override_of_an_interface_member_takes_its_defaults() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults.kt"),
+        "DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults",
+    );
+}
+
 #[test]
 fn native_calls_a_member_a_library_class_inherits_by_interface_delegation() {
     let portable = include_str!("box_regressions/multimodule/libraryInterfaceDelegation.kt");
@@ -3018,6 +3420,17 @@ fn native_official_dependency_references_a_suspend_function_runs() {
     );
 }
 
+/// A library body reads a file-private property that is delegated.
+#[test]
+fn native_official_dependency_reads_a_file_private_delegated_property() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyReadsAFilePrivateDelegatedProperty.kt"
+        ),
+        "DependencyBodyReadsAFilePrivateDelegatedProperty",
+    );
+}
+
 /// A library body references a suspend member another library's class overrides.
 #[test]
 fn native_official_dependency_references_a_suspend_member_another_library_overrides() {
@@ -3035,6 +3448,25 @@ fn native_official_dependency_overrides_a_member_of_a_private_nested_interface_r
             "box_regressions/multimodule/DependencyOverrideOfAPrivateNestedInterfaceMember.kt"
         ),
         "DependencyOverrideOfAPrivateNestedInterfaceMember",
+    );
+}
+
+#[test]
+fn native_library_property_delegated_to_an_atomic_runs() {
+    let source = include_str!("box_regressions/multimodule/atomicfuDependencyDelegatedProperty.kt");
+    let stem = "atomicfuDependencyDelegatedProperty";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let modules = krusty::conformance::split_modules(source).expect("valid module test shape");
+    let units = krusty::conformance::module_units(&modules);
+    assert_eq!(
+        lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+        Outcome::Pass,
+        "a property delegated to an atomic must run through the atomic plugin"
     );
 }
 

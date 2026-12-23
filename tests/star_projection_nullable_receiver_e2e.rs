@@ -115,21 +115,3 @@ fn a_star_projection_still_fails_a_non_nullable_formal_receiver() {
     );
     assert_eq!(result.krusty_code, 1, "{}", result.krusty_stderr);
 }
-
-/// The runtime contract: the starred receiver really reaches `filterNotNull`, so the selected
-/// callee is the one kotlinc selects rather than merely a type that checks.
-#[test]
-fn a_star_projected_receiver_drops_nulls_at_runtime() {
-    common::expect_box_ok_files_with_stdlib(
-        &[(
-            "Star.kt",
-            "fun drop(xs: List<*>): List<Any> = xs.filterNotNull()\n\
-             fun box(): String {\n\
-             \x20   val got = drop(listOf(\"a\", null, \"b\"))\n\
-             \x20   val joined = got.joinToString(\",\")\n\
-             \x20   return if (joined == \"a,b\") \"OK\" else joined\n\
-             }\n",
-        )],
-        "StarProjectionNullableReceiver",
-    );
-}

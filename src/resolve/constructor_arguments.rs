@@ -389,8 +389,10 @@ impl Checker<'_> {
             }
         }
         for name in missing {
-            self.diags
-                .error(keyword, format!("no value passed for parameter '{name}'."));
+            self.diags.report_error(
+                keyword,
+                crate::diagnostic_wording::no_value_for_parameter(&name),
+            );
         }
         for error in &failure.errors {
             let CallArgMappingError::NoParameterNamed { argument, .. } = error else {
