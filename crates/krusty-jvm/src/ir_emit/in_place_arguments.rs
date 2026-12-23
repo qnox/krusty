@@ -369,6 +369,9 @@ mod tests {
         fn plain_type_operation(&self, _: u32) -> bool {
             true
         }
+        fn plain_function_invocation(&self, _: u32) -> bool {
+            false
+        }
     }
 
     fn sam_target(nullable: bool) -> IrSamTarget {
