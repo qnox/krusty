@@ -1728,20 +1728,9 @@ pub(super) fn constructor_argument_carrier(
     index: usize,
     declared: Ty,
 ) -> Result<ValType, Unsupported> {
-    let field = ir.classes[class as usize]
-        .ctor_args
-        .get(index)
-        .and_then(|argument| argument.field_index);
-    match field {
-        Some(field) if ir.shared_class_capture_fields.contains_key(&(class, field)) => {
-            field_storage(module, ir, class, field, declared)?.ok_or_else(|| {
-                format!(
-                    "a `Unit` shared capture (`{}`)",
-                    ir.classes[class as usize].fq_name()
-                )
-            })
-        }
-        _ => carrier(declared)?.ok_or_else(|| "a `Unit` constructor parameter".to_string()),
+    match ir.constructor_shared_cell_element(class, index) {
+        Some(element) => cell_reference(module, element),
+        None => carrier(declared)?.ok_or_else(|| "a `Unit` constructor parameter".to_string()),
     }
 }
 

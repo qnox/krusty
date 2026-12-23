@@ -130,8 +130,9 @@ pub(crate) fn enum_constructor_diagnostics(class: &ClassDecl) -> Vec<Declaration
         return Vec::new();
     }
     let primary = class
-        .primary_ctor_visibility_span
-        .filter(|_| class.primary_ctor_visibility != Visibility::Private)
+        .primary_ctor_modifiers
+        .visibility_span
+        .filter(|_| class.primary_ctor_modifiers.visibility != Visibility::Private)
         .and(class.primary_constructor_signature_span);
     let secondary = class
         .secondary_ctors

@@ -253,6 +253,43 @@ impl Emitter<'_> {
         true
     }
 
+    /// Whether `declaration` is an inline lambda's receiver bound to a plain local of a value
+    /// class. kotlinc passes the local's own slot for the generic parameter and stores it into
+    /// the receiver through the coercion the inliner erases, so the load carries no line of its
+    /// own: the line starts at the store.
+    fn loads_value_class_local_receiver(&self, declaration: ExprId, initializer: ExprId) -> bool {
+        let IrExpr::Variable { ty, .. } = *self.ir.expr(declaration) else {
+            return false;
+        };
+        // A value class over a reference is typed by its carrier here; the checked type of the
+        // initializer still names the class.
+        let is_value_class = |ty: Ty| {
+            !ty.is_nullable()
+                && (ty.is_unsigned_array()
+                    || ty
+                        .obj_internal()
+                        .is_some_and(|name| self.ir.is_value_class_name(name)))
+        };
+        matches!(
+            self.ir.debug_local_provenance(declaration),
+            Some(krusty::ir::IrDebugLocalProvenance::InlineLambdaReceiver { .. })
+        ) && (is_value_class(ty)
+            || self
+                .ir
+                .logical_type(initializer)
+                .is_some_and(|logical| is_value_class(logical.canonical_semantic())))
+            && self.plain_local_operand(initializer)
+    }
+
+    /// [`Self::loads_value_class_local_receiver`] for the receiver variable `declaration`.
+    pub(super) fn receiver_stores_value_class_local(&self, declaration: ExprId) -> bool {
+        matches!(
+            *self.ir.expr(declaration),
+            IrExpr::Variable { init: Some(initializer), .. }
+                if self.loads_value_class_local_receiver(declaration, initializer)
+        )
+    }
+
     /// kotlinc gives a receiver that a block reads more than once its slot before the temporaries
     /// its operand allocates (a vararg array, say), when that operand asserts an extension
     /// receiver not null. Record which of `stmts`' operand bindings that applies to, so
@@ -620,7 +657,21 @@ impl Emitter<'_> {
                                         produced
                                     }
                                 }
-                                None => self.emit_consumed_operand(initializer, code),
+                                None => {
+                                    let value_class_receiver = self
+                                        .loads_value_class_local_receiver(declaration, initializer);
+                                    let saved = self.operand_lines.suppress_unsigned_local_line;
+                                    self.operand_lines.suppress_unsigned_local_line |=
+                                        value_class_receiver;
+                                    let source = self.emit_consumed_operand(initializer, code);
+                                    self.operand_lines.suppress_unsigned_local_line = saved;
+                                    if let Some((block, line)) =
+                                        self.operand_lines.value_class_receiver_line.take()
+                                    {
+                                        self.mark_expression_line(block, line, code);
+                                    }
+                                    source
+                                }
                             },
                         },
                     };
@@ -893,6 +944,7 @@ impl Emitter<'_> {
             || self.transformed_result(initializer).is_some()
             || self.machine_suspensions.contains_key(&initializer)
             || self.ir.evaluated_result_end_line(initializer).is_some()
+            || self.unit_switch_wrapper_effect(initializer).is_some()
         {
             return None;
         }

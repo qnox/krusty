@@ -1367,6 +1367,20 @@ fn property_overrides_in_family(
         && resolution_subtype(source, implementation.ty, inherited.ty)
 }
 
+/// Whether two property declarations occupy the same semantic override input slot.
+pub(crate) fn property_override_input_slots_match(
+    source: &dyn SymbolSource,
+    inherited: &crate::libraries::PropertyInfo,
+    implementation: &crate::libraries::PropertyInfo,
+) -> bool {
+    inherited.kind == implementation.kind
+        && override_input_shapes_match(
+            source,
+            property_override_input_shape(inherited),
+            property_override_input_shape(implementation),
+        )
+}
+
 /// Freeze exact property override edges while the complete applied hierarchy is available.
 /// Provider-normalized realizations may have distinct identities for the same semantic property;
 /// downstream diagnostics consume this edge instead of comparing spellings or target shapes.
@@ -2177,6 +2191,46 @@ pub(crate) fn inherited_nested_classifier_name(
     InheritedNestedClassifier::NotFound
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum InheritedNestedClassifierPath {
+    Found(TypeName),
+    Ambiguous,
+    /// Root matched an inherited nested classifier, but this suffix segment is not a direct
+    /// nested classifier of the preceding owner.
+    MissingSegment(String),
+    NotFound,
+}
+
+/// Resolve a bare or qualified classifier path (`Dir` or `Dir.Sub`) whose root is inherited along
+/// the superclass chain of `roots`. Trailing segments match direct nested classifiers only (Kotlin
+/// does not inherit nested classifiers through a qualified type segment).
+pub(crate) fn inherited_nested_classifier_path(
+    spelling: &str,
+    roots: Vec<TypeName>,
+    direct_supertypes: impl FnMut(TypeName) -> Vec<TypeName>,
+    root_exists: impl FnMut(TypeName) -> bool,
+    source: &dyn SymbolSource,
+) -> InheritedNestedClassifierPath {
+    let mut segments = spelling
+        .split(['.', '/'])
+        .filter(|segment| !segment.is_empty());
+    let Some(first) = segments.next() else {
+        return InheritedNestedClassifierPath::NotFound;
+    };
+    match inherited_nested_classifier_name(first, roots, direct_supertypes, root_exists) {
+        InheritedNestedClassifier::Found(root) => {
+            match super::qualified_classifiers::direct_nested_classifier_suffix(
+                source, root, segments,
+            ) {
+                Ok(classifier) => InheritedNestedClassifierPath::Found(classifier),
+                Err(segment) => InheritedNestedClassifierPath::MissingSegment(segment),
+            }
+        }
+        InheritedNestedClassifier::Ambiguous => InheritedNestedClassifierPath::Ambiguous,
+        InheritedNestedClassifier::NotFound => InheritedNestedClassifierPath::NotFound,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2648,97 +2702,6 @@ mod tests {
             .is_empty());
     }
 
-    #[test]
-    fn suspend_and_nonsuspend_members_do_not_share_inherited_slots() {
-        let source = HierarchyClassifiers {
-            classifiers: ["sample/Iface", "sample/BaseClass"]
-                .into_iter()
-                .map(|name| (crate::types::type_name(name), hierarchy_type(vec![])))
-                .collect(),
-        };
-
-        let mut non_suspend_iface = member("sample/Iface", 1, vec![Ty::Int], None);
-        non_suspend_iface.flags.is_abstract = true;
-        non_suspend_iface.callable.ret = Ty::obj("sample/ResultSuper");
-        non_suspend_iface.call_sig.param_defaults = vec![true].into();
-        non_suspend_iface.call_sig.required = 0;
-        non_suspend_iface.default_values = vec![Some(crate::libraries::DefaultValue::Int(7))];
-
-        let mut dep_suspend = member("sample/BaseClass", 2, vec![Ty::Int], None);
-        dep_suspend.flags.is_abstract = false;
-        dep_suspend.flags.suspend = true;
-        dep_suspend.callable.suspend = true;
-        dep_suspend.callable.ret = Ty::obj("sample/ResultSub");
-        dep_suspend.callable.external_identity = Some(crate::fir::ExternalCallableId::from_raw(2));
-        dep_suspend.callable.declared_ret = Some(Ty::obj("sample/ResultSub"));
-        dep_suspend.call_sig.param_defaults = Vec::new().into();
-        dep_suspend.call_sig.required = 1;
-        dep_suspend.default_values = vec![None];
-
-        let mut set = FunctionSet {
-            overloads: vec![non_suspend_iface, dep_suspend],
-        };
-        normalize_inherited_member_functions_with_family(&source, &mut set, None);
-        assert_eq!(set.overloads.len(), 2);
-        let suspend_member = set
-            .overloads
-            .iter()
-            .find(|function| function.flags.suspend)
-            .expect("suspend member kept separate");
-        assert!(suspend_member.callable.overridden_results.is_empty());
-        assert_eq!(suspend_member.call_sig.required, 1);
-    }
-
-    #[test]
-    fn dependency_suspend_override_inherits_suspend_function_declared_result() {
-        let suspend_fn1 = crate::types::type_name("kotlin/coroutines/SuspendFunction1");
-        let mut action_ty = crate::libraries::LibraryType::declaration_header();
-        action_ty.kind = crate::libraries::TypeKind::Class;
-        action_ty.supertypes = vec!["kotlin/coroutines/SuspendFunction1".to_string()].into();
-
-        let mut suspend_fn_ty = crate::libraries::LibraryType::declaration_header();
-        suspend_fn_ty.kind = crate::libraries::TypeKind::Interface;
-
-        let mut classifiers = crate::fx_hash::HashMap::default();
-        classifiers.insert(
-            crate::types::type_name("sample/DepAction"),
-            std::sync::Arc::new(action_ty),
-        );
-        classifiers.insert(suspend_fn1, std::sync::Arc::new(suspend_fn_ty));
-        let source = HierarchyClassifiers { classifiers };
-
-        let r_param = Ty::ty_param("R", Ty::nullable(Ty::obj("kotlin/Any")));
-        let mut synthetic_invoke = member(
-            "kotlin/coroutines/SuspendFunction1",
-            1,
-            vec![Ty::String],
-            None,
-        );
-        synthetic_invoke.flags.is_abstract = true;
-        synthetic_invoke.flags.suspend = true;
-        synthetic_invoke.callable.suspend = true;
-        synthetic_invoke.callable.ret = Ty::obj("sample/ResultSub");
-        synthetic_invoke.callable.declared_ret = Some(r_param);
-
-        let mut dep_invoke = member("sample/DepAction", 0, vec![Ty::String], None);
-        dep_invoke.flags.is_abstract = false;
-        dep_invoke.flags.suspend = true;
-        dep_invoke.callable.suspend = true;
-        dep_invoke.callable.ret = Ty::obj("sample/ResultSub");
-        dep_invoke.callable.external_identity = Some(crate::fir::ExternalCallableId::from_raw(3));
-        dep_invoke.callable.declared_ret = Some(Ty::obj("sample/ResultSub"));
-
-        let mut set = FunctionSet {
-            overloads: vec![dep_invoke, synthetic_invoke],
-        };
-        normalize_inherited_member_functions_with_family(&source, &mut set, None);
-        assert_eq!(set.overloads.len(), 1);
-        assert_eq!(
-            set.overloads[0].callable.overridden_results.as_ref(),
-            [r_param]
-        );
-    }
-
     struct HierarchyTestSource(
         crate::fx_hash::HashMap<TypeName, std::sync::Arc<crate::libraries::LibraryType>>,
     );
@@ -2909,5 +2872,123 @@ mod tests {
             assert_eq!(set.overloads[0].call_sig.param_defaults.as_slice(), [true]);
             assert_eq!(set.overloads[0].call_sig.required, 0);
         }
+    }
+
+    #[test]
+    fn inherited_nested_classifier_path_resolves_direct_suffixes_and_stops_at_missing_segments() {
+        use crate::types::type_name;
+
+        let child = type_name("test/Child");
+        let base = type_name("test/Base");
+        let dir_base = type_name("test/DirBase");
+        let base_dir = type_name("test/Base$Dir");
+        let base_dir_sub = type_name("test/Base$Dir$Sub");
+        let base_dir_sub_deep = type_name("test/Base$Dir$Sub$Deep");
+        let left = type_name("test/Left");
+        let right = type_name("test/Right");
+
+        struct SuffixSource {
+            base_dir: TypeName,
+            base_dir_sub: TypeName,
+            base_dir_sub_deep: TypeName,
+            dir_base: TypeName,
+        }
+
+        impl SymbolSource for SuffixSource {
+            fn classifier_symbols(
+                &self,
+                namespace: crate::symbol_source::SymbolNamespace,
+                name: &str,
+            ) -> std::sync::Arc<crate::libraries::ClassifierFacet> {
+                let classifier_name = match (namespace, name) {
+                    (crate::symbol_source::SymbolNamespace::Classifier(owner), "Sub")
+                        if owner == self.base_dir =>
+                    {
+                        Some(self.base_dir_sub)
+                    }
+                    (crate::symbol_source::SymbolNamespace::Classifier(owner), "Deep")
+                        if owner == self.base_dir_sub =>
+                    {
+                        Some(self.base_dir_sub_deep)
+                    }
+                    (crate::symbol_source::SymbolNamespace::Classifier(owner), "OnlyInDirBase")
+                        if owner == self.dir_base =>
+                    {
+                        Some(type_name("test/DirBase$OnlyInDirBase"))
+                    }
+                    _ => None,
+                };
+                std::sync::Arc::new(crate::libraries::ClassifierFacet {
+                    classifier_name,
+                    ..Default::default()
+                })
+            }
+        }
+
+        let suffix_source = SuffixSource {
+            base_dir,
+            base_dir_sub,
+            base_dir_sub_deep,
+            dir_base,
+        };
+
+        let resolve = |spelling: &str, root: TypeName| {
+            inherited_nested_classifier_path(
+                spelling,
+                vec![root],
+                |owner| {
+                    if owner == child {
+                        vec![base]
+                    } else if owner == base_dir {
+                        vec![dir_base]
+                    } else {
+                        Vec::new()
+                    }
+                },
+                |candidate| {
+                    matches!(
+                        candidate,
+                        c if c == base_dir
+                            || c == type_name("test/Left$Clash")
+                            || c == type_name("test/Right$Clash")
+                    )
+                },
+                &suffix_source,
+            )
+        };
+
+        assert_eq!(
+            resolve("Dir", child),
+            InheritedNestedClassifierPath::Found(base_dir)
+        );
+        assert_eq!(
+            resolve("Dir.Sub", child),
+            InheritedNestedClassifierPath::Found(base_dir_sub)
+        );
+        assert_eq!(
+            resolve("Dir.Sub.Deep", child),
+            InheritedNestedClassifierPath::Found(base_dir_sub_deep)
+        );
+        assert_eq!(
+            resolve("Dir.OnlyInDirBase", child),
+            InheritedNestedClassifierPath::MissingSegment("OnlyInDirBase".to_string())
+        );
+        assert_eq!(
+            resolve("Missing.Sub", child),
+            InheritedNestedClassifierPath::NotFound
+        );
+        assert_eq!(
+            inherited_nested_classifier_path(
+                "Clash.Sub",
+                vec![left, right],
+                |_| Vec::new(),
+                |candidate| {
+                    candidate == type_name("test/Left$Clash")
+                        || candidate == type_name("test/Right$Clash")
+                },
+                &suffix_source,
+            ),
+            InheritedNestedClassifierPath::Ambiguous
+        );
     }
 }

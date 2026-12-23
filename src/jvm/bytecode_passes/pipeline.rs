@@ -138,6 +138,9 @@ struct Run {
     pinned: BTreeSet<LabelId>,
     /// Labels the constant-condition pass retained while deleting unreachable instructions.
     constant_condition_labels: BTreeSet<LabelId>,
+    /// The constant-condition pass analyzed the method and so deleted the dead `nop` after each
+    /// return.
+    dead_code_removed: bool,
     removed_locals: Vec<bool>,
     /// Where the method's original label nodes were before optimizations made positions coincide.
     arrival_labels: BTreeMap<LabelId, usize>,
@@ -165,6 +168,7 @@ impl Run {
                 let done =
                     constant_conditions::eliminate(method, ANALYZED_OWNER, context.quirks).ok()?;
                 self.constant_condition_labels = done.preserved_unreachable_labels;
+                self.dead_code_removed = done.dead_code_removed;
                 done.changed
             }
             Pass::RedundantBoxing => {
@@ -175,6 +179,8 @@ impl Run {
                     method,
                     &self.constant_condition_labels,
                     context.post_coroutine,
+                    self.dead_code_removed,
+                    context.kept_for_inlining,
                 ) {
                     Some(done) => {
                         self.pinned = done.pinned;

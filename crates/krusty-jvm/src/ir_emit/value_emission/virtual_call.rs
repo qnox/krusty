@@ -63,9 +63,6 @@ impl super::super::Emitter<'_> {
             .borrow()
             .contains_key(&key);
         let realized = self.descriptor_override(key, has_protected_bridge)?;
-        if realized.kind == krusty::libraries::OverriddenCallKind::DelegatedForwarder {
-            return None;
-        }
         let slot = ty_from_descriptor_ret(&realized.descriptor);
         (slot.is_reference()
             && declared.is_reference()
@@ -192,8 +189,7 @@ impl super::super::Emitter<'_> {
                     invoke_ret = realized_ret;
                     name = realization.physical_name.clone();
                     descriptor = realization.descriptor.clone();
-                    (realization.kind != krusty::libraries::OverriddenCallKind::DelegatedForwarder
-                        && realized_ret != ret
+                    (realized_ret != ret
                         && ret.is_reference()
                         && realized_ret.is_reference()
                         && !super::is_unit_or_void_result(ret)
@@ -266,14 +262,16 @@ impl super::super::Emitter<'_> {
                 access_bridges::emit_private_member_extension_call(self.cw, code, &call);
                 return;
             }
-            access_bridges::emit_selected_member_call(
+            if let Some(method) = access_bridges::emit_selected_member_call(
                 self.ir,
                 self.run,
                 self.static_owner,
                 self.cw,
                 code,
                 &call,
-            );
+            ) {
+                self.record_callee_inner_descriptor_for(e, method, &descriptor, 0);
+            }
             if ret == Ty::Unit && invoke_ret != Ty::Unit {
                 super::super::discard(invoke_ret, code);
             } else if let Some(internal) = result_narrow {
@@ -305,31 +303,6 @@ impl super::super::Emitter<'_> {
                 != ty_from_descriptor_ret(&descriptor);
             descriptor = realization.descriptor.clone();
         }
-        // A class that forwards the member to an interface delegate declares it itself, with the
-        // supertype's type arguments applied, and kotlinc calls that declaration.
-        let mut forwarded = false;
-        if protected_bridge.is_none() && !self.ir.jvm_overridden_call_realizations.contains_key(&e)
-        {
-            if let Some(krusty::ir::IrVirtualTarget::Function(target)) = target {
-                let forwarder =
-                    self.value_ty(recv)
-                        .non_null()
-                        .obj_internal()
-                        .and_then(|receiver| {
-                            crate::overridden_calls::delegated_forwarder_realization(
-                                self.ir,
-                                self.override_results,
-                                receiver,
-                                *target,
-                            )
-                        });
-                if let Some(forwarder) = forwarder {
-                    name = forwarder.physical_name;
-                    descriptor = forwarder.descriptor;
-                    forwarded = true;
-                }
-            }
-        }
         if self.emit_primitive_inc_dec_virtual(&owner, &name, &descriptor, recv, args, code) {
             return;
         }
@@ -351,6 +324,7 @@ impl super::super::Emitter<'_> {
             }
             let aw: i32 = physical_params.iter().map(|t| slot_words(*t) as i32).sum();
             let m = self.cw.methodref(&outer.render(), &name, &descriptor);
+            self.record_callee_inner_descriptor_for(e, m, &descriptor, 0);
             self.mark_call_start(e, code);
             code.invokestatic(m, aw, slot_words(ret) as i32);
             return;
@@ -387,6 +361,7 @@ impl super::super::Emitter<'_> {
             }
             let aw: i32 = physical_params.iter().map(|t| slot_words(*t) as i32).sum();
             let m = self.cw.methodref(&owner, &name, &descriptor);
+            self.record_callee_inner_descriptor_for(e, m, &descriptor, 0);
             self.mark_call_start(e, code);
             code.invokestatic(m, aw, slot_words(ret) as i32);
             return;
@@ -407,6 +382,7 @@ impl super::super::Emitter<'_> {
             }
             let aw: i32 = physical_params.iter().map(|t| slot_words(*t) as i32).sum();
             let m = self.cw.methodref(&owner, &name, &descriptor);
+            self.record_callee_inner_descriptor_for(e, m, &descriptor, 1);
             self.mark_call_start(e, code);
             code.invokestatic(m, aw, slot_words(ret) as i32);
             return;
@@ -465,10 +441,12 @@ impl super::super::Emitter<'_> {
             code.invokestatic(method, aw + 1, slot_words(ret) as i32);
         } else if interface {
             let m = self.cw.interface_methodref(&owner, &name, &descriptor);
+            self.record_callee_inner_descriptor_for(e, m, &descriptor, 0);
             self.mark_call_start(e, code);
             code.invokeinterface(m, aw, slot_words(ret) as i32);
         } else {
             let m = self.cw.methodref(&owner, &name, &descriptor);
+            self.record_callee_inner_descriptor_for(e, m, &descriptor, 0);
             self.mark_call_start(e, code);
             code.invokevirtual(m, aw, slot_words(ret) as i32);
         }
@@ -477,7 +455,6 @@ impl super::super::Emitter<'_> {
         if declared_ret == Ty::Unit && widened_ret != Ty::Unit {
             super::super::discard(widened_ret, code);
         } else if declared_ret != widened_ret
-            && !forwarded
             && declared_ret.is_reference()
             && !super::is_unit_or_void_result(declared_ret)
             && !(realized_result && self.erased_results.contains(&e))
