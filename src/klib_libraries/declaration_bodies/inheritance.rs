@@ -15,7 +15,9 @@ use super::{ir_signature, signature_links, KlibCalleeOrigin, KlibDeclarationBodi
 use crate::fx_hash::HashSet;
 use crate::libraries::{KlibDeclarationSignature, KlibDependencyCallable};
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
-use crate::metadata::klib_ir::semantic_types::function_classifier_supertypes;
+use crate::metadata::klib_ir::semantic_types::{
+    function_classifier_supertypes, is_function_classifier_member,
+};
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrClass, KlibIrMember, KlibIrType};
 use crate::metadata::klib_ir::{KlibIrModuleTrees, KlibIrSignature};
 
@@ -129,9 +131,15 @@ impl KlibDeclarationBodies {
             }
             KlibCalleeOrigin::Missing => {}
         }
+        let mut builtin = false;
         let found = self
-            .inherited(body_module, declaration)
+            .inherited_through(body_module, declaration, &mut builtin)
             .map_err(|()| "an overridden declaration's class is not unique")?;
+        // A member the compiler declares on a builtin function classifier has no serialized
+        // declaration to name; the target realizes it.
+        if found.is_empty() && builtin {
+            return Ok(found);
+        }
         if found.is_empty() {
             return Err("an overridden declaration reaches no serialized declaration");
         }
@@ -183,6 +191,36 @@ impl KlibDeclarationBodies {
         Ok(())
     }
 
+    /// Every serialized declaration the member `declaration` of a class stands for: itself when
+    /// a module serializes it, else each declaration its fake override inherits; and, as
+    /// kotlinc's fake-override builder does, the member each other direct supertype of the
+    /// class (`supertypes`) declares with the same signature, which the class's member
+    /// overrides although the serialized overridden symbols name only one declaration.
+    pub(crate) fn inherited_declarations(
+        &self,
+        body_module: &str,
+        declaration: &KlibDeclarationSignature,
+        supertypes: &[KlibPublicIdSignature],
+    ) -> Result<Vec<KlibDependencyCallable>, ()> {
+        let mut found = self.inherited(body_module, declaration)?;
+        for supertype in supertypes {
+            let Some(member) = as_member_of(declaration, supertype) else {
+                continue;
+            };
+            if member == *declaration {
+                continue;
+            }
+            for inherited in self.inherited(body_module, &member)? {
+                if !found.contains(&inherited) {
+                    found.push(inherited);
+                }
+            }
+        }
+        // Each of them overrides the declarations it redeclares in turn.
+        self.extend_overridden_closure(&mut found).map_err(|_| ())?;
+        Ok(found)
+    }
+
     /// The nearest declaration the function `identity` overrides that declares a default, when
     /// `identity` itself is an override: a call leaving such a parameter out reaches the default
     /// through that declaration, while the override stays the selected callee.
@@ -222,6 +260,17 @@ impl KlibDeclarationBodies {
         body_module: &str,
         declaration: &KlibDeclarationSignature,
     ) -> Result<Vec<KlibDependencyCallable>, ()> {
+        self.inherited_through(body_module, declaration, &mut false)
+    }
+
+    /// [`Self::inherited`], recording in `builtin` that the walk reached a member of a builtin
+    /// function classifier. The compiler declares that member and no library serializes it.
+    fn inherited_through(
+        &self,
+        body_module: &str,
+        declaration: &KlibDeclarationSignature,
+        builtin: &mut bool,
+    ) -> Result<Vec<KlibDependencyCallable>, ()> {
         let mut found = Vec::new();
         // Breadth first, each class's supertypes in their declared order: the order kotlinc's
         // fake-override builder meets the inherited declarations in.
@@ -258,6 +307,11 @@ impl KlibDeclarationBodies {
                 continue;
             }
             let Some((arena, class, member)) = self.member_class(body_module, &declaration)? else {
+                *builtin |= matches!(
+                    &declaration,
+                    KlibDeclarationSignature::Public(member)
+                        if is_function_classifier_member(member)
+                );
                 // A class no tree serializes states its supertypes elsewhere: the language for
                 // a function classifier, the library's metadata for an interop struct.
                 let supertypes = language_function_supertypes(&declaration)

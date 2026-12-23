@@ -124,7 +124,8 @@ impl Emitter<'_> {
         let inline_stack_height = code.stack_height();
         let delayed_marker = self.delayed_stack_marker(block, stmts);
         let normalizes_inline_stack = inline_stack_height != 0
-            && (self.ir.external_inline_expansions.contains(&block)
+            && ((self.ir.external_inline_expansions.contains(&block)
+                && (delayed_marker.is_some() || self.expansion_requires_empty_stack(block)))
                 || delayed_marker.is_some_and(|marker| {
                     marker == StackFrameMarker::Function || self.ir.is_inline_copy(block)
                 }));
@@ -301,7 +302,8 @@ impl Emitter<'_> {
         let inline_stack_height = code.stack_height();
         let delayed_marker = self.delayed_stack_marker(block, stmts);
         let normalizes_inline_stack = inline_stack_height != 0
-            && (self.ir.external_inline_expansions.contains(&block)
+            && ((self.ir.external_inline_expansions.contains(&block)
+                && (delayed_marker.is_some() || self.expansion_requires_empty_stack(block)))
                 || delayed_marker.is_some_and(|marker| {
                     marker == StackFrameMarker::Function || self.ir.is_inline_copy(block)
                 }));
@@ -940,6 +942,14 @@ impl Emitter<'_> {
     /// has a try/catch, a loop, or a suspension point. The caller's operands are then saved after
     /// the call's own operands are bound, at the function-frame marker.
     fn copied_function_requires_empty_stack(&self, block: u32) -> bool {
+        self.opens_same_module_function_frame(block) && self.expansion_requires_empty_stack(block)
+    }
+
+    /// Whether an inline expansion's body has a try/catch, a loop, or a suspension point: the
+    /// shapes for which kotlinc brackets the call with `beforeInlineCall`/`afterInlineCall` so
+    /// FixStack saves the operands the caller already pushed. A library expansion that splices a
+    /// lambda is bracketed at the lambda's frame instead, whatever its own body holds.
+    fn expansion_requires_empty_stack(&self, block: u32) -> bool {
         fn requires(emitter: &Emitter<'_>, e: u32) -> bool {
             if matches!(
                 emitter.ir.expr(e),
@@ -954,7 +964,7 @@ impl Emitter<'_> {
             });
             found
         }
-        self.opens_same_module_function_frame(block) && requires(self, block)
+        requires(self, block)
     }
 
     /// Whether `block` is a same-module inline function's expansion.
@@ -2032,12 +2042,15 @@ impl Emitter<'_> {
         expression: u32,
         stack_height: i32,
     ) -> Option<InlineResultCoercionOwner> {
-        inline_stack_coercion_owner(self.ir, expression, stack_height)
-            .map(InlineResultCoercionOwner::StackBracket)
-            .or_else(|| {
-                spliced_lambda_result_owner(self.ir, expression)
-                    .map(InlineResultCoercionOwner::LambdaFrame)
-            })
+        inline_stack_coercion_owner(self.ir, expression, stack_height, &|block, stmts| {
+            self.delayed_stack_marker(block, stmts).is_some()
+                || self.expansion_requires_empty_stack(block)
+        })
+        .map(InlineResultCoercionOwner::StackBracket)
+        .or_else(|| {
+            spliced_lambda_result_owner(self.ir, expression)
+                .map(InlineResultCoercionOwner::LambdaFrame)
+        })
     }
 
     fn close_or_defer_inline_stack(
@@ -2286,6 +2299,7 @@ fn inline_stack_coercion_owner(
     ir: &krusty::ir::IrFile,
     mut expression: u32,
     stack_height: i32,
+    brackets_library_expansion: &dyn Fn(u32, &[u32]) -> bool,
 ) -> Option<u32> {
     if stack_height == 0 {
         return None;
@@ -2295,7 +2309,8 @@ fn inline_stack_coercion_owner(
             return None;
         };
         let has_lambda_frame = opens_spliced_lambda_frame(ir, stmts);
-        if ir.external_inline_expansions.contains(&expression)
+        if (ir.external_inline_expansions.contains(&expression)
+            && brackets_library_expansion(expression, stmts))
             || (ir.is_inline_copy(expression) && has_lambda_frame)
         {
             return Some(expression);
@@ -2364,8 +2379,14 @@ mod tests {
         });
         ir.mark_inline_copy(owner);
 
-        assert_eq!(inline_stack_coercion_owner(&ir, owner, 1), Some(owner));
-        assert_eq!(inline_stack_coercion_owner(&ir, owner, 0), None);
+        assert_eq!(
+            inline_stack_coercion_owner(&ir, owner, 1, &|_, _| true),
+            Some(owner)
+        );
+        assert_eq!(
+            inline_stack_coercion_owner(&ir, owner, 0, &|_, _| true),
+            None
+        );
 
         let first_wrapper = ir.add_expr(IrExpr::Block {
             stmts: Vec::new(),
@@ -2376,7 +2397,7 @@ mod tests {
             value: Some(first_wrapper),
         });
         assert_eq!(
-            inline_stack_coercion_owner(&ir, second_wrapper, 1),
+            inline_stack_coercion_owner(&ir, second_wrapper, 1, &|_, _| true),
             Some(owner)
         );
 
@@ -2385,7 +2406,10 @@ mod tests {
             stmts: vec![effect],
             value: Some(owner),
         });
-        assert_eq!(inline_stack_coercion_owner(&ir, effectful_wrapper, 1), None);
+        assert_eq!(
+            inline_stack_coercion_owner(&ir, effectful_wrapper, 1, &|_, _| true),
+            None
+        );
     }
 
     #[test]
