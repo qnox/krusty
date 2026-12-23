@@ -102,8 +102,11 @@ fn realize_value_class_contexts(
         .iter()
         .map(|parameter| erase(parameter, callable_under))
         .collect();
-    let physical_value = erase(&reference.prop_ty, callable_under);
-    let getter_descriptor = krusty::jvm::names::method_descriptor(&frame, physical_value);
+    let physical_getter_value = erase(
+        &realization.physical_getter_ret.unwrap_or(reference.prop_ty),
+        callable_under,
+    );
+    let getter_descriptor = krusty::jvm::names::method_descriptor(&frame, physical_getter_value);
     if reference.getter_descriptor.is_some() {
         reference.getter_descriptor = Some(getter_descriptor.clone());
     }
@@ -133,7 +136,17 @@ fn realize_value_class_contexts(
         }
     }
     if reference.setter_descriptor.is_some() {
-        let setter_frame = [frame.as_slice(), std::slice::from_ref(&physical_value)].concat();
+        let physical_setter_value = erase(
+            &realization
+                .physical_setter_value
+                .unwrap_or(reference.prop_ty),
+            callable_under,
+        );
+        let setter_frame = [
+            frame.as_slice(),
+            std::slice::from_ref(&physical_setter_value),
+        ]
+        .concat();
         reference.setter_descriptor = Some(krusty::jvm::names::method_descriptor(
             &setter_frame,
             Ty::Unit,
@@ -705,5 +718,68 @@ mod tests {
             !realize(&mut ir, &under, &mut realizations),
             "no declaration to bridge to, so the realization refuses",
         );
+    }
+
+    #[test]
+    fn contextual_mutable_boxed_override_keeps_setter_parameter_unboxed() {
+        let vault = krusty::types::type_name("sample/Vault");
+        let under = Under::from_iter([(vault, Ty::Int)]);
+        let mut reference = krusty::ir::PropRef {
+            owner_internal: Some(krusty::types::type_name("sample/Impl")),
+            call_owner_internal: Some(krusty::types::type_name("sample/Impl")),
+            prop_name: "p".to_string(),
+            getter_name: "getP".to_string(),
+            getter_descriptor: Some("(Lsample/Vault;)Ljava/lang/Integer;".to_string()),
+            setter_name: Some("setP".to_string()),
+            setter_descriptor: Some("(Lsample/Vault;I)V".to_string()),
+            owner_is_interface: false,
+            prop_ty: Ty::Int,
+            bound: false,
+            static_dispatch: false,
+            mutable: true,
+            ext_facade: None,
+            get: None,
+            context_types: vec![Ty::obj_name(vault)],
+        };
+        let mut realization = PropertyReferenceRealization {
+            declared_getter_name: "getP".to_string(),
+            declared_setter_name: Some("setP".to_string()),
+            declared_accessor_parameters: vec![Ty::obj_name(vault)],
+            accessor_role: PropertyAccessorRole::Member,
+            bridged_getter: None,
+            bridged_setter: None,
+            package_owner: false,
+            declared_on_file_facade: false,
+            getter_function: None,
+            setter_function: None,
+            module_suffix_getter: false,
+            module_suffix_setter: false,
+            physical_getter_ret: Some(Ty::nullable(Ty::Int)),
+            physical_setter_value: Some(Ty::Int),
+            getter_constant: None,
+            getter_field: None,
+            setter_field: None,
+            declares_value_class_storage: false,
+            accessor_names_are_physical: false,
+            boxed_value_class: None,
+            unboxed_receiver_value_class: None,
+            unboxed_context_value_classes: vec![Some((vault, Ty::Int))],
+            getter_bridge_owner: None,
+            setter_bridge_owner: None,
+            reflection_getter: None,
+            object_static: Default::default(),
+            protected_bridge: None,
+            protected_getter_bridge: None,
+            protected_setter_bridge: None,
+            member_access_bridge: None,
+            hoisted_companion_getter: None,
+            hoisted_companion_setter: None,
+        };
+        realize_value_class_contexts(&mut reference, &mut realization, &under);
+        assert_eq!(
+            reference.getter_descriptor.as_deref(),
+            Some("(I)Ljava/lang/Integer;")
+        );
+        assert_eq!(reference.setter_descriptor.as_deref(), Some("(II)V"));
     }
 }

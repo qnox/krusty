@@ -23,6 +23,7 @@ fn delegations_of(libraries: &KlibLibraries, function: &str) -> Vec<(Vec<String>
         .expect("the provider realizes the function");
     let selected = callable.klib_body_callable().expect("signed function");
     crate::klib_lowering::emitted_body(libraries.declaration_bodies(), selected.identity())
+        .unwrap()
         .superclass_delegations
         .iter()
         .map(|target| match &target.declaration {
