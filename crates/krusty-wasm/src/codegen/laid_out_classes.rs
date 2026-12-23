@@ -33,10 +33,7 @@ pub(super) type Placed = (u32, Signature);
 #[derive(Clone, Debug)]
 pub(super) struct SignatureAdapters {
     /// Indexed by physical parameter, including an empty receiver entry at index zero.
-    pub(super) parameters: Vec<Option<BoxAdapter>>,
-    /// Indexed like `parameters`: the box of a scalar parameter the implementation takes as a
-    /// reference.
-    pub(super) boxed_parameters: Vec<Option<BoxAdapter>>,
+    pub(super) parameters: Vec<Option<ParameterAdapter>>,
     pub(super) result: Option<ResultAdapter>,
     /// What a collection special bridge answers when its argument is not the override's element.
     pub(super) rejection: Option<BridgeRejection>,
@@ -57,6 +54,15 @@ pub(super) enum BridgeRejection {
     Null,
 }
 
+/// How a thunk adapts one operand between the member's carrier and the implementation's.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ParameterAdapter {
+    /// The member takes a reference where the implementation takes the scalar: read it out of its box.
+    Unbox(BoxAdapter),
+    /// The member takes a scalar where the implementation takes a reference: pass its box.
+    Box(BoxAdapter),
+}
+
 /// Result adaptation selected from the checked logical result while its type is live.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ResultAdapter {
@@ -74,7 +80,6 @@ impl SignatureAdapters {
     pub(super) fn none(parameter_count: usize) -> Self {
         Self {
             parameters: vec![None; parameter_count],
-            boxed_parameters: vec![None; parameter_count],
             result: None,
             rejection: None,
             diverges: false,

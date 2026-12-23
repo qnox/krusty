@@ -44,7 +44,7 @@ use super::classes::{
     OverrideBridge,
 };
 use super::laid_out_classes::{
-    BridgeRejection, DependencyImplementation, ResultAdapter, SignatureAdapters,
+    BridgeRejection, DependencyImplementation, ParameterAdapter, ResultAdapter, SignatureAdapters,
 };
 use super::lower::library_members::{
     is_abstract_class_member, library_member_identity, library_member_owner,
@@ -729,8 +729,9 @@ impl FileRecorder<'_, '_, '_> {
             match (wide, narrow) {
                 (ValType::Ref { .. }, scalar) if !matches!(scalar, ValType::Ref { .. }) => {
                     let ty = *implemented.0.get(local - 1).ok_or_else(unadapted)?;
-                    adapters.parameters[local] =
-                        Some(self.box_of(ty, *scalar)?.ok_or_else(unadapted)?.adapter());
+                    adapters.parameters[local] = Some(ParameterAdapter::Unbox(
+                        self.box_of(ty, *scalar)?.ok_or_else(unadapted)?.adapter(),
+                    ));
                 }
                 (ValType::Ref { .. }, ValType::Ref { .. }) => {}
                 (left, right) if left == right => {}
@@ -739,8 +740,9 @@ impl FileRecorder<'_, '_, '_> {
                 // implementation reads the declared value's box.
                 (scalar, narrow) if *narrow == REFERENCE => {
                     let ty = *declared.0.get(local - 1).ok_or_else(unadapted)?;
-                    adapters.boxed_parameters[local] =
-                        Some(self.box_of(ty, *scalar)?.ok_or_else(unadapted)?.adapter());
+                    adapters.parameters[local] = Some(ParameterAdapter::Box(
+                        self.box_of(ty, *scalar)?.ok_or_else(unadapted)?.adapter(),
+                    ));
                 }
                 _ => return Err(unadapted()),
             }
@@ -821,7 +823,6 @@ impl FileRecorder<'_, '_, '_> {
         if signature.0.len() != carried.0.len()
             || implemented != carried
             || adapters.parameters.len() != signature.0.len()
-            || adapters.boxed_parameters.len() != signature.0.len()
         {
             return Err(unadapted());
         }
@@ -857,7 +858,9 @@ impl FileRecorder<'_, '_, '_> {
                     code.ref_cast(*nullable, *heap);
                 }
                 (ValType::Ref { .. }, _) => {
-                    let unbox = adapters.parameters[local].ok_or_else(unadapted)?;
+                    let Some(ParameterAdapter::Unbox(unbox)) = adapters.parameters[local] else {
+                        return Err(unadapted());
+                    };
                     if let Some(rejected) = adapters.rejection {
                         // A box of another type is not an element either: the bridge answers
                         // its rejection instead of trapping on the cast to this box.
@@ -870,7 +873,9 @@ impl FileRecorder<'_, '_, '_> {
                     unbox.emit_unbox(&mut code);
                 }
                 (scalar, ValType::Ref { .. }) => {
-                    let form = adapters.boxed_parameters[local].ok_or_else(unadapted)?;
+                    let Some(ParameterAdapter::Box(form)) = adapters.parameters[local] else {
+                        return Err(unadapted());
+                    };
                     let scratch = form.needs_scratch().then(|| {
                         locals.push(*scalar);
                         (signature.0.len() + locals.len() - 1) as u32
