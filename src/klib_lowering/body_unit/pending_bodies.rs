@@ -158,38 +158,45 @@ pub(super) fn lower_pending_body<'a>(
             })
     } else if let Some(local) = &body.local_body {
         use super::super::same_library_class::LocalBody;
+        let constructor = match local {
+            LocalBody::Initialize(plan) => Some((plan.class, None)),
+            LocalBody::Secondary(secondary) => {
+                Some((secondary.fields.class, Some(secondary.index)))
+            }
+            LocalBody::Member(_) => None,
+        };
         match local {
-            LocalBody::Initialize(plan) => lowering.initialize_local(plan).and_then(|lowered| {
-                // The constructor of a class private to its library file is lowered with the
-                // class, so its default-argument entry reads the defaults beside the class as a
-                // materialized class's does.
-                publish_constructor_defaults(
+            LocalBody::Initialize(plan) => lowering.initialize_local(plan),
+            LocalBody::Member(member) => {
+                lowering.reading_local_fields(member).body(body.statements)
+            }
+            LocalBody::Secondary(secondary) => {
+                lowering.delegate_within_local_class(secondary, body.statements)
+            }
+        }
+        .and_then(|lowered| {
+            match constructor {
+                Some(constructor) => publish_constructor_defaults(
                     body.arena,
                     function,
                     &body.header,
                     builtins,
                     ir,
                     linker,
-                    (plan.class, None),
-                )
-                .map(|()| lowered)
-            }),
-            LocalBody::Member(member) => lowering
-                .reading_local_fields(member)
-                .body(body.statements)
-                .and_then(|lowered| {
-                    publish_parameter_defaults(
-                        body.arena,
-                        function,
-                        &body.header,
-                        builtins,
-                        ir,
-                        linker,
-                        local.member_fields().map(DefaultMemberFields::Local),
-                    )
-                    .map(|()| lowered)
-                }),
-        }
+                    constructor,
+                ),
+                None => publish_parameter_defaults(
+                    body.arena,
+                    function,
+                    &body.header,
+                    builtins,
+                    ir,
+                    linker,
+                    local.member_fields().map(DefaultMemberFields::Local),
+                ),
+            }
+            .map(|()| lowered)
+        })
     } else {
         match (&body.initialization, &body.value_member) {
             (Some((class, PendingInitialization::Class(plan))), _) => {
