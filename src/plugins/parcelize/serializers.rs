@@ -584,6 +584,7 @@ impl ParcelRuntime {
                 index: target.write_index,
                 receiver: arg,
                 args: vec![Some(dest), Some(flags)],
+                type_arguments: Box::default(),
             });
         }
         if let ParcelValue::Declared(name) = value {

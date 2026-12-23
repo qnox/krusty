@@ -276,7 +276,7 @@ impl ReferencedDependencies {
             } => {
                 self.callables.insert(*declaration);
             }
-            Callee::Local(_)
+            Callee::Local { .. }
             | Callee::ClassStatic { .. }
             | Callee::ClassStaticWithDefaults { .. }
             | Callee::ClassStaticDefault { .. }

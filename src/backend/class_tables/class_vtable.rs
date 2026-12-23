@@ -202,7 +202,7 @@ pub(super) fn class_table(
         });
         let override_any_replaces = override_edges
             .clone()
-            .find_map(|edge| any_slot(edge.overridden_semantic_role));
+            .find_map(|edge| any_slot(&edge.name, &edge.declared_parameters, edge.declared_result));
         if let (Some(generated), Some(overridden)) = (generated_any_replaces, override_any_replaces)
         {
             assert_eq!(

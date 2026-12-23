@@ -119,7 +119,7 @@ impl ObjectMember {
     /// The call shape of the member, as of any function this unit lowers.
     pub(super) fn linked(&self) -> super::LinkedCallee {
         super::LinkedCallee {
-            callee: crate::ir::Callee::Local(self.fun),
+            callee: crate::ir::Callee::local(self.fun),
             receiver: Some(Ty::obj_name(self.owner)),
             params: self.params.clone(),
             ret: self.ret,
@@ -1045,6 +1045,8 @@ impl<'a> BodyLowering<'a> {
                 ));
             };
             if name == crate::types::wk::any() {
+                // The serialized root type is evidence for overrides of its members.
+                supertypes.push(ty);
                 continue;
             }
             if self.linker.is_interface(name)? {
