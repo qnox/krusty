@@ -1853,10 +1853,6 @@ impl BodyLowering<'_> {
             erased_receiver_formals,
             ret,
             ty,
-            self.generated_by_plugin()
-                && self
-                    .linker
-                    .is_subtype(self.header.type_parameters(), ret, ty),
             |left, right| self.linker.same_type(left, right),
         )?;
         let params = callee
