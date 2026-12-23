@@ -102,6 +102,17 @@ impl FunctionBody {
                 target: CallTarget::Module { function, receiver },
                 ..
             } => module_signature(module, *function, *receiver).is_some(),
+            BodyKind::ConstructorCall {
+                target:
+                    CallTarget::ModuleConstructor {
+                        class,
+                        parameters,
+                        vararg,
+                    },
+                ..
+            } => module
+                .constructor_signature(*class, parameters, *vararg)
+                .is_some(),
             _ => true,
         })
     }
@@ -140,10 +151,55 @@ pub(super) enum ValueRef {
 /// The signatures the files of a module publish for their non-generic functions, each with the
 /// class declaring a member, by checked identity: what a call from another file of the module
 /// links to.
-pub(super) type ModuleFunctions = crate::fx_hash::HashMap<
-    crate::fir::CallableId,
-    (KlibPublicIdSignature, Option<crate::types::TypeName>),
->;
+#[derive(Debug, Default)]
+pub(super) struct ModuleFunctions {
+    functions: crate::fx_hash::HashMap<
+        crate::fir::CallableId,
+        (KlibPublicIdSignature, Option<crate::types::TypeName>),
+    >,
+    /// The signature each file of the module publishes for a class it declares, by the class.
+    classes: crate::fx_hash::HashMap<crate::types::TypeName, KlibPublicIdSignature>,
+}
+
+impl ModuleFunctions {
+    pub(super) fn insert(
+        &mut self,
+        function: crate::fir::CallableId,
+        declared: (KlibPublicIdSignature, Option<crate::types::TypeName>),
+    ) {
+        self.functions.insert(function, declared);
+    }
+
+    pub(super) fn insert_class(
+        &mut self,
+        class: crate::types::TypeName,
+        signature: KlibPublicIdSignature,
+    ) {
+        self.classes.insert(class, signature);
+    }
+
+    fn get(
+        &self,
+        function: &crate::fir::CallableId,
+    ) -> Option<&(KlibPublicIdSignature, Option<crate::types::TypeName>)> {
+        self.functions.get(function)
+    }
+
+    /// The signature of the primary constructor of `class`, a class of this module, over
+    /// `parameters`.
+    pub(super) fn constructor_signature(
+        &self,
+        class: crate::types::TypeName,
+        parameters: &[crate::metadata::semantic::KotlinType],
+        vararg: Option<usize>,
+    ) -> Option<KlibPublicIdSignature> {
+        Some(super::class_ir::constructor_signature_with_vararg(
+            self.classes.get(&class)?,
+            parameters,
+            vararg,
+        ))
+    }
+}
 
 /// The signature the file declaring `function` publishes for it, called on a `receiver` of the
 /// given class or on none. A member call links only to a member its receiver's own class
@@ -172,6 +228,13 @@ pub(super) enum CallTarget {
     Module {
         function: crate::fir::CallableId,
         receiver: Option<crate::types::TypeName>,
+    },
+    /// The constructor of a class another file of this module may declare, over the given
+    /// parameters, written as the signature that file publishes for the class.
+    ModuleConstructor {
+        class: crate::types::TypeName,
+        parameters: Vec<crate::metadata::semantic::KotlinType>,
+        vararg: Option<usize>,
     },
 }
 
@@ -337,6 +400,7 @@ pub(super) struct BodyLambda {
     /// The function a callable reference names.
     pub(super) reflection_target: Option<CallTarget>,
     pub(super) origin: Option<&'static str>,
+    pub(super) suspend: bool,
 }
 
 /// One `catch (parameter) result` clause of a `try`.
@@ -387,6 +451,19 @@ pub(super) fn function_body(scope: &BodyScope<'_>, body: ExprId) -> Option<Funct
     Some(body)
 }
 
+/// The throw `expression` is, directly or as the value its `return` or empty block yields.
+fn thrown_by<'a>(ir: &'a IrFile, expression: &'a ExprId) -> Option<&'a ExprId> {
+    match ir.expr(*expression) {
+        IrExpr::Throw { .. } => Some(expression),
+        IrExpr::Return(Some(value)) => thrown_by(ir, value),
+        IrExpr::Block {
+            stmts,
+            value: Some(value),
+        } if stmts.is_empty() => thrown_by(ir, value),
+        _ => None,
+    }
+}
+
 fn function_statements(ir: &IrFile, body: ExprId) -> Option<&[ExprId]> {
     // A source body is a block holding the written block; the outer one only groups it.
     let mut block = body;
@@ -398,6 +475,9 @@ fn function_statements(ir: &IrFile, body: ExprId) -> Option<&[ExprId]> {
             [only] if matches!(ir.expr(*only), IrExpr::Block { value: None, .. }) => {
                 block = *only;
             }
+            // An expression body that throws is the throw itself: Nothing returns from it, and
+            // kotlinc writes it without a `return` or a block around it.
+            [only] => return Some(thrown_by(ir, only).map_or(stmts, std::slice::from_ref)),
             _ => return Some(stmts),
         }
     }
@@ -411,6 +491,26 @@ pub(super) fn expression_body(
 ) -> Option<(FunctionBody, BodyExprId)> {
     let mut translation = Translation::new(scope, assigned_locals(scope.ir, expression));
     let root = translation.expr(expression)?;
+    Some((translation.body, root))
+}
+
+/// The default value `expression` of an annotation class's element, with the body that holds its
+/// nodes. An array literal is the bare vararg kotlinc writes there. `None` when a node is not
+/// translated yet.
+pub(super) fn annotation_default_body(
+    scope: &BodyScope<'_>,
+    expression: ExprId,
+) -> Option<(FunctionBody, BodyExprId)> {
+    let mut translation = Translation::new(scope, assigned_locals(scope.ir, expression));
+    let root = match scope.ir.expr(expression) {
+        IrExpr::Vararg {
+            array_type,
+            spreads,
+            elements,
+            ..
+        } => translation.annotation_array_literal(*array_type, spreads, elements)?,
+        _ => translation.expr(expression)?,
+    };
     Some((translation.body, root))
 }
 
@@ -765,12 +865,14 @@ impl Translation<'_> {
                         _ => Ty::Unit,
                     },
                 };
-                // The first local of a safe call or Elvis block holds the value its
+                // The first local of a safe call, Elvis or subject `when` block holds the value its
                 // conditional tests. This role survives a dependency round-trip without lines.
                 let null_check = if ir.safe_calls.contains(&expression) {
                     Some(("SAFE_CALL", "safe_receiver"))
                 } else if value.is_some_and(|value| ir.whens.elvises.contains_key(&value)) {
                     Some(("ELVIS", "elvis_lhs"))
+                } else if value.is_some_and(|value| ir.whens.temporary_subjects.contains(&value)) {
+                    Some(("WHEN", "subject"))
                 } else {
                     None
                 };
@@ -892,7 +994,15 @@ impl Translation<'_> {
                 self.push(logical, BodyKind::GetObject(*classifier))
             }
             // An enum constant read: Kotlin IR's `IrGetEnumValue` of the entry's own symbol.
-            IrExpr::EnumEntry { classifier, name } => {
+            IrExpr::EnumEntry {
+                self_receiver: Some(receiver),
+                ..
+            } => self.expr(*receiver),
+            IrExpr::EnumEntry {
+                classifier,
+                name,
+                self_receiver: None,
+            } => {
                 let logical = ir.logical_type(expression)?;
                 if !matches!(logical.kind(), TyKind::Obj(owner, arguments) if owner == *classifier && arguments.is_empty())
                 {
@@ -966,6 +1076,7 @@ impl Translation<'_> {
                 args,
                 params,
                 ret,
+                ..
             } => self.invoke_function(*func, args, params, *ret),
             IrExpr::RefNew {
                 elem,
@@ -1186,6 +1297,17 @@ impl Translation<'_> {
         )
     }
 
+    /// Whether `ty` is a reified type parameter of the declaration being written.
+    fn is_reified_parameter(&self, ty: Ty) -> bool {
+        let TyKind::TyParam(name, _) = ty.non_null().kind() else {
+            return false;
+        };
+        self.scope
+            .type_parameters
+            .iter()
+            .any(|parameter| parameter.reified && parameter.semantic_name == name.as_str())
+    }
+
     fn type_operator(&mut self, op: IrTypeOp, argument: ExprId, operand: Ty) -> Option<BodyExprId> {
         if !self.supported(operand) {
             return None;
@@ -1197,6 +1319,9 @@ impl Translation<'_> {
             IrTypeOp::NotInstanceOf => (TypeOperator::NotInstanceOf, Ty::Boolean),
             // A checked `as`, which throws on a value of another type.
             IrTypeOp::CastNonNull => (TypeOperator::Cast, operand),
+            // An explicit `as T` to a reified parameter is a real cast, which the expansion checks
+            // against the call's type argument. Smart casts to one write no operation at all.
+            IrTypeOp::Cast if self.is_reified_parameter(operand) => (TypeOperator::Cast, operand),
             // A plain cast lets `null` pass: Kotlin's cast to the nullable target, or the smart
             // cast checking proved of a value that is not null.
             IrTypeOp::Cast if operand.is_nullable() => (TypeOperator::Cast, operand),
@@ -1833,7 +1958,9 @@ impl Translation<'_> {
         let owner = match &target {
             CallTarget::Public(signature) => signature,
             CallTarget::Accessor(signature) => signature.property(),
-            CallTarget::FilePrivate(_) | CallTarget::Module { .. } => return None,
+            CallTarget::FilePrivate(_)
+            | CallTarget::Module { .. }
+            | CallTarget::ModuleConstructor { .. } => return None,
         };
         let declared_here = owner.package() == class.package()
             && owner.declaration().segments().split_last()?.1 == class.declaration().segments();
@@ -1843,7 +1970,9 @@ impl Translation<'_> {
         Some(match target {
             CallTarget::Public(signature) => CallTarget::Public(signature.as_member_of(class)?),
             CallTarget::Accessor(signature) => CallTarget::Accessor(signature.as_member_of(class)?),
-            CallTarget::FilePrivate(_) | CallTarget::Module { .. } => return None,
+            CallTarget::FilePrivate(_)
+            | CallTarget::Module { .. }
+            | CallTarget::ModuleConstructor { .. } => return None,
         })
     }
 
@@ -1894,6 +2023,7 @@ impl Translation<'_> {
                 variable,
                 variable_name,
                 destructuring_container: false,
+                variable_ty,
                 counter,
                 source,
                 unsigned_compare: None,
@@ -1903,6 +2033,7 @@ impl Translation<'_> {
             } => self.range_loop(RangeLoop {
                 variable: *variable,
                 variable_name: variable_name.as_deref(),
+                variable_ty: *variable_ty,
                 counter: *counter,
                 source,
                 body: *body,
@@ -2331,6 +2462,9 @@ fn constant_type(constant: &IrConst) -> Option<Ty> {
     Some(match constant {
         IrConst::Null => Ty::nullable(Ty::Nothing),
         IrConst::Boolean(_) => Ty::Boolean,
+        IrConst::Byte(_) => Ty::Byte,
+        IrConst::Short(_) => Ty::Short,
+        IrConst::Float(_) => Ty::Float,
         IrConst::Int(_) => Ty::Int,
         IrConst::Long(_) => Ty::Long,
         IrConst::Double(_) => Ty::Double,

@@ -7,7 +7,10 @@ mod active_source;
 mod annotation_constructor_defaults;
 mod body;
 mod body_check;
-pub(crate) use body_check::is_string_plus_extension_callable;
+pub(crate) use body_check::{
+    is_string_plus_call, is_string_plus_extension_callable, ExternalParameterSignature,
+    ExternalReceiverParameter,
+};
 mod body_work;
 mod builtin_implementation;
 mod capture;

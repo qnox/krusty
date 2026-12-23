@@ -3,7 +3,7 @@
 //!
 //! They are built from the archives' content and the role each input assembly gave them, and are
 //! read-only afterwards, so a compilation that opens the same inputs again reuses the build instead
-//! of decoding every fragment and signing every declaration once more. The key is the exact
+//! of decoding every fragment and loading every declaration once more. The key is the exact
 //! generation of each archive (its content fingerprint, canonical path and role) with the facts of
 //! the input set that shape the build; nothing a compilation interns while it runs is shared.
 //!

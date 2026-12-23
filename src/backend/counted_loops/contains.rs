@@ -272,6 +272,7 @@ impl Realizer<'_> {
         let call = self.add_checked(
             IrExpr::Call {
                 callee: Box::new(Callee::External {
+                    delegated_forwarder: None,
                     target: compare_to.function,
                     default_provider: None,
                     params: compare_to.parameters.clone(),
@@ -401,10 +402,20 @@ impl Realizer<'_> {
 
     /// `canHaveSideEffects`: anything but a constant or a read of a value.
     fn has_side_effects(&self, expression: ExprId) -> bool {
-        !matches!(
-            self.ir.expr(expression),
-            IrExpr::Const(_) | IrExpr::GetValue(_)
-        )
+        match self.ir.expr(expression) {
+            IrExpr::Const(_) | IrExpr::GetValue(_) => false,
+            // kotlinc inserts no cast for an upcast, so a coercion the checker proved to be one
+            // (a type variable read at its bound) reads the same value and has the side effects
+            // of the operand. A numeric conversion or a smart cast is a real operation, and keeps
+            // its temporary.
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                upcast: true,
+                ..
+            } => self.has_side_effects(*arg),
+            _ => true,
+        }
     }
 
     /// `createTemporaryVariableIfNecessary`: an operand that may have side effects is stored in a

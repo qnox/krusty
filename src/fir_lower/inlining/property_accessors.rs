@@ -193,6 +193,27 @@ fn expand_inline_accessor(
         record_copy(ir, copy);
         carry_nested_splice(ir, source, copy, &bindings);
     }
+    for &synthesized in &spliced.synthesized {
+        record_copy(ir, synthesized);
+    }
+    // The extension receiver of an expanded accessor is spelled after its property; the
+    // accessor's own parameter identity records no source spelling for it.
+    let property_name = anchor
+        .and_then(|anchor| anchor.owner)
+        .and_then(|property| index.declaration_name(property));
+    if let Some(property_name) = property_name {
+        for &statement in &spliced.statements {
+            if matches!(
+                ir.debug_local_provenance(statement),
+                Some(IrDebugLocalProvenance::InlineValue {
+                    role: crate::ir::IrInlineLocalRole::ExtensionReceiver,
+                    ..
+                })
+            ) {
+                ir.value_names.insert(statement, property_name.to_owned());
+            }
+        }
+    }
     let mut statements = spliced.statements;
     statements.push(inline_marker(
         ir,

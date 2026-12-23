@@ -30,6 +30,20 @@ pub(super) fn open_variable<'a>(
     (!fixed).then(|| signature.formals[index].as_str())
 }
 
+/// The outer formal a function-typed `declared` parameter returns when that result is a bare
+/// variable of the call that no explicit type argument fixes. A producer of the function type
+/// supplies one more lower bound of the result, as a lambda argument does.
+pub(super) fn open_result_variable<'a>(
+    signature: &'a GenericSig,
+    type_args: &[Ty],
+    declared: Ty,
+) -> Option<&'a str> {
+    let TyKind::Fun(function) = declared.non_null().kind() else {
+        return None;
+    };
+    open_variable(signature, type_args, function.ret)
+}
+
 /// Whether `formal` declares a bound beyond the implicit `Any?`: a concrete bound (`S : Int?`) or
 /// one on another variable (`C : MutableCollection<in R>`) constrains it on its own.
 pub(super) fn has_declared_bound(signature: &GenericSig, formal: &str) -> bool {
@@ -100,6 +114,7 @@ pub(super) fn join_lower_bounds(
     receiver_bindings: &crate::symbol_resolver::GSigBinds,
     bindings: &mut crate::symbol_resolver::GSigBinds,
     nested: &mut crate::symbol_resolver::GSigBinds,
+    only: Option<&str>,
 ) {
     let receiver_lower_bound = |formal: &str| {
         !receiver_bindings.contains_key(formal)
@@ -109,7 +124,7 @@ pub(super) fn join_lower_bounds(
             })
     };
     nested.retain(|formal, actual| {
-        if !receiver_lower_bound(formal) {
+        if !receiver_lower_bound(formal) || only.is_some_and(|only| only != formal.as_str()) {
             return true;
         }
         let Some(current) = bindings.get_mut(formal) else {

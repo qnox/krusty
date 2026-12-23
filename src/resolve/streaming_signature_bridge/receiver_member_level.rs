@@ -273,16 +273,11 @@ impl ProductionSignatureSemantics<'_> {
         let Some(internal) = self.bound_inner_classifier(scope, receiver, spelling)? else {
             return Ok(None);
         };
-        let argument_kinds = arguments
-            .iter()
-            .map(Self::call_argument_kind)
-            .collect::<Vec<_>>();
-        let argument_types = arguments
-            .iter()
-            .map(|argument| argument.ty.get())
-            .collect::<Vec<_>>();
+        let argument_kinds: Vec<_> = arguments.iter().map(Self::call_argument_kind).collect();
+        let argument_types: Vec<_> = arguments.iter().map(|arg| arg.ty.get()).collect();
         let declaration = self.with_resolver(scope, |resolver| {
-            resolver.select_constructor_declaration_with_type_arguments(
+            crate::resolve::receiver_capture::projection_capture::constructor_declaration_with_captured_arguments(
+                resolver,
                 internal,
                 &argument_kinds,
                 type_arguments,

@@ -45,7 +45,12 @@ fn semantic_owner(
 ) -> Option<String> {
     use krusty::ir::IrEnclosure;
     let class = match specialization.caller {
-        Some(IrEnclosure::Function(function) | IrEnclosure::Lambda(function)) => {
+        Some(
+            IrEnclosure::Function(function)
+            | IrEnclosure::DefaultFunction(function)
+            | IrEnclosure::VersionWrapper { function, .. }
+            | IrEnclosure::Lambda(function),
+        ) => {
             return function_owner(ir, function, facade);
         }
         Some(IrEnclosure::PropertyAccessor { property, .. }) => {
@@ -53,6 +58,7 @@ fn semantic_owner(
         }
         Some(
             IrEnclosure::Constructor { class, .. }
+            | IrEnclosure::DefaultConstructor { class, .. }
             | IrEnclosure::ClassInitializer(class)
             | IrEnclosure::Classifier(class),
         ) => Some(class),

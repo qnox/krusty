@@ -5958,15 +5958,6 @@ mod fq_tests {
         assert!(cp.local_cache.borrow().contains_key(&warm_type));
         assert!(cp.cached_library_type_name(api, warm_type).is_some());
         assert!(cp.cached_library_type_name(api, affected_type).is_none());
-
-        cp.clear_stub_overlay();
-        assert!(Arc::ptr_eq(
-            &warm_symbols,
-            &cp.cached_symbols(api, kotlin, "run")
-                .expect("warm memo after overlay")
-        ));
-        assert!(cp.local_cache.borrow().contains_key(&warm_type));
-        assert!(cp.cached_library_type_name(api, warm_type).is_some());
     }
 
     #[test]
@@ -5990,11 +5981,14 @@ mod fq_tests {
         );
         let ci = cp.find("p/Widget").expect("resolved from overlay");
         assert_eq!(ci.this_class.render(), "p/Widget");
-        cp.clear_stub_overlay();
-        assert!(cp.find("p/Widget").is_none(), "gone after clear");
+        let other = Classpath::new(vec![]);
         assert!(
-            !cp.has_package(TypeName::ROOT, "p"),
-            "package gone after clear"
+            other.find("p/Widget").is_none(),
+            "absent from another classpath"
+        );
+        assert!(
+            !other.has_package(TypeName::ROOT, "p"),
+            "package absent from another classpath"
         );
     }
 }

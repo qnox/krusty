@@ -15,7 +15,7 @@
 5	uses	bind_ext_ret_tracking
 3	uses	bind_defaulted_ext_ret
 3	uses	bind_defaulted_ext_ret_slots
-14	uses	merge_generic_bindings
+13	uses	merge_generic_bindings
 10	uses	merge_generic_bindings_from
 8	uses	merge_generic_upper_bindings
 8	uses	complete_bottom_constraint_bindings
@@ -38,6 +38,18 @@
 8	uses	merge_inferred_lower_bounds_from_symbols
 5	uses	try_branch_join
 # Call selection without a shared applicability ranking.
-173	fns	select_
+171	fns	select_
 # The temporary signature bridge, which must disappear.
-31045	lines	src/resolve/streaming_signature_bridge*
+30885	lines	src/resolve/streaming_signature_bridge*
+# Design debt that the diagnostics and byte-identity fixes remove. Each row only falls.
+# Diagnostic sites that build an error inline instead of naming it.
+370	matches	\.error\(	src/resolve.rs	src/resolve/**
+# One IrFile field per fact that every expression of a kind should carry on its node.
+307	fields	src/ir.rs	IrFile
+# JVM files that each write the EnclosingMethod and InnerClasses attributes themselves.
+9	files	\.set_enclosing_method\(	crates/krusty-jvm/src	src/jvm
+13	files	\.inner_classes\.register\(|\.add_inner_classes?\(	crates/krusty-jvm/src	src/jvm
+# Debug-line marking call sites in the JVM emitter and IR.
+96	matches	\.(mark_expression_start|mark_statement|mark_dispatch_line|statement_line)\(	src	crates/krusty-jvm/src
+# ir_emit files that write an invoke instruction directly.
+72	files	\.invoke(static|virtual|special|interface)\(	crates/krusty-jvm/src/ir_emit

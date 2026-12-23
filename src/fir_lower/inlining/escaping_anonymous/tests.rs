@@ -112,6 +112,7 @@ fn specialized_transport_removal_does_not_retag_original_prefix_debug_identity()
                 receiver,
                 crossinline_parameter: None,
                 inlined: false,
+                shared_cell: false,
             }),
             provenance: crate::ir::IrCtorParameterProvenance::Capture,
             capture_identity: None,
@@ -377,6 +378,7 @@ fn a_lambda_parameter_captured_by_a_nested_lambda_is_not_consumed() {
         args: Vec::new(),
         params: Vec::new(),
         ret: Ty::String,
+        owner: None,
     });
     let unit = ir.add_expr(IrExpr::UnitInstance);
     let captured = ir.add_expr(IrExpr::GetValue(1));

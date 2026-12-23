@@ -318,6 +318,44 @@ pub(super) fn declarations(
             && platform
                 .external_callable_by_dependency(&identity)
                 .is_none();
+        // A synthetic accessor the library generated for an inline function is a member of its
+        // class that the metadata does not publish. It is emitted with the class its owner
+        // names, whose private members its body reaches.
+        if bodies.is_synthetic_accessor(&identity)
+            && platform
+                .external_callable_by_dependency(&identity)
+                .is_none()
+            && !externals.contains_key(&identity)
+        {
+            let owner = synthetic_accessor_owner(platform, bodies, &identity);
+            // The class is materialized with the accessor, which reads its private members.
+            if let Some(class) = &owner {
+                if !state
+                    .private_member_classes
+                    .iter()
+                    .any(|known| known.classifier == class.classifier)
+                {
+                    state.private_member_classes.push(class.clone());
+                }
+            }
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            state.pending.extend(
+                emitted
+                    .callables
+                    .iter()
+                    .cloned()
+                    .map(|callee| (callee, owner.clone())),
+            );
+            read_values(
+                platform,
+                bodies,
+                capabilities.callees,
+                &emitted.objects,
+                &mut state,
+            )?;
+            hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
+            continue;
+        }
         if (bodies.is_library_private(&identity) || unpublished_internal)
             && !externals.contains_key(&identity)
         {
@@ -438,6 +476,12 @@ pub(super) fn declarations(
             .map_err(|reason| format!("an invalid continuation interception: {reason:?}"))?
         {
             state.pending.push_back((member, None));
+            state.declarations.push((declaration_target, realization));
+            continue;
+        }
+        // `isInitialized` of a `lateinit` property is lowered to a null check of its field, so
+        // its own body is never emitted or reached.
+        if crate::klib_lowering::is_lateinit_initialization(selected) {
             state.declarations.push((declaration_target, realization));
             continue;
         }
@@ -586,6 +630,8 @@ pub(super) fn declarations(
         // A default an object emits is also the declaration its callers dispatch through, so it
         // keeps the edge a call of it needs.
         let object_default = state.object_defaults.contains(&identity);
+        let dispatches_default_accessor =
+            dispatches_interface_accessor(&realization) && bodies.is_interface_default(&identity);
         let outside_edge = if member
             || ((!emitted_default || object_default)
                 && is_outside_units(platform, bodies, &facts, selected)?)
@@ -602,6 +648,9 @@ pub(super) fn declarations(
         if let Some(edge) = outside_edge.filter(|_| external_member) {
             authorized_member_edges.insert(identity.clone(), edge);
         }
+        if dispatches_default_accessor {
+            authorized_member_edges.entry(identity.clone()).or_default();
+        }
         // A final member of a class the target lays out is emitted from its body as a function of
         // its receiver; the target realizes only what has no body of its own to emit.
         let represented_final_member = member
@@ -611,6 +660,9 @@ pub(super) fn declarations(
         let emits_body = !externals.contains_key(&identity)
             && (!member || represented_final_member)
             && (!external_member || object_default || represented_final_member)
+            // A virtual accessor reaches the declaration, and class dispatch reaches any
+            // inherited default body. A root or a released default emits that body.
+            && (emitted_default || !dispatches_default_accessor)
             && !constructor
             && (dispatched_member || primitive.is_none())
             && target.is_none()
@@ -633,21 +685,25 @@ pub(super) fn declarations(
         {
             return Err(format!("a transitive KLIB body has no supported ordinary declaration contract: {identity:?}"));
         }
+        // A member of an ordinary class is called on an instance one of the constructors that
+        // initialize the class created, which materializes the class. A call of a member no
+        // program instance can receive, such as one read after a type test of a class nothing
+        // constructs, still names the class, so its materialization is as much a dependency as
+        // the member's own body.
+        if let Some(class) = selected.class_contract().filter(|class| {
+            !class.is_value
+                && !class.declares_instances()
+                && selected.kind() == ExternalCallableKind::Member
+                && !represented_final_member
+                && (emits_body || !member)
+        }) {
+            state.pending.extend(
+                ordinary_class_constructors(platform, bodies, &facts, class)?
+                    .into_iter()
+                    .map(|constructor| (constructor, None)),
+            );
+        }
         if emits_body {
-            // A member of an ordinary class is called on an instance one of the constructors
-            // that initialize the class created, which materializes the class.
-            if let Some(class) = selected.class_contract().filter(|class| {
-                !class.is_value
-                    && !class.declares_instances()
-                    && selected.kind() == ExternalCallableKind::Member
-                    && !represented_final_member
-            }) {
-                state.pending.extend(
-                    ordinary_class_constructors(platform, bodies, &facts, class)?
-                        .into_iter()
-                        .map(|constructor| (constructor, None)),
-                );
-            }
             // A member of a value class materializes the class, whose boxed instances dispatch to
             // its overrides.
             if selected.class_contract().is_some_and(|class| {
@@ -721,6 +777,29 @@ pub(super) fn declarations(
                     .cloned()
                     .map(|callee| (callee, Some(class.clone()))),
             );
+        }
+        // A call of an abstract member of an ordinary class dispatches through the class's table,
+        // which the unit numbers once it materializes the class, though the program constructs
+        // none of its subclasses: the class's own constructors root it, as a member with a body
+        // does.
+        if !emits_body
+            && selected.kind() == ExternalCallableKind::Member
+            && bodies.function(&identity).is_some_and(|(_, function)| {
+                crate::metadata::semantic::declaration_modality(function.base.flags)
+                    == crate::metadata::semantic::KotlinModality::Abstract
+            })
+        {
+            if let Some(class) = selected.class_contract().filter(|class| {
+                class.kind == crate::libraries::TypeKind::Class
+                    && !class.is_value
+                    && class.emits_members()
+            }) {
+                state.pending.extend(
+                    ordinary_class_constructors(platform, bodies, &facts, class)?
+                        .into_iter()
+                        .map(|constructor| (constructor, None)),
+                );
+            }
         }
         if !state
             .declarations
@@ -858,8 +937,35 @@ fn read_class(
     walk_declared_instances(platform, bodies, facts, class, state)
 }
 
-/// Walk the initialization of the object `class` once: the object is materialized with every
-/// member dispatch reaches, and the declarations its members override are named.
+/// The class contract of the class that declares the synthetic accessor `identity`.
+fn synthetic_accessor_owner(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> Option<crate::libraries::KlibBodyClassContract> {
+    let (_, declaring) = declaring_class(bodies, identity)?;
+    platform.klib_body_class_contract(declaring)
+}
+
+/// The serialized class that declares the member `identity`, with its classifier.
+fn declaring_class<'b>(
+    bodies: &'b KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> Option<(
+    &'b crate::metadata::klib_ir::tree::KlibIrClass,
+    crate::types::TypeName,
+)> {
+    let crate::klib_libraries::LocatedMember::One { class, .. } = bodies.member_owner(identity)
+    else {
+        return None;
+    };
+    let crate::metadata::klib_ir::KlibIrSignature::Public(signature) = &class.base.symbol.signature
+    else {
+        return None;
+    };
+    Some((class, crate::klib_lowering::object_classifier(signature)?))
+}
+
 /// The materialized class declaring `identity`, a private member called from a member of `caller`.
 /// Kotlin makes a private member visible anywhere inside its declaring class, and a private member
 /// of a companion object anywhere inside the class containing that companion, so the caller may be
@@ -873,15 +979,7 @@ fn private_member_class(
     if crate::klib_lowering::is_private_class_member(bodies, identity, &caller) {
         return Some(caller);
     }
-    let crate::klib_libraries::LocatedMember::One { class, .. } = bodies.member_owner(identity)
-    else {
-        return None;
-    };
-    let crate::metadata::klib_ir::KlibIrSignature::Public(signature) = &class.base.symbol.signature
-    else {
-        return None;
-    };
-    let declaring = crate::klib_lowering::object_classifier(signature)?;
+    let (class, declaring) = declaring_class(bodies, identity)?;
     let scope = if crate::metadata::semantic::class_is_companion(class.base.flags) {
         declaring.nested_owner()?
     } else {
@@ -1233,7 +1331,10 @@ pub(super) fn ordinary_roots<'a>(
         if bodies.function_has_body(selected.identity()) != Some(true) {
             continue;
         }
-        if callees
+        // The constructor's delegation chain is admitted with the declarations it reaches, as the
+        // closure admits it.
+        let chain = superclass_realizations(platform, bodies, selected.identity());
+        if with_realized_declarations(callees.clone(), &chain)
             .constructor_initialization_callees(selected.identity(), bodies)
             .map_err(|reason| format!("an invalid superclass constructor root: {reason:?}"))?
             .is_some()
@@ -1511,7 +1612,7 @@ fn derive_ordinary_class_constructors(
 /// The realizations of the superclass constructors a class's primary constructor `identity`
 /// delegates through. Admitting the class's initialization admits theirs, which reads their
 /// declarations, so a closure records them first.
-fn superclass_realizations(
+pub(super) fn superclass_realizations(
     platform: &dyn SemanticPlatform,
     bodies: &KlibDeclarationBodies,
     identity: &KlibDependencyCallable,
@@ -1535,7 +1636,7 @@ fn superclass_realizations(
 }
 
 /// `facts` with the declarations of `realizations`.
-fn with_realized_declarations<'a>(
+pub(super) fn with_realized_declarations<'a>(
     mut facts: crate::klib_lowering::KlibCalleeFacts<'a>,
     realizations: &'a [crate::libraries::ExternalCallableRealization],
 ) -> crate::klib_lowering::KlibCalleeFacts<'a> {
@@ -1599,6 +1700,18 @@ fn member_edge(
                 selected.identity()
             )
         })
+}
+
+/// Whether the provider's interface accessor is called through the receiver's dispatch slot.
+fn dispatches_interface_accessor(declaration: &ExternalCallableRealization) -> bool {
+    declaration.kind == ExternalCallableKind::Member
+        && declaration.callable.member_realization == crate::libraries::MemberRealization::Dispatch
+        && declaration.callable.compiler_intrinsic.is_none()
+        && declaration.klib_body_accessor.is_some()
+        && declaration
+            .klib_body_class_contract
+            .as_ref()
+            .is_some_and(crate::libraries::KlibBodyClassContract::emits_default_members)
 }
 
 /// Whether `identity` is a final member with a body of a class the target lays out, which a unit
@@ -1773,6 +1886,7 @@ mod tests {
         let call = |ir: &mut IrFile, target| {
             ir.add_expr(IrExpr::Call {
                 callee: Box::new(Callee::External {
+                    delegated_forwarder: None,
                     target,
                     default_provider: None,
                     params: Vec::new(),
