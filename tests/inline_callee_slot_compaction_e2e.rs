@@ -7,15 +7,7 @@
 //! higher and no longer shared its slot with the body's `result`.
 use super::common;
 
-const SOURCE: &str =
-    "fun first(l: List<String>): String? = l.firstNotNullOfOrNull { it.ifEmpty { null } }\n\
-    \n\
-    fun lengths(l: List<String>): String? = l.firstNotNullOfOrNull { s -> s.length.toString() }\n\
-    \n\
-    fun nested(m: List<List<String>>): String? =\n\
-    \x20   m.firstNotNullOfOrNull { x -> x.firstNotNullOfOrNull { it.ifEmpty { null } } }\n\
-    \n\
-    fun folded(r: Result<String>): String = r.fold({ it }, { e -> e.message ?: \"x\" })\n";
+const SOURCE: &str = include_str!("box_regressions/InlinedBodySlotsAfterFoldedTemporaries.kt");
 
 #[test]
 fn an_inlined_body_numbers_its_slots_after_its_folded_temporaries_are_removed() {
