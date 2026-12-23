@@ -1206,6 +1206,11 @@ fn compose_call_arguments_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_calls_as_call_arguments_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("callsAsCallArguments");
+}
+
+#[test]
 fn compose_stored_lambdas_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("storedLambdas");
 }
