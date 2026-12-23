@@ -165,6 +165,21 @@ impl Emitter<'_> {
                 self.mark_dispatch_line(expression, code);
             }
         }
+        // kotlinc rewrites a written upcast of a value class around its box: a value carried
+        // unboxed is boxed in place and cast no further, and an already boxed (nullable) operand
+        // is never null-checked and, as `Any`, never cast either.
+        let unsigned_upcast = self.is_written_unsigned_upcast(expression, semantic_arg);
+        if unsigned_upcast && (physical_arg.is_jvm_scalar() || internal == "java/lang/Object") {
+            if physical_arg.is_jvm_scalar() {
+                box_prim_free(
+                    self.cw,
+                    code,
+                    semantic_scalar_adapter(semantic_arg, physical_arg),
+                );
+            }
+            return;
+        }
+        let op = if unsigned_upcast { IrTypeOp::Cast } else { op };
         if matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull)
             && semantic_arg.non_null().is_reference_array()
             && crate::array_casts::compatible(
@@ -453,6 +468,21 @@ impl Emitter<'_> {
         self.ir
             .type_check_role(type_operand)
             .filter(|_| self.ir.written_casts.contains(&expression))
+    }
+
+    /// Whether `expression` is a written `as` that the checker proved an upcast of a native
+    /// unsigned value (`13u as Comparable<UInt>`, `x as Any`, `nullable as Comparable<UInt>`).
+    fn is_written_unsigned_upcast(&self, expression: ExprId, semantic_arg: Ty) -> bool {
+        self.ir.written_casts.contains(&expression)
+            && matches!(
+                self.ir.expr(expression),
+                IrExpr::TypeOp {
+                    op: IrTypeOp::Cast | IrTypeOp::CastNonNull,
+                    upcast: true,
+                    ..
+                }
+            )
+            && semantic_arg.non_null().is_unsigned()
     }
 
     /// kotlinc's `TypeIntrinsics.checkcast` for a non-safe cast to a mutable collection or a
@@ -1360,5 +1390,96 @@ mod tests {
             "written cast on typed parameter must be pruned by RedundantCheckCast: {:?}",
             cast_param_code.code
         );
+    }
+
+    /// Emits `fun cast(x: <operand>): <target> = x as <target>` as a written cast and returns the
+    /// method's code. `descriptor` is the JVM descriptor the signature erases to.
+    fn emit_written_cast(operand: Ty, target: Ty, upcast: bool, descriptor: &str) -> Vec<u8> {
+        let mut ir = IrFile::default();
+        let read = ir.add_expr(IrExpr::GetValue(0));
+        ir.set_logical_type(read, operand);
+        let cast =
+            ir.add_expr(IrExpr::type_op(IrTypeOp::CastNonNull, read, target).with_upcast(upcast));
+        ir.written_casts.insert(cast);
+        let ret = ir.add_expr(IrExpr::Return(Some(cast)));
+        ir.add_fun(IrFunction {
+            name: "cast".into(),
+            params: vec![operand],
+            ret: target,
+            body: Some(ret),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![],
+        });
+        let classes = emit_for_test(&ir, "demo/CastKt", &EmitRun::default())
+            .expect("test emission should succeed");
+        let facade = &classes
+            .iter()
+            .find(|(name, _)| name == "demo/CastKt")
+            .expect("demo/CastKt facade emitted")
+            .1;
+        read_method_code(facade, "cast", descriptor)
+            .expect("cast method present")
+            .code
+    }
+
+    const CHECKCAST: u8 = 0xc0;
+
+    #[test]
+    fn a_written_upcast_of_an_unsigned_value_boxes_it_without_a_checkcast() {
+        let code = emit_written_cast(
+            Ty::UInt,
+            Ty::obj("java/lang/Comparable"),
+            true,
+            "(I)Ljava/lang/Comparable;",
+        );
+        assert!(!code.contains(&CHECKCAST), "{code:?}");
+    }
+
+    #[test]
+    fn a_written_upcast_of_a_nullable_unsigned_value_to_any_emits_nothing() {
+        let code = emit_written_cast(
+            Ty::nullable(Ty::UInt),
+            Ty::obj("kotlin/Any"),
+            true,
+            "(Lkotlin/UInt;)Ljava/lang/Object;",
+        );
+        assert!(!code.contains(&CHECKCAST), "{code:?}");
+    }
+
+    #[test]
+    fn a_written_upcast_of_a_nullable_unsigned_value_keeps_its_checkcast_but_no_null_check() {
+        let code = emit_written_cast(
+            Ty::nullable(Ty::UInt),
+            Ty::obj("java/lang/Comparable"),
+            true,
+            "(Lkotlin/UInt;)Ljava/lang/Comparable;",
+        );
+        // `aload_0; checkcast; areturn`: no `dup` and no `checkNotNull` call around the cast.
+        assert_eq!(code[0], 0x2a, "{code:?}");
+        assert_eq!(code[1], CHECKCAST, "{code:?}");
+        assert_eq!(code.len(), 5, "{code:?}");
+    }
+
+    #[test]
+    fn a_written_upcast_of_another_operand_keeps_its_checkcast() {
+        let code = emit_written_cast(
+            Ty::obj("java/lang/String"),
+            Ty::obj("kotlin/Any"),
+            true,
+            "(Ljava/lang/String;)Ljava/lang/Object;",
+        );
+        assert!(code.contains(&CHECKCAST), "{code:?}");
+    }
+
+    #[test]
+    fn an_unsigned_cast_the_checker_did_not_prove_an_upcast_keeps_its_checkcast() {
+        let code = emit_written_cast(
+            Ty::UInt,
+            Ty::obj("java/lang/Comparable"),
+            false,
+            "(I)Ljava/lang/Comparable;",
+        );
+        assert!(code.contains(&CHECKCAST), "{code:?}");
     }
 }
