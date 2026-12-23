@@ -1525,3 +1525,103 @@ pub(super) fn declare_function(ir: &mut IrFile, header: &FunctionHeader) -> FunI
     }
     function
 }
+
+/// Record the type parameters of the generic `function`, as checked FIR records a source
+/// declaration's: the identities a call binds and the reified ones an inline target patches.
+pub(super) fn sign_type_parameters(
+    ir: &mut IrFile,
+    function: FunId,
+    declaration: &KlibIrFunction,
+    header: &FunctionHeader,
+    selected: Option<KlibBodyCallable<'_>>,
+    is_interface: &mut dyn FnMut(TypeName) -> Result<bool, KlibBodyDeclineReason>,
+) -> Result<(), KlibBodyDeclineReason> {
+    // A declaration no provider records, a private one, binds the formals its own header mints
+    // and writes which of them are reified in its own serialized type parameters.
+    let (formals, reified) = match selected {
+        Some(selected) => (
+            selected.type_parameters().to_vec(),
+            selected.reified_type_parameter_ordinals().to_vec(),
+        ),
+        None => {
+            let mut formals = Vec::with_capacity(declaration.type_parameters.len());
+            for serialized in &declaration.type_parameters {
+                formals.push(
+                    header
+                        .type_parameters()
+                        .bound(&serialized.base.symbol)
+                        .ok_or_else(|| {
+                            KlibBodyDeclineReason::SignatureMismatch(
+                                "the generic function's header binds no formal for a type parameter"
+                                    .to_owned(),
+                            )
+                        })?,
+                );
+            }
+            let reified = (0..)
+                .zip(&declaration.type_parameters)
+                .filter(|(_, serialized)| serialized.is_reified())
+                .map(|(ordinal, _)| ordinal)
+                .collect();
+            (formals, reified)
+        }
+    };
+    if formals.len() != declaration.type_parameters.len()
+        || reified
+            .iter()
+            .any(|&ordinal| ordinal as usize >= formals.len())
+    {
+        return Err(KlibBodyDeclineReason::SignatureMismatch(
+            "the generic function's type parameters are not parallel to its selected formals"
+                .to_owned(),
+        ));
+    }
+    let mut type_params = Vec::with_capacity(formals.len());
+    for (index, (formal, serialized)) in
+        formals.iter().zip(&declaration.type_parameters).enumerate()
+    {
+        let TyKind::TyParam(semantic, _) = formal.kind() else {
+            return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
+                "the type parameter `{}` is selected as {formal:?}",
+                serialized.name
+            )));
+        };
+        let mut bounds = Vec::new();
+        for &bound in header
+            .type_parameters()
+            .declared_bounds(semantic.as_str())
+            .unwrap_or_default()
+        {
+            // The implicit `Any?` bound is no declared constraint.
+            if bound == Ty::nullable(Ty::obj("kotlin/Any")) {
+                continue;
+            }
+            // A bound naming another type parameter names no classifier.
+            let interface = match bound.non_null().kotlin_class_internal() {
+                Some(classifier) => is_interface(classifier)?,
+                None => false,
+            };
+            bounds.push((bound, interface));
+        }
+        let erased_upper_bound = crate::ir::erased_upper_bound(&bounds);
+        type_params.push(crate::ir::IrTypeParameter {
+            name: serialized.name.clone(),
+            semantic_name: semantic.as_str().to_owned(),
+            bounds,
+            // Kotlin declares no variance on a function's type parameter.
+            variance: crate::types::TypeVariance::Invariant,
+            reified: reified.contains(&(index as u32)),
+            captured_from_enclosing: false,
+            erased_upper_bound,
+        });
+    }
+    let declared = &ir.functions[function as usize];
+    let signature = crate::ir::IrGenericSig {
+        type_params,
+        params: declared.params.clone(),
+        ret: Some(declared.ret),
+        supers: Vec::new(),
+    };
+    ir.signatures.insert(function, signature);
+    Ok(())
+}
