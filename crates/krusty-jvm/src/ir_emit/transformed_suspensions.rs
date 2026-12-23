@@ -372,13 +372,81 @@ impl Emitter<'_> {
         .then_some(e)
     }
 
+    /// The line kotlinc marks between the store and the reload of a platform check's temporary
+    /// over a suspension result: the line in effect before the suspending call marked its own.
+    /// Where the receiver and the call share one line there is none, and the temporary stays a
+    /// `dup` (kotlinc's temporary elimination folds it).
+    fn line_before_checked_suspension(
+        &self,
+        operand: ExprId,
+        marks_before: usize,
+        code: &CodeBuilder,
+    ) -> Option<u32> {
+        let call = self.suspend_call_under_result_casts(operand)?;
+        self.transformed_result(call)?;
+        let call_line = self.ir.source_line(call)?;
+        let marks = code.line_marks();
+        marks[marks_before..]
+            .iter()
+            .rev()
+            .map(|&(_, line)| u32::from(line))
+            .find(|&line| line != call_line)
+    }
+
+    /// kotlinc's check of a platform value that a suspension returned: the result is stored in
+    /// the check's temporary, the line before the call is marked, and the temporary is read
+    /// for the check and again as the value (`astore; aload; ldc; checkNotNullExpressionValue;
+    /// aload`). The mark between the store and the first read keeps the temporary.
+    fn emit_spilled_platform_check(
+        &mut self,
+        operand: ExprId,
+        check: &krusty::ir::NullCheck,
+        line: u32,
+        code: &mut CodeBuilder,
+    ) {
+        let krusty::ir::NullCheck::Named { message, .. } = check else {
+            unreachable!("only a named platform check follows a suspension result");
+        };
+        let ty = self.value_ty(operand);
+        let temp = self
+            .frame
+            .enter_temp(super::frame_map::TempRole::PlatformValueCheck, ty);
+        let slot = temp.slot();
+        super::store(ty, slot, code);
+        code.mark_line(line);
+        super::load(ty, slot, code);
+        code.push_string(message, self.cw);
+        let check = self.cw.methodref(
+            "kotlin/jvm/internal/Intrinsics",
+            "checkNotNullExpressionValue",
+            "(Ljava/lang/Object;Ljava/lang/String;)V",
+        );
+        code.invokestatic(check, 2, 0);
+        super::load(ty, slot, code);
+        self.frame.leave_temp(temp);
+        // The cast of the checked value marks the call's own line again, which kotlinc's check
+        // block (all at the line it marked) does not.
+        if let Some(call_line) = self
+            .suspend_call_under_result_casts(operand)
+            .and_then(|call| self.ir.source_line(call))
+        {
+            code.skip_next_mark_of(call_line);
+        }
+    }
+
     /// Emit `e`, whose [`Self::erased_suspension_point`] is a point, leaving the point's erased
     /// `Object` result checked by every `!!` between them.
     pub(super) fn emit_erased_suspension(&mut self, e: ExprId, code: &mut CodeBuilder) {
         match self.ir.expr(e) {
             IrExpr::NotNullAssert { operand, check } => {
                 let (operand, check) = (*operand, check.clone());
+                let marks_before = code.line_marks().len();
                 self.emit_erased_suspension(operand, code);
+                if let Some(line) = self.line_before_checked_suspension(operand, marks_before, code)
+                {
+                    self.emit_spilled_platform_check(operand, &check, line, code);
+                    return;
+                }
                 self.emit_null_assertion_check(e, &check, code);
                 return;
             }
