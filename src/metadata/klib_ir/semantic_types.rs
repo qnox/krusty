@@ -44,7 +44,6 @@ pub(crate) struct KlibTypeParameters {
     /// that library's bodies give it.
     classifiers: HashMap<KlibIrSignature, TypeName>,
     /// A named bound's exact classifier from the serialized declaration's type table.
-    bound_classifiers: HashMap<TypeName, KlibIrSignature>,
     /// The type parameters of another declaration a body names, each bound to its erasure.
     erasures: HashSet<KlibIrSymbol>,
 }
@@ -105,32 +104,6 @@ impl KlibTypeParameters {
 
     pub(crate) fn declared_bounds(&self, name: &str) -> Option<&[Ty]> {
         self.bounds.get(name).map(Vec::as_slice)
-    }
-
-    /// Retain the identity of a directly named bound before its type is normalized.
-    pub(crate) fn record_bound_classifier(
-        &mut self,
-        arena: &KlibIrArena,
-        id: KlibIrTypeId,
-        ty: Ty,
-    ) {
-        let Some(name) = ty.non_null().kotlin_class_internal() else {
-            return;
-        };
-        let mut bound = arena.ty(id);
-        while let KlibIrType::DefinitelyNotNull(inner) = bound {
-            bound = arena.ty(*inner);
-        }
-        if let KlibIrType::Simple { classifier, .. } = bound {
-            if classifier.kind == KlibIrSymbolKind::Class {
-                self.bound_classifiers
-                    .insert(name, classifier.signature.clone());
-            }
-        }
-    }
-
-    pub(crate) fn bound_classifier(&self, name: TypeName) -> Option<&KlibIrSignature> {
-        self.bound_classifiers.get(&name)
     }
 
     /// Record the declared variance of the class formal `formal`.

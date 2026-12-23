@@ -209,7 +209,6 @@ pub(in super::super) fn own(
         let mut bounds = Vec::with_capacity(parameter.supertypes.len());
         for &id in &parameter.supertypes {
             let bound = semantic_type_in(arena, &types, id, local_class)?;
-            types.record_bound_classifier(arena, id, bound);
             bounds.push(bound);
         }
         if !types.record_bounds(formal, bounds) {
