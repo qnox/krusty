@@ -1429,6 +1429,17 @@ fn native_official_dependency_bound_adapter_binds_the_extension_receiver_runs() 
     );
 }
 
+/// A library body calls an abstract member of an internal class of its own library.
+#[test]
+fn native_official_dependency_calls_an_abstract_member_of_an_internal_class_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyCallsAbstractMemberOfInternalClass.kt"
+        ),
+        "DependencyBodyCallsAbstractMemberOfInternalClass",
+    );
+}
+
 /// A library member reads `name` of a bound function reference.
 #[test]
 fn native_official_dependency_reads_the_name_of_a_function_reference_runs() {
@@ -2857,6 +2868,14 @@ fn the_kotlinc_native_program_drives_a_compose_composition() {
     super::box_klib_bytes::assert_reference_composes(TestTarget::Native);
 }
 
+/// kotlinc-native runs the shared Compose `else if` chain regression. krusty's own Compose pass does
+/// not run on KLIB targets yet (#5528, #5591, #5480 and #5494 carry it), so the program's box lane
+/// is JVM until they land.
+#[test]
+fn the_kotlinc_native_program_runs_the_compose_else_if_chain_regression() {
+    super::box_klib_bytes::assert_reference_composes_else_if_chain(TestTarget::Native);
+}
+
 // PLATFORM-SPECIFIC: `kotlin.concurrent` field atomics on a property reference are Native-only.
 #[test]
 fn native_atomic_field_intrinsics_reach_companion_block_and_extension_storage() {
@@ -3033,5 +3052,16 @@ fn native_official_dependency_calls_a_default_body_of_a_private_nested_interface
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyPrivateNestedInterfaceDefaultBody.kt"),
         "DependencyPrivateNestedInterfaceDefaultBody",
+    );
+}
+
+/// A library member references the constructor of a class private to its enclosing class.
+#[test]
+fn a_native_library_references_a_private_nested_class_constructor() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyReferencesAPrivateNestedClassConstructor.kt"
+        ),
+        "DependencyReferencesAPrivateNestedClassConstructor",
     );
 }

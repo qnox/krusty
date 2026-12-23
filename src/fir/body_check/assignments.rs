@@ -271,6 +271,7 @@ impl BodyFirChecker<'_> {
             None => self.expression_type(receiver)?,
         };
         let target = self.allocate_local();
+        self.body.record_foldable_temporary(target);
         let declaration = self.body.add_statement(FirStatement {
             origin,
             kind: FirStatementKind::Local {
@@ -294,9 +295,10 @@ impl BodyFirChecker<'_> {
 
     /// Bind the receiver and index operands of `array[indices] op= value` once, before the read
     /// inside `value`, and substitute every shared occurrence. An operand already substituted by an
-    /// enclosing access is left alone; a foldable one ([`Self::is_foldable_operand`]) becomes its
-    /// own substitution and takes no slot. The caller removes each returned substitution after the
-    /// write and keeps the declarations.
+    /// enclosing access is left alone; an immutable binding read
+    /// ([`Self::is_immutable_binding_read`]) becomes its own substitution and takes no slot. Constant
+    /// temporaries are folded during lowering after constant evaluation. The caller removes each
+    /// returned substitution after the write and keeps the declarations.
     pub(super) fn bind_compound_index_operands(
         &mut self,
         array: ExprId,
@@ -313,43 +315,18 @@ impl BodyFirChecker<'_> {
                 continue;
             }
             let initializer = self.expression(operand)?;
-            if self.is_foldable_operand(initializer) {
+            if self.is_immutable_binding_read(initializer) {
                 self.expression_substitutions.insert(operand, initializer);
                 bindings.push((operand, None));
                 continue;
             }
             let ty = self.expression_type(operand)?;
-            let (declaration, replacement, _) = self.bind_temporary(origin, ty, initializer);
+            let (declaration, replacement, target) = self.bind_temporary(origin, ty, initializer);
+            self.body.record_foldable_temporary(target);
             self.expression_substitutions.insert(operand, replacement);
             bindings.push((operand, Some(declaration)));
         }
         Ok(bindings)
-    }
-
-    /// Whether a temporary holding `expression` folds back into its uses: kotlinc's JVM optimization
-    /// replaces a temporary whose initializer is a constant or a read of an immutable value with
-    /// that value, so an access operand of this shape takes no slot.
-    pub(super) fn is_foldable_operand(&self, expression: FirExprId) -> bool {
-        self.is_foldable_constant(expression) || self.is_immutable_binding_read(expression)
-    }
-
-    fn is_foldable_constant(&self, expression: FirExprId) -> bool {
-        match self
-            .body
-            .expr(expression)
-            .map(|expression| &expression.kind)
-        {
-            Some(FirExprKind::Constant(_)) => true,
-            Some(FirExprKind::ImplicitConversion { value, conversion })
-                if matches!(
-                    conversion.kind,
-                    crate::fir::FirConversionKind::NumericConversion { .. }
-                ) =>
-            {
-                self.is_foldable_constant(*value)
-            }
-            _ => false,
-        }
     }
 
     /// Whether `expression` is a plain read of a lexical `val`, a parameter, or a `this` receiver
@@ -360,7 +337,7 @@ impl BodyFirChecker<'_> {
     /// A `val` a local classifier or a suspend lambda captured is not one: kotlinc's temporary
     /// survives once local declaration lowering has turned that read into a capture-field read,
     /// while a receiver is never saved in a temporary at all.
-    fn is_immutable_binding_read(&self, expression: FirExprId) -> bool {
+    pub(super) fn is_immutable_binding_read(&self, expression: FirExprId) -> bool {
         let immutable = |binding: &LocalBinding| !binding.mutable && !binding.lateinit;
         match self
             .body

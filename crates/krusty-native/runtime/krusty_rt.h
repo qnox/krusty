@@ -1378,6 +1378,7 @@ kt_int    kt_number_to_int(KRef value);
 kt_long   kt_number_to_long(KRef value);
 kt_float  kt_number_to_float(KRef value);
 kt_double kt_number_to_double(KRef value);
+kt_char   kt_number_to_char(KRef value);
 
 /* `toString` on each of the four, reading the bits as the value they stand for. */
 KRef kt_ubyte_to_string(kt_byte value);

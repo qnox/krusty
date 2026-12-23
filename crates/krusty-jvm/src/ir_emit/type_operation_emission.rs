@@ -458,16 +458,38 @@ impl Emitter<'_> {
     }
 
     /// The null check a non-null cast of `arg`, emitted at `physical_arg`, writes.
-    pub(super) fn non_null_cast_check(&self, arg: ExprId, physical_arg: Ty) -> NonNullCastCheck {
+    pub(super) fn non_null_cast_check(
+        &self,
+        cast: ExprId,
+        arg: ExprId,
+        physical_arg: Ty,
+    ) -> NonNullCastCheck {
         if physical_arg.is_jvm_scalar() || self.semantic_non_null(arg) {
             NonNullCastCheck::Unchecked
         } else if self.ir.binding_read_stability.get(&arg) == Some(&IrBindingStability::Stable)
             && matches!(self.ir.expr(arg), IrExpr::GetValue(_))
+            && !self.operand_narrowing_changes_class(cast, physical_arg)
         {
             NonNullCastCheck::Reread
         } else {
             NonNullCastCheck::Temporary
         }
+    }
+
+    /// Whether flow narrowed the operand of the written cast `cast` to a type of another run-time
+    /// class than the one it is stored as. kotlinc then keeps the implicit cast on the operand, so
+    /// the null check reads a snapshot; a narrowing within one class (`List<String>?` to
+    /// `MutableList<*>`) leaves a plain read of the binding.
+    fn operand_narrowing_changes_class(&self, cast: ExprId, physical_arg: Ty) -> bool {
+        let IrExpr::TypeOp {
+            narrowed_operand: Some(narrowed),
+            ..
+        } = self.ir.expr(cast)
+        else {
+            return false;
+        };
+        krusty::jvm::names::instanceof_internal_name(*narrowed)
+            != krusty::jvm::names::instanceof_internal_name(physical_arg)
     }
 
     fn emit_type_intrinsic_call(&mut self, call: &IntrinsicCall, code: &mut CodeBuilder) {
@@ -522,7 +544,7 @@ impl Emitter<'_> {
         // Checked IR facts suppress a guard before its message/method constants are interned.
         // Facts that arise only in emitted control flow remain the responsibility of the finished
         // classfile CFG pass.
-        let check = self.non_null_cast_check(arg, physical_arg);
+        let check = self.non_null_cast_check(expression, arg, physical_arg);
         if check != NonNullCastCheck::Unchecked {
             let reread = check == NonNullCastCheck::Reread;
             // kotlinc binds the operand to a temporary that the check and the cast both read, and

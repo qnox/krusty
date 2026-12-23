@@ -1740,6 +1740,11 @@ impl BodyFirChecker<'_> {
                                 .as_deref()
                                 .cloned()
                                 .map(|names| self.body.add_cast_parameter_names(names)),
+                            narrowed_operand: self
+                                .info
+                                .unnarrowed_dispatch_calls
+                                .contains_key(operand)
+                                .then(|| self.info.semantic_ty(*operand)),
                         },
                         _ => FirCastPlan::default(),
                     };
