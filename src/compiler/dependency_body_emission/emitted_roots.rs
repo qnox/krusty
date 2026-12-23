@@ -2002,7 +2002,6 @@ fn walk_value_class_overrides(
 mod tests {
     use super::*;
     use crate::ir::{IrFile, IrFunction};
-    use crate::symbol_source::SymbolSource;
     use crate::types::Ty;
 
     #[test]
