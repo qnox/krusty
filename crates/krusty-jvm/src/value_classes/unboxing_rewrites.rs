@@ -71,6 +71,12 @@ fn is_cast_to_box(ir: &IrFile, id: ExprId, x: TypeName) -> bool {
     )
 }
 
+/// Whether `id` (or its outer empty blocks) is an `as? x` safe-cast `when` whose non-null branch
+/// already casts to the boxed `x`.
+pub(super) fn is_safe_cast_when(ir: &IrFile, id: ExprId, x: TypeName) -> bool {
+    safe_cast_branches(ir, id, x).is_some()
+}
+
 /// The chain from `id` to a safe cast's `when` and its cast branches, when `id` is that shape:
 /// `when { value is X -> value as X; else -> null }`, possibly the value of the blocks that hold
 /// the operand's temporary. Every branch is either `null` or a cast to the box.

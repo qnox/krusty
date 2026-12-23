@@ -892,5 +892,4 @@ wasmStringSwitch/typeOperatorSafeCast.kt
 when/enumOptimization/nestedWhenInCondition.kt
 when/kt45081.kt
 when/noElseCoerceToUnit.kt
-when/nullableWhen.kt
 when/stringOptimization/temporaryVarInWhenByStringIsDisposedProperly.kt
