@@ -377,8 +377,8 @@ kt_int kt_string_length(KRef self) {
     /* Text the PROGRAM wrote: a class implementing `kotlin.CharSequence`, whose own `length` its
        descriptor records. Asked first, because `kt_text_of` reads a string's own storage and an
        object of the program's holds none. */
-    if (self != NULL && self->header.type->walk_length != NULL) {
-        return self->header.type->walk_length(self);
+    if (self != NULL && KT_WALK(self->header.type, walk_length) != NULL) {
+        return KT_WALK(self->header.type, walk_length)(self);
     }
     bool string = self != NULL && self->header.type == &kt_type_string;
     if (string && self->as.string.units_plus_one != 0) {
@@ -416,7 +416,7 @@ kt_boolean kt_has_text_index(KRef object) {
     }
     const KType *type = object->header.type;
     return type == &kt_type_string || type == &kt_type_string_builder
-           || type->walk_char_at != NULL;
+           || KT_WALK(type, walk_char_at) != NULL;
 }
 
 /* `s[index]` — the UTF-16 code unit at `index`.
@@ -427,8 +427,8 @@ kt_boolean kt_has_text_index(KRef object) {
    `KString`) when the index lies at or past it, so an ascending scan by index walks the text once;
    an index before the cursor walks from the start. */
 kt_char kt_string_get(KRef self, kt_int index) {
-    if (self != NULL && self->header.type->walk_char_at != NULL) {
-        return self->header.type->walk_char_at(self, index);
+    if (self != NULL && KT_WALK(self->header.type, walk_char_at) != NULL) {
+        return KT_WALK(self->header.type, walk_char_at)(self, index);
     }
     /* The walk below finds the character `index` falls BEFORE the end of, which a negative index
        does on the first one; only the end of the walk raises, and that covers indices past the
@@ -1451,7 +1451,7 @@ static const char *kt_text_of(KRef self, kt_int *byte_length) {
        answers to its own `length` and `get`. Read as a string, its fields would name arbitrary
        memory, so a caller that can meet one walks it (see `kt_string_builder_with_text`) and any
        other arriving here is a loud failure rather than a copy of whatever those fields name. */
-    if (self->header.type->walk_length != NULL) {
+    if (KT_WALK(self->header.type, walk_length) != NULL) {
         KT_FAIL("krusty: the bytes of a CharSequence the program implements\n");
     }
     if (self->header.type == &kt_type_string_builder) {
@@ -1508,8 +1508,8 @@ static void kt_string_builder_append_bytes(KRef self, const char *bytes, kt_int 
    would be appended and the next `get` asked. The NULL is never read; the caller finds the
    exception first. */
 KRef kt_string_builder_with_text(KRef text) {
-    if (text->header.type->walk_length != NULL) {
-        kt_int units = text->header.type->walk_length(text);
+    if (KT_WALK(text->header.type, walk_length) != NULL) {
+        kt_int units = KT_WALK(text->header.type, walk_length)(text);
         if (kt_pending_exception() != NULL) {
             return NULL;
         }
@@ -1518,7 +1518,7 @@ KRef kt_string_builder_with_text(KRef text) {
         KRef builder = kt_string_builder_with_capacity(units);
         for (kt_int index = 0; index < units; index++) {
             char encoded[3];
-            kt_char unit = text->header.type->walk_char_at(text, index);
+            kt_char unit = KT_WALK(text->header.type, walk_char_at)(text, index);
             if (kt_pending_exception() != NULL) {
                 return NULL;
             }
@@ -1985,6 +1985,14 @@ kt_double kt_number_to_double(KRef value) {
         return 0.0;
     }
     return number.is_real ? number.real : (kt_double)number.integer;
+}
+
+kt_char kt_number_to_char(KRef value) {
+    KNumber number;
+    if (!kt_number_of(value, &number)) {
+        return 0;
+    }
+    return (kt_char)(number.is_real ? kt_saturate_int(number.real) : (kt_int)number.integer);
 }
 
 /* ---- class literals -------------------------------------------------------------------------- */
@@ -2805,14 +2813,14 @@ kt_boolean kt_range_iterator_has_next(KRef iterator) {
     if (kt_walk_is(iterator)) {
         return kt_walk_has_next(iterator);
     }
-    if (!kt_is_range_iterator(iterator) && iterator->header.type->walk_has_next != NULL) {
-        return iterator->header.type->walk_has_next(iterator);
+    if (!kt_is_range_iterator(iterator) && KT_WALK(iterator->header.type, walk_has_next) != NULL) {
+        return KT_WALK(iterator->header.type, walk_has_next)(iterator);
     }
     if (!kt_is_range_iterator(iterator)) {
         /* An iterator a LIBRARY body materialized, whose static type is the narrow `IntIterator`
            or `CharIterator`: its descriptor carries the members the walk contract dispatches. */
-        if (iterator->header.type->walk_has_next != NULL) {
-            return iterator->header.type->walk_has_next(iterator);
+        if (KT_WALK(iterator->header.type, walk_has_next) != NULL) {
+            return KT_WALK(iterator->header.type, walk_has_next)(iterator);
         }
         KT_FAIL("krusty: this value is no iterator\n");
     }
@@ -2828,8 +2836,8 @@ kt_long kt_range_iterator_next(KRef iterator) {
         return kt_walk_next_long(iterator);
     }
     if (!kt_is_range_iterator(iterator)) {
-        if (iterator->header.type->walk_next != NULL) {
-            KRef element = iterator->header.type->walk_next(iterator);
+        if (KT_WALK(iterator->header.type, walk_next) != NULL) {
+            KRef element = KT_WALK(iterator->header.type, walk_next)(iterator);
             if (kt_pending_exception() != NULL || element == NULL) {
                 return 0;
             }
