@@ -22,6 +22,7 @@ use crate::libraries::KlibDeclarationSignature;
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::klib_ir::tree::{
     KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrMemberAccess, KlibIrStatement,
+    KlibIrTypeOperator,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::{EqualityMode, Ty, TyKind};
@@ -576,8 +577,16 @@ impl BodyLowering<'_> {
         negated: bool,
     ) -> Lowered<ExprId> {
         let (lhs, rhs) = binary_operands(access, ty)?;
-        let lhs = self.expression(lhs)?;
-        let rhs = self.expression(rhs)?;
+        let (lhs, rhs) = match operator {
+            // `ieee754equals` compares two values of its own floating-point operand type, so an
+            // operand the serialized body reads at the nullable type is the smart cast the
+            // checker proved non-null there, as it is for any other builtin's operand.
+            BuiltinOperator::Ieee754Equals { operand } => (
+                self.ieee754_operand(lhs, operand)?,
+                self.ieee754_operand(rhs, operand)?,
+            ),
+            _ => (self.expression(lhs)?, self.expression(rhs)?),
+        };
         let mode = EqualityMode::of_source_operands(self.lowered_type(lhs), self.lowered_type(rhs));
         let op = match (negated, operator) {
             (false, BuiltinOperator::Identical) => IrBinOp::RefEq,
@@ -627,6 +636,28 @@ impl BodyLowering<'_> {
             ) => {
                 unreachable!("only an equality operator is lowered as an equality")
             }
+        }
+    }
+
+    fn ieee754_operand(&mut self, id: KlibIrExprId, operand: Ty) -> Lowered<ExprId> {
+        let written = self.ty(self.arena.expr(id), "an IEEE 754 equality operand")?;
+        if written == Ty::nullable(operand) {
+            // A smart cast to the nullable type of a value a type test proved non-null: the
+            // operand is the value itself read at the floating-point type.
+            if let KlibIrExprKind::TypeOperator {
+                operator: KlibIrTypeOperator::ImplicitCast,
+                argument,
+                ..
+            } = self.arena.expr(id).kind
+            {
+                if self.is_null_proven_read(argument) {
+                    let value = self.expression(argument)?;
+                    return self.implicit_cast_of(value, operand, operand);
+                }
+            }
+            self.operand(id, operand)
+        } else {
+            self.expression(id)
         }
     }
 
@@ -981,6 +1012,18 @@ impl BodyLowering<'_> {
                         linked.callee = Callee::Local(provider);
                         linked.parameter_defaults = supplied.parameter_defaults;
                     }
+                    // A supplier of another library exports no entry of its own: the forwarder
+                    // the unit declares for it fills the defaults and dispatches through its
+                    // slot, which the local override implements.
+                    (Callee::Local(_), Callee::External { .. }) => {
+                        if let Some(function) = self
+                            .linker
+                            .default_forwarder(self.ir, &supplier, &supplied)?
+                        {
+                            linked.callee = Callee::Local(function);
+                            linked.parameter_defaults = supplied.parameter_defaults;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1199,7 +1242,11 @@ impl BodyLowering<'_> {
                 .map(|slot| (slot, receiver)),
             // A member call leaving arguments to their defaults is a method call whatever the
             // member's modality, as a source call of one is: its entry decides how it dispatches.
-            (Callee::LocalWithDefaults { function, .. }, Some(receiver)) => {
+            // An inline member has no entry: the call expands its body, defaults included, and
+            // dispatches through no slot, as `overridable_method` decides for a call without any.
+            (Callee::LocalWithDefaults { function, .. }, Some(receiver))
+                if !self.ir.inline_only_fns.contains(function) =>
+            {
                 self.ir.method_slot(*function).map(|slot| (slot, receiver))
             }
             _ => None,

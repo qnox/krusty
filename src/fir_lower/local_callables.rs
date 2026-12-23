@@ -518,10 +518,10 @@ impl BodyLowering<'_> {
         // nevertheless the semantic caller of an inline expansion in its body. A plain lambda is
         // not a declaration scope, so declarations it contains still belong to the enclosing scope;
         // a suspend lambda may be one, and the backend that realizes it decides.
+        if let Some(outer) = self.enclosure {
+            self.ir.facts_mut(function).written_in = Some(outer);
+        }
         let declaration_enclosure = if suspend {
-            if let Some(outer) = self.enclosure {
-                self.ir.lambda_enclosures.insert(function, outer);
-            }
             Some(crate::ir::IrEnclosure::Lambda(function))
         } else {
             self.enclosure
@@ -2032,18 +2032,18 @@ pub(super) fn record_lifting_sites(
     body: &FirBody,
     index: &crate::fir::ResolvedModuleIndex,
     ir: &mut crate::ir::IrFile,
-) {
+) -> Result<(), super::FirLoweringFailure> {
     let declaration = crate::fir::DeclarationId::from_raw(body.owner().raw());
     let Some(source) = index
         .declaration_anchor(declaration)
         .map(|anchor| anchor.source)
     else {
-        return;
+        return Ok(());
     };
     let Some(source_order) = index.source_order(declaration) else {
-        return;
+        return Ok(());
     };
-    let container = super::root_enclosure(index, ir, declaration);
+    let container = super::root_enclosure(index, ir, declaration)?;
     let mut sites = Vec::new();
     body.collect_lifting_sites(&mut sites);
     for site in sites {
@@ -2076,6 +2076,7 @@ pub(super) fn record_lifting_sites(
             },
         );
     }
+    Ok(())
 }
 
 /// What a checked local callable reference binds at its own site.

@@ -8,7 +8,9 @@
 
 use super::safe_calls::NullProvenRead;
 use super::BodyLowering;
-use crate::metadata::klib_ir::tree::{KlibIrExprId, KlibIrExprKind, KlibIrStatement};
+use crate::metadata::klib_ir::tree::{
+    KlibIrExprId, KlibIrExprKind, KlibIrStatement, KlibIrTypeOperator,
+};
 use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSignature, KlibIrSymbolKind};
 
 use super::super::ir_builtins::{BuiltinCallDisposition, BuiltinOperator};
@@ -93,6 +95,26 @@ impl BodyLowering<'_> {
                         proofs.extend(self.tested_value_proof(tested, mutable));
                     }
                     _ => {}
+                }
+            }
+            // `x is T` for a non-null `T` holds only for a value that is not null, and `x !is T`
+            // fails exactly then.
+            KlibIrExprKind::TypeOperator {
+                operator,
+                operand,
+                argument,
+            } => {
+                let holds = match operator {
+                    KlibIrTypeOperator::InstanceOf => outcome,
+                    KlibIrTypeOperator::NotInstanceOf => !outcome,
+                    _ => return,
+                };
+                if holds
+                    && self
+                        .semantic(*operand)
+                        .is_ok_and(|tested| !tested.is_nullable())
+                {
+                    proofs.extend(self.tested_value_proof(*argument, mutable));
                 }
             }
             // `a && b` holds only when both do; `a || b` fails only when both fail.
