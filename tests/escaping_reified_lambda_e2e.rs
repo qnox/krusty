@@ -68,26 +68,6 @@ fn class_names_with_args(
 }
 
 #[test]
-fn an_escaping_reified_check_matches_kotlinc() {
-    common::expect_box_same_as_kotlinc(
-        "interface Item\n\
-         class Token(val label: String) : Item\n\
-         class Root(val label: String) : Item\n\
-         var check: (Item) -> Boolean = { false }\n\
-         inline fun <reified T : Item> defineFunc() {\n\
-             check = { it is T }\n\
-         }\n\
-         fun box(): String {\n\
-             defineFunc<Token>()\n\
-             val token = Token(\"t\")\n\
-             val root = Root(\"r\")\n\
-             return if (check(token) && !check(root)) \"OK\" else \"Fail\"\n\
-         }\n",
-        "EscapingReifiedCheck",
-    );
-}
-
-#[test]
 fn a_nested_escaping_reified_check_matches_kotlinc() {
     common::expect_box_same_as_kotlinc(
         "interface Item\n\
@@ -496,45 +476,6 @@ class CompanionFunctionHost {\n\
 }
 
 #[test]
-fn an_escaping_lambda_forwards_its_reified_argument() {
-    common::expect_box_same_as_kotlinc(
-        "interface Item\n\
-         class Token(val label: String) : Item\n\
-         class Root(val label: String) : Item\n\
-         var accepted: (Item) -> Boolean = { false }\n\
-         inline fun <reified T : Item> accept(value: Item): Boolean = value is T\n\
-         inline fun <reified T : Item> defineFunc() {\n\
-             accepted = { accept<T>(it) }\n\
-         }\n\
-         fun box(): String {\n\
-             defineFunc<Token>()\n\
-             val token = Token(\"t\")\n\
-             val root = Root(\"r\")\n\
-             return if (accepted(token) && !accepted(root)) \"OK\" else \"Fail\"\n\
-         }\n",
-        "ForwardedReifiedLambda",
-    );
-}
-
-#[test]
-fn an_escaping_lambda_specializes_type_of() {
-    common::expect_box_same_as_kotlinc(
-        "import kotlin.reflect.typeOf\n\
-         interface Item\n\
-         class Token(val label: String) : Item\n\
-         var kind: () -> Any = { Any() }\n\
-         inline fun <reified T : Item> defineFunc() {\n\
-             kind = { typeOf<T>() }\n\
-         }\n\
-         fun box(): String {\n\
-             defineFunc<Token>()\n\
-             return if (kind().toString().contains(\"Token\")) \"OK\" else \"Fail\"\n\
-         }\n",
-        "TypeOfReifiedLambda",
-    );
-}
-
-#[test]
 fn an_ordinary_parameter_keeps_the_shared_lambda_and_matches_kotlinc() {
     common::expect_box_same_as_kotlinc(
         "class Token(val label: String)\n\
@@ -551,38 +492,8 @@ fn an_ordinary_parameter_keeps_the_shared_lambda_and_matches_kotlinc() {
 }
 
 #[test]
-fn a_reified_sibling_does_not_reify_an_ordinary_parameter() {
-    common::expect_box_same_as_kotlinc(
-        "interface Item\n\
-         class Token : Item\n\
-         var f: (Any) -> Any? = { null }\n\
-         inline fun <T, reified R : Item> define() {\n\
-             f = { value -> if (value is R) value as? T else null }\n\
-         }\n\
-         fun box(): String {\n\
-             define<String, Token>()\n\
-             return if (f(Token()) is Token) \"OK\" else \"Fail\"\n\
-         }\n",
-        "MixedReifiedLambda",
-    );
-}
-
-#[test]
 fn the_call_site_lambda_class_matches_kotlinc() {
-    let source = "\
-interface Item\n\
-class Token(val label: String) : Item\n\
-class Root(val label: String) : Item\n\
-var check: (Item) -> Boolean = { false }\n\
-inline fun <reified T : Item> defineFunc() {\n\
-    check = { it is T }\n\
-}\n\
-fun box(): String {\n\
-    defineFunc<Token>()\n\
-    val token = Token(\"t\")\n\
-    val root = Root(\"r\")\n\
-    return if (check(token) && !check(root)) \"OK\" else \"Fail\"\n\
-}\n";
+    let source = include_str!("box_regressions/anEscapingReifiedCheckMatchesKotlinc.kt");
     let classes = [
         "EscapingReifiedClassKt",
         "Item",

@@ -323,6 +323,10 @@ impl SymbolSource for DependencyPlatform {
         Some(&self.body_graph)
     }
 
+    fn bind_klib_body_references(&self, identity: &crate::libraries::KlibDependencyCallable) {
+        self.platform.bind_klib_body_references(identity);
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,
@@ -374,6 +378,13 @@ impl SymbolSource for DependencyPlatform {
 
     fn runtime_export_roots(&self) -> Vec<crate::libraries::KlibDependencyCallable> {
         self.platform.runtime_export_roots()
+    }
+
+    fn klib_overridden_callables(
+        &self,
+        identity: &crate::libraries::KlibDependencyCallable,
+    ) -> Vec<crate::libraries::KlibDependencyCallable> {
+        self.platform.klib_overridden_callables(identity)
     }
 
     fn is_platform_stdlib_dependency(
@@ -559,6 +570,10 @@ impl SemanticPlatform for DependencyPlatform {
 
     fn klib_dependency_body_facts(&self) -> Option<crate::libraries::DependencyBodyFacts<'_>> {
         self.platform.klib_dependency_body_facts()
+    }
+
+    fn dependency_decode_failure(&self) -> Option<String> {
+        self.platform.dependency_decode_failure()
     }
 
     fn dependency_access_policy(&self) -> &dyn crate::libraries::DependencyAccessPolicy {
@@ -827,6 +842,7 @@ mod tests {
             annotation_targets: None,
             mapped_collection: None,
             mapped_builtin: false,
+            is_external: false,
             annotation_element_defaults: Vec::new(),
             deprecation: None,
         }
@@ -1136,5 +1152,27 @@ mod tests {
         let merged = merge_type(&TypeVisibility::default(), primary, source);
 
         assert_eq!(merged.enum_entries, ["FIRST", "SECOND"]);
+    }
+
+    struct FailingDependency;
+
+    impl SymbolSource for FailingDependency {}
+
+    impl SemanticPlatform for FailingDependency {
+        fn dependency_decode_failure(&self) -> Option<String> {
+            Some("a dependency declaration failed to decode".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_dependency_decode_failure_is_forwarded_past_the_source_symbols() {
+        let platform = DependencyPlatform::new(
+            Box::new(FailingDependency),
+            crate::resolve::SymbolTable::default(),
+        );
+        assert_eq!(
+            platform.dependency_decode_failure().as_deref(),
+            Some("a dependency declaration failed to decode")
+        );
     }
 }

@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use super::common_core as common;
+use crate::common::compiler_diagnostics_with_reference_args;
 
 /// Complete front-end diagnostic records, in emission order, under the explicitly selected
 /// target's source rules.
@@ -31,7 +32,7 @@ pub fn front_end_diagnostic_records_with_features_for(
     features: &krusty::features::LangFeatures,
 ) -> Vec<krusty::diag::Diagnostic> {
     common::on_compiler_thread(|| {
-        let cp = common::cached_classpath(cp_jars, jdk_modules);
+        let cp = common::fresh_classpath(cp_jars, jdk_modules);
         let platform = Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
         );
@@ -94,4 +95,55 @@ pub fn diagnostic_locations(src: &str, records: &[krusty::diag::Diagnostic]) -> 
             )
         })
         .collect()
+}
+
+/// Assert that krusty reports exactly kotlinc's diagnostics for `src`: the same count, in the same
+/// order, each with kotlinc's severity, position, factory name and message. kotlinc's side is its
+/// own run with `-Xrender-internal-diagnostic-names`, which prints `[NAME]` before each message; a
+/// krusty report without a name renders without it and so differs, and a message that merely reads
+/// like kotlinc's cannot stand in for the factory it belongs to.
+pub fn assert_error_names_match_kotlinc(src: &str) {
+    let records = front_end_diagnostic_records_for(
+        krusty::compilation_target::CompilationTarget::Jvm,
+        src,
+        &[common::stdlib_jar()],
+        Some(common::jdk_modules().as_path()),
+    );
+    let krusty: Vec<String> = records
+        .iter()
+        .map(|diagnostic| {
+            let (line, column) = krusty::diag::line_col(src, diagnostic.span.lo);
+            let severity = match diagnostic.severity {
+                krusty::diag::Severity::Error => "error",
+                _ => "warning",
+            };
+            format!(
+                "{line}:{column}: {severity}: {}",
+                diagnostic.message(krusty::diag::DiagnosticNames::Rendered)
+            )
+        })
+        .collect();
+    let reference = compiler_diagnostics_with_reference_args(
+        &[("Main.kt", src)],
+        &[],
+        &["-Xrender-internal-diagnostic-names".to_string()],
+    );
+    let kotlinc: Vec<String> = reference
+        .reference_stderr
+        .lines()
+        .filter_map(|line| {
+            let rest = &line[line.find("Main.kt:")? + "Main.kt:".len()..];
+            let (line_no, rest) = rest.split_once(':')?;
+            let (column, rest) = rest.split_once(':')?;
+            let rest = rest.strip_prefix(' ')?;
+            let is_diagnostic = rest.starts_with("error: ") || rest.starts_with("warning: ");
+            is_diagnostic.then(|| format!("{line_no}:{column}: {rest}"))
+        })
+        .collect();
+    assert!(
+        kotlinc.iter().any(|line| line.contains(": error: [")),
+        "kotlinc reported no named error: {}",
+        reference.reference_stderr
+    );
+    assert_eq!(krusty, kotlinc, "krusty's diagnostics against kotlinc's");
 }

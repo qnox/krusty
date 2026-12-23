@@ -194,7 +194,7 @@ pub(super) fn planned_class_table(
                 _ => Slot::DeclaredBridge {
                     parameters: parameters.clone(),
                     result,
-                    target_slot,
+                    target_slot: Some(target_slot),
                     target: function(target)?,
                 },
             },
