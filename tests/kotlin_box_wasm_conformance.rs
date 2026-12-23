@@ -2708,3 +2708,6 @@ fn wasm_links_a_library_s_value_classes_from_its_klib() {
         "wasmLibraryValueClasses",
     );
 }
+
+#[path = "wasm_dependency_projected_arguments.rs"]
+mod dependency_projected_arguments;

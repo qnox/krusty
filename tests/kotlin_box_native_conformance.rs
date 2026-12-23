@@ -2318,3 +2318,6 @@ fn native_links_a_library_s_value_classes_from_its_klib() {
         "nativeLibraryValueClasses",
     );
 }
+
+#[path = "native_dependency_projected_arguments.rs"]
+mod dependency_projected_arguments;

@@ -1,21 +1,14 @@
-//! Library bodies whose calls the producer types through `out` projections, on each backend that
-//! lowers library bodies from KLIB: a lambda of `(KClass<*>) -> Ser<out Any>?` passed where the
-//! call binds `T` to `Any`, and an extension called on a null-proven `Ser<out Any>?` whose result
-//! is typed `Ser<in Nothing?>`.
+//! Library bodies whose calls the producer types through `out` projections, on each Wasm target: a
+//! lambda of `(KClass<*>) -> Ser<out Any>?` passed where the call binds `T` to `Any`, and an
+//! extension called on a null-proven `Ser<out Any>?` whose result is typed `Ser<in Nothing?>`.
 
-use super::box_lane::{Lane, Outcome};
-use super::kotlin_box_native_conformance::run_native_against_official_producer;
-use super::kotlin_box_wasm_conformance::{focused_wasm_lane_available, WasmLane};
+use super::{focused_wasm_lane_available, WasmLane};
+use crate::box_lane::{Lane, Outcome};
 use krusty_wasm::WasmTarget;
 
 const SOURCE: &str =
     include_str!("box_regressions/multimodule/DependencyBodyCachesProjectedSerializers.kt");
 const STEM: &str = "DependencyBodyCachesProjectedSerializers";
-
-#[test]
-fn native_library_initializers_cache_projected_serializers() {
-    run_native_against_official_producer(SOURCE, STEM);
-}
 
 #[test]
 fn wasm_library_initializers_cache_projected_serializers() {

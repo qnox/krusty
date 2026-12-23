@@ -20,8 +20,6 @@ mod asm_text;
 mod box_byte_ratchet;
 #[path = "box_byte_score.rs"]
 mod box_byte_score;
-#[path = "box_dependency_projected_arguments.rs"]
-mod box_dependency_projected_arguments;
 mod box_inventory;
 #[path = "box_jvm_compile.rs"]
 mod box_jvm_compile;
