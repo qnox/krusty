@@ -8454,6 +8454,8 @@ impl<'a> Checker<'a> {
                     argument_lambda_shape.and_then(|shape| shape.expected_types.clone());
                 let ext_literal_callable_types: Option<Vec<Option<Ty>>> =
                     argument_lambda_shape.and_then(|shape| shape.fixed_expected_types.clone());
+                let ext_literal_bounded: Option<Vec<bool>> =
+                    argument_lambda_shape.and_then(|shape| shape.bounded_expected_types.clone());
                 crate::trace_compiler!(
                     "lambda_shape",
                     "member call={name} receiver={rt:?} params={ext_lambda_pts:?} receivers={ext_lambda_recvs:?} contexts={ext_lambda_context_counts:?} provider={provider_member_lambda_pts:?}",
@@ -8650,13 +8652,19 @@ impl<'a> Checker<'a> {
                                         .flatten()
                                     {
                                         if let TyKind::Fun(signature) = expected.non_null().kind() {
-                                            return c.check_lambda_with_fixed_function_type_and_params_labeled(
+                                            return c.check_lambda_with_selected_function_type_and_params_labeled(
                                                 scope,
                                                 a,
-                                                signature,
-                                                &pts[i],
+                                                (signature, &pts[i]),
                                                 signature.has_receiver,
-                                                call_fn_name.as_deref(),
+                                                (
+                                                    call_fn_name.as_deref(),
+                                                    ext_literal_bounded
+                                                        .as_ref()
+                                                        .and_then(|bounded| bounded.get(i))
+                                                        .copied()
+                                                        .unwrap_or(false),
+                                                ),
                                             );
                                         }
                                         return c.check_argument_expected(
@@ -10563,6 +10571,7 @@ impl<'a> Checker<'a> {
                     param_types: selected_lambda_pts,
                     expected_types: selected_lambda_expected,
                     fixed_expected_types: selected_lambda_fixed_expected,
+                    bounded_expected_types: selected_lambda_bounded_expected,
                     generic_formals: selected_lambda_formals,
                     receivers: selected_lambda_recvs,
                     context_counts: selected_lambda_context_counts,
@@ -10932,6 +10941,11 @@ impl<'a> Checker<'a> {
                                         .and_then(|fixed| fixed.get(i))
                                         .copied()
                                         .flatten(),
+                                    bounded: selected_lambda_bounded_expected
+                                        .as_ref()
+                                        .and_then(|bounded| bounded.get(i))
+                                        .copied()
+                                        .unwrap_or(false),
                                     receiver: recv_i,
                                 },
                                 context_count: context_count_i,

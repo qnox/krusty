@@ -298,6 +298,7 @@ pub(super) fn module_member_lambda_shape(
             ),
             expected_types: Some(shape.expected_types.clone()),
             fixed_expected_types: None,
+            bounded_expected_types: None,
             receivers: Some(shape.receivers.clone()),
             // The context parameters of each expected function type; a parameter that is not
             // function-typed has none.

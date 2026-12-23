@@ -28,6 +28,9 @@ pub struct LambdaCallShape {
     /// select by input shape while contributing a result constraint; a lambda body must not be
     /// coerced to a widenable receiver lower bound before overload inference finishes.
     pub fixed_expected_types: Option<Vec<Option<Ty>>>,
+    /// Per argument: its fixed expected result mentions a variable only the call's expected type
+    /// solved, so the lambda is bounded by it rather than fixed to it.
+    pub bounded_expected_types: Option<Vec<bool>>,
     pub receivers: Option<Vec<Option<Ty>>>,
     pub context_counts: Option<Vec<usize>>,
     /// Per source argument, whether the selected parameter requires a materialized capture.

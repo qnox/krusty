@@ -175,6 +175,12 @@ impl<'a> ExplicitReceiverPostponed<'a> {
                 .and_then(|types| types.get(index))
                 .copied()
                 .flatten(),
+            bounded: shape
+                .bounded_expected_types
+                .as_ref()
+                .and_then(|types| types.get(index))
+                .copied()
+                .unwrap_or(false),
             receiver: shape
                 .receivers
                 .as_ref()

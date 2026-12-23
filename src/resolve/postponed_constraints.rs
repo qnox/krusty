@@ -11,6 +11,8 @@ pub(super) struct PostponedLambdaTypes {
     pub(super) parameters: Vec<Ty>,
     pub(super) expected: Option<Ty>,
     pub(super) fixed: Option<Ty>,
+    /// The fixed expectation's result is only bounded by the call's expected type.
+    pub(super) bounded: bool,
     pub(super) receiver: Option<Ty>,
 }
 
@@ -245,6 +247,7 @@ impl PostponedCallConstraints {
             parameters: self.instantiate_types(declared.parameters.clone()),
             expected: self.instantiate_optional(declared.expected),
             fixed: self.instantiate_optional(declared.fixed),
+            bounded: declared.bounded,
             receiver: self.instantiate_optional(declared.receiver),
         }
     }

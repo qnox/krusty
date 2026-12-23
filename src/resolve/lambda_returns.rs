@@ -988,6 +988,25 @@ impl Checker<'_> {
         has_receiver: bool,
         label: Option<&str>,
     ) -> Ty {
+        self.check_lambda_with_selected_function_type_and_params_labeled(
+            scope,
+            e,
+            (signature, specialized_params),
+            has_receiver,
+            (label, false),
+        )
+    }
+
+    /// Check a lambda against the function type its selected parameter fixes. A result that only
+    /// the call's expected type bounded (`bounded`) stays a bound the body is hinted by.
+    pub(super) fn check_lambda_with_selected_function_type_and_params_labeled(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        e: ExprId,
+        (signature, specialized_params): (&'static crate::types::FnSig, &[Ty]),
+        has_receiver: bool,
+        (label, bounded): (Option<&str>, bool),
+    ) -> Ty {
         self.check_lambda_with_function_type_and_params_mode_labeled(
             scope,
             e,
@@ -995,7 +1014,12 @@ impl Checker<'_> {
                 signature,
                 specialized_params,
                 has_receiver,
-                result_constraint: LambdaResultConstraint::Fixed(signature.ret),
+                // A result only the call's expected type bounded stays a bound.
+                result_constraint: if bounded {
+                    LambdaResultConstraint::Bounded(signature.ret)
+                } else {
+                    LambdaResultConstraint::Fixed(signature.ret)
+                },
             },
             label,
         )

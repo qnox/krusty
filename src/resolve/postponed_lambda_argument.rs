@@ -159,6 +159,7 @@ impl Checker<'_> {
             parameters,
             expected,
             fixed,
+            bounded,
             receiver,
         } = entered;
         self.argument_lambda_inlining
@@ -168,13 +169,12 @@ impl Checker<'_> {
             // gives a lambda literal its underlying function signature as its contextual shape.
             if let Some(TyKind::Fun(signature)) = expected.map(|ty| ty.non_null().kind()) {
                 return if fixed == expected {
-                    c.check_lambda_with_fixed_function_type_and_params_labeled(
+                    c.check_lambda_with_selected_function_type_and_params_labeled(
                         scope,
                         argument,
-                        signature,
-                        &parameters,
+                        (signature, &parameters),
                         receiver.is_some(),
-                        label,
+                        (label, bounded),
                     )
                 } else {
                     c.check_lambda_with_function_type_and_params_labeled(

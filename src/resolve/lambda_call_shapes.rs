@@ -1060,6 +1060,7 @@ impl Checker<'_> {
             .filter(|(formal, _)| fixed_expectation_formals.contains(*formal))
             .map(|(formal, actual)| (*formal, *actual))
             .collect();
+        let mut expected_only_formals = Vec::new();
         let mut expectation_binds = binds.clone();
         expectation_binds.retain(|formal, _| {
             !semantic.formals.iter().any(|declared| declared == formal)
@@ -1084,6 +1085,9 @@ impl Checker<'_> {
                 contextual,
             ) {
                 if !fixed_expectation_formals.contains(&formal) {
+                    if !binds.contains_key(formal.as_str()) {
+                        expected_only_formals.push(formal);
+                    }
                     binds.insert(formal, actual);
                     expectation_binds.insert(formal, actual);
                     fixed_expectation_formals.insert(formal);
@@ -1278,6 +1282,22 @@ impl Checker<'_> {
         {
             shape.param_types = Some(param_types);
             shape.expected_types = Some(expected_types);
+            shape.bounded_expected_types = Some(
+                fixed_expected_types
+                    .iter()
+                    .enumerate()
+                    .map(|(argument, fixed)| {
+                        fixed.is_some()
+                            && argument_parameters.get(argument).is_some_and(|parameter| {
+                                matches!(
+                                    parameter.non_null().kind(),
+                                    TyKind::Fun(function)
+                                        if ty_mentions_param(function.ret, &expected_only_formals)
+                                )
+                            })
+                    })
+                    .collect(),
+            );
             shape.fixed_expected_types = Some(fixed_expected_types);
         }
         // The parameter's own function TYPE (already substituted into `param_types`) carries the
@@ -2027,6 +2047,7 @@ impl Checker<'_> {
             ),
             expected_types: None,
             fixed_expected_types: None,
+            bounded_expected_types: None,
             receivers: None,
             context_counts: None,
             boxes_captures: None,
@@ -2266,6 +2287,7 @@ pub(super) struct SelectedLambdaInputs {
     pub(super) param_types: Option<Vec<Vec<Ty>>>,
     pub(super) expected_types: Option<Vec<Option<Ty>>>,
     pub(super) fixed_expected_types: Option<Vec<Option<Ty>>>,
+    pub(super) bounded_expected_types: Option<Vec<bool>>,
     pub(super) generic_formals: Vec<crate::types::TyParamName>,
     /// Per-param receiver function type for a classpath top-level HOF (`NavHost(builder:
     /// NGB.()->Unit){…}`): a lambda to such a param binds its implicit `this` to the receiver.
@@ -2287,6 +2309,7 @@ impl SelectedLambdaInputs {
             param_types: shape.and_then(|shape| shape.param_types.clone()),
             expected_types: shape.and_then(|shape| shape.expected_types.clone()),
             fixed_expected_types: shape.and_then(|shape| shape.fixed_expected_types.clone()),
+            bounded_expected_types: shape.and_then(|shape| shape.bounded_expected_types.clone()),
             generic_formals: shape
                 .map(|shape| shape.generic_formals.clone())
                 .unwrap_or_default(),
