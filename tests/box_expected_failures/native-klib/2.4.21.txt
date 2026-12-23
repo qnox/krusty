@@ -30,16 +30,8 @@ bridges/test22.kt
 bridges/test23.kt
 bridges/test24.kt
 callableReference/funInterfaceConstructor/funInterfaceConstructorEquality.kt
-callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
-casts/kt65197.kt
 casts/kt80795.kt
-casts/mutableCollections/asWithMutable.kt
-casts/mutableCollections/isWithMutable.kt
-casts/mutableCollections/reifiedAsWithMutable.kt
-casts/mutableCollections/reifiedIsWithMutable.kt
-casts/mutableCollections/reifiedSafeAsWithMutable.kt
-casts/mutableCollections/safeAsWithMutable.kt
 classes/kt2566_2.kt
 collections/clashWithInternalMapMethod.kt
 collections/inheritFromAbstractMutableListInt.kt
@@ -84,7 +76,6 @@ coroutines/tailCallOptimizations/crossinline.kt
 coroutines/tailCallOptimizations/unit/functionReference.kt
 coroutines/tryFinallyWithHandleResult.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
-delegatedProperty/callableReferenceAsSecondArgumentOfDelegate.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericDelegateUncheckedCast1.kt
 delegatedProperty/local/localDelegatedPropertyCall.kt
@@ -106,9 +97,6 @@ inline/crossinlineLambdaAllocation.kt
 inline/inline5.kt
 inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
-inlineClasses/boxReturnValueOnOverride/kt35234.kt
-inlineClasses/boxReturnValueOnOverride/kt35234Generic.kt
-inlineClasses/boxReturnValueOnOverride/kt35234a.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/dnnInValue.kt
 inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
@@ -142,7 +130,6 @@ privateConstructors/inline.kt
 properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/eagerInitializationGlobal2.kt
 properties/eagerInitializationGlobal4.kt
-ranges/forInCharSequenceWithCustomIterator.kt
 reflection/classes/qualifiedNameOfStandardClassesOther.kt
 reflection/functions/genericOverriddenFunction.kt
 reflection/properties/genericOverriddenProperty.kt
