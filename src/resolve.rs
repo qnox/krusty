@@ -147,6 +147,7 @@ pub(crate) use upper_bound_violations::check_finalized_top_level_type_alias_boun
 mod body_local_hierarchy;
 mod body_local_property_selection;
 mod call_applicability;
+mod typed_argument_scoring;
 use call_applicability::{ArgSlots, CallCandidateScore};
 mod array_type_validity;
 mod call_constraints;
