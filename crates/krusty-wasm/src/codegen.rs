@@ -154,6 +154,7 @@ impl Backend for WasmBackend {
             // `KProperty` one included: its entry reads the property, and its `get` forwards to
             // that entry.
             property_reference_values: true,
+            target_calls: None,
         })
     }
 
@@ -268,6 +269,7 @@ impl Backend for WasmBackend {
         signature: krusty::backend::DependencyCallableSignature<'_>,
     ) -> bool {
         lower::array_storage::calls::recognize(signature).is_some()
+            || lower::js_references::recognize(signature).is_some()
             || krusty::backend::throwable_storage::SuppressionAccessor::from_declaration(signature)
                 .is_some()
             || krusty::backend::throwable_storage::is_stack_getter(signature)

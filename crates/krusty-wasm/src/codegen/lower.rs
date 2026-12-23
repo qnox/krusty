@@ -41,6 +41,7 @@ mod host_imports;
 mod intrinsic_operations;
 mod js_code_functions;
 mod js_externals;
+pub(super) mod js_references;
 pub(super) mod library_members;
 mod linear_memory;
 mod local_delegates;
@@ -1663,7 +1664,7 @@ impl<'a> Body<'a> {
                 let target = frame.next;
                 self.control_transfer(exceptions::Transfer::Branch(target), None)?;
             }
-            IrExpr::PrimitiveBinOp { op, lhs, rhs, zero_divisor } => {
+            IrExpr::PrimitiveBinOp { op, lhs, rhs, zero_divisor, .. } => {
                 self.binary(id, op, lhs, rhs, zero_divisor)?
             },
             IrExpr::Equality { op, mode, lhs, rhs } => self.equality(op, mode, lhs, rhs)?,
@@ -2061,6 +2062,40 @@ impl<'a> Body<'a> {
                 && self.is_throwable_suppressed_setter(*target) =>
             {
                 self.throwable_suppressed_write(dispatch_receiver, &args, params, *ret)?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver,
+                args,
+            } if let Callee::External {
+                target,
+                ret,
+                defaults,
+                extension_receiver_parameter,
+                ..
+            } = &**call_callee
+                && defaults.is_empty()
+                && let Some(conversion) = self
+                    .callables
+                    .callable(*target)
+                    .and_then(js_references::call_of) =>
+            {
+                // Source calls carry the extension in the receiver slot. Linked KLIB calls
+                // record the same operand as the declaration header's first argument.
+                let receiver = match (
+                    dispatch_receiver,
+                    args.as_slice(),
+                    *extension_receiver_parameter,
+                ) {
+                    (Some(receiver), [], None) => receiver,
+                    (None, [receiver], Some(0)) => *receiver,
+                    _ => {
+                        return Err(
+                            "a JavaScript reference conversion with malformed operands".into()
+                        )
+                    }
+                };
+                self.js_reference_conversion(conversion, receiver, *ret)?;
             }
             IrExpr::Call {
                 callee: ref call_callee,

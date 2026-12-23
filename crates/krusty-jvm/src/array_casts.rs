@@ -50,8 +50,8 @@ impl<'a> TypeParameters<'a> {
                 if let Some(class) = ir.functions[function as usize].dispatch_receiver {
                     classes.push(class);
                 }
-                if let Some(enclosure) = ir.lambda_enclosures.get(&function) {
-                    append_enclosure(ir, *enclosure, &mut functions, &mut classes);
+                if let Some(enclosure) = ir.lambda_written_in(function) {
+                    append_enclosure(ir, enclosure, &mut functions, &mut classes);
                 }
                 if let Some(root) = super::lifted_names::root_container(ir, function) {
                     functions.push(root);
