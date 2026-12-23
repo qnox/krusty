@@ -518,10 +518,10 @@ impl BodyLowering<'_> {
         // nevertheless the semantic caller of an inline expansion in its body. A plain lambda is
         // not a declaration scope, so declarations it contains still belong to the enclosing scope;
         // a suspend lambda may be one, and the backend that realizes it decides.
+        if let Some(outer) = self.enclosure {
+            self.ir.facts_mut(function).written_in = Some(outer);
+        }
         let declaration_enclosure = if suspend {
-            if let Some(outer) = self.enclosure {
-                self.ir.lambda_enclosures.insert(function, outer);
-            }
             Some(crate::ir::IrEnclosure::Lambda(function))
         } else {
             self.enclosure

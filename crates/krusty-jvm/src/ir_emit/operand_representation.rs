@@ -282,7 +282,14 @@ impl Emitter<'_> {
         }
         match self.erased_reference_result(expression) {
             Some(ErasedResult::Coerced { call, slot }) => {
+                // A call whose overridden declaration's realization erases its result leaves
+                // that slot for this consumer, as kotlinc passes it.
+                let realized = self.erased_override_result(call).is_some();
+                let inserted = realized && self.erased_results.insert(call);
                 self.emit_deferred_coercion(expression, call, code);
+                if inserted {
+                    self.erased_results.remove(&call);
+                }
                 slot
             }
             Some(ErasedResult::Suspension) => {
@@ -490,11 +497,10 @@ impl Emitter<'_> {
                 // A call bound to a wider JVM signature than the provider declared (a class's
                 // `get(Object)` bridge over its typed `get(String)`) leaves that signature's
                 // result.
-                let slot = self.erased_override_result(*arg).unwrap_or_else(|| {
-                    self.ir
-                        .physical_type(*arg)
-                        .unwrap_or_else(|| self.value_ty(*arg))
-                });
+                let slot = self
+                    .erased_override_result(*arg)
+                    .or_else(|| self.ir.physical_type(*arg))
+                    .unwrap_or_else(|| self.value_ty(*arg));
                 if !jvm_is_erased_top(ir_ty_to_jvm(&slot))
                     && !inline_producer
                     && (!self.retains_declaration_result_slot(expression, *arg, slot)
