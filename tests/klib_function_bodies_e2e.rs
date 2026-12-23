@@ -1113,3 +1113,49 @@ fn kotlinc_reads_krusty_written_suspend_function_bodies_as_it_writes_them() {
 fn kotlinc_native_runs_a_program_against_krusty_written_suspend_functions() {
     kotlinc_native_runs(SUSPEND_FUNCTIONS, "suspend-functions");
 }
+
+#[test]
+fn kotlinc_reads_krusty_written_local_generic_calls_as_it_writes_them() {
+    let program = include_str!("box_regressions/multimodule/libraryLocalGenericCalls.kt");
+    let (library_files, _) = program_sources(program);
+    let work = scratch("krusty-local-generic-calls-dump");
+    let krusty_library = write_library(&work, &library_files);
+    let kotlinc_library = kotlinc_library(&work, &library_files);
+    let normalize = |dump: String| {
+        let mut normalized = dump
+            .replace("origin=IMPLICIT_ARGUMENT", "origin=null")
+            .lines()
+            .map(
+                |line| match line.split_once("inlinedFunctionFileEntry: FILE_ENTRY path:") {
+                    Some((prefix, path)) => {
+                        let file = path.rsplit('/').next().unwrap_or(path);
+                        format!("{prefix}inlinedFunctionFileEntry: FILE_ENTRY path:{file}")
+                    }
+                    None => line.to_owned(),
+                },
+            )
+            .collect::<Vec<_>>()
+            .join("\n");
+        if dump.ends_with('\n') {
+            normalized.push('\n');
+        }
+        normalized
+    };
+    assert_eq!(
+        dump_inlinable(&krusty_library),
+        normalize(dump_inlinable(&kotlinc_library)),
+    );
+    assert_eq!(
+        dump_ir(&krusty_library),
+        normalize(dump_ir(&kotlinc_library)),
+    );
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_local_generic_calls() {
+    kotlinc_native_runs(
+        include_str!("box_regressions/multimodule/libraryLocalGenericCalls.kt"),
+        "local-generic-calls",
+    );
+}

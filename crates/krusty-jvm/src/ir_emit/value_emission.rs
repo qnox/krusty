@@ -537,6 +537,7 @@ impl super::Emitter<'_> {
                 index,
                 receiver,
                 args,
+                ..
             } => {
                 let c = &self.ir.classes[*class as usize];
                 let fid = c.methods[*index as usize];
@@ -815,7 +816,7 @@ impl super::Emitter<'_> {
                 Callee::ValueClassAdapter { .. } => {
                     unreachable!("a value-class adapter must be realized before JVM emission")
                 }
-                Callee::Local(fid) => {
+                Callee::Local { function: fid, .. } => {
                     self.emit_static_function_call(e, *fid, None, args, code);
                 }
                 Callee::ClassStatic { owner, function } => {

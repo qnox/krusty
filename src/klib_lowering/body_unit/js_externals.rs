@@ -45,7 +45,7 @@ impl super::Linker<'_, '_> {
             function
         });
         Some(LinkedCallee {
-            callee: Callee::Local(function),
+            callee: Callee::local(function),
             receiver: declaration.receiver,
             params: declaration.params.clone(),
             ret: declaration.ret,

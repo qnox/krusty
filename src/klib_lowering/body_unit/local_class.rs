@@ -139,6 +139,7 @@ impl<'s> Linker<'_, 's> {
             index: 0,
             receiver,
             args,
+            type_arguments: Box::default(),
         });
         ir.set_logical_type(initialize, Ty::Unit);
         ir.classes[class_id as usize].init_body = Some(initialize);
@@ -176,7 +177,7 @@ impl<'s> Linker<'_, 's> {
         }
         for member in prepared.members {
             let function = declare_function(ir, &member.header);
-            self.publish_continuation_member(ir, &prepared.key.module, function, &member)?;
+            self.publish_member_signature(ir, &prepared.key.module, function, &member)?;
             let declaration = match &member.signature {
                 KlibIrSignature::Public(signature) => {
                     Some(KlibDeclarationSignature::Public(signature.clone()))
@@ -510,7 +511,7 @@ impl<'s> Linker<'_, 's> {
         ir.record_declared_class_self_type(prepared.classifier, prepared.self_type);
         for member in prepared.members {
             let function = declare_function(ir, &member.header);
-            self.publish_continuation_member(ir, &prepared.key.module, function, &member)?;
+            self.publish_member_signature(ir, &prepared.key.module, function, &member)?;
             ir.classes[class_id as usize].methods.push(function);
             ir.note_class_method(class_id, function);
             self.local_functions.insert(
@@ -597,7 +598,7 @@ impl<'s> Linker<'_, 's> {
             .iter()
             .map(|name| {
                 super::super::function_lowering::continuation_type_parameter(types, name, |bound| {
-                    self.continuation_bound_is_interface(module, types, bound)
+                    self.bound_is_interface(module, types, bound)
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -614,14 +615,14 @@ impl<'s> Linker<'_, 's> {
         Ok(())
     }
 
-    fn publish_continuation_member(
+    fn publish_member_signature(
         &self,
         ir: &mut IrFile,
         module: &str,
         function: FunId,
         member: &super::super::same_library_class::PreparedMember<'_>,
     ) -> Result<(), KlibBodyDeclineReason> {
-        if member.header.suspends() && !member.formals.is_empty() {
+        if !member.formals.is_empty() {
             let types = member.header.type_parameters();
             let type_params = member
                 .formals
@@ -630,7 +631,7 @@ impl<'s> Linker<'_, 's> {
                     super::super::function_lowering::continuation_type_parameter(
                         types,
                         name.as_str(),
-                        |bound| self.continuation_bound_is_interface(module, types, bound),
+                        |bound| self.bound_is_interface(module, types, bound),
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -648,16 +649,19 @@ impl<'s> Linker<'_, 's> {
         Ok(())
     }
 
-    fn continuation_bound_is_interface(
+    pub(super) fn bound_is_interface(
         &self,
         module: &str,
         types: &super::super::klib_types::KlibTypeParameters,
         name: TypeName,
     ) -> Result<bool, KlibBodyDeclineReason> {
         use crate::klib_libraries::LocatedClass;
+        if let Some(record) = self.sources.declarations.classifier(name) {
+            return Ok(record.is_interface());
+        }
         let missing = || {
             KlibBodyDeclineReason::SignatureMismatch(format!(
-                "a continuation bound `{name:?}` has no exact serialized class declaration"
+                "a type-parameter bound `{name:?}` has no exact serialized class declaration"
             ))
         };
         let bodies = self.sources.bodies;
@@ -667,7 +671,7 @@ impl<'s> Linker<'_, 's> {
                 LocatedClass::Missing => return Err(missing()),
                 LocatedClass::Several => {
                     return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
-                        "multiple libraries serialize continuation bound `{name:?}`"
+                        "multiple libraries serialize type-parameter bound `{name:?}`"
                     )));
                 }
             },
