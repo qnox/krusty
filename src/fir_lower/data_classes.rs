@@ -88,10 +88,7 @@ fn data_property_fields(
                     index: field_index,
                     name: property.name.clone(),
                     ty: field.ty,
-                    nullable_parameter: field
-                        .type_param
-                        .as_deref()
-                        .is_some_and(|parameter| parameter_admits_null(ir, class, parameter)),
+                    admits_null: field_admits_null(ir, class, field),
                     getter: through_getters.then_some(declared.ty),
                 },
             ))
@@ -112,16 +109,28 @@ fn data_property_fields(
     Ok(properties.into_iter().map(|(_, field)| field).collect())
 }
 
-/// Whether a class type parameter admits `null`: when any of its bounds does (`T : Any?`), or it
-/// has none and is bounded by `Any?`. `T : Any` and `T : Box<J>` exclude it.
-fn parameter_admits_null(ir: &IrFile, class: ClassId, parameter: &str) -> bool {
+/// Whether a data-class property's declared type admits `null`: true for any nullable type or
+/// bare type-parameter occurrence whose declared bounds admit `null` (including a multi-bound
+/// parameter `where T : Marker<*>, T : Any?` whose first written bound is non-null). A
+/// definitely-non-null occurrence (`T & Any`, where `T`'s first declared bound admits `null`
+/// yet the occurrence tightened it to non-null) and a parameter whose bounds all exclude
+/// `null` (`T : Any`, `T : Box<J>`, `U : T & Any`) return `false`.
+fn field_admits_null(ir: &IrFile, class: ClassId, field: &crate::ir::IrField) -> bool {
+    if field.ty.upper_bound_admits_null() {
+        return true;
+    }
+    let Some(parameter) = field.type_param.as_deref() else {
+        return false;
+    };
     let mut bounds = ir.classes[class as usize]
         .type_param_bounds
         .iter()
         .filter(|(name, _)| name == parameter)
-        .map(|(_, bound)| bound)
-        .peekable();
-    bounds.peek().is_none() || bounds.any(|bound| bound.upper_bound_admits_null())
+        .map(|(_, bound)| *bound);
+    let Some(first) = bounds.next() else {
+        return false;
+    };
+    !first.upper_bound_admits_null() && bounds.any(|bound| bound.upper_bound_admits_null())
 }
 
 #[derive(Clone)]
@@ -129,9 +138,7 @@ struct DataField {
     index: u32,
     name: String,
     ty: Ty,
-    /// The property is typed by a class type parameter that admits `null` (see
-    /// [`parameter_admits_null`]), so its generated members guard the value.
-    nullable_parameter: bool,
+    admits_null: bool,
     /// The property's type when generated members read it through its getter rather than its
     /// field.
     getter: Option<Ty>,
@@ -323,9 +330,7 @@ fn synthesize_components_and_copy(
         ir.functions[copy as usize].param_checks = fields
             .iter()
             .map(|field| {
-                (field.ty.is_reference()
-                    && !field.ty.upper_bound_admits_null()
-                    && !field.nullable_parameter)
+                (field.ty.is_reference() && !field.admits_null)
                     .then_some(crate::ir::IrParameterCheck::NonNull)
             })
             .collect();
@@ -527,7 +532,7 @@ fn field_hash(class: ClassId, field: &DataField, ir: &mut IrFile) -> ExprId {
         field.read(ir, class, this)
     };
     let value = read(ir);
-    if !field.ty.is_nullable() && !field.nullable_parameter {
+    if !field.admits_null {
         return intrinsic(
             ir,
             crate::ir::IrIntrinsic::GeneratedPropertyHash { ty: field.ty },

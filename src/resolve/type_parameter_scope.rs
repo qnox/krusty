@@ -643,6 +643,11 @@ fn tparam_bound_semantic_with(
             })
         })
         .unwrap_or_else(|| Ty::obj("kotlin/Any"));
+    let base = if b.definitely_non_null() {
+        base.definitely_non_null()
+    } else {
+        base
+    };
     if b.nullable() {
         Ty::nullable(base)
     } else {
@@ -652,4 +657,46 @@ fn tparam_bound_semantic_with(
 
 fn tparam_bound_semantic(b: &TypeRef, resolve: &dyn Fn(&str) -> Option<TypeName>) -> Ty {
     tparam_bound_semantic_with(b, resolve, &mut |_| None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn type_ref(name: &str) -> TypeRef {
+        TypeRef {
+            name: name.to_string(),
+            flags: crate::ast::TrFlags::default(),
+            arg: None,
+            targs: Vec::new(),
+            span: crate::diag::Span::new(0, 0),
+            fun_params: Box::new([]),
+            fun_context_count: 0,
+            qualifier_arguments: Default::default(),
+        }
+    }
+
+    #[test]
+    fn symbolic_bounds_preserve_definitely_non_null_type_parameter_bounds() {
+        let mut dnn = type_ref("T");
+        dnn.set_definitely_non_null(true);
+        let mut nullable_char_seq = type_ref("kotlin/CharSequence");
+        nullable_char_seq.set_nullable(true);
+
+        let names = vec!["T".to_string(), "U".to_string(), "V".to_string()];
+        let bounds = vec![
+            ("T".to_string(), nullable_char_seq),
+            ("U".to_string(), dnn),
+            ("V".to_string(), type_ref("U")),
+        ];
+        let tparams = TParams::symbolic_from_decl_with(&names, &bounds, &|name| {
+            (name == "kotlin/CharSequence")
+                .then(|| Ty::obj("kotlin/CharSequence").obj_internal())
+                .flatten()
+        });
+
+        assert!(tparams.bound("T").upper_bound_admits_null());
+        assert!(!tparams.bound("U").upper_bound_admits_null());
+        assert!(!tparams.bound("V").upper_bound_admits_null());
+    }
 }
