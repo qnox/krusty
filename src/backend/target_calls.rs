@@ -15,6 +15,10 @@ use crate::types::TypeName;
 pub struct TargetCallFacts<'a> {
     /// The external callees of the file that are exactly `kotlinx.cinterop.typeOf`.
     pub type_of_targets: &'a [ExternalCallableId],
+    /// The external callees of the file that are `kotlin.reflect.typeOf`.
+    pub reflect_type_of_targets: &'a [ExternalCallableId],
+    /// The stdlib declarations a `typeOf` is built with, when the platform declares them all.
+    pub ktype_construction: Option<&'a crate::resolve::KTypeConstruction>,
     /// The dependency properties of the file that are exactly `kotlin.reflect.KType.arguments`.
     pub ktype_arguments_targets: &'a [crate::fir::ExternalPropertyId],
     /// The stdlib constructor that builds a `KType`'s `arguments` from variance codes and types,
@@ -107,6 +111,32 @@ pub fn ktype_arguments_targets(
                     crate::types::type_name("kotlin/reflect/KType"),
                 ));
         if reads_arguments {
+            targets.push(*target);
+        }
+    }
+    targets
+}
+
+/// The external callees `ir` calls that are `kotlin.reflect.typeOf`, which the compiler realizes
+/// as an operation of its own.
+pub fn reflect_type_of_targets(
+    ir: &IrFile,
+    callables: &super::CheckedBackendCallables,
+) -> Vec<ExternalCallableId> {
+    let mut seen = HashSet::default();
+    let mut targets = Vec::new();
+    for expression in &ir.exprs {
+        let IrExpr::Call { callee, .. } = expression else {
+            continue;
+        };
+        let Callee::External { target, .. } = &**callee else {
+            continue;
+        };
+        if seen.insert(*target)
+            && callables.callable(*target).is_some_and(|fact| {
+                fact.compiler_operation() == Some(super::BackendCompilerIntrinsic::TypeOf)
+            })
+        {
             targets.push(*target);
         }
     }

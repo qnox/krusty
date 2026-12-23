@@ -156,7 +156,7 @@ impl Backend for WasmBackend {
             // that entry.
             property_reference_values: true,
             number_reads: krusty::backend::number_reads::NumberReads::UnderFix,
-            target_calls: None,
+            target_calls: Some(krusty::backend::ktype_objects::realize),
         })
     }
 
