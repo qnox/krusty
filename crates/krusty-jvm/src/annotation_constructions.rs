@@ -450,6 +450,7 @@ mod tests {
                 members: vec![("value".into(), Ty::String)],
                 defaults: vec![None],
                 scopes: vec![None],
+                external: true,
             },
         );
 

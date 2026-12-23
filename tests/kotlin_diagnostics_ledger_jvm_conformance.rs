@@ -37,7 +37,7 @@ use rayon::prelude::*;
 
 use krusty::conformance::BoxJdkRoots;
 use krusty::diag::names::DiagnosticSeverity;
-use krusty::diag::{DiagnosticName, Severity};
+use krusty::diag::{DiagnosticKind, DiagnosticName, Severity};
 use krusty::kotlin_version::KotlinVersion;
 
 use super::box_inventory;
@@ -203,6 +203,9 @@ fn reported(
         for diagnostic in &file.diagnostics {
             let warning = diagnostic.severity == Severity::Warning;
             let name = match diagnostic.name {
+                None if diagnostic.kind == DiagnosticKind::InternalInvariant => {
+                    "<internal error>".to_string()
+                }
                 Some(name) => {
                     let spelling = name.as_str();
                     if disabled.excludes(spelling, warning) {
@@ -823,6 +826,7 @@ mod tests {
         ReportedDiagnostic {
             name,
             severity: Severity::Error,
+            kind: DiagnosticKind::Compiler,
             span: Span::new(lo, hi),
         }
     }

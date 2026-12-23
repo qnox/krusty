@@ -466,7 +466,7 @@ impl Emitter<'_> {
         // exception table's `from` is that `nop`. `visitTry` marks the line before `saveStackBeforeTry`
         // and its region's start label is bound, so that label stands right before the `nop`, with
         // the save stores ahead of the protected region and the restores inside `try` and `catch`.
-        self.mark_expression_start(expression, code);
+        self.write_start_site(expression, crate::line_numbers::visit_try, code);
         if saves_stack {
             code.save_stack_before_try();
         }
@@ -927,9 +927,8 @@ impl Emitter<'_> {
         } else {
             open.cont
         };
-        self.mark_expression_start(transfer, code);
+        self.write_start_site(transfer, crate::line_numbers::visit_break_continue, code);
         let transfer_line = code.current_line();
-        code.nop();
         let cleanup = self.emit_transfer_finalizers(open.finalizer_depth, code);
         if cleanup.survives {
             self.finish_loop_transfer(
