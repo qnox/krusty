@@ -111,7 +111,7 @@ impl Checker<'_> {
                         property,
                         receiver_identity,
                     ) {
-                        self.diags.error(
+                        self.diags.internal_error(
                             self.span(expression),
                             "selected enum-entry property has no declaring receiver",
                         );
@@ -912,7 +912,12 @@ impl Checker<'_> {
                 args,
                 arg_tys,
             },
-            SelectedParameters::new(&shape.params, &shape.params, None),
+            SelectedParameters::new(
+                CalleeDeclaration::Function(&selected.info),
+                &shape.params,
+                &shape.params,
+                None,
+            ),
             &shape.call_sig,
             None,
         ) {
@@ -1029,7 +1034,7 @@ impl Checker<'_> {
             },
             result_constraint,
         ) else {
-            self.diags.error(
+            self.diags.internal_error(
                 self.call_callee_name_span(call),
                 "the selected invoke operator is not applicable to the completed arguments"
                     .to_string(),
@@ -1050,7 +1055,7 @@ impl Checker<'_> {
             .as_deref()
             != Some(argument_parameters)
         {
-            self.diags.error(
+            self.diags.internal_error(
                 self.call_callee_name_span(call),
                 "the selected invoke operator changed its argument mapping".to_string(),
             );
@@ -1090,7 +1095,18 @@ impl Checker<'_> {
                 args,
                 arg_tys,
             },
-            SelectedParameters::new(&validation_params, &validation_params, None),
+            SelectedParameters::new(
+                CalleeDeclaration::Signature(CalleeSignature {
+                    name: "invoke",
+                    params: &validation_params,
+                    call_sig: &candidate.call_sig,
+                    context_count: 0,
+                    ret: candidate.ret,
+                }),
+                &validation_params,
+                &validation_params,
+                None,
+            ),
             &candidate.call_sig,
             None,
         ) {
@@ -1425,7 +1441,12 @@ impl Checker<'_> {
                             args,
                             arg_tys,
                         },
-                        SelectedParameters::new(&shape.params, &shape.params, None),
+                        SelectedParameters::new(
+                            CalleeDeclaration::Function(&selected.info),
+                            &shape.params,
+                            &shape.params,
+                            None,
+                        ),
                         &shape.call_sig,
                         None,
                     ) {
@@ -1618,7 +1639,12 @@ impl Checker<'_> {
                             args,
                             arg_tys,
                         },
-                        SelectedParameters::new(&shape.params, &shape.params, None),
+                        SelectedParameters::new(
+                            CalleeDeclaration::Function(&selected.info),
+                            &shape.params,
+                            &shape.params,
+                            None,
+                        ),
                         &shape.call_sig,
                         None,
                     ) {

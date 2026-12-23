@@ -30,6 +30,9 @@ pub(super) struct Body {
     protected_starts: HashSet<LabelId>,
     protected_ends: HashSet<LabelId>,
     handlers: HashSet<LabelId>,
+    /// Labels the code generator placed that nothing names: unused labels go before the rules
+    /// match, but the first sweep sees them.
+    unnamed_labels: HashSet<LabelId>,
 }
 
 impl Body {
@@ -87,6 +90,7 @@ impl Body {
             protected_starts,
             protected_ends,
             handlers,
+            unnamed_labels: method.unnamed_labels.iter().copied().collect(),
         }
     }
 
@@ -196,6 +200,11 @@ impl Body {
                     && !self.protected_ends.contains(label)
                     && !self.handlers.contains(label)
             })
+    }
+
+    /// Whether `label` is one the code generator placed that nothing names.
+    pub(super) fn is_unnamed_label(&self, label: LabelId) -> bool {
+        self.unnamed_labels.contains(&label)
     }
 
     /// Whether kotlinc's `processLabels` keeps this label before temporary elimination. Labels

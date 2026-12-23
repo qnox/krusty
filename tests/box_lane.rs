@@ -538,10 +538,14 @@ fn open_klib_inputs(
         let native_target = krusty_native::NativeTarget::host()
             .ok_or_else(|| "the host has no Native target".to_string())?;
         let inputs = libraries.into_iter().chain(platform).collect::<Vec<_>>();
-        return krusty_native::NativeKlibInputs::open(
+        let platform_libraries =
+            krusty_native::PlatformLibraries::prebuilt(profile.release(), native_target)
+                .map_err(|error| error.to_string())?;
+        return krusty_native::NativeKlibInputs::open_with_platform(
             &inputs,
             native_target,
             krusty_native::signature_link(profile),
+            &platform_libraries,
         )
         .map(krusty_native::NativeKlibInputs::into_parts)
         .map_err(|error| error.to_string());
@@ -1782,6 +1786,23 @@ fn lane_outcome(
     if let Some(reason) = lane.harness_limitation(&source) {
         return Outcome::Harness(reason.to_string());
     }
+    // A case the quirks table declares as exercising a quirk compiles with that quirk fixed:
+    // reproducing it would make kotlinc's own exception (or other defect answer) the expected one.
+    let source = match krusty::kotlin_version::Quirk::covering_corpus_case(&file.to_string_lossy())
+        .filter(|quirk| {
+            quirk
+                .platforms()
+                .contains(&lane.test_target().kotlinc_platform())
+        }) {
+        Some(quirk) => {
+            let directive = match quirk.kind() {
+                krusty::kotlin_version::QuirkKind::Defect => "FIX_KOTLINC_DEFECTS",
+                _ => "JVM_PLATFORM_BEHAVIOR",
+            };
+            format!("// {directive}: {}\n{source}", quirk.name())
+        }
+        None => source,
+    };
     let source = match lane.test_target() {
         TestTarget::WasmJs | TestTarget::WasmWasi => {
             match krusty::conformance::with_wasm_additional_sources(&source, file) {

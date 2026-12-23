@@ -98,6 +98,8 @@ pub(super) fn declared_field_access(c: &IrClass, field_index: usize, is_static: 
         } else {
             0
         }
+        // An atomic's field is read and written atomically, which a JVM field is when volatile.
+        | if field.is_atomic() { 0x0040 } else { 0 }
         | annotated_field_modifiers(annotations)
 }
 

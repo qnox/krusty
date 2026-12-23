@@ -457,7 +457,7 @@ impl Checker<'_> {
                     self.enum_entry_property_declaration(d, entry_index as u32, field as u32)
                 else {
                     self.diags
-                        .error(bp.span, "enum-entry property has no active declaration");
+                        .internal_error(bp.span, "enum-entry property has no active declaration");
                     continue;
                 };
                 let selected_property = super::EnumEntryProperty {
@@ -759,7 +759,7 @@ impl Checker<'_> {
                     let Some(selected_property) =
                         self.enum_entry_property_for(d, entry_index as u32, field as u32)
                     else {
-                        self.diags.error(
+                        self.diags.internal_error(
                             property.span,
                             "enum-entry property has no active declaration",
                         );

@@ -491,6 +491,17 @@ impl SymbolSource for KlibLibraries {
         self.bodies.runtime_exports(&self.runtime_exports)
     }
 
+    fn klib_overridden_callables(
+        &self,
+        identity: &crate::libraries::KlibDependencyCallable,
+    ) -> Vec<crate::libraries::KlibDependencyCallable> {
+        self.bodies
+            .overridden_callables(identity)
+            .into_iter()
+            .map(|overridden| self.bodies.linked(overridden))
+            .collect()
+    }
+
     fn is_platform_stdlib_dependency(
         &self,
         identity: &crate::libraries::KlibDependencyCallable,

@@ -846,10 +846,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "krusty-artifacts"
+version = "0.0.1"
+
+[[package]]
 name = "krusty-build"
 version = "0.0.1"
 dependencies = [
  "krusty",
+ "krusty-artifacts",
  "krusty-native",
  "krusty-test-support",
  "libc",

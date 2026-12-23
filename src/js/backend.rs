@@ -36,7 +36,7 @@ impl Backend for JsBackend {
             &mut file.ir,
             crate::backend::local_properties::MemberAccess::ResolvedByAccessor,
         ) {
-            diags.error(
+            diags.internal_error(
                 crate::diag::Span::new(0, 0),
                 format!("internal error: cannot realize checked JS property access for {target:?}"),
             );

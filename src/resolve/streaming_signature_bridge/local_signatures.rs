@@ -449,7 +449,7 @@ fn publish_checked_local_signatures_selected(
         declaration: DeclarationId,
         transient: DeclId,
         class: &ClassDecl,
-    ) -> Option<Vec<(Ty, crate::fir::ResolvedInterfaceDelegateSource)>> {
+    ) -> Option<Vec<super::super::interface_delegation::InterfaceDelegationInput>> {
         let anonymous_construction =
             file.anonymous_object_classes
                 .iter()
@@ -510,7 +510,13 @@ fn publish_checked_local_signatures_selected(
                     }
                     None => crate::fir::ResolvedInterfaceDelegateSource::ConstructorBodyInitializer,
                 };
-                Some((interface, source))
+                Some(
+                    super::super::interface_delegation::InterfaceDelegationInput {
+                        interface,
+                        source,
+                        delegate_line: file.expr_line(delegation.value),
+                    },
+                )
             })
             .collect()
     }
@@ -2293,7 +2299,7 @@ fn publish_checked_local_signatures_selected(
     for (declaration, classifier, delegations) in deferred_interface_delegations {
         let delegations = delegations
             .into_iter()
-            .map(|(interface, delegate_source)| {
+            .map(|delegation| {
                 let resolved = match table {
                     Some(table) => {
                         super::super::interface_delegation::resolve_interface_delegation(
@@ -2301,8 +2307,7 @@ fn publish_checked_local_signatures_selected(
                             index,
                             source.raw(),
                             classifier,
-                            interface,
-                            delegate_source,
+                            delegation,
                         )
                     }
                     None => super::super::interface_delegation::resolve_streamed_interface_delegation(
@@ -2310,13 +2315,14 @@ fn publish_checked_local_signatures_selected(
                         index,
                         source.raw(),
                         classifier,
-                        interface,
-                        delegate_source,
+                        delegation,
                     ),
                 };
                 crate::trace_compiler!(
                     "signature",
-                    "local interface delegation declaration={declaration:?} classifier={classifier} interface={interface:?} source={delegate_source:?} resolved={}",
+                    "local interface delegation declaration={declaration:?} classifier={classifier} interface={:?} source={:?} resolved={}",
+                    delegation.interface,
+                    delegation.source,
                     resolved.is_some(),
                 );
                 resolved

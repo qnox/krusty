@@ -39,7 +39,7 @@ impl EmittedShape for Emitter<'_> {
                 arg,
                 ..
             } => {
-                self.non_null_cast_check(*arg, self.value_ty(*arg))
+                self.non_null_cast_check(operation, *arg, self.value_ty(*arg))
                     != super::type_operation_emission::NonNullCastCheck::Temporary
             }
             _ => true,

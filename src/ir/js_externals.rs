@@ -9,12 +9,20 @@ pub enum IrJsExternalType {
     Reference {
         nullable: bool,
     },
-    /// A Kotlin function value the host calls as a JavaScript function. The declared Kotlin
-    /// function type of the operand names its parameter and result types, each of which crosses
-    /// as `Kotlin`.
+    /// A Kotlin function value the host calls as a JavaScript function. `callback` indexes the
+    /// declaration's `callbacks`, which say how each parameter and the result of the function
+    /// cross.
     Function {
         nullable: bool,
+        callback: u32,
     },
+}
+
+/// How the parameters and the result of a Kotlin function value cross when the host calls it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IrJsExternalCallback {
+    pub parameters: Vec<IrJsExternalType>,
+    pub result: IrJsExternalType,
 }
 
 impl IrJsExternalType {
@@ -63,4 +71,9 @@ pub struct IrJsExternal {
     pub operation: IrJsExternalOperation,
     pub parameters: Vec<IrJsExternalType>,
     pub result: IrJsExternalType,
+    /// The function values the operands cross as, by `Function::callback`.
+    pub callbacks: Vec<IrJsExternalCallback>,
+    /// The package of the external declaration, which qualifies the class kotlinc-wasm gives a
+    /// function value that wraps a JavaScript function this declaration passes.
+    pub package: Vec<String>,
 }
