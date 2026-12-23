@@ -1033,6 +1033,15 @@ pub struct KlibIrFunction {
 }
 
 impl KlibIrFunction {
+    /// Whether a value parameter of this function serializes a default a call may leave it to.
+    pub fn declares_default(&self) -> bool {
+        self.context_parameters
+            .iter()
+            .chain(&self.extension_receiver)
+            .chain(&self.regular_parameters)
+            .any(|parameter| parameter.default_value.is_some())
+    }
+
     pub(crate) fn is_primary_constructor(&self) -> bool {
         const PRIMARY: u64 = 1 << 15;
         self.constructor && self.base.flags & PRIMARY != 0

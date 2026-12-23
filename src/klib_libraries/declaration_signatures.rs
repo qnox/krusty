@@ -109,6 +109,8 @@ pub(super) struct LoadedProperty {
     pub(super) getter_member: Option<crate::libraries::CStructMember>,
     /// The struct member the setter writes in place.
     pub(super) setter_member: Option<crate::libraries::CStructMember>,
+    /// The C function whose result the getter of a top-level interop property dereferences.
+    pub(super) getter_dereference: Option<crate::libraries::DirectCFunction>,
     pub(super) compiled_getter: Option<Arc<KlibCompiledFunctionParameters>>,
     pub(super) compiled_setter: Option<Arc<KlibCompiledFunctionParameters>>,
 }
@@ -224,6 +226,11 @@ pub(super) fn load_package_property(
         compiled,
     )?;
     loaded.module = module.map(str::to_owned);
+    loaded.getter_dereference = super::direct_c_calls::authenticate_dereference(
+        package,
+        native_interop_library,
+        &loaded.declaration,
+    )?;
     Ok(loaded)
 }
 
@@ -367,6 +374,7 @@ pub(super) fn load_property(
         compiler_builtin_owner: false,
         getter_member,
         setter_member,
+        getter_dereference: None,
         compiled_getter,
         compiled_setter,
         declaration,

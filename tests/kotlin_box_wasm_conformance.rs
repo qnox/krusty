@@ -1457,6 +1457,28 @@ fn wasm_library_builds_an_object_literal_through_a_private_setup_runs() {
 }
 
 #[test]
+fn wasm_library_constructs_a_private_class_taking_a_private_class_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyConstructsPrivateClassTakingPrivateClass.kt"
+    );
+    let stem = "DependencyConstructsPrivateClassTakingPrivateClass";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the private class parameter module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library construction of a private class taking a private class on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn wasm_library_annotation_class_instance_check_runs() {
     let source = include_str!("box_regressions/multimodule/dependencyAnnotationInstanceCheck.kt");
     let stem = "dependencyAnnotationInstanceCheck";
@@ -1828,6 +1850,27 @@ fn wasm_library_bound_adapter_binds_the_extension_receiver_runs() {
             lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
             Outcome::Pass,
             "a bound adapter over an extension receiver on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
+fn wasm_library_constructs_a_private_class_leaving_defaults_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodyConstructsClassLeavingDefaults.kt");
+    let stem = "DependencyBodyConstructsClassLeavingDefaults";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the construction leaving defaults");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a construction of a private class leaving defaults on {}",
             target.name()
         );
     }

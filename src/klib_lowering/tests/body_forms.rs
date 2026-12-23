@@ -698,6 +698,31 @@ fn a_nullable_function_value_without_a_null_proof_is_not_invoked() {
 }
 
 #[test]
+fn a_branch_value_read_after_its_null_test_failed_narrows_as_source_does() {
+    for (origin, source) in [
+        (
+            "IF",
+            "fun f(a: String?): String {\n return if (a == null) \"x\" else a\n}\n",
+        ),
+        (
+            "WHEN",
+            "fun f(a: String?): String {\n return when {\n a == null -> \"x\"\n else -> a\n }\n}\n",
+        ),
+    ] {
+        let demo = demo(&[("f", &[T::NullableString], T::String)], |_, body| {
+            let checked = body.param(0);
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            let condition = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
+            let absent = body.string("x");
+            let present = body.param(0);
+            let value = body.when_(origin, vec![(condition, absent)], present, T::String);
+            Some(vec![body.ret(value)])
+        });
+        assert_eq!(lowered_f(&demo), source_body(source, "f", 1), "{origin}");
+    }
+}
+
+#[test]
 fn a_nullable_function_value_under_a_null_proof_invokes_as_source_does() {
     let parameter = demo(&[("f", &[T::NullableFunction0Int], T::Int)], |_, body| {
         let checked = body.param(0);

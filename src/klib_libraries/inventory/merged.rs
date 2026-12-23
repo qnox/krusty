@@ -487,6 +487,22 @@ impl MergedPackage {
             .flatten()
     }
 
+    /// The getters of `module`'s top-level properties that read a C global through the address a
+    /// C function returns. An interop library declares them in its metadata alone: it
+    /// serializes no IR for them.
+    pub(super) fn dereferencing_getter_signatures<'a>(
+        &'a self,
+        module: &'a str,
+    ) -> impl Iterator<Item = KlibAccessorIdSignature> + 'a {
+        self.properties
+            .values()
+            .flatten()
+            .filter(move |property| {
+                property.getter_dereference.is_some() && property.module.as_deref() == Some(module)
+            })
+            .map(|property| property.getter.clone())
+    }
+
     /// The classes of the Native interop library `module`, each with its direct supertypes. The
     /// library serializes no IR for them, so a member one inherits is found through these.
     pub(super) fn interop_class_supertypes<'a>(

@@ -209,7 +209,7 @@ impl ExternalIdentities {
                         &loaded.type_parameters,
                     ),
                 },
-                direct_c_function: None,
+                direct_c_function: loaded.getter_dereference.clone(),
                 synthetic_parameters: Box::default(),
                 target_scheme: None,
                 composable_parameters: Default::default(),
