@@ -8,6 +8,7 @@
 //! declaration the construction calls like any other call in the file.
 
 use super::target_calls::TargetCallFacts;
+use super::CommonIrPreparationError;
 use crate::fir::ExternalCallableId;
 use crate::fx_hash::HashSet;
 use crate::ir::{Callee, ExprId, IrCheckedSubstitution, IrConst, IrExpr, IrFile, IrIntrinsic};
@@ -15,7 +16,10 @@ use crate::resolve::KTypeConstruction;
 use crate::types::{type_name, Ty, TyKind};
 
 /// Replace each `typeOf` call of `ir` by the construction of the `KType` it names.
-pub fn realize(ir: &mut IrFile, facts: &TargetCallFacts<'_>) -> Result<(), String> {
+pub fn realize(
+    ir: &mut IrFile,
+    facts: &TargetCallFacts<'_>,
+) -> Result<(), CommonIrPreparationError> {
     let Some(construction) = facts.ktype_construction else {
         return Ok(());
     };
@@ -30,18 +34,14 @@ pub fn realize(ir: &mut IrFile, facts: &TargetCallFacts<'_>) -> Result<(), Strin
             let Some(ty) = type_of_argument(ir, facts, expression) else {
                 continue;
             };
-            if ty.mentions_ty_param() {
-                // A reified parameter of an inline template stays for its call site's
-                // specialization.
-                continue;
-            }
             let result = ir.checked_type(expression);
             let built = Builder {
                 ir,
                 construction,
                 classifiers: facts.classifiers,
             }
-            .ktype(ty)?;
+            .ktype(ty)
+            .map_err(CommonIrPreparationError::Decline)?;
             let replacement = ir.expr(built).clone();
             ir.exprs[expression as usize] = replacement;
             if let Some(result) = result {
@@ -99,9 +99,9 @@ impl Builder<'_> {
             TyKind::DefinitelyNotNull(inner) => return self.ktype(inner),
             _ => (ty, false),
         };
-        let (classifier, arguments) = match inner.kind() {
-            TyKind::TyParam(..) => {
-                return Err("`typeOf` of a type parameter".into());
+        let (classifier, arguments): (ExprId, Vec<ExprId>) = match inner.kind() {
+            TyKind::TyParam(parameter, _) => {
+                (self.type_parameter(parameter, nullable)?, Vec::new())
             }
             TyKind::Obj(name, arguments) => {
                 if let Some(class) = self.ir.class_id_by_name(name) {
@@ -117,7 +117,7 @@ impl Builder<'_> {
                     .iter()
                     .map(|argument| self.projection(*argument))
                     .collect::<Result<Vec<_>, _>>()?;
-                (Ty::obj_name(name), arguments)
+                (self.class_literal(Ty::obj_name(name)), arguments)
             }
             TyKind::Fun(signature) => {
                 if signature.suspend {
@@ -130,21 +130,15 @@ impl Builder<'_> {
                     .chain(std::iter::once(&signature.ret))
                     .map(|argument| self.invariant(*argument))
                     .collect::<Result<Vec<_>, _>>()?;
-                (Ty::obj(&format!("kotlin/Function{arity}")), arguments)
+                (
+                    self.class_literal(Ty::obj(&format!("kotlin/Function{arity}"))),
+                    arguments,
+                )
             }
-            _ => (inner, Vec::new()),
+            _ => (self.class_literal(inner), Vec::new()),
         };
         let _ = self.classifiers;
-        let class_ty = Ty::obj("kotlin/reflect/KClass");
-        let classifier = self.add(
-            IrExpr::KClassLiteral {
-                classifier: Some(classifier),
-                value: None,
-                type_argument: false,
-            },
-            class_ty,
-        );
-        let arguments = self.list(arguments);
+        let arguments = self.list(Ty::obj("kotlin/reflect/KTypeProjection"), arguments);
         let nullable = self.add(IrExpr::Const(IrConst::Boolean(nullable)), Ty::Boolean);
         let ktype = &self.construction.ktype;
         let (internal, parameters, target) = (
@@ -164,6 +158,88 @@ impl Builder<'_> {
                 default_prefix_count: 0,
             },
             Ty::obj("kotlin/reflect/KType"),
+        ))
+    }
+
+    fn class_literal(&mut self, classifier: Ty) -> ExprId {
+        self.add(
+            IrExpr::KClassLiteral {
+                classifier: Some(classifier),
+                value: None,
+                type_argument: false,
+            },
+            Ty::obj("kotlin/reflect/KClass"),
+        )
+    }
+
+    /// The library's `KTypeParameter` for the declaration `parameter` names: its name, bounds,
+    /// variance, whether it is reified and the text naming its owner.
+    fn type_parameter(
+        &mut self,
+        parameter: crate::types::TyParamName,
+        nullable: bool,
+    ) -> Result<ExprId, String> {
+        let Some(construction) = self.construction.type_parameter.clone() else {
+            return Err("`typeOf` of a type parameter, which this library cannot describe".into());
+        };
+        if self.ir.type_parameter_has_recursive_bounds(parameter) {
+            let declared = self
+                .ir
+                .type_parameter_declaration(parameter)
+                .map(|d| d.name);
+            return Err(format!(
+                "a `typeOf` of a type parameter with recursive bounds: `{}{}`",
+                declared.unwrap_or_default(),
+                if nullable { "?" } else { "" }
+            ));
+        }
+        let declaration = self
+            .ir
+            .type_parameter_declaration(parameter)
+            .ok_or_else(|| format!("`typeOf` of the undeclared type parameter {parameter:?}"))?;
+        let name = declaration.name.to_string();
+        let mut bounds: Vec<Ty> = declaration.bounds.iter().map(|(bound, _)| *bound).collect();
+        let variance = match declaration.variance {
+            crate::types::TypeVariance::Invariant => "INVARIANT",
+            crate::types::TypeVariance::In => "IN",
+            crate::types::TypeVariance::Out => "OUT",
+        };
+        let reified = declaration.reified;
+        let container = self
+            .ir
+            .type_parameter_container(parameter)
+            .map_err(|error| format!("a type parameter's declaring container: {error}"))?
+            .unwrap_or_default();
+        if bounds.is_empty() {
+            bounds.push(Ty::nullable(Ty::obj("kotlin/Any")));
+        }
+        let string = Ty::obj("kotlin/String");
+        let name = self.add(IrExpr::Const(IrConst::String(name.into())), string);
+        let bounds = bounds
+            .into_iter()
+            .map(|bound| self.ktype(bound))
+            .collect::<Result<Vec<_>, _>>()?;
+        let bounds = self.list(Ty::obj("kotlin/reflect/KType"), bounds);
+        let variance = self.variance(variance);
+        let reified = self.add(IrExpr::Const(IrConst::Boolean(reified)), Ty::Boolean);
+        let container = self.add(IrExpr::Const(IrConst::String(container.into())), string);
+        let (internal, parameters, target) = (
+            construction.classifier,
+            construction.parameters.to_vec(),
+            construction.constructor,
+        );
+        Ok(self.add(
+            IrExpr::New {
+                internal,
+                args: vec![name, bounds, variance, reified, container],
+                ctor_params: Some(parameters.clone()),
+                declared_params: Some(parameters.into_boxed_slice()),
+                ctor_desc: None,
+                external_target: Some(target),
+                defaults: Box::new([]),
+                default_prefix_count: 0,
+            },
+            Ty::obj("kotlin/reflect/KTypeParameter"),
         ))
     }
 
@@ -232,9 +308,8 @@ impl Builder<'_> {
         )
     }
 
-    /// The `List<KTypeProjection>` of `projections`.
-    fn list(&mut self, projections: Vec<ExprId>) -> ExprId {
-        let element = Ty::obj("kotlin/reflect/KTypeProjection");
+    /// The `List<element>` of `projections`.
+    fn list(&mut self, element: Ty, projections: Vec<ExprId>) -> ExprId {
         let list_ty = Ty::obj_args("kotlin/collections/List", &[element]);
         let (function, args) = match projections.len() {
             0 => (self.construction.empty_list.clone(), Vec::new()),

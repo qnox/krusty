@@ -5,6 +5,7 @@
 //! target's rewrite works from those identities and the checked classifier facts alone.
 
 use super::{BackendClassifierSource, DependencyCallableSignature};
+use crate::backend::CommonIrPreparationError;
 use crate::fir::ExternalCallableId;
 use crate::fx_hash::HashSet;
 use crate::ir::{Callee, IrExpr, IrFile};
@@ -28,8 +29,9 @@ pub struct TargetCallFacts<'a> {
 }
 
 /// A target's rewrite of the calls it realizes itself in an emitted file's IR. An `Err` is a
-/// diagnostic of the program, not a compiler invariant.
-pub type TargetCallRealization = fn(&mut IrFile, &TargetCallFacts<'_>) -> Result<(), String>;
+/// diagnostic of the program ([`CommonIrPreparationError::Decline`]) or a failed invariant.
+pub type TargetCallRealization =
+    fn(&mut IrFile, &TargetCallFacts<'_>) -> Result<(), CommonIrPreparationError>;
 
 /// The objects a target's rewritten calls read once their type arguments are the classes given:
 /// what the dependency closure roots for them.

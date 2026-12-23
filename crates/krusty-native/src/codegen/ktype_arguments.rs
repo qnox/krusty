@@ -16,9 +16,13 @@ use krusty::types::Ty;
 
 /// The calls this target realizes itself: `typeOf` as a companion read and `KType.arguments` as a
 /// projection list built from the arrays of the receiver's `typeOf` object.
-pub fn realize_target_calls(ir: &mut IrFile, facts: &TargetCallFacts<'_>) -> Result<(), String> {
-    super::interop_type_of::realize(ir, facts)?;
-    realize(ir, facts)
+pub fn realize_target_calls(
+    ir: &mut IrFile,
+    facts: &TargetCallFacts<'_>,
+) -> Result<(), krusty::backend::CommonIrPreparationError> {
+    super::interop_type_of::realize(ir, facts)
+        .and_then(|()| realize(ir, facts))
+        .map_err(krusty::backend::CommonIrPreparationError::Invariant)
 }
 
 /// Replace each read of `KType.arguments` by the construction of the stdlib's projection list.
