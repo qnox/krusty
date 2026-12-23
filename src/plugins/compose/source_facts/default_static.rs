@@ -131,17 +131,14 @@ fn operator_call_is_static(
     else {
         return None;
     };
-    if facts
+    let stable_annotated = facts
         .source
         .checked
         .dependency_annotations(target)
         .iter()
-        .any(|annotation| *annotation == crate::types::type_name(STABLE))
-    {
-        return None;
-    }
+        .any(|annotation| *annotation == crate::types::type_name(STABLE));
     let declaration = facts.source.checked.dependency_callable(target)?;
-    if !declaration.owner.starts_with("kotlin/") {
+    if !stable_annotated && !is_declared_in_kotlin(declaration.owner) {
         return Some(false);
     }
     let result = ir.logical_type(expression)?;
@@ -154,6 +151,16 @@ fn operator_call_is_static(
         return Some(false);
     }
     all_static(ir, facts, dispatch_receiver.iter().chain(args).copied())
+}
+
+/// Whether `owner` is declared in a package whose root segment is `kotlin`, kotlinc's
+/// `fqName.topLevelName() == "kotlin"`.
+fn is_declared_in_kotlin(owner: crate::types::TypeName) -> bool {
+    let mut root = owner;
+    while let Some(parent) = root.parent() {
+        root = parent;
+    }
+    root.segment_ref() == "kotlin"
 }
 
 /// Whether every operand is static: `Some(false)` as soon as one certainly is not.
