@@ -611,6 +611,32 @@ fn native_class_member_overriding_an_interface_member_dispatches_virtually() {
 }
 
 #[test]
+fn native_array_list_ensure_capacity_grows_its_storage() {
+    let source = include_str!("box_regressions/arrayListEnsureCapacityGrowth.kt");
+    expect_native_klib_box(source, "nativeArrayListEnsureCapacityGrowth");
+}
+
+/// PLATFORM-SPECIFIC: only on Native is a built list an `ArrayList` (on the JVM `buildList`
+/// returns a `ListBuilder`, so the cast fails there). Kotlin/Native's `ArrayList.ensureCapacity`
+/// never checks mutability, unlike its writers: it returns early for a request the storage
+/// satisfies and otherwise registers a modification and grows. A built list therefore accepts the
+/// call while it still refuses a write.
+#[test]
+fn native_ensure_capacity_on_a_built_array_list_does_not_check_mutability() {
+    let source = "fun box(): String {\n\
+         \x20   val built = buildList<Int> { add(1) } as ArrayList<Int>\n\
+         \x20   built.ensureCapacity(1000)\n\
+         \x20   try {\n\
+         \x20       built.add(2)\n\
+         \x20       return \"a built list accepted a write\"\n\
+         \x20   } catch (e: UnsupportedOperationException) {\n\
+         \x20   }\n\
+         \x20   return if (built.size == 1 && built[0] == 1) \"OK\" else \"content ${built.size}\"\n\
+         }\n";
+    expect_native_only_box(source, "nativeEnsureCapacityOnBuiltList");
+}
+
+#[test]
 fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyConstructsPrivateClassBelowDependencyClass.kt"
@@ -3487,5 +3513,16 @@ fn a_native_library_references_a_private_nested_class_constructor() {
             "box_regressions/multimodule/DependencyReferencesAPrivateNestedClassConstructor.kt"
         ),
         "DependencyReferencesAPrivateNestedClassConstructor",
+    );
+}
+
+/// `Nothing::class` has no instance to read a descriptor from, but Kotlin/Native still answers a
+/// class literal of it: equal to itself and distinct from other classes. The program is the
+/// portable regression every backend runs, which the JVM oracle checks first.
+#[test]
+fn native_a_class_literal_of_nothing_is_its_own_class() {
+    expect_native_klib_box(
+        include_str!("box_regressions/NothingClassLiteral.kt"),
+        "nativeNothingClassLiteral",
     );
 }

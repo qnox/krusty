@@ -106,6 +106,56 @@ fn an_operand_saved_under_a_new_object_matches_kotlinc() {
     );
 }
 
+/// A library inline call that takes a lambda and loops, as an argument after another operand. The
+/// caller's operand stays on the stack while the call's arguments are stored; FixStack then saves
+/// it above every local and restores it under the result.
+const LAMBDA_ARGUMENT_BYTES: &str = "fun plus2(a: Int, b: Int): Int = a + b\n\
+    \n\
+    fun summed(a: Int, l: List<Int>): Int = plus2(a, l.sumOf { it + 1 })\n\
+    \n\
+    fun folded(a: Int, l: List<Int>): Int = plus2(a, l.fold(0) { s, x -> s + x })\n\
+    \n\
+    fun counted(a: Int, l: List<Int>): Int = plus2(a, l.count { it > 1 })\n";
+
+/// The loop-bearing call is the receiver of another call, in an operand position after the
+/// receiver of an operator: the saved word is the operator's receiver.
+const LAMBDA_RECEIVER_BYTES: &str =
+    "fun merged(m: Map<String, Any>, vararg pairs: Pair<String, Any?>): Map<String, Any> =\n\
+    \x20   m + pairs.mapNotNull { (k, v) -> v?.let { k to it } }.toMap()\n\
+    \n\
+    fun sizeAfter(a: Int, l: List<Int>): Int = a + l.map { it + 1 }.size\n";
+
+const LAMBDA_CONSTRUCTOR_BYTES: &str = "class W(val id: Int, val n: Int)\n\
+    \n\
+    fun build(id: Int, l: List<Int>): W = W(id, l.sumOf { it * 2 })\n";
+
+#[test]
+fn an_operand_saved_under_a_looping_library_lambda_call_matches_kotlinc() {
+    common::assert_class_code_matches_kotlinc(
+        "InlineSpillLambdaArgument",
+        LAMBDA_ARGUMENT_BYTES,
+        "InlineSpillLambdaArgumentKt",
+    );
+}
+
+#[test]
+fn an_operand_saved_under_a_looping_call_chain_matches_kotlinc() {
+    common::assert_class_code_matches_kotlinc(
+        "InlineSpillLambdaReceiver",
+        LAMBDA_RECEIVER_BYTES,
+        "InlineSpillLambdaReceiverKt",
+    );
+}
+
+#[test]
+fn an_operand_saved_under_a_new_object_and_a_looping_lambda_call_matches_kotlinc() {
+    common::assert_class_code_matches_kotlinc(
+        "InlineSpillLambdaConstructor",
+        LAMBDA_CONSTRUCTOR_BYTES,
+        "InlineSpillLambdaConstructorKt",
+    );
+}
+
 /// A reified inline body with a try/catch and no lambda, compiled by kotlinc as a dependency.
 const CATCHING_LIB: &str = "package lib\n\
     \n\
@@ -141,5 +191,32 @@ fn a_catching_reified_inline_body_after_a_pushed_argument_runs() {
         )
         .as_deref(),
         Some("OK")
+    );
+}
+
+/// A suspension inside an inline call's operand: the caller's stack is saved after the call's own
+/// operands are bound, so the captured `var` of the lambda argument is loaded and stored before the
+/// receiver of the assignment is saved.
+const CAPTURED_VAR_SUSPEND_ASSIGNMENT: &str = "import kotlin.coroutines.*\n\
+    \n\
+    class Runner {\n\
+    \x20   fun run(): Int {\n\
+    \x20       var waiting: Continuation<Int>? = null\n\
+    \x20       var result = 0\n\
+    \x20       val body: suspend () -> Unit = {\n\
+    \x20           result = suspendCoroutine<Int> { waiting = it } + 1\n\
+    \x20       }\n\
+    \x20       body.startCoroutine(Continuation(EmptyCoroutineContext) { })\n\
+    \x20       waiting!!.resume(41)\n\
+    \x20       return result\n\
+    \x20   }\n\
+    }\n";
+
+#[test]
+fn a_suspension_in_an_inline_call_saves_the_stack_after_the_calls_operands() {
+    common::assert_class_code_matches_kotlinc(
+        "InlineSuspensionOperandOrder",
+        CAPTURED_VAR_SUSPEND_ASSIGNMENT,
+        "Runner$run$body$1",
     );
 }
