@@ -446,6 +446,10 @@ impl SymbolSource for KlibLibraries {
         Some(contract)
     }
 
+    fn publishes_klib_class(&self, classifier: crate::types::TypeName) -> bool {
+        self.inventory.class_body_contract(classifier).is_some()
+    }
+
     fn external_callable(
         &self,
         identity: crate::fir::ExternalCallableId,
