@@ -14,42 +14,22 @@ fn in_place_inline_only_arguments_match_kotlinc_bytes() {
 
 #[test]
 fn class_const_in_inline_only_call_matches_kotlinc_bytes() {
-    let source = r#"
-fun appendClass(sb: StringBuilder) {
-    sb.appendLine(java.lang.String::class.java)
-}
-
-fun box(): String {
-    val sb = StringBuilder()
-    appendClass(sb)
-    return if (sb.toString().contains("java.lang.String")) "OK" else "Fail"
-}
-"#;
-    let classes = common::classes_against_kotlinc_module(&[("ClassConstInlineOnly.kt", source)]);
+    let source = include_str!("box_regressions/classConstInPlaceInlineOnlyArgument.kt");
+    let classes = common::classes_against_kotlinc_module(&[(
+        "ClassConstInPlaceInlineOnlyArgument.kt",
+        source,
+    )]);
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
 
 #[test]
 fn enum_value_of_in_inline_only_calls_matches_kotlinc_bytes() {
-    let source = r#"
-enum class Choice {
-    ALPHA,
-    BETA,
-}
-
-inline fun <reified T : Enum<T>> appendEnumValueOf(sb: StringBuilder) {
-    sb.appendLine(enumValueOf<T>("ALPHA"))
-}
-
-fun box(): String {
-    val sb = StringBuilder()
-    sb.appendLine(enumValueOf<Choice>("ALPHA"))
-    appendEnumValueOf<Choice>(sb)
-    return if (sb.toString() == "ALPHA\nALPHA\n") "OK" else "Fail"
-}
-"#;
-    let classes = common::classes_against_kotlinc_module(&[("EnumValueOfInlineOnly.kt", source)]);
+    let source = include_str!("box_regressions/enumValueOfInPlaceInlineOnlyArguments.kt");
+    let classes = common::classes_against_kotlinc_module(&[(
+        "EnumValueOfInPlaceInlineOnlyArguments.kt",
+        source,
+    )]);
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
