@@ -76,25 +76,6 @@ impl Body<'_> {
         else {
             return Err("an emitted dependency call without a checked external identity".into());
         };
-        if let Some(source) = self.ir.suspend_call_declarations.get(&site) {
-            let logical_result = self
-                .ir
-                .suspend_calls
-                .get(&site)
-                .copied()
-                .ok_or_else(|| "a CPS dependency call without a logical result".to_string())?;
-            let signature = self
-                .calls
-                .signature(*target)
-                .ok_or_else(|| "a CPS dependency call without an exported signature".to_string())?;
-            krusty::backend::authenticate_dependency_coroutine_call(
-                source,
-                callee,
-                logical_result,
-                signature,
-            )
-            .map_err(str::to_owned)?;
-        }
         let default_entry = match self.calls.external_default(*target) {
             _ if defaults.is_empty() => None,
             Some(entry) => Some(entry),
@@ -117,20 +98,49 @@ impl Body<'_> {
         // A call leaving arguments out goes through the default provider's entry, so its operands
         // and result take that declaration's own ABI: an override's can differ from the inherited
         // declaration's when the class it inherits from is generic.
-        let signature = match default_entry {
-            Some(_) => self.calls.external_default_signature(*target),
-            None => self.calls.signature(*target),
-        }
-        .ok_or_else(|| "an emitted dependency without its declared signature".to_owned())?
-        .clone();
-        if self
+        let own_signature = self
             .calls
             .signature(*target)
-            .is_none_or(|own| own.parameters().len() != signature.parameters().len())
-        {
+            .ok_or_else(|| "an emitted dependency without its declared signature".to_owned())?
+            .clone();
+        let signature = match default_entry {
+            Some(_) => self
+                .calls
+                .external_default_signature(*target)
+                .ok_or_else(|| {
+                    "an emitted dependency default entry without its declared signature".to_owned()
+                })?
+                .clone(),
+            None => own_signature.clone(),
+        };
+        if own_signature.parameters().len() != signature.parameters().len() {
             return Err(
                 "an inherited default provider whose operands disagree with its override".into(),
             );
+        }
+        if let Some(source) = self.ir.suspend_call_declarations.get(&site) {
+            let logical_result = self
+                .ir
+                .suspend_calls
+                .get(&site)
+                .copied()
+                .ok_or_else(|| "a CPS dependency call without a logical result".to_string())?;
+            krusty::backend::authenticate_dependency_coroutine_call(
+                source,
+                callee,
+                logical_result,
+                &own_signature,
+            )
+            .map_err(str::to_owned)?;
+            if default_entry.is_some() {
+                krusty::backend::authenticate_dependency_coroutine_call(
+                    source,
+                    callee,
+                    logical_result,
+                    &signature,
+                )
+                .map_err(str::to_owned)?;
+            }
         }
         let callable = self
             .callables
@@ -218,6 +228,7 @@ impl Body<'_> {
                 "a dependency export whose declared operand count disagrees with its call".into(),
             );
         }
+        let coroutine = signature.has_coroutine_abi();
         // The operands the call supplies, at their declared positions. Only a value parameter
         // whose declaration owns a default is omitted, so it follows the contexts and receiver.
         let omitted = call
@@ -229,10 +240,27 @@ impl Body<'_> {
                         .klib_body_parameter_defaults
                         .map(|defaults| defaults.as_slice()),
                     declared: declared.len(),
+                    coroutine,
                 },
             )
             .map_err(str::to_owned)?;
-        let abi = declared;
+        // A member's receiver leads its operands and a suspend declaration's continuation ends
+        // them; a default-argument entry places the omission masks before that continuation.
+        let ((arguments, continuation_argument), (abi, continuation_abi)) =
+            if default_entry.is_some() && coroutine {
+                let (&continuation, arguments) = arguments.split_last().ok_or_else(|| {
+                    "a CPS dependency default call without its continuation".to_owned()
+                })?;
+                let (&continuation_ty, abi) = declared.split_last().ok_or_else(|| {
+                    "a CPS dependency default signature without its continuation".to_owned()
+                })?;
+                (
+                    (arguments, Some(continuation)),
+                    (abi, Some(continuation_ty)),
+                )
+            } else {
+                ((arguments, None), (declared, None))
+            };
         // A member's receiver leads its operands but is not one of the parameters an omission
         // mask covers, so the masks number the parameters after it.
         let receiver_operands = call.unmasked_receiver_operands();
@@ -329,6 +357,11 @@ impl Body<'_> {
                     masked.iter().copied(),
                 ) {
                     self.code.i32_const(mask as i32);
+                }
+                if let (Some(continuation), Some(continuation_ty)) =
+                    (continuation_argument, continuation_abi)
+                {
+                    self.argument(continuation, continuation_ty)?;
                 }
                 self.code.call(entry);
             }

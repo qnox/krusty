@@ -80,6 +80,10 @@ pub struct FunctionFacts {
     /// inlines (a parameter that is not `noinline`), kept as an operand instead of converted to a
     /// function value. A lambda a call receives as a value keeps this unset.
     pub inlined_by_callee: bool,
+    /// Whether this static function stands for a member of a class the target realizes: it takes
+    /// the member's dispatch receiver as its first parameter, so a call of the member reaches it
+    /// with the receiver ahead of the arguments.
+    pub forwards_receiver: bool,
 }
 
 impl FunctionFacts {
@@ -106,6 +110,7 @@ impl FunctionFacts {
         );
         self.debug_locals |= source.debug_locals;
         self.inlined_by_callee |= source.inlined_by_callee;
+        self.forwards_receiver |= source.forwards_receiver;
     }
 }
 

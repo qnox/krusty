@@ -22,7 +22,8 @@ fn super_callables_of(libraries: &KlibLibraries, function: &str) -> Vec<Vec<Stri
         .expect("the provider realizes the function");
     let selected = callable.klib_body_callable().expect("signed function");
     let body =
-        crate::klib_lowering::emitted_body(libraries.declaration_bodies(), selected.identity());
+        crate::klib_lowering::emitted_body(libraries.declaration_bodies(), selected.identity())
+            .unwrap();
     body.super_callables
         .iter()
         .map(|target| match &target.declaration {
