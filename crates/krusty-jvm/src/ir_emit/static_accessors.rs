@@ -507,6 +507,31 @@ pub(super) fn replan(
     *env.run.static_accessor_plan.borrow_mut() = plan;
 }
 
+/// Whether `class` is lowered with a facade function: written in one, directly or through the
+/// members of the local classes between. `None` is the facade itself.
+fn in_facade_function_code(ir: &IrFile, class: Option<usize>) -> bool {
+    let mut class = class;
+    for _ in 0..=ir.classes.len() {
+        let Some(index) = class else {
+            return true;
+        };
+        let Some(
+            krusty::ir::IrEnclosure::Function(function) | krusty::ir::IrEnclosure::Lambda(function),
+        ) = ir.classes[index].enclosure
+        else {
+            return false;
+        };
+        match ir.class_method_owners.get(&function) {
+            None => return true,
+            Some(owners) => match owners.first() {
+                Some(&owner) => class = Some(owner as usize),
+                None => return false,
+            },
+        }
+    }
+    false
+}
+
 /// Find every accessor the file's code needs, ordered by the source position of its first use,
 /// the order kotlinc's lowering meets them in. A reference carrier's uses count where the
 /// reference is written, since that is where kotlinc lowers its body.
@@ -627,19 +652,9 @@ pub(super) fn plan(
             .collect::<HashMap<_, _>>()
     };
     // kotlinc lowers a class written inside a facade function with that function, so such a class
-    // is part of the facade's own code; a class the file declares at the top, or in another class,
-    // is lowered before it.
-    let in_facade_code = |class: Option<usize>| {
-        class.is_none_or(|class| {
-            matches!(
-                ir.classes[class].enclosure,
-                Some(
-                    krusty::ir::IrEnclosure::Function(function)
-                        | krusty::ir::IrEnclosure::Lambda(function)
-                ) if !ir.class_method_owners.contains_key(&function)
-            )
-        })
-    };
+    // is part of the facade's own code, and so is a class written in a member of that class; a
+    // class the file declares at the top, or in another class, is lowered before it.
+    let in_facade_code = |class: Option<usize>| in_facade_function_code(ir, class);
     // A reference carrier is lowered where its reference is written, whatever its own enclosure.
     let mut reference_sites: HashMap<TypeName, Option<usize>> = HashMap::default();
     for context in contexts {
