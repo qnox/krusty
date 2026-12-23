@@ -238,6 +238,16 @@ impl Emitter<'_> {
         {
             return;
         }
+        // The folded chain types the receiver temporary by the inner selector, as kotlinc's
+        // `JvmSafeCallChainFoldingLowering` does; a non-null value class there is never `null`.
+        let selector_boundary = safe_call_selector_boundary(self.ir, *selector);
+        if self
+            .ir
+            .logical_type(selector_boundary)
+            .is_some_and(|ty| !ty.is_nullable() && self.is_value_class_ty(&ty))
+        {
+            self.never_null_chain_guards.insert(outer);
+        }
         let label = match self.safe_call_null_exits.get(&outer) {
             Some(&(label, _)) => label,
             None => {

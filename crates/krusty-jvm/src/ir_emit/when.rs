@@ -210,7 +210,13 @@ impl Emitter<'_> {
         let null_path = exit.map_or_else(|| code.new_label(), |(label, _)| label);
         // A guard folded to a constant `null` receiver jumps unconditionally: the selector is dead
         // and is not laid down, as `emit_when` treats a constant-false arm.
-        let always_null = self.emit_cond_branch(guard, null_path, true, code);
+        let always_null = if self.never_null_chain_guards.remove(&expression) {
+            // `x == null` on a non-null value class: the operand is evaluated and dropped.
+            self.emit_discarded_comparison(guard, code);
+            false
+        } else {
+            self.emit_cond_branch(guard, null_path, true, code)
+        };
         let emit_arm = |emitter: &mut Self,
                         arm: u32,
                         after_diverging: bool,
