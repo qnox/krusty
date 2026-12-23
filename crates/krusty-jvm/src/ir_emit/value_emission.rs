@@ -1,6 +1,6 @@
 //! Physical JVM emission of one common-IR value node.
 
-use krusty::ir::{Callee, IrExpr, IrTypeOp, NullCheck};
+use krusty::ir::{Callee, IrExpr, IrTypeOp, NullCheck, NullCheckSite};
 use krusty::jvm::classfile::CodeBuilder;
 use krusty::jvm::names::{method_descriptor, type_descriptor};
 use krusty::types::Ty;
@@ -1766,8 +1766,16 @@ impl super::Emitter<'_> {
                     }
                     _ => {
                         // kotlinc declares the checked value's temporary before evaluating it, so
-                        // the locals the operand allocates sit above that slot.
-                        let reserved = matches!(check, NullCheck::Named { .. }).then(|| {
+                        // the locals the operand allocates sit above that slot. A checked
+                        // extension receiver declares none.
+                        let reserved = matches!(
+                            check,
+                            NullCheck::Named {
+                                site: NullCheckSite::Value,
+                                ..
+                            }
+                        )
+                        .then(|| {
                             self.frame
                                 .enter_temp(TempRole::PlatformValueCheck, Ty::obj("A"))
                         });
