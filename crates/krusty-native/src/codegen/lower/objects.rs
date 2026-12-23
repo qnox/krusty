@@ -951,6 +951,11 @@ impl<'a> FileLowering<'a> {
             {
                 self.import_data("kt_type_enum")?
             }
+            (None, None)
+                if super::classifier_shapes::is_number(self.ir.classes[class as usize].fq_name) =>
+            {
+                self.import_data("kt_type_number")?
+            }
             (None, None) => {
                 let parent = self.ir.classes[class as usize].superclass;
                 match model::external_base(parent) {
