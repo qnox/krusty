@@ -79,18 +79,17 @@ fn close(
     // An omitted member takes the annotation class's own default, which it must declare.
     let mut defaults = published.default_values.clone();
     defaults.resize(names.len(), None);
-    if omitted
-        .iter()
-        .any(|ordinal| defaults[*ordinal as usize].is_none())
-    {
-        return None;
-    }
+    let values = supplied
+        .into_iter()
+        .zip(&defaults)
+        .map(|(supplied, declared)| supplied.or_else(|| declared.clone()))
+        .collect::<Option<Vec<_>>>()?;
     Some(DefaultValue::Annotation {
         classifier,
         // A library annotation has no declaration in this module.
         constructor: None,
         members: names.iter().cloned().zip(published.params).collect(),
-        values: supplied,
+        values,
         defaults,
         // The IR lists arguments by member ordinal, so the order they were written in is unknown.
         arguments: AnnotationArgumentProvenance::checked(names.len(), None, omitted)?,
