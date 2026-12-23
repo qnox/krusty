@@ -47,8 +47,6 @@ pub(crate) struct ObjectStaticAccessors {
 /// The JVM's answer for one property reference.
 #[derive(Clone, Debug)]
 pub(crate) struct PropertyReferenceRealization {
-    /// The module property declaration this reference targets, when it names a property in this module.
-    pub target_property: Option<krusty::fir::PropertyId>,
     /// The accessor names the DECLARATION carries, before any `access$…` bridge is put in front of
     /// them and before any value-class mangling.
     ///
@@ -199,14 +197,6 @@ pub(crate) struct PropertyFieldAccess {
     pub is_static: bool,
 }
 
-#[derive(Clone, Debug)]
-struct InPlacePropertySignature {
-    signature: ExprId,
-    property: krusty::fir::PropertyId,
-    getter_name: String,
-    parameters: Vec<Ty>,
-}
-
 /// Every property reference this file synthesized, by the reference class's internal name.
 #[derive(Default)]
 pub(crate) struct PropertyReferenceRealizations {
@@ -220,9 +210,6 @@ pub(crate) struct PropertyReferenceRealizations {
     /// The string operand that reflects each declared delegated property's getter, paired with
     /// the exact accessor declaration whose final JVM name and descriptor it must publish.
     delegated_getter_signatures: Vec<(ExprId, FunId)>,
-    /// Reflected getter signatures of in-place property-reference delegates without a standalone
-    /// getter declaration in this file, whose return type still follows override boxing.
-    in_place_property_signatures: Vec<InPlacePropertySignature>,
     /// Reflected getter signatures of internal members with no accessor in this file, whose JVM
     /// names take the module suffix when internal members are renamed.
     module_suffixed_signatures: Vec<ExprId>,
@@ -233,81 +220,8 @@ impl PropertyReferenceRealizations {
         self.delegated_getter_signatures.push((signature, getter));
     }
 
-    pub(super) fn record_in_place_property_signature(
-        &mut self,
-        signature: ExprId,
-        property: krusty::fir::PropertyId,
-        getter_name: String,
-        parameters: Vec<Ty>,
-    ) {
-        self.in_place_property_signatures
-            .push(InPlacePropertySignature {
-                signature,
-                property,
-                getter_name,
-                parameters,
-            });
-    }
-
     pub(super) fn record_module_suffixed_signature(&mut self, signature: ExprId) {
         self.module_suffixed_signatures.push(signature);
-    }
-
-    /// Update property references and in-place delegate signatures whose selected declaration's
-    /// scalar getter returns its wrapper because of an overridden slot (`OverrideResults`).
-    pub(crate) fn realize_boxed_override_getters(
-        &mut self,
-        ir: &mut krusty::ir::IrFile,
-        override_results: &crate::override_results::OverrideResults,
-    ) {
-        let updates: Vec<_> = ir
-            .classes
-            .iter()
-            .enumerate()
-            .filter_map(|(class_index, class)| {
-                let _ = class.prop_ref.as_ref()?;
-                let realization = self.by_reference.get(&class.fq_name)?;
-                let property = realization.target_property?;
-                if realization.getter_constant.is_some()
-                    || realization.getter_field.is_some()
-                    || realization.accessor_role == PropertyAccessorRole::AccessBridge
-                {
-                    return None;
-                }
-                let scalar = override_results.boxed_property_result(ir, property)?;
-                Some((class_index, class.fq_name, scalar))
-            })
-            .collect();
-        for (class_index, reference_name, scalar) in updates {
-            let Some(reference) = ir.classes[class_index].prop_ref.as_mut() else {
-                continue;
-            };
-            let Some(realization) = self.by_reference.get_mut(&reference_name) else {
-                continue;
-            };
-            let boxed = Ty::nullable(scalar);
-            let descriptor = krusty::jvm::names::method_descriptor(
-                &realization.declared_accessor_parameters,
-                boxed,
-            );
-            reference.getter_descriptor = Some(descriptor.clone());
-            realization.physical_getter_ret = Some(boxed);
-            if let Some((_, reflected)) = realization.reflection_getter.as_mut() {
-                *reflected = descriptor;
-            }
-        }
-        for entry in &self.in_place_property_signatures {
-            let Some(scalar) = override_results.boxed_property_result(ir, entry.property) else {
-                continue;
-            };
-            let boxed = Ty::nullable(scalar);
-            let descriptor = krusty::jvm::names::method_descriptor(&entry.parameters, boxed);
-            let IrExpr::Const(IrConst::String(value)) = &mut ir.exprs[entry.signature as usize]
-            else {
-                panic!("a reflected getter signature remains a string constant");
-            };
-            *value = format!("{}{descriptor}", entry.getter_name).into();
-        }
     }
 
     /// Give each recorded reflected signature's getter name the module suffix the internal getter
@@ -477,10 +391,10 @@ fn prepend_receiver(descriptor: &str, receiver: TypeName) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use krusty::fir::{PropertyId, SourceFileId};
+    use krusty::fir::SourceFileId;
     use krusty::ir::{
-        IrClass, IrClassifierKind, IrExpr, IrFile, IrModuleProperty, IrModuleSource,
-        IrSamWrapperClass, IrStaticPlacement, PropRef,
+        IrClass, IrExpr, IrFile, IrModuleProperty, IrModuleSource, IrSamWrapperClass,
+        IrStaticPlacement,
     };
     use krusty::types::{type_name, Ty, Visibility};
 
@@ -503,49 +417,6 @@ mod tests {
         }
     }
 
-    fn property_realization(
-        target_property: PropertyId,
-        declared_getter_name: &str,
-        reflection_getter: Option<(&str, &str)>,
-    ) -> PropertyReferenceRealization {
-        PropertyReferenceRealization {
-            target_property: Some(target_property),
-            declared_getter_name: declared_getter_name.to_owned(),
-            declared_setter_name: None,
-            declared_accessor_parameters: Vec::new(),
-            accessor_role: PropertyAccessorRole::Member,
-            bridged_getter: None,
-            bridged_setter: None,
-            package_owner: false,
-            declared_on_file_facade: false,
-            getter_function: None,
-            setter_function: None,
-            module_suffix_getter: false,
-            module_suffix_setter: false,
-            physical_getter_ret: None,
-            physical_setter_value: None,
-            getter_constant: None,
-            getter_field: None,
-            setter_field: None,
-            declares_value_class_storage: false,
-            accessor_names_are_physical: false,
-            boxed_value_class: None,
-            unboxed_receiver_value_class: None,
-            unboxed_context_value_classes: Vec::new(),
-            getter_bridge_owner: None,
-            setter_bridge_owner: None,
-            reflection_getter: reflection_getter
-                .map(|(name, desc)| (name.to_owned(), desc.to_owned())),
-            object_static: Default::default(),
-            protected_bridge: None,
-            protected_getter_bridge: None,
-            protected_setter_bridge: None,
-            member_access_bridge: None,
-            hoisted_companion_getter: None,
-            hoisted_companion_setter: None,
-        }
-    }
-
     fn module_property_with_overrides(name: &str, overridden_types: &[Ty]) -> IrModuleProperty {
         IrModuleProperty {
             source: IrModuleSource {
@@ -558,7 +429,7 @@ mod tests {
             extension_receiver: None,
             mutable: true,
             owner: Some(type_name("fixture/Impl")),
-            owner_kind: Some(IrClassifierKind::Class),
+            owner_kind: Some(krusty::ir::IrClassifierKind::Class),
             companion_associated: false,
             companion_owner: None,
             visibility: Visibility::Public,
@@ -575,26 +446,6 @@ mod tests {
             overridden_types: overridden_types.into(),
             type_parameters: Box::new([]),
             owner_type_parameters: Box::new([]),
-        }
-    }
-
-    fn int_prop_ref(getter_name: &str) -> PropRef {
-        PropRef {
-            owner_internal: Some(type_name("fixture/Impl")),
-            call_owner_internal: Some(type_name("fixture/Impl")),
-            prop_name: "p".to_owned(),
-            getter_name: getter_name.to_owned(),
-            getter_descriptor: None,
-            setter_name: None,
-            setter_descriptor: None,
-            owner_is_interface: false,
-            prop_ty: Ty::Int,
-            bound: false,
-            static_dispatch: false,
-            mutable: false,
-            ext_facade: None,
-            get: None,
-            context_types: Vec::new(),
         }
     }
 
@@ -639,10 +490,11 @@ mod tests {
     }
 
     #[test]
-    fn realize_boxed_override_getters_updates_prop_refs_and_in_place_signatures() {
+    fn single_pass_module_property_boxes_override_getter_descriptor_and_in_place_signature() {
         let mut ir = IrFile::default();
-        let boxed_prop = PropertyId::from_raw(1);
-        let plain_prop = PropertyId::from_raw(2);
+        let callables = krusty::backend::CheckedBackendCallables::default();
+        let boxed_prop = krusty::fir::PropertyId::from_raw(1);
+        let plain_prop = krusty::fir::PropertyId::from_raw(2);
         let erased_slot = Ty::ty_param("T", Ty::obj("java/lang/Object"));
         ir.referenced_module_properties.insert(
             boxed_prop,
@@ -651,73 +503,98 @@ mod tests {
         ir.referenced_module_properties
             .insert(plain_prop, module_property_with_overrides("plain", &[]));
 
-        let boxed_ref = type_name("fixture/Impl$del$1");
-        let plain_ref = type_name("fixture/Impl$plain$1");
-        let mut boxed_class = IrClass::synthetic(boxed_ref);
-        boxed_class.prop_ref = Some(int_prop_ref("getDel"));
-        let mut plain_class = IrClass::synthetic(plain_ref);
-        plain_class.prop_ref = Some(int_prop_ref("getPlain"));
-        ir.add_class(boxed_class);
-        ir.add_class(plain_class);
+        let boxed_ret =
+            crate::override_results::boxed_property_override_result(&ir, &callables, boxed_prop)
+                .expect("boxed override lookup")
+                .map(Ty::nullable);
+        let plain_ret =
+            crate::override_results::boxed_property_override_result(&ir, &callables, plain_prop)
+                .expect("plain override lookup")
+                .map(Ty::nullable);
+        assert_eq!(boxed_ret, Some(Ty::nullable(Ty::Int)));
+        assert_eq!(plain_ret, None);
 
-        let boxed_in_place = ir.add_expr(IrExpr::Const(IrConst::String("getDel()I".into())));
-        let plain_in_place = ir.add_expr(IrExpr::Const(IrConst::String("getPlain()I".into())));
-
-        let mut realizations = PropertyReferenceRealizations::default();
-        realizations.record(
-            boxed_ref,
-            property_realization(boxed_prop, "getDel", Some(("getDel", "()I"))),
-        );
-        realizations.record(
-            plain_ref,
-            property_realization(plain_prop, "getPlain", None),
-        );
-        realizations.record_in_place_property_signature(
-            boxed_in_place,
+        let file_classes = crate::file_facades::FileClasses {
+            containers: vec![crate::file_facades::FacadeClass::in_source_package(
+                "FixtureKt".to_owned(),
+            )]
+            .into(),
+        };
+        let (boxed_ref, boxed_realization) = super::super::module_property(
+            &ir.referenced_module_properties[&boxed_prop],
+            &file_classes,
             boxed_prop,
-            "getDel".to_owned(),
-            Vec::new(),
-        );
-        realizations.record_in_place_property_signature(
-            plain_in_place,
-            plain_prop,
-            "getPlain".to_owned(),
-            Vec::new(),
-        );
-
-        let override_results = crate::override_results::OverrideResults::default();
-        realizations.realize_boxed_override_getters(&mut ir, &override_results);
-
-        let boxed_prop_ref = ir.classes[0].prop_ref.as_ref().expect("boxed prop_ref");
+            true,
+            Default::default(),
+            ("getDel", Some("setDel")),
+            super::super::ModulePropertySite {
+                caller: None,
+                dispatch: None,
+                object_static: Default::default(),
+                boxed_getter_return: boxed_ret,
+            },
+        )
+        .expect("boxed module_property");
         assert_eq!(
-            boxed_prop_ref.getter_descriptor.as_deref(),
+            boxed_ref.getter_descriptor.as_deref(),
             Some("()Ljava/lang/Integer;")
         );
-        assert_eq!(boxed_prop_ref.prop_ty, Ty::Int);
-        let boxed_realization = realizations.get(boxed_ref).expect("boxed realization");
+        assert_eq!(boxed_ref.setter_descriptor, None);
         assert_eq!(
             boxed_realization.physical_getter_ret,
             Some(Ty::nullable(Ty::Int))
         );
-        assert_eq!(
-            boxed_realization.reflection_getter,
-            Some(("getDel".to_owned(), "()Ljava/lang/Integer;".to_owned()))
-        );
 
-        let plain_prop_ref = ir.classes[1].prop_ref.as_ref().expect("plain prop_ref");
-        assert_eq!(plain_prop_ref.getter_descriptor, None);
-        assert_eq!(
-            realizations
-                .get(plain_ref)
-                .expect("plain realization")
-                .physical_getter_ret,
-            None
-        );
+        let (plain_ref, plain_realization) = super::super::module_property(
+            &ir.referenced_module_properties[&plain_prop],
+            &file_classes,
+            plain_prop,
+            true,
+            Default::default(),
+            ("getPlain", Some("setPlain")),
+            super::super::ModulePropertySite {
+                caller: None,
+                dispatch: None,
+                object_static: Default::default(),
+                boxed_getter_return: plain_ret,
+            },
+        )
+        .expect("plain module_property");
+        assert_eq!(plain_ref.getter_descriptor, None);
+        assert_eq!(plain_realization.physical_getter_ret, None);
 
+        let facades = &file_classes.containers[..];
+        let receiver = ir.add_expr(IrExpr::Const(IrConst::Null));
+        let boxed_decl = ir.referenced_module_properties[&boxed_prop].clone();
+        let plain_decl = ir.referenced_module_properties[&plain_prop].clone();
+        let (_, _, boxed_sig) = super::super::synthesize_delegated(
+            &mut ir,
+            facades,
+            boxed_prop,
+            &boxed_decl,
+            boxed_ref,
+            true,
+            super::super::DelegateSite::InPlace {
+                bound: Some(receiver),
+            },
+        )
+        .expect("boxed in-place delegate");
+        let (_, _, plain_sig) = super::super::synthesize_delegated(
+            &mut ir,
+            facades,
+            plain_prop,
+            &plain_decl,
+            plain_ref,
+            true,
+            super::super::DelegateSite::InPlace {
+                bound: Some(receiver),
+            },
+        )
+        .expect("plain in-place delegate");
         assert_eq!(
-            string_const(&ir, boxed_in_place),
+            string_const(&ir, boxed_sig),
             Some("getDel()Ljava/lang/Integer;")
         );
-        assert_eq!(string_const(&ir, plain_in_place), Some("getPlain()I"));
+        assert_eq!(string_const(&ir, plain_sig), Some("getPlain()I"));
     }
 }

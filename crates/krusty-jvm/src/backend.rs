@@ -360,9 +360,6 @@ fn run_backend_passes_after_plugins(
         callables,
         &facts.property_realizations,
     )?;
-    facts
-        .property_reference_realizations
-        .realize_boxed_override_getters(ir, &facts.override_results);
     facts.override_results.collection_signatures =
         crate::collection_override_signatures::select(ir, classpath);
     facts.override_results.collection_boxed_parameters =
