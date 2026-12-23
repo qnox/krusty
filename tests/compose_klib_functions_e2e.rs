@@ -69,9 +69,10 @@ fn compose_plugins(
 
 /// krusty's unpacked Native KLIB of the library `source`, compiled with the Compose plugin
 /// against its runtime, under `work`.
-fn krusty_library(work: &std::path::Path, source: &str) -> Option<std::path::PathBuf> {
+fn krusty_library(work: &std::path::Path, source: &str) -> std::path::PathBuf {
     let (plugins, runtime) = compose_plugins(krusty::compilation_target::CompilationTarget::Native);
-    let inputs = common::native_backend::native_library_inputs(&runtime)?;
+    let inputs = common::native_backend::native_library_inputs(&runtime)
+        .expect("the Native stdlib KLIB is provisioned");
     let libraries = krusty::klib_libraries::KlibLibraries::open(&inputs)
         .expect("open the Native analysis KLIBs");
     let features = krusty::features::LangFeatures::from_source_in_environment(source);
@@ -112,7 +113,7 @@ fn krusty_library(work: &std::path::Path, source: &str) -> Option<std::path::Pat
             .expect("create a KLIB entry directory");
         std::fs::write(path, bytes).expect("write a KLIB entry");
     }
-    Some(library)
+    library
 }
 
 /// kotlinc-native's unpacked KLIB of the same library, built with the same plugin and runtime.
@@ -184,9 +185,7 @@ fn assert_kotlinc_headers(source: &str, name: &str) {
         .join(name);
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).expect("create the dump directory");
-    let Some(krusty) = krusty_library(&work, source) else {
-        return;
-    };
+    let krusty = krusty_library(&work, source);
     let kotlinc = kotlinc_library(&work, source);
     let krusty = dump_ir(&krusty);
     let kotlinc = dump_ir(&kotlinc);
@@ -236,9 +235,7 @@ fn a_nullable_composer_is_cast_where_a_non_null_one_is_used() {
         .join("compose-klib-composer-casts");
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).expect("create the dump directory");
-    let Some(krusty) = krusty_library(&work, CALLBACKS) else {
-        return;
-    };
+    let krusty = krusty_library(&work, CALLBACKS);
     let dump = dump_ir(&krusty);
     let casts = dump
         .lines()
@@ -333,9 +330,7 @@ fn kotlinc_native_composes_a_call_of_a_krusty_written_composable() {
         .join("compose-klib-consumer");
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).expect("create the consumer directory");
-    let Some(library) = krusty_library(&work, LIBRARY) else {
-        return;
-    };
+    let library = krusty_library(&work, LIBRARY);
     let (_, runtime) = compose_plugins(krusty::compilation_target::CompilationTarget::Native);
     let corpus = krusty::conformance::plugin_corpus::enabled_by("// WITH_COMPOSE")
         .find(|corpus| corpus.plugin == "compose")
