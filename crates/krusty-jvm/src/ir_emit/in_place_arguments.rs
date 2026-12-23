@@ -172,6 +172,11 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         | IrExpr::GetStatic(_)
         | IrExpr::ExternalStaticField { .. }
         | IrExpr::ExternalStaticInstance { .. }
+        | IrExpr::StaticInstance { .. }
+        | IrExpr::SingletonValue { .. }
+        | IrExpr::EnumValues { .. }
+        | IrExpr::EnumEntries { .. }
+        | IrExpr::ClassConst { .. }
         | IrExpr::EnclosingInstance { .. }
         | IrExpr::UnitInstance => true,
         // `new; dup; <arguments>; invokespecial`: a direct construction stores nothing either.
@@ -242,12 +247,22 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         // kotlinc's `h.items += F()` evaluates the receiver where `plusAssign`'s body loads it. A
         // `lateinit` field read's guard branches only within the argument, which kotlinc moves too.
         IrExpr::GetField { receiver, .. }
+        | IrExpr::RefGet {
+            holder: receiver, ..
+        }
+        | IrExpr::LateinitCheck {
+            operand: receiver, ..
+        }
+        | IrExpr::LateinitInitialized { receiver, .. }
+        | IrExpr::NewArray { size: receiver, .. }
         | IrExpr::NotNullAssert {
             operand: receiver, ..
         } => evaluates_without_local_writes(ir, *receiver, shape),
-        IrExpr::PropertyRead { receiver, .. } => {
-            receiver.is_none_or(|receiver| evaluates_without_local_writes(ir, receiver, shape))
-        }
+        IrExpr::PropertyRead { receiver, .. }
+        | IrExpr::EnumEntry {
+            self_receiver: receiver,
+            ..
+        } => receiver.is_none_or(|receiver| evaluates_without_local_writes(ir, receiver, shape)),
         // A type operation is its operand and a `checkcast`, an `instanceof` or a `TypeIntrinsics`
         // invoke, and an `is T?` branches only within the argument: kotlinc's
         // `sb.appendLine(x as Any)` and `sb.appendLine(x is CharSequence)` stay in place. A
@@ -340,5 +355,63 @@ mod tests {
             erased: type_name("kotlin/Any"),
         });
         assert!(!arguments_movable(&unmovable, &[is_t_over_and], &Plain));
+    }
+
+    #[test]
+    fn shared_cell_lateinit_enum_singleton_class_const_and_new_array_stay_in_place() {
+        let mut ir = IrFile::default();
+        let holder = ir.add_expr(IrExpr::GetValue(0));
+        let ref_get = ir.add_expr(IrExpr::RefGet {
+            holder,
+            elem: krusty::types::Ty::Int,
+        });
+        let lateinit_check = ir.add_expr(IrExpr::LateinitCheck {
+            operand: holder,
+            name: "s".to_string(),
+        });
+        let enum_entry = ir.add_expr(IrExpr::EnumEntry {
+            classifier: type_name("E"),
+            name: "A".into(),
+            self_receiver: None,
+        });
+        let singleton = ir.add_expr(IrExpr::SingletonValue {
+            classifier: type_name("Obj"),
+        });
+        let static_instance = ir.add_expr(IrExpr::StaticInstance {
+            owner: 0,
+            ty: 0,
+            field: "INSTANCE",
+        });
+        let class_const = ir.add_expr(IrExpr::ClassConst {
+            internal: Some(type_name("java/lang/String")),
+        });
+        let new_array = ir.add_expr(IrExpr::NewArray {
+            array_type: krusty::types::Ty::Int,
+            size: holder,
+        });
+        assert!(arguments_movable(
+            &ir,
+            &[
+                ref_get,
+                lateinit_check,
+                enum_entry,
+                singleton,
+                static_instance,
+                class_const,
+                new_array,
+            ],
+            &Plain,
+        ));
+
+        let (mut unmovable, and_expr) = operator(IrBinOp::And);
+        let new_array_over_and = unmovable.add_expr(IrExpr::NewArray {
+            array_type: krusty::types::Ty::Int,
+            size: and_expr,
+        });
+        assert!(!arguments_movable(
+            &unmovable,
+            &[new_array_over_and],
+            &Plain
+        ));
     }
 }
