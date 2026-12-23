@@ -703,19 +703,17 @@ fn publish_checked_local_signatures_selected(
                 }
                 false
             });
-            let selected_owner = match (inline_owners, exact_declarations) {
-                (None, None) => true,
-                (_, exact) => {
-                    let exact = exact.is_some_and(|exact| exact.contains(&declaration));
-                    exact || subtree
-                }
-            };
-            let selected_active = active_root.is_none_or(|(active, _, bodies)| {
+            let selected_owner = (inline_owners.is_none() && exact_declarations.is_none())
+                || subtree
+                || exact_declarations.is_some_and(|exact| exact.contains(&declaration));
+            let selected_active = active_root.is_none_or(|(active, root, bodies)| {
                 bodies.iter().any(|body| {
                     stable_ancestor_or_same(active, index, declaration, *body)
                         || stable_ancestor_or_same(active, index, *body, declaration)
+                        // Siblings share an owner at or below `root`, not an enclosing outer class.
                         || header.owner.is_some_and(|owner| {
-                            stable_ancestor_or_same(active, index, owner, *body)
+                            stable_ancestor_or_same(active, index, root, owner)
+                                && stable_ancestor_or_same(active, index, owner, *body)
                         })
                 })
             });

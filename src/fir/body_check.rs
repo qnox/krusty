@@ -1673,6 +1673,11 @@ impl BodyFirChecker<'_> {
                                 .as_deref()
                                 .cloned()
                                 .map(|names| self.body.add_cast_parameter_names(names)),
+                            narrowed_operand: self
+                                .info
+                                .unnarrowed_dispatch_calls
+                                .contains_key(operand)
+                                .then(|| self.info.semantic_ty(*operand)),
                         },
                         _ => FirCastPlan::default(),
                     };
@@ -1683,7 +1688,10 @@ impl BodyFirChecker<'_> {
                             FirTypeOperation::Cast(plan)
                         },
                         operand: self.expression(*operand)?,
-                        target: self.resolved_type(ty.span, target)?,
+                        target: self.resolved_type(
+                            ty.span,
+                            self.cast_target_with_inferred_arguments(expression, target),
+                        )?,
                     }
                 }
                 Expr::Unary { op, operand } => {

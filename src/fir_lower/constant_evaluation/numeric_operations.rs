@@ -12,7 +12,8 @@
 //! before converting to its declared result.
 
 use crate::fir::{
-    convert_intrinsic_numeric, wrap_integral_constant, FirBinaryOperation, FirConstant,
+    convert_intrinsic_numeric, evaluate_const_numeric, wrap_integral_constant, FirBinaryOperation,
+    FirConstant,
 };
 use crate::types::{ConstNumericOperation, ConstUnaryNumeric, Ty};
 
@@ -26,61 +27,23 @@ pub(super) fn evaluate(
     arguments: &[EvaluatedConstant],
     result: Ty,
 ) -> Option<EvaluatedConstant> {
-    match (operation, arguments) {
-        (ConstNumericOperation::CompareTo, [other]) => Some(EvaluatedConstant {
-            value: FirConstant::Int(unsigned(receiver)?.cmp(&unsigned(other)?) as i64),
-            ty: Ty::Int,
-        }),
-        (_, [other]) if is_floating(receiver.ty) => {
-            floating_modulo(operation, receiver, other, result)
-        }
-        (_, [other]) => {
-            let (lhs, rhs) = (integral(receiver)?, integral(other)?);
-            let value = wrapping_integral(operation, lhs, rhs)?;
-            integral_constant(value, result)
-        }
-        _ => None,
-    }
-}
-
-/// `operation` on two exact integral operands with wrapping `i128` arithmetic; the caller wraps
-/// the value to the declared result type, whose bits are the low bits of this value. A zero
-/// divisor is `None`: the division throws at run time.
-fn wrapping_integral(operation: ConstNumericOperation, lhs: i128, rhs: i128) -> Option<i128> {
-    if rhs == 0
-        && matches!(
-            operation,
-            ConstNumericOperation::Divide
-                | ConstNumericOperation::Remainder
-                | ConstNumericOperation::FloorDivide
-                | ConstNumericOperation::Modulo
-        )
-    {
+    let [other] = arguments else {
         return None;
-    }
-    Some(match operation {
-        ConstNumericOperation::Add => lhs.wrapping_add(rhs),
-        ConstNumericOperation::Subtract => lhs.wrapping_sub(rhs),
-        ConstNumericOperation::Multiply => lhs.wrapping_mul(rhs),
-        ConstNumericOperation::Divide => lhs.wrapping_div(rhs),
-        ConstNumericOperation::Remainder => lhs.wrapping_rem(rhs),
-        ConstNumericOperation::FloorDivide => {
-            let quotient = lhs.wrapping_div(rhs);
-            if lhs.wrapping_rem(rhs) != 0 && (lhs < 0) != (rhs < 0) {
-                quotient.wrapping_sub(1)
-            } else {
-                quotient
-            }
-        }
-        ConstNumericOperation::Modulo => {
-            let remainder = lhs.wrapping_rem(rhs);
-            if remainder != 0 && ((remainder < 0) != (rhs < 0)) {
-                remainder.wrapping_add(rhs)
-            } else {
-                remainder
-            }
-        }
-        ConstNumericOperation::CompareTo => return None,
+    };
+    let result_ty = if operation == ConstNumericOperation::CompareTo {
+        Ty::Int
+    } else {
+        result
+    };
+    let value = evaluate_const_numeric(
+        operation,
+        (&receiver.value, receiver.ty),
+        (&other.value, other.ty),
+        result_ty,
+    )?;
+    Some(EvaluatedConstant {
+        value,
+        ty: result_ty,
     })
 }
 
@@ -147,61 +110,6 @@ fn unsigned_width(ty: Ty) -> Option<u32> {
         Ty::ULong => 64,
         _ => return None,
     })
-}
-
-/// `Float`/`Double` `mod`: the remainder, moved to the divisor's sign when it is non-zero.
-fn floating_modulo(
-    operation: ConstNumericOperation,
-    receiver: &EvaluatedConstant,
-    other: &EvaluatedConstant,
-    result: Ty,
-) -> Option<EvaluatedConstant> {
-    if operation != ConstNumericOperation::Modulo {
-        return None;
-    }
-    let (lhs, rhs) = (floating(receiver)?, floating(other)?);
-    let value = match result {
-        Ty::Float => {
-            let (lhs, rhs) = (lhs as f32, rhs as f32);
-            let remainder = lhs % rhs;
-            FirConstant::Float(if remainder != 0.0 && remainder.signum() != rhs.signum() {
-                remainder + rhs
-            } else {
-                remainder
-            })
-        }
-        Ty::Double => {
-            let remainder = lhs % rhs;
-            FirConstant::Double(if remainder != 0.0 && remainder.signum() != rhs.signum() {
-                remainder + rhs
-            } else {
-                remainder
-            })
-        }
-        _ => return None,
-    };
-    Some(EvaluatedConstant { value, ty: result })
-}
-
-/// The exact integer a signed or unsigned integral constant denotes.
-fn integral(constant: &EvaluatedConstant) -> Option<i128> {
-    match (&constant.value, constant.ty) {
-        (FirConstant::Int(value), Ty::Byte | Ty::Short | Ty::Int) => Some(i128::from(*value)),
-        (FirConstant::Long(value), Ty::Long) => Some(i128::from(*value)),
-        _ => unsigned(constant).map(i128::from),
-    }
-}
-
-fn floating(constant: &EvaluatedConstant) -> Option<f64> {
-    match (&constant.value, constant.ty) {
-        (FirConstant::Float(value), Ty::Float) => Some(f64::from(*value)),
-        (FirConstant::Double(value), Ty::Double) => Some(*value),
-        _ => None,
-    }
-}
-
-fn is_floating(ty: Ty) -> bool {
-    matches!(ty, Ty::Float | Ty::Double)
 }
 
 /// `value` wrapped to the integral type `ty`, in the representation checked FIR gives a literal
