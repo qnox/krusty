@@ -148,17 +148,16 @@ impl Emitter<'_> {
         )
     }
 
-    /// A nested invocation can forward its erased reference result straight to an Object slot.
-    /// Scalar results still go through their semantic boxing adapter.
+    /// An erased reference result (a nested invocation, a generic call's result) is forwarded
+    /// straight to the `Object` slot: kotlinc narrows it only for a consumer that asks for a
+    /// narrower type. Scalar results still go through their semantic boxing adapter.
     fn emit_function_argument(&mut self, argument: u32, code: &mut CodeBuilder) -> Ty {
         if let Some(erased) =
             self.emit_erased_scalar_box(argument, Ty::obj("java/lang/Object"), code)
         {
             return erased;
         }
-        if matches!(self.ir.expr(argument), IrExpr::InvokeFunction { .. })
-            && self.value_ty(argument).is_reference()
-        {
+        if self.value_ty(argument).is_reference() {
             return self.emit_consumed_operand(argument, code);
         }
         self.emit_value(argument, code);

@@ -48,12 +48,10 @@ pub(crate) fn prefix_physical_ty(
     declared: Ty,
 ) -> Ty {
     let declaration = &ir.classes[class as usize];
-    declaration
-        .ctor_args
-        .get(..declaration.constructor_prefix_count as usize)
-        .and_then(|prefix| prefix.get(parameter))
-        .and_then(|argument| argument.field_index)
-        .map_or(declared, |field| physical_ty(ir, class, field, declared))
+    if parameter >= declaration.constructor_prefix_count as usize {
+        return declared;
+    }
+    constructor_argument_physical_ty(ir, class, parameter, declared)
 }
 
 /// The physical type of one primary constructor argument that initializes an explicit field.
@@ -65,11 +63,14 @@ pub(crate) fn constructor_argument_physical_ty(
     parameter: usize,
     declared: Ty,
 ) -> Ty {
-    ir.classes[class as usize]
-        .ctor_args
-        .get(parameter)
-        .and_then(|argument| argument.field_index)
-        .map_or(declared, |field| physical_ty(ir, class, field, declared))
+    if ir
+        .constructor_shared_cell_element(class, parameter)
+        .is_some()
+    {
+        Ty::obj("kotlin/Any")
+    } else {
+        declared
+    }
 }
 
 /// The types a function's parameters are CARRIED as, which are not always the types it declares.

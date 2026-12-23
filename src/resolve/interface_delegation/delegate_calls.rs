@@ -273,9 +273,274 @@ fn delegate_property_calls(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fir::{
+        ExternalCallableId, PlatformMember, ResolvedDelegatedCall,
+        ResolvedDelegatedPropertyDeclaration, ResolvedInterfaceDelegateSource,
+        ResolvedPropertyOverrideTarget, ResolvedTy,
+    };
+    use crate::libraries::{
+        Callables, ClassifierAccess, LibraryCallable, LibraryType, PropKind, PropertyInfo,
+        PropertyProducer, PropertyReadStability, PropertySet, ResolvedSymbols, TypeKind,
+    };
+    use crate::symbol_source::SymbolNamespace;
+    use crate::types::{type_name, TypeName, Visibility};
+    use std::sync::Arc;
+
+    struct DelegationPropertySource {
+        interface: TypeName,
+        delegate: TypeName,
+        include_public_java_accessor: bool,
+    }
+
+    fn size_property(
+        owner: TypeName,
+        owner_is_interface: bool,
+        visibility: Visibility,
+        producer: PropertyProducer,
+        external_id: u32,
+    ) -> PropertyInfo {
+        let mut getter =
+            LibraryCallable::library(owner, "size", Vec::new(), Ty::Int, Ty::Int, "()I");
+        getter.owner_is_interface = owner_is_interface;
+        getter.external_identity = Some(ExternalCallableId::from_raw(external_id));
+        PropertyInfo {
+            stores_backing_field: false,
+            return_value_status: None,
+            name: "size".to_string(),
+            kind: PropKind::Member,
+            receiver: Some(Ty::obj_name(owner)),
+            associated_classifier: None,
+            associated_access_owner: None,
+            companion_associated: false,
+            formals: Vec::new(),
+            formal_bounds: Vec::new(),
+            ty: Ty::Int,
+            context_count: 0,
+            context_param_names: Vec::new(),
+            context_parameter_identities: Vec::new(),
+            getter,
+            setter: None,
+            setter_visibility: visibility,
+            setter_parameter_name: None,
+            is_const: false,
+            implicit_integer_coercion: false,
+            compile_time_constant: None,
+            metadata_constant_read: false,
+            deprecated_hidden: false,
+            accessor_availability: Default::default(),
+            is_final: false,
+            visibility,
+            owner,
+            receiver_rank: 0,
+            source_key: None,
+            stable_declaration: None,
+            source_visible: true,
+            getter_declaration: None,
+            setter_declaration: None,
+            source_member: None,
+            producer,
+            read_stability: PropertyReadStability::Unstable,
+        }
+    }
+
+    impl SymbolSource for DelegationPropertySource {
+        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> Arc<ResolvedSymbols> {
+            let mut result = ResolvedSymbols::default();
+            if let Some(classifier) = namespace.existing_classifier(name) {
+                if classifier == self.interface {
+                    let mut decl = LibraryType::declaration_header();
+                    decl.kind = TypeKind::Interface;
+                    decl.access = ClassifierAccess::Public;
+                    let overloads = vec![size_property(
+                        self.interface,
+                        true,
+                        Visibility::Public,
+                        PropertyProducer::KotlinAccessor,
+                        1,
+                    )];
+                    decl.declared_callable_order.push("size".to_string());
+                    decl.declared_callables.insert(
+                        "size".to_string(),
+                        Callables::Properties(PropertySet { overloads }),
+                    );
+                    result.classifier_name = Some(classifier);
+                    result.classifier = Some(Arc::new(decl));
+                } else if classifier == self.delegate {
+                    let mut decl = LibraryType::declaration_header();
+                    decl.kind = TypeKind::Class;
+                    decl.access = ClassifierAccess::Public;
+                    decl.supertypes = vec![self.interface].into();
+                    decl.supertype_templates = vec![Ty::obj_name(self.interface)];
+                    let mut overloads = vec![
+                        size_property(
+                            self.delegate,
+                            false,
+                            Visibility::Private,
+                            PropertyProducer::Field,
+                            2,
+                        ),
+                        size_property(
+                            self.delegate,
+                            false,
+                            Visibility::PackagePrivate,
+                            PropertyProducer::Field,
+                            3,
+                        ),
+                        size_property(
+                            self.delegate,
+                            false,
+                            Visibility::Public,
+                            PropertyProducer::Field,
+                            4,
+                        ),
+                        size_property(
+                            self.delegate,
+                            false,
+                            Visibility::Private,
+                            PropertyProducer::KotlinAccessor,
+                            5,
+                        ),
+                        size_property(
+                            self.delegate,
+                            false,
+                            Visibility::PackagePrivate,
+                            PropertyProducer::JavaAccessor,
+                            6,
+                        ),
+                    ];
+                    if self.include_public_java_accessor {
+                        overloads.push(size_property(
+                            self.delegate,
+                            false,
+                            Visibility::Public,
+                            PropertyProducer::JavaAccessor,
+                            7,
+                        ));
+                    }
+                    decl.declared_callable_order.push("size".to_string());
+                    decl.declared_callables.insert(
+                        "size".to_string(),
+                        Callables::Properties(PropertySet { overloads }),
+                    );
+                    result.classifier_name = Some(classifier);
+                    result.classifier = Some(Arc::new(decl));
+                }
+            }
+            Arc::new(result)
+        }
+    }
+
+    fn size_delegation(interface: TypeName) -> ResolvedInterfaceDelegation {
+        let int_ty = ResolvedTy::new(Ty::Int).expect("resolved Int");
+        let iface_ty = ResolvedTy::new(Ty::obj_name(interface)).expect("resolved interface");
+        let getter_call = ResolvedDelegatedCall {
+            target: ResolvedDelegatedCallTarget::External(ExternalCallableId::from_raw(1)),
+            receiver: iface_ty,
+            parameters: Box::new([]),
+            result: int_ty,
+            declared_result: Some(int_ty),
+            suspend: false,
+            extension_receiver_parameter: None,
+        };
+        let prop = ResolvedDelegatedProperty {
+            overridden: Box::new([ResolvedDelegatedPropertyDeclaration {
+                target: ResolvedPropertyOverrideTarget::External(ExternalCallableId::from_raw(1)),
+                external_property: None,
+                owner: interface,
+                ty: int_ty,
+                applied_ty: int_ty,
+                receiver: None,
+                setter_value: None,
+                interface: true,
+                depth: 0,
+                return_value_status: None,
+                getter_has_body: false,
+                setter_has_body: false,
+                declaration_owner: Some(interface),
+                getter_platform: PlatformMember {
+                    name: "getSize".into(),
+                    parameters: Box::new([]),
+                    result: Ty::Int,
+                },
+                setter_platform: None,
+            }]),
+            name: "size".into(),
+            type_parameters: Box::new([]),
+            context_parameters: Box::new([]),
+            ty: int_ty,
+            getter: getter_call,
+            setter: None,
+        };
+        ResolvedInterfaceDelegation {
+            interface: iface_ty,
+            source: ResolvedInterfaceDelegateSource::ConstructorBodyInitializer,
+            delegate_line: None,
+            actual_surface_source: None,
+            members: Box::new([ResolvedDelegatedMember::Property(prop)]),
+            error_signature_declarations: Box::new([]),
+        }
+    }
+
+    #[test]
+    fn delegate_property_calls_skip_fields_and_inaccessible_properties() {
+        let interface = type_name("test/I");
+        let delegate = type_name("test/D");
+        let index = ResolvedModuleIndex::default();
+        let delegation = size_delegation(interface);
+
+        let without_public_accessor = DelegationPropertySource {
+            interface,
+            delegate,
+            include_public_java_accessor: false,
+        };
+        let calls = delegate_member_calls(
+            &without_public_accessor,
+            &index,
+            &delegation,
+            Ty::obj_name(delegate),
+        )
+        .expect("resolved calls");
+        match &calls[0] {
+            ResolvedDelegateMemberCalls::Property {
+                getter,
+                setter: None,
+            } => {
+                assert!(matches!(
+                    getter.call.target,
+                    ResolvedDelegatedCallTarget::External(id) if id == ExternalCallableId::from_raw(1)
+                ));
+            }
+            other => panic!("unexpected call selection: {other:?}"),
+        }
+
+        let with_public_accessor = DelegationPropertySource {
+            interface,
+            delegate,
+            include_public_java_accessor: true,
+        };
+        let calls = delegate_member_calls(
+            &with_public_accessor,
+            &index,
+            &delegation,
+            Ty::obj_name(delegate),
+        )
+        .expect("resolved calls");
+        match &calls[0] {
+            ResolvedDelegateMemberCalls::Property {
+                getter,
+                setter: None,
+            } => {
+                assert!(matches!(
+                    getter.call.target,
+                    ResolvedDelegatedCallTarget::External(id) if id == ExternalCallableId::from_raw(7)
+                ));
+            }
+            other => panic!("unexpected call selection: {other:?}"),
+        }
+    }
+
     use crate::diag::DiagSink;
     use crate::features::Session;
-    use crate::fir::ResolvedTy;
     use crate::libraries::EmptySymbolSource;
     use crate::source::SourceInput;
 
