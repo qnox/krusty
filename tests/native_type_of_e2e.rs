@@ -132,53 +132,8 @@ fn a_type_describes_its_arguments() {
     // Star, `in`, `out` and invariant projections, nested and nullable arguments, and a class
     // with a recursively bounded parameter: kotlinc-native builds each through the stdlib's own
     // `KTypeProjectionList`, as this target does from the static object's arrays.
-    // Inline rather than a shared `box_regressions` program: the Wasm runtime's `KType` object
-    // does not answer `arguments` yet (its lane declines the member), and a shared program would
-    // need an expected-failure row. The JVM and Native run it here.
     both(
-        "// `KType.arguments` of a `typeOf` type: star, `in`, `out` and invariant projections, nested and\n\
-         // nullable arguments, and a class whose parameter has a recursive bound.\n\
-         import kotlin.reflect.KTypeProjection\n\
-         import kotlin.reflect.KVariance\n\
-         import kotlin.reflect.typeOf\n\
-         \n\
-         class Rec<T : Comparable<T>>\n\
-         class Pair2<A, B>\n\
-         \n\
-         fun box(): String {\n\
-         \x20   if (typeOf<String>().arguments.isNotEmpty()) return \"fail: String has arguments\"\n\
-         \n\
-         \x20   val star = typeOf<List<*>>().arguments\n\
-         \x20   if (star.size != 1 || star[0] != KTypeProjection.STAR || star[0].type != null) return \"fail: star $star\"\n\
-         \n\
-         \x20   val inProjected = typeOf<MutableList<in String>>().arguments.single()\n\
-         \x20   if (inProjected.variance != KVariance.IN || inProjected.type != typeOf<String>()) return \"fail: in $inProjected\"\n\
-         \n\
-         \x20   val outProjected = typeOf<MutableList<out String>>().arguments.single()\n\
-         \x20   if (outProjected.variance != KVariance.OUT || outProjected.type != typeOf<String>()) return \"fail: out $outProjected\"\n\
-         \n\
-         \x20   val invariant = typeOf<MutableList<String>>().arguments.single()\n\
-         \x20   if (invariant.variance != KVariance.INVARIANT || invariant != KTypeProjection.invariant(typeOf<String>())) {\n\
-         \x20       return \"fail: invariant $invariant\"\n\
-         \x20   }\n\
-         \n\
-         \x20   val map = typeOf<Map<String, List<Int?>>>().arguments\n\
-         \x20   if (map.size != 2 || map[0].type != typeOf<String>()) return \"fail: map $map\"\n\
-         \x20   val value = map[1].type ?: return \"fail: map value\"\n\
-         \x20   val element = value.arguments.single().type ?: return \"fail: list element\"\n\
-         \x20   if (!element.isMarkedNullable || element != typeOf<Int?>()) return \"fail: nullable argument $element\"\n\
-         \x20   if (value.arguments.single().variance != KVariance.INVARIANT) return \"fail: element variance\"\n\
-         \n\
-         \x20   val pair = typeOf<Pair2<Int?, Rec<String>?>>()\n\
-         \x20   if (!pair.arguments[0].type!!.isMarkedNullable) return \"fail: first nullable\"\n\
-         \x20   val rec = pair.arguments[1].type!!\n\
-         \x20   if (!rec.isMarkedNullable || rec.arguments.single().type != typeOf<String>()) return \"fail: rec $rec\"\n\
-         \x20   if (typeOf<Rec<*>>().arguments.single() != KTypeProjection.STAR) return \"fail: recursive star\"\n\
-         \n\
-         \x20   if (typeOf<Array<Int>>().arguments.single().type != typeOf<Int>()) return \"fail: array element\"\n\
-         \x20   return \"OK\"\n\
-         }\n\
-         ",
+        include_str!("box_regressions/typeOfArguments.kt"),
         "TypeOfArguments",
     );
 }
