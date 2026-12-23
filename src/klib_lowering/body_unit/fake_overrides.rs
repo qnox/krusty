@@ -36,10 +36,7 @@ pub(super) fn inherited_local_member(
 
 /// The member the file-local `callee` of the active module is a fake override of, as the call of
 /// that member it links to, or `None` when `callee` is no fake override.
-pub(super) fn inherited_member(
-    linker: &Linker<'_, '_>,
-    callee: &KlibIrSignature,
-) -> Inherited {
+pub(super) fn inherited_member(linker: &Linker<'_, '_>, callee: &KlibIrSignature) -> Inherited {
     let &KlibIrSignature::FileLocal { file, slot } = callee else {
         return Ok(None);
     };
