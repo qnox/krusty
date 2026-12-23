@@ -4065,7 +4065,7 @@ fn primitive_argument_to_reference_parameter_publishes_boxing_conversion() {
 }
 
 #[test]
-fn java_sam_platform_number_is_explicitly_narrowed_before_primitive_operator() {
+fn java_sam_enhanced_number_input_needs_no_narrowing_before_primitive_operator() {
     let (body, _) = checked_function_body_with_platform(
         "// WITH_STDLIB\n\
          fun test(sizes: java.util.HashMap<String, Int>) {\n\
@@ -4084,7 +4084,11 @@ fn java_sam_platform_number_is_explicitly_narrowed_before_primitive_operator() {
             Some(body.as_ref())
         })
         .expect("Java BiConsumer argument must remain a checked FIR lambda");
-    let (source, target) = (0..lambda.expression_count())
+    // kotlinc enhances `HashMap.forEach` with the predefined row of the `Map.forEach` it overrides:
+    // the `BiConsumer`'s inputs are not platform types, so the lambda guards both parameters
+    // (`checkNotNullParameter`) and its `count + name.length` adds an `Int` with no platform
+    // narrowing in front of the primitive operator.
+    let operand = (0..lambda.expression_count())
         .find_map(|raw| {
             let expression = lambda.expr(FirExprId::from_raw(raw as u32))?;
             let FirExprKind::Binary {
@@ -4095,25 +4099,23 @@ fn java_sam_platform_number_is_explicitly_narrowed_before_primitive_operator() {
             else {
                 return None;
             };
-            let converted = lambda.expr(lhs)?;
-            let FirExprKind::ImplicitConversion {
-                value,
-                conversion:
-                    FirConversion {
-                        kind: FirConversionKind::SmartCast { to, .. },
-                        ..
-                    },
-            } = converted.kind
-            else {
-                return None;
-            };
-            Some((lambda.expr(value)?.ty.get(), to.get()))
+            lambda.expr(lhs)
         })
-        .expect("the selected primitive plus must own its platform-value conversion");
-    // A Java type variable's occurrence is flexible after the Kotlin argument is substituted; the
-    // callback input is that platform type, which diagnostics spell `Int` as kotlinc does.
-    assert_eq!(source, Ty::platform_nullable(Ty::Int));
-    assert_eq!(target, Ty::Int);
+        .expect("the lambda's primitive plus has a left operand");
+    assert_eq!(operand.ty.get(), Ty::Int);
+    assert!(
+        !matches!(
+            operand.kind,
+            FirExprKind::ImplicitConversion {
+                conversion: FirConversion {
+                    kind: FirConversionKind::SmartCast { .. },
+                    ..
+                },
+                ..
+            }
+        ),
+        "an enhanced callback input needs no platform narrowing"
+    );
 }
 
 #[test]
