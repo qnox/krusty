@@ -503,23 +503,34 @@ impl<'a> FileLowering<'a> {
                 property_type.get(),
                 *dispatch_receiver,
             );
-            let Some(owner) = reflection_owner.get().obj_internal() else {
-                continue;
+            let access = match reflection_owner {
+                // The getter is a method of the class: it dispatches on the instance the
+                // reference binds or is handed.
+                Some(owner) => {
+                    let Some(owner) = owner.get().obj_internal() else {
+                        continue;
+                    };
+                    Access::ReceiverAccessor {
+                        getter,
+                        setter: None,
+                        owner: Some(owner),
+                        extension: false,
+                        contexts: 0,
+                    }
+                }
+                // A top-level property's getter takes nothing.
+                None => Access::Accessor {
+                    getter,
+                    setter: None,
+                    receiver: false,
+                },
             };
             let Some(arity) = recorded_arity(&self.ir.exprs[index]) else {
                 continue;
             };
             let site = Site {
                 name,
-                // The getter is a method of the class: it dispatches on the instance the
-                // reference binds or is handed.
-                access: Access::ReceiverAccessor {
-                    getter,
-                    setter: None,
-                    owner: Some(owner),
-                    extension: false,
-                    contexts: 0,
-                },
+                access,
                 ty,
                 mutable: false,
                 bound,
@@ -629,6 +640,7 @@ impl<'a> FileLowering<'a> {
                 instance_size,
                 reference_offsets: &[],
                 vtable: &vtable,
+                vtable_symbol: None,
                 itable: &[],
                 function_invokes: &[],
                 instantiable: true,
@@ -919,6 +931,7 @@ impl<'a> FileLowering<'a> {
                 instance_size,
                 reference_offsets: &references,
                 vtable: &vtable,
+                vtable_symbol: None,
                 itable: &[],
                 function_invokes: &[(arity, getter)],
                 instantiable: true,

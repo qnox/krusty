@@ -169,6 +169,20 @@ impl ResolvedModuleIndex {
         self.body_local_ownership.root(declaration)
     }
 
+    /// One outward lexical step for a declaration. A hoisted local classifier's published lexical
+    /// root precedes its header/anchor owner so every lexical owner walk shares one rule.
+    pub fn lexical_owner_step(&self, declaration: DeclarationId) -> Option<DeclarationId> {
+        self.local_classifier_lexical_root(declaration)
+            .or_else(|| {
+                self.declaration_header(declaration)
+                    .and_then(|header| header.owner)
+            })
+            .or_else(|| {
+                self.declaration_anchor(declaration)
+                    .and_then(|anchor| anchor.owner)
+            })
+    }
+
     pub(in crate::fir) fn publish_local_classifier_lexical_roots(
         &mut self,
         roots: HashMap<DeclarationId, DeclarationId>,

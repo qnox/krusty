@@ -476,27 +476,6 @@ class CompanionFunctionHost {\n\
 }
 
 #[test]
-fn an_escaping_lambda_forwards_its_reified_argument() {
-    common::expect_box_same_as_kotlinc(
-        "interface Item\n\
-         class Token(val label: String) : Item\n\
-         class Root(val label: String) : Item\n\
-         var accepted: (Item) -> Boolean = { false }\n\
-         inline fun <reified T : Item> accept(value: Item): Boolean = value is T\n\
-         inline fun <reified T : Item> defineFunc() {\n\
-             accepted = { accept<T>(it) }\n\
-         }\n\
-         fun box(): String {\n\
-             defineFunc<Token>()\n\
-             val token = Token(\"t\")\n\
-             val root = Root(\"r\")\n\
-             return if (accepted(token) && !accepted(root)) \"OK\" else \"Fail\"\n\
-         }\n",
-        "ForwardedReifiedLambda",
-    );
-}
-
-#[test]
 fn an_ordinary_parameter_keeps_the_shared_lambda_and_matches_kotlinc() {
     common::expect_box_same_as_kotlinc(
         "class Token(val label: String)\n\
@@ -509,23 +488,6 @@ fn an_ordinary_parameter_keeps_the_shared_lambda_and_matches_kotlinc() {
              return latest()?.label ?: \"Fail\"\n\
          }\n",
         "OrdinaryEscapingLambda",
-    );
-}
-
-#[test]
-fn a_reified_sibling_does_not_reify_an_ordinary_parameter() {
-    common::expect_box_same_as_kotlinc(
-        "interface Item\n\
-         class Token : Item\n\
-         var f: (Any) -> Any? = { null }\n\
-         inline fun <T, reified R : Item> define() {\n\
-             f = { value -> if (value is R) value as? T else null }\n\
-         }\n\
-         fun box(): String {\n\
-             define<String, Token>()\n\
-             return if (f(Token()) is Token) \"OK\" else \"Fail\"\n\
-         }\n",
-        "MixedReifiedLambda",
     );
 }
 

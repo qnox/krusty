@@ -152,7 +152,7 @@ impl Body<'_> {
                     // A function value converted to a `fun interface` is an instance of it too.
                     self.record_call(member, ty, Receiver::Erased);
                     let unprinted = (member == AnyMember::ToString)
-                        .then(|| first_unprinted_value(self.ir, self.callables))
+                        .then(|| self.unprinted_values.first())
                         .flatten();
                     if let Some(expression) = unprinted {
                         return Ok(Some(UnrealizedMember::FunctionValue(expression)));
@@ -184,9 +184,10 @@ impl Body<'_> {
                 return Ok(None);
             }
             self.record_call(member, ty, Receiver::Erased);
-            return Ok(
-                first_unprinted_value(self.ir, self.callables).map(UnrealizedMember::FunctionValue)
-            );
+            return Ok(self
+                .unprinted_values
+                .first()
+                .map(UnrealizedMember::FunctionValue));
         }
         if !matches!(carrier(value)?, Some(ValType::Ref { .. })) {
             return Ok(None);
@@ -202,7 +203,7 @@ impl Body<'_> {
         self.record_call(member, ty, Receiver::Erased);
         let class_elsewhere = self.classifier_declared_elsewhere(value);
         let unprinted = (member == AnyMember::ToString && class_elsewhere.is_none())
-            .then(|| first_unprinted_value(self.ir, self.callables))
+            .then(|| self.unprinted_values.first())
             .flatten();
         if let Some(expression) = unprinted {
             return Ok(Some(UnrealizedMember::FunctionValue(expression)));
@@ -318,26 +319,54 @@ fn converts_function_values(ir: &IrFile) -> bool {
             .any(|node| matches!(node, IrExpr::Lambda { sam: Some(_), .. }))
 }
 
-/// Whether a reference of `ir` can hold a runtime object whose `toString` has no body: a function
-/// value kotlinc-wasm does not name for its shape or its `fun interface`, which only a lambda or a callable reference the
-/// file emits creates.
-pub(in super::super) fn holds_unprinted_values(
-    ir: &IrFile,
-    callables: &CheckedBackendCallables,
-) -> bool {
-    first_unprinted_value(ir, callables).is_some()
+/// The first emitted function value whose `toString` has no body. Every body of one file and
+/// its final cross-file reach record ask the same question over immutable IR and callables.
+/// Keep its exact witness (including absence) only for the lifetime of that file's lowering.
+pub(in super::super) struct UnprintedValues<'a> {
+    ir: &'a IrFile,
+    callables: &'a CheckedBackendCallables,
+    first: std::cell::OnceCell<Option<u32>>,
+}
+
+impl<'a> UnprintedValues<'a> {
+    pub(in super::super) fn new(ir: &'a IrFile, callables: &'a CheckedBackendCallables) -> Self {
+        Self {
+            ir,
+            callables,
+            first: std::cell::OnceCell::new(),
+        }
+    }
+
+    pub(in super::super) fn first(&self) -> Option<u32> {
+        *self
+            .first
+            .get_or_init(|| first_unprinted_value(self.ir, self.callables))
+    }
 }
 
 fn first_unprinted_value(ir: &IrFile, callables: &CheckedBackendCallables) -> Option<u32> {
-    krusty::ir::emitted_body_roots(ir)
+    krusty::ir::emitted_declaration_roots(ir)
         .into_iter()
-        .flat_map(|root| krusty::ir::value_namespace_expressions(ir, root))
-        .find(|&expression| {
-            let node = ir.expr(expression);
-            matches!(node, IrExpr::Lambda { .. } | IrExpr::CallableReference(_))
-                && named_shape(node, ir.checked_type(expression)).is_none()
-                && sam_class_name(ir, expression).is_none()
-                && !prints_as_property(ir, callables, node)
+        .find_map(|root| {
+            let enclosing_class = match root.declaration {
+                krusty::ir::EmittedDeclaration::Function(function) => ir.functions
+                    [function as usize]
+                    .dispatch_receiver
+                    .and_then(|owner| ir.class_id_by_name(owner)),
+                krusty::ir::EmittedDeclaration::PrimaryConstructor(class)
+                | krusty::ir::EmittedDeclaration::SecondaryConstructor { class, .. } => Some(class),
+                krusty::ir::EmittedDeclaration::Static(_)
+                | krusty::ir::EmittedDeclaration::LocalDelegateAccessor { .. } => None,
+            };
+            krusty::ir::value_namespace_expressions(ir, root.root)
+                .into_iter()
+                .find(|&expression| {
+                    let node = ir.expr(expression);
+                    matches!(node, IrExpr::Lambda { .. } | IrExpr::CallableReference(_))
+                        && named_shape(node, ir.checked_type(expression)).is_none()
+                        && sam_class_name(ir, expression, enclosing_class).is_none()
+                        && !prints_as_property(ir, callables, node)
+                })
         })
 }
 
@@ -353,4 +382,93 @@ fn prints_as_property(ir: &IrFile, callables: &CheckedBackendCallables, node: &I
     };
     krusty::backend::reference_names::property_function_reference_name(ir, callables, property)
         .is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use krusty::ir::{IrFunction, IrSamMethod, IrSamPlacement, IrSamTarget};
+
+    #[test]
+    fn unprinted_values_keep_the_first_emitted_witness_and_cache_absence() {
+        let callables = CheckedBackendCallables::default();
+        let empty = IrFile::default();
+        let absent = UnprintedValues::new(&empty, &callables);
+        assert_eq!(absent.first.get(), None);
+        assert_eq!(absent.first(), None);
+        assert_eq!(absent.first.get(), Some(&None));
+        assert_eq!(absent.first(), None);
+
+        let mut ir = IrFile::default();
+        let result = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(1)));
+        let function = |name: &str, body, ret| IrFunction {
+            name: name.into(),
+            params: Vec::new(),
+            ret,
+            body: Some(body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        };
+        let implementation = ir.add_fun(function("implementation", result, Ty::Int));
+        let classifier = krusty::types::type_name("fixture/Supplier");
+        let lambda = |ir: &mut IrFile, placement| {
+            let expression = ir.add_expr(IrExpr::Lambda {
+                impl_fn: implementation,
+                arity: 0,
+                captures: Vec::new(),
+                sam: Some(Box::new(IrSamTarget {
+                    classifier,
+                    method: "get".into(),
+                    method_target: IrSamMethod::Module(krusty::fir::CallableId::from_raw(1)),
+                    parameters: Vec::new(),
+                    contravariant_parameters: Vec::new(),
+                    result: Ty::Int,
+                    declared_parameters: Vec::new(),
+                    declared_result: Ty::Int,
+                    interface_parameters: Vec::new(),
+                    interface_result: Ty::Int,
+                    context_count: 0,
+                    has_receiver: false,
+                    suspend: false,
+                    source_suspend: false,
+                    requires_object_dispatch: false,
+                    class_realization: true,
+                    overridden_results: Vec::new(),
+                    dispatch_methods: Vec::new(),
+                    default_methods: Vec::new(),
+                    function_adapter: false,
+                    wraps_function_value: false,
+                    nullable: false,
+                    kotlin_interface: true,
+                    parameter_identities: Vec::new(),
+                    type_parameters: Vec::new(),
+                    placement,
+                })),
+                inline_body: None,
+            });
+            ir.set_logical_type(expression, Ty::obj_name(classifier));
+            expression
+        };
+        let template = lambda(&mut ir, IrSamPlacement::UnnamedDependencyClass);
+        let later = lambda(&mut ir, IrSamPlacement::UnnamedDependencyClass);
+        let earlier = lambda(&mut ir, IrSamPlacement::UnnamedDependencyClass);
+        let printed = lambda(&mut ir, IrSamPlacement::ThisFile);
+        let template = ir.add_fun(function("template", template, Ty::obj_name(classifier)));
+        ir.inline_only_fns.insert(template);
+        ir.add_fun(function("printed", printed, Ty::obj_name(classifier)));
+        ir.add_fun(function("earlier", earlier, Ty::obj_name(classifier)));
+        ir.add_fun(function("later", later, Ty::obj_name(classifier)));
+
+        // Function declaration order, not arena insertion order, picks the first emitted value.
+        let values = UnprintedValues::new(&ir, &callables);
+        assert_eq!(values.first.get(), None);
+        assert_eq!(values.first(), Some(earlier));
+        assert_eq!(values.first.get(), Some(&Some(earlier)));
+        assert_eq!(values.first(), Some(earlier));
+        assert_eq!(
+            UnrealizedMember::FunctionValue(values.first().unwrap()).describe(&ir),
+            "a lambda converted to `fixture.Supplier`"
+        );
+    }
 }

@@ -237,6 +237,11 @@ pub(super) fn transform(ir: &mut IrFile) {
                     runtime::composable_function(&signature.params);
             }
         }
+        if taker.returns_lambda {
+            if let TyKind::Fun(signature) = declaration.ret.kind() {
+                declaration.ret = runtime::composable_function(&signature.params);
+            }
+        }
         ir.plugin_extended_signatures.insert(taker.function);
         if let Some(scheme) = &taker.inferred_target {
             ir.function_annotations
@@ -280,7 +285,11 @@ pub(super) fn transform(ir: &mut IrFile) {
             instantiate(ir, &facts.runtime, lambda);
         }
     }
-    for function in &facts.functions {
+    // A function without a body has no group, only the annotation that names its key.
+    for function in facts.functions.iter().filter(|function| function.bodiless) {
+        annotate_key(ir, function);
+    }
+    for function in facts.functions.iter().filter(|function| !function.bodiless) {
         let slots = Slots::of(function);
         for lambda in &facts.lambdas {
             if lambda.memoization
@@ -347,8 +356,9 @@ fn add_composer_parameters(ir: &mut IrFile, facts: &RestartableFunction) {
             declaration.param_checks[index] = None;
         }
     }
-    let body = declaration.body.expect("a restartable function has a body");
-    crate::ir::shift_value_indices(ir, body, slots.composer, slots.generated());
+    if let Some(body) = declaration.body {
+        crate::ir::shift_value_indices(ir, body, slots.composer, slots.generated());
+    }
     let parameters = ir
         .facts_mut(function)
         .params
@@ -1244,8 +1254,14 @@ fn changed_argument(
     let mut forwarded = Vec::new();
     for (slot, argument) in (0u32..).zip(arguments) {
         match *argument {
-            ArgumentState::Static => constant |= bits_for_slot(STATIC, slot),
-            ArgumentState::Uncertain | ArgumentState::Omitted => {}
+            ArgumentState::Static | ArgumentState::Uncertain | ArgumentState::Omitted => {
+                if *argument == ArgumentState::Static {
+                    constant |= bits_for_slot(STATIC, slot);
+                }
+                // A computed argument's own type may be one whose stability only the running
+                // code decides: the callee compares it, and the call hands it the class's flag.
+                forwarded.extend(stable_reads(ir, stability, slot));
+            }
             ArgumentState::Forwarded(parent) => {
                 let dirty = caller
                     .dirty_int(parent / SLOTS_PER_INT as u32)
@@ -1267,20 +1283,7 @@ fn changed_argument(
                     }
                 };
                 let masked = ir.add_arithmetic(IrBinOp::BitAnd, mask, shifted, Ty::Int);
-                let reads = stability.get(slot as usize).map_or(&[][..], Vec::as_slice);
-                let mut stable = None;
-                for &class in reads {
-                    let mut read = read_stable(ir, class);
-                    if slot != 0 {
-                        let distance = (slot * BITS_PER_SLOT) as i32;
-                        let distance = ir.add_expr(IrExpr::Const(IrConst::Int(distance)));
-                        read = ir.add_arithmetic(IrBinOp::Shl, read, distance, Ty::Int);
-                    }
-                    stable = Some(match stable {
-                        None => read,
-                        Some(combined) => or(ir, combined, read),
-                    });
-                }
+                let stable = stable_reads(ir, stability, slot);
                 let bits = match stable {
                     None => masked,
                     Some(stable) => or(ir, stable, masked),
@@ -1299,6 +1302,26 @@ fn changed_argument(
         }
     };
     operands.fold(first, |combined, next| or(ir, combined, next))
+}
+
+/// The `$stable` reads of the classes whose stability the callee decides at run time for the
+/// argument in `slot`, each moved to the slot's stability bit and combined.
+fn stable_reads(ir: &mut IrFile, stability: &[Vec<TypeName>], slot: u32) -> Option<ExprId> {
+    let reads = stability.get(slot as usize).map_or(&[][..], Vec::as_slice);
+    let mut stable = None;
+    for &class in reads {
+        let mut read = read_stable(ir, class);
+        if slot != 0 {
+            let distance = (slot * BITS_PER_SLOT) as i32;
+            let distance = ir.add_expr(IrExpr::Const(IrConst::Int(distance)));
+            read = ir.add_arithmetic(IrBinOp::Shl, read, distance, Ty::Int);
+        }
+        stable = Some(match stable {
+            None => read,
+            Some(combined) => or(ir, combined, read),
+        });
+    }
+    stable
 }
 
 fn or(ir: &mut IrFile, lhs: ExprId, rhs: ExprId) -> ExprId {
@@ -1789,7 +1812,24 @@ fn traced_result(ir: &mut IrFile, runtime: &ComposeRuntime, facts: &RestartableF
         unreachable!("a result function ends in a return");
     };
     let mut statements = Vec::new();
-    if let Some(information) = &facts.source_information {
+    if facts.replace_group {
+        let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
+        let key = ir.add_expr(IrExpr::Const(IrConst::Int(facts.key)));
+        let start = runtime::call(ir, &runtime.start_replace_group, Some(composer), vec![key]);
+        mark_line(ir, start, facts.opening_line);
+        ir.set_source_line(start, facts.opening_line);
+        statements.push(start);
+        if let Some(information) = &facts.source_information {
+            let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
+            let text = ir.add_expr(IrExpr::Const(IrConst::String(information.as_str().into())));
+            statements.push(runtime::call(
+                ir,
+                &runtime.source_information,
+                None,
+                vec![composer, text],
+            ));
+        }
+    } else if let Some(information) = &facts.source_information {
         let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
         let key = ir.add_expr(IrExpr::Const(IrConst::Int(facts.key)));
         let text = ir.add_expr(IrExpr::Const(IrConst::String(information.as_str().into())));
@@ -1841,7 +1881,13 @@ fn traced_result(ir: &mut IrFile, runtime: &ComposeRuntime, facts: &RestartableF
         let event = runtime::call(ir, &runtime.trace_event_end, None, Vec::new());
         statements.push(if_trace_in_progress(ir, runtime, event));
     }
-    if facts.source_information.is_some() {
+    if facts.replace_group {
+        let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
+        let end = runtime::call(ir, &runtime.end_replace_group, Some(composer), Vec::new());
+        mark_line(ir, end, facts.opening_line);
+        ir.set_source_line(end, facts.opening_line);
+        statements.push(end);
+    } else if facts.source_information.is_some() {
         let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
         ir.mark_positionless(composer);
         let end = runtime::call(
@@ -2050,7 +2096,10 @@ fn recompose_lambda(
         inline_body: None,
     });
     ir.note_synthesized_lambda(lambda);
-    let (sequence, source_order) = facts.lifting.clone();
+    let (sequence, source_order) = facts
+        .lifting
+        .clone()
+        .expect("a restartable function is numbered in a lifting sequence");
     ir.place_generated_lambda(
         sequence,
         source_order,

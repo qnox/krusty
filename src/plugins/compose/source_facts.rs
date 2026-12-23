@@ -19,17 +19,21 @@ use super::runtime::ComposeRuntime;
 use super::singleton_lambdas::SingletonCreation;
 use super::{ComposeOptions, COMPOSABLE};
 
+mod argument_types;
+mod bodiless;
 mod branches;
 mod call_values;
+mod composable_types;
 mod declarations;
 mod inline_library_calls;
 mod property_reads;
 pub(super) use branches::{BranchGroup, BranchGroups};
 use branches::{Branched, GroupPlacement};
 use call_values::{argument_state, capture_kind, CallValues, CaptureKind};
+use composable_types::{composable_arity, composable_return_arity, reject_composable_types};
 use declarations::{
-    composable_declarations, signature_string, simple_type_name, unsupported_group_annotation,
-    Declaration, FunctionNames, GROUP_ANNOTATIONS,
+    composable_declarations, signature_string, simple_type_name, unsupported_defaults,
+    unsupported_group_annotation, Declaration, FunctionNames, GROUP_ANNOTATIONS,
 };
 use inline_library_calls::{
     file_reference, has_result, unexpanded_marker_refusals, InlineCallMarker, LambdaPlacement,
@@ -63,6 +67,9 @@ pub(super) struct Settings<'a> {
 pub(super) struct LambdaTaker {
     pub(super) function: FunId,
     pub(super) parameters: Vec<(usize, u32)>,
+    /// Whether the function returns a composable function value, which the transform types as the
+    /// function it is called as too.
+    pub(super) returns_lambda: bool,
     /// The `@ComposableInferredTarget` scheme kotlinc infers from the functions it passes them to.
     pub(super) inferred_target: Option<String>,
 }
@@ -73,6 +80,11 @@ pub(super) struct RestartableFunction {
     /// Whether the function is a restartable group. A composable function with a result and no
     /// composable call has no group: it takes the composer parameters and its trace markers only.
     pub(super) restartable: bool,
+    /// A function that is not restartable is in a replace group instead of source-information
+    /// markers: it overrides a declaration.
+    pub(super) replace_group: bool,
+    /// The function has no body, so it takes the composer parameters and nothing else.
+    pub(super) bodiless: bool,
     /// The durable group key, `DurableFunctionKeyTransformer`'s hash of the function's path.
     pub(super) key: i32,
     /// The declaration's UTF-16 start and end offsets, which `@FunctionKeyMeta` records.
@@ -107,8 +119,8 @@ pub(super) struct RestartableFunction {
     /// The `if` statements whose branches call composables, each branch a replace group.
     pub(super) branches: Vec<BranchGroups>,
     /// The lifting sequence the function's recompose lambda is numbered in, and the function's
-    /// source order among the file's declarations.
-    pub(super) lifting: (crate::ir::IrLiftingSequence, u32),
+    /// source order among the file's declarations, when it has a recompose lambda.
+    pub(super) lifting: Option<(crate::ir::IrLiftingSequence, u32)>,
 }
 
 impl RestartableFunction {
@@ -293,6 +305,11 @@ pub(super) fn record(
             package_functions.contains(&function)
                 && composable_arity(ir, function, index, composable).is_some()
         },
+        |function| {
+            package_functions.contains(&function)
+                && !composable_functions.contains(&function)
+                && composable_return_arity(ir, function, composable).is_some()
+        },
         rejections,
     );
     property_reads::call_composable_getters(ir, source, composable, rejections);
@@ -312,8 +329,10 @@ pub(super) fn record(
     // A function that takes a composable lambda is retyped even in a file without a composable
     // call.
     let takes_lambdas = ir.package_functions.iter().any(|declaration| {
-        (0..declaration.params.len())
-            .any(|index| composable_arity(ir, declaration.function, index, composable).is_some())
+        composable_return_arity(ir, declaration.function, composable).is_some()
+            || (0..declaration.params.len()).any(|index| {
+                composable_arity(ir, declaration.function, index, composable).is_some()
+            })
     });
     if composable_functions.is_empty() && calls.is_empty() && !takes_lambdas {
         return;
@@ -402,6 +421,20 @@ pub(super) fn record(
             });
             continue;
         }
+        if declaration.bodiless {
+            functions.push(bodiless::function(
+                ir,
+                declaration,
+                &bodiless::Context {
+                    source,
+                    positions: &positions,
+                    package: &package,
+                    options,
+                },
+                (&stabilities, &lambdas),
+            ));
+            continue;
+        }
         let plain = !matches!(declaration.ret.kind(), TyKind::Unit);
         let Some(body) = function_body(ir, declaration.function).or_else(|| {
             plain
@@ -464,14 +497,14 @@ pub(super) fn record(
         };
         let mut direct = Vec::new();
         for &statement in &body.statements {
-            let call = initializing_call(ir, statement, &calls);
-            if calls.contains_key(&call) {
-                value_calls(ir, call, &calls, &mut direct);
-            } else if invoked(call).is_some() {
+            let call = initializing_call(ir, statement);
+            if invoked(call).is_some() {
                 crate::ir::for_each_child(&ir.exprs, call, &mut |child| {
                     value_calls(ir, child, &calls, &mut direct);
                 });
                 direct.push(call);
+            } else {
+                value_calls(ir, call, &calls, &mut direct);
             }
         }
         direct_calls.extend(direct.iter().copied());
@@ -565,9 +598,14 @@ refusal: true,
             include_lambda_calls(ir, &lambda_arguments, &calls, &mut direct_calls);
             continue;
         }
-        if let Some(what) =
-            unsupported_lambda_use(ir, source, body.block, &direct, &lambdas, composable)
-        {
+        if let Some(what) = unsupported_lambda_use(
+            ir,
+            source,
+            body.block,
+            &direct,
+            (&lambdas, None),
+            composable,
+        ) {
             rejections.push(PluginRejection {
                 refusal: true,
                 span,
@@ -777,6 +815,8 @@ refusal: true,
         functions.push(RestartableFunction {
             function: declaration.function,
             restartable: !plain,
+            replace_group: declaration.overrides,
+            bodiless: false,
             key: path.key(),
             offsets: (
                 positions.unit(span.lo) as i32,
@@ -803,7 +843,7 @@ refusal: true,
             dispatch: declaration.member.is_some(),
             calls: sites,
             branches,
-            lifting: (lifting, declaration.source_order),
+            lifting: Some((lifting, declaration.source_order)),
         });
     }
     // A function that is not composable has no group, but a composable lambda it passes to a
@@ -816,6 +856,7 @@ refusal: true,
         let arities = (0..declaration.params.len())
             .map(|index| composable_arity(ir, declaration.function, index, composable))
             .collect::<Vec<_>>();
+        let returned = composable_return_arity(ir, declaration.function, composable);
         let direct = function_body(ir, declaration.function)
             .map(|body| body.statements)
             .unwrap_or_default()
@@ -831,7 +872,9 @@ refusal: true,
             .collect::<Vec<_>>();
         if let Some(what) = ir.functions[declaration.function as usize]
             .body
-            .and_then(|root| unsupported_lambda_use(ir, source, root, &direct, &frame, composable))
+            .and_then(|root| {
+                unsupported_lambda_use(ir, source, root, &direct, (&frame, returned), composable)
+            })
         {
             rejections.push(PluginRejection {
                 refusal: true,
@@ -910,9 +953,13 @@ refusal: true,
                     appliers: Vec::new(),
                 },
             );
+        }
+        let returns_lambda = returned.is_some();
+        if !parameters.is_empty() || returns_lambda {
             lambda_takers.push(LambdaTaker {
                 function: declaration.function,
                 parameters,
+                returns_lambda,
                 inferred_target: None,
             });
         }
@@ -1142,7 +1189,7 @@ refusal: true,
             lambda.calls.iter_mut().map(move |site| (caller, site))
         }));
     for (caller, site) in sites {
-        match argument_stability(ir, &*runtime, site, caller) {
+        match argument_types::argument_stability(ir, &*runtime, site, caller) {
             Ok(stability) => site.stability = stability,
             Err(what) => rejections.push(PluginRejection {
                 refusal: true,
@@ -1642,88 +1689,6 @@ pub(super) fn takes_composer_frame(synthetic: &[Ty], parameters: usize, defaults
             && rest.iter().all(|word| *word == Ty::Int))
 }
 
-/// What each argument of `site` tells its callee of its stability: the classes whose `$stable` the
-/// call reads, or why the call cannot say yet.
-fn argument_stability(
-    ir: &IrFile,
-    runtime: &dyn PluginRuntime,
-    site: &ComposableCallSite,
-    caller: FunId,
-) -> Result<Vec<Vec<TypeName>>, &'static str> {
-    let none = vec![Vec::new(); site.arguments.len()];
-    let (params, library) = match &ir.exprs[site.call as usize] {
-        IrExpr::MethodCall { class, index, .. } => {
-            let function = ir.classes[*class as usize].methods[*index as usize];
-            (ir.functions[function as usize].params.clone(), false)
-        }
-        IrExpr::Call { callee, .. } => match &**callee {
-            Callee::External { params, .. } => (params.to_vec(), true),
-            Callee::Local(function) => (ir.functions[*function as usize].params.clone(), false),
-            _ => return Ok(none),
-        },
-        _ => return Ok(none),
-    };
-    // A library extension's receiver is its dispatch receiver, which the callee's parameters do
-    // not include; its type is not known here, so only the caller's own parameter or a
-    // constant says what it is.
-    let receivers = usize::from(site.receiver && library);
-    let (receiver, declared) = site.arguments.split_at(receivers);
-    // A member's dispatch receiver follows the declared arguments, as its last tracked value.
-    let (declared, dispatch) = declared.split_at(declared.len().min(params.len()));
-    let known = |argument: &ArgumentState| match argument {
-        ArgumentState::Static | ArgumentState::Omitted => Ok(Vec::new()),
-        ArgumentState::Forwarded(parameter) => forwarded_stability(ir, runtime, caller, *parameter),
-        ArgumentState::Uncertain => {
-            Err("a call argument whose type's stability is decided when it runs")
-        }
-    };
-    let declared = declared
-        .iter()
-        .zip(&params)
-        .map(|(argument, &ty)| match argument {
-            ArgumentState::Uncertain => {
-                // The argument's own type may be narrower than the formal one, so only a formal
-                // type whose stability is certain says what the argument's is.
-                match super::class_stability::parameter_stability(ir, runtime, ty)? {
-                    ParameterStability::Undecided => {
-                        Err("a call argument whose type's stability is decided when it runs")
-                    }
-                    ParameterStability::Stable | ParameterStability::Unstable => Ok(Vec::new()),
-                }
-            }
-            argument => known(argument),
-        });
-    // Tracked order: library extension receiver, declared arguments, member dispatch receiver.
-    receiver
-        .iter()
-        .map(known)
-        .chain(declared)
-        .chain(dispatch.iter().map(known))
-        .collect()
-}
-
-/// The classes whose `$stable` a call reads for an argument that forwards `parameter` of `caller`:
-/// the stability of what is passed is that of the caller's own parameter, which may be a subtype of
-/// the callee's formal type.
-fn forwarded_stability(
-    ir: &IrFile,
-    runtime: &dyn PluginRuntime,
-    caller: FunId,
-    parameter: u32,
-) -> Result<Vec<TypeName>, &'static str> {
-    let declared = &ir.functions[caller as usize];
-    let ty = match declared.params.get(parameter as usize) {
-        Some(&ty) => ty,
-        // The value past the declared ones is a member's dispatch receiver.
-        None => Ty::obj_name(
-            declared
-                .dispatch_receiver
-                .expect("a tracked value past the parameters is the dispatch receiver"),
-        ),
-    };
-    super::class_stability::parameter_stability_reads(ir, runtime, ty)
-}
-
 /// What a call to a composable function of another file of the module does that the pass does not
 /// cover yet. The callee's own file gives it its composer parameters, so the call is covered
 /// where the callee's declaration shape is one that pass transforms and the call selects it
@@ -2081,8 +2046,16 @@ impl BodyScope<'_> {
         });
         // A library extension's receiver is its dispatch receiver, ahead of the arguments. An
         // extension of the file takes it as its first argument.
+        // A library member's dispatch receiver is tracked after the arguments, as a file member's
+        // is; only a library extension's receiver comes first.
+        let library_member = matches!(found.origin, CalleeOrigin::Library(target)
+            if self
+                .source
+                .checked
+                .dependency_shape(target)
+                .is_some_and(|shape| !shape.extension));
         let receiver = match found.origin {
-            CalleeOrigin::Library(_) => *dispatch_receiver,
+            CalleeOrigin::Library(_) if !library_member => *dispatch_receiver,
             _ => None,
         };
         let file_receiver = function.is_some_and(|function| {
@@ -2093,6 +2066,7 @@ impl BodyScope<'_> {
         // A member of the file takes its dispatch receiver as its last tracked value.
         let file_dispatch = match found.origin {
             CalleeOrigin::File => *dispatch_receiver,
+            CalleeOrigin::Library(_) if library_member => *dispatch_receiver,
             _ => None,
         };
         let omitted = omitted_parameters(callee);
@@ -2100,9 +2074,7 @@ impl BodyScope<'_> {
         let arguments = receiver
             .into_iter()
             .map(|receiver| {
-                if matches!(ir.exprs[receiver as usize], IrExpr::Lambda { .. })
-                    || values.reads_captured_local(ir, receiver)
-                {
+                if matches!(ir.exprs[receiver as usize], IrExpr::Lambda { .. }) {
                     return None;
                 }
                 argument_state(ir, receiver, values)
@@ -2130,10 +2102,6 @@ impl BodyScope<'_> {
                         self.composable,
                     )
                     .then_some(ArgumentState::Static);
-                }
-                // A captured local's state is its declaration's, which a lambda's body cannot see.
-                if values.reads_captured_local(ir, argument) {
-                    return None;
                 }
                 // The result of a composable call is computed in the body, never a static value.
                 let mut computed = Vec::new();
@@ -2296,13 +2264,15 @@ impl BodyScope<'_> {
             reject(rejections, "a composable lambda whose body is not a block");
             return None;
         };
-        let direct = body
-            .statements
-            .iter()
-            .copied()
-            .map(|statement| initializing_call(ir, statement, self.calls))
-            .filter(|call| self.calls.contains_key(call))
-            .collect::<Vec<_>>();
+        let mut direct = Vec::new();
+        for &statement in &body.statements {
+            value_calls(
+                ir,
+                initializing_call(ir, statement),
+                self.calls,
+                &mut direct,
+            );
+        }
         direct_calls.extend(direct.iter().copied());
         // Composable lambdas the body passes are keyed under this lambda's path, and a capturing
         // one is remembered in the composition this lambda's group opens.
@@ -2476,13 +2446,14 @@ impl BodyScope<'_> {
 }
 
 /// A use of a composable `() -> Unit` parameter the transform does not handle yet: anything but
-/// calling it, or passing it to a composable lambda parameter, as a statement of the body.
+/// calling it, passing it to a composable lambda parameter as a statement of the body, or returning
+/// it from a function whose return type is the composable function type of its own arity.
 fn unsupported_lambda_use(
     ir: &IrFile,
     source: &PluginSourceView<'_>,
     block: ExprId,
     direct: &[ExprId],
-    lambdas: &[Option<u32>],
+    (lambdas, returned): (&[Option<u32>], Option<u32>),
     composable: TypeName,
 ) -> Option<&'static str> {
     let mut covered = crate::fx_hash::HashSet::default();
@@ -2503,6 +2474,13 @@ fn unsupported_lambda_use(
     }
     let mut pending = vec![block];
     while let Some(expression) = pending.pop() {
+        if let IrExpr::Return(Some(result)) = ir.exprs[expression as usize] {
+            if let IrExpr::GetValue(index) = ir.exprs[result as usize] {
+                if returned.is_some() && lambdas.get(index as usize) == Some(&returned) {
+                    covered.insert(result);
+                }
+            }
+        }
         if let IrExpr::GetValue(index) = ir.exprs[expression as usize] {
             if lambdas.get(index as usize).is_some_and(Option::is_some)
                 && !covered.contains(&expression)
@@ -2527,57 +2505,13 @@ fn push_body_children(ir: &IrFile, expression: ExprId, pending: &mut Vec<ExprId>
     }
 }
 
-/// The values the `invoke` of parameter `index` of `function` takes before the composer, the
-/// receiver counted, when it is declared a composable function type returning `Unit` and taking
-/// fewer than ten values, the composable function types whose calling convention the transform
-/// implements: ten or more need a second `$changed` word.
-fn composable_arity(
-    ir: &IrFile,
-    function: FunId,
-    index: usize,
-    composable: TypeName,
-) -> Option<u32> {
-    // `index` counts the declared value parameters, so an extension receiver ahead of them in the
-    // physical parameters is skipped.
-    let receiver = usize::from(ir.extension_receiver_fns.contains(&function));
-    let &ty = ir.functions[function as usize]
-        .params
-        .get(index + receiver)?;
-    let TyKind::Fun(signature) = ty.kind() else {
-        return None;
-    };
-    let spelled = ir
-        .facts(function)
-        .declared_spellings
-        .as_ref()
-        .and_then(|spellings| spellings.params.get(index))?;
-    (matches!(signature.ret.kind(), TyKind::Unit)
-        && signature.context_count == 0
-        && !signature.suspend
-        && signature.params.len() < SLOTS_PER_INT
-        && matches!(
-            spelled.annotations.as_slice(),
-            [crate::ir::TypeUseAnnotation::Checked(checked)] if checked.annotation == composable
-        )
-        && spelled.expansion_annotations.is_empty()
-        && !spelled
-            .args
-            .iter()
-            .any(|argument| spelled_mentions(argument, composable)))
-    .then_some(signature.params.len() as u32)
-}
-
-/// The expression of `statement` that makes its composable call: the statement itself, or the
-/// initializer of the local `val` it declares.
-fn initializing_call(
-    ir: &IrFile,
-    statement: ExprId,
-    calls: &HashMap<ExprId, ComposableCall>,
-) -> ExprId {
+/// The expression of `statement` that computes its value: the statement itself, or the
+/// initializer of the local it declares.
+fn initializing_call(ir: &IrFile, statement: ExprId) -> ExprId {
     match ir.exprs[statement as usize] {
         IrExpr::Variable {
             init: Some(init), ..
-        } if calls.contains_key(&init) => init,
+        } => init,
         _ => statement,
     }
 }
@@ -2596,6 +2530,11 @@ fn value_calls(
         ir.exprs[expression as usize],
         IrExpr::Call { .. }
             | IrExpr::MethodCall { .. }
+            | IrExpr::New { .. }
+            | IrExpr::InvokeFunction { .. }
+            | IrExpr::Vararg { .. }
+            | IrExpr::NewArray { .. }
+            | IrExpr::PropertyRead { .. }
             | IrExpr::PrimitiveBinOp { .. }
             | IrExpr::PrimitiveNeg { .. }
             | IrExpr::Equality { .. }
@@ -2637,25 +2576,6 @@ pub(super) fn default_kind(ir: &IrFile, expression: ExprId, frame: u32) -> Optio
     } else {
         call_values::reads_parameter(ir, expression, frame).then_some(DefaultKind::Computed)
     }
-}
-
-/// A default argument the pass does not apply yet: one that is neither static nor computed from a
-/// parameter, which kotlinc evaluates in a defaults group of its own when it is not static.
-fn unsupported_defaults(ir: &IrFile, function: FunId, frame: u32) -> Option<&'static str> {
-    let defaults = ir.param_defaults(function)?;
-    // One `$default` int holds a bit per parameter.
-    if defaults.len() > 31 {
-        return Some("a composable function with default arguments and more than 31 parameters");
-    }
-    (ir.param_defaults_stub_only(function)
-        || defaults
-            .iter()
-            .flatten()
-            .any(|&default| default_kind(ir, default, frame).is_none()))
-    .then_some(
-        "a composable function with a default argument that is neither a constant, an object, nor \
-         computed from a parameter",
-    )
 }
 
 /// Which of the `count` values from `first` — a function's parameters, or the values its lambda is
@@ -2851,60 +2771,6 @@ fn composable_calls(
             ))
         })
         .collect()
-}
-
-/// Reject every declared type that names a composable function type, except the parameters
-/// `admitted` names, whose calling convention the transform implements.
-fn reject_composable_types(
-    ir: &IrFile,
-    composable: TypeName,
-    admitted: impl Fn(FunId, usize) -> bool,
-    rejections: &mut Vec<PluginRejection>,
-) {
-    let names_composable = |spelled: &crate::ir::Spelled| spelled_mentions(spelled, composable);
-    let functions = ir
-        .declared_spelling_functions()
-        .filter(|&(function, spellings)| {
-            names_composable(&spellings.ret)
-                || names_composable(&spellings.receiver)
-                || (0..)
-                    .zip(&spellings.params)
-                    .any(|(index, spelled)| names_composable(spelled) && !admitted(function, index))
-        });
-    let properties = ir
-        .prop_declared_spellings
-        .values()
-        .filter(|spellings| {
-            names_composable(&spellings.ret)
-                || names_composable(&spellings.receiver)
-                || spellings.params.iter().any(names_composable)
-        })
-        .map(|_| "a property");
-    let mut names = functions
-        .map(|(function, _)| ir.functions[function as usize].name.as_str())
-        .chain(properties)
-        .map(str::to_string)
-        .collect::<Vec<_>>();
-    names.sort();
-    names.dedup();
-    rejections.extend(names.into_iter().map(|name| PluginRejection {
-        refusal: true,
-        span: crate::diag::Span::new(0, 0),
-        message: unsupported(&format!("the composable function type in `{name}`")),
-    }));
-}
-
-fn spelled_mentions(spelled: &crate::ir::Spelled, annotation: TypeName) -> bool {
-    spelled
-        .annotations
-        .iter()
-        .chain(&spelled.expansion_annotations)
-        .any(|applied| matches!(applied, crate::ir::TypeUseAnnotation::Checked(checked) if checked.annotation == annotation))
-        || spelled
-            .args
-            .iter()
-            .chain(spelled.alias_args.iter().map(|(_, spelled)| spelled))
-            .any(|argument| spelled_mentions(argument, annotation))
 }
 
 #[cfg(test)]

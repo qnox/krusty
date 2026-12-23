@@ -538,10 +538,14 @@ fn open_klib_inputs(
         let native_target = krusty_native::NativeTarget::host()
             .ok_or_else(|| "the host has no Native target".to_string())?;
         let inputs = libraries.into_iter().chain(platform).collect::<Vec<_>>();
-        return krusty_native::NativeKlibInputs::open(
+        let platform_libraries =
+            krusty_native::PlatformLibraries::prebuilt(profile.release(), native_target)
+                .map_err(|error| error.to_string())?;
+        return krusty_native::NativeKlibInputs::open_with_platform(
             &inputs,
             native_target,
             krusty_native::signature_link(profile),
+            &platform_libraries,
         )
         .map(krusty_native::NativeKlibInputs::into_parts)
         .map_err(|error| error.to_string());
@@ -1185,7 +1189,52 @@ pub fn run_program(command: &mut Command) -> Outcome {
         command.get_current_dir(),
         RUN_TIMEOUT.as_secs()
     );
-    let outcome = match timed(Stage::Run, || run_with_timeout(command, RUN_TIMEOUT)) {
+    let result = timed(Stage::Run, || run_with_timeout(command, RUN_TIMEOUT));
+    verdict(&invocation, result)
+}
+
+/// Run a `wasm-js` loader on this thread's resident Node process, with the lane's deadline; its
+/// framed verdict. The verdict is [`run_program`]'s for the same output.
+pub fn run_resident_node(loader: &Path) -> Outcome {
+    let invocation = format!(
+        "resident node; program {loader:?}; deadline {}s",
+        RUN_TIMEOUT.as_secs()
+    );
+    let result = timed(Stage::Run, || {
+        match super::box_lane_node_runner::run(loader, RUN_TIMEOUT) {
+            Ok(run) => {
+                let stdout = captured_tail(&run.stdout);
+                let stderr = captured_tail(&run.stderr);
+                let stdout_text = String::from_utf8_lossy(&stdout.bytes).into_owned();
+                if run.exit_status != 0 {
+                    return Err(ProgramRunError::Program(non_success_report(
+                        &format!("exit status: {}", run.exit_status),
+                        &stdout,
+                        &stdout_text,
+                        &stderr,
+                    )));
+                }
+                Ok(ProgramOutput {
+                    stdout: stdout_text,
+                    result_frames: stdout.result_frames,
+                })
+            }
+            Err(super::box_lane_node_runner::NodeRunError::Harness(error)) => {
+                Err(ProgramRunError::Harness(error))
+            }
+            Err(super::box_lane_node_runner::NodeRunError::Deadline) => {
+                Err(ProgramRunError::Program(format!(
+                    "the program did not finish within {}s",
+                    RUN_TIMEOUT.as_secs()
+                )))
+            }
+        }
+    });
+    verdict(&invocation, result)
+}
+
+fn verdict(invocation: &str, result: Result<ProgramOutput, ProgramRunError>) -> Outcome {
+    let outcome = match result {
         // The entry prints what `box()` returned after `BOX_RESULT_FRAME`, and nothing after it:
         // the answer is every byte past the one frame. Anything before it is the PROGRAM's own
         // output — `controlStructures/kt513.kt` builds a list and `println`s it before returning
@@ -1201,6 +1250,11 @@ pub fn run_program(command: &mut Command) -> Outcome {
         Outcome::Harness(reason) => Outcome::Harness(format!("{invocation}; {reason}")),
         other => other,
     }
+}
+
+/// The bounded tail and frame count of output a program has already finished writing.
+fn captured_tail(bytes: &[u8]) -> CapturedOutput {
+    output_tail(bytes).expect("reading a byte slice cannot fail")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1261,26 +1315,39 @@ fn run_with_timeout(
     let stderr = captured_output(stderr, "stderr").map_err(ProgramRunError::Harness)?;
     let stdout_text = String::from_utf8_lossy(&stdout.bytes).into_owned();
     if !status.success() {
-        return Err(ProgramRunError::Program(format!(
-            "exit {}; stdout{} {stdout_text:?}; stderr{} {:?}",
-            status,
-            if stdout.truncated {
-                " (truncated to tail)"
-            } else {
-                ""
-            },
-            if stderr.truncated {
-                " (truncated to tail)"
-            } else {
-                ""
-            },
-            String::from_utf8_lossy(&stderr.bytes).trim()
+        return Err(ProgramRunError::Program(non_success_report(
+            &status.to_string(),
+            &stdout,
+            &stdout_text,
+            &stderr,
         )));
     }
     Ok(ProgramOutput {
         stdout: stdout_text,
         result_frames: stdout.result_frames,
     })
+}
+
+fn non_success_report(
+    status: &str,
+    stdout: &CapturedOutput,
+    stdout_text: &str,
+    stderr: &CapturedOutput,
+) -> String {
+    format!(
+        "exit {status}; stdout{} {stdout_text:?}; stderr{} {:?}",
+        if stdout.truncated {
+            " (truncated to tail)"
+        } else {
+            ""
+        },
+        if stderr.truncated {
+            " (truncated to tail)"
+        } else {
+            ""
+        },
+        String::from_utf8_lossy(&stderr.bytes).trim()
+    )
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1635,24 +1702,31 @@ fn outcome(
                 let unfixed = krusty::kotlin_version::QuirkFixes::without_test_directives(&source);
                 let reproduced =
                     lane_outcome(lane, &KlibRoute::new(false), scratch, file, stem, unfixed);
-                if !dies_before_answering(&reproduced) {
+                // kotlinc-wasm's own module the host refuses to compile is a program never built:
+                // krusty rejects it, as it rejects what kotlinc-native cannot compile.
+                let unbuildable = error.contains("CompileError: WebAssembly.Module()")
+                    && matches!(reproduced, Outcome::Frontend(_));
+                if !dies_before_answering(&reproduced) && !unbuildable {
                     return Outcome::Harness(format!(
                         "without its quirk keys, krusty's program must die as {compiler}'s does \
                          ({error}), got {reproduced:?}"
                     ));
                 }
             }
-            // kotlinc rejected or failed compiling the program, as a quirk can make it do (a
-            // compiler crash): krusty must reject it too without the keys.
+            // kotlinc rejected or crashed compiling the program, as a quirk can make it do: krusty
+            // must reject it too without the keys.
             Ok(super::box_klib_bytes::ReferenceAnswer::Rejected(reason)) if names_fixes => {
-                let unfixed = krusty::kotlin_version::QuirkFixes::without_test_directives(&source);
-                let reproduced =
-                    lane_outcome(lane, &KlibRoute::new(false), scratch, file, stem, unfixed);
-                if !matches!(reproduced, Outcome::Frontend(_)) {
-                    return Outcome::Harness(format!(
-                        "without its quirk keys, krusty must reject the program as {compiler} \
-                         does ({reason}), got {reproduced:?}"
-                    ));
+                if let Some(failure) =
+                    rejection_without_keys(lane, scratch, file, stem, &source, compiler, &reason)
+                {
+                    return failure;
+                }
+            }
+            Ok(super::box_klib_bytes::ReferenceAnswer::Crashed(reason)) if names_fixes => {
+                if let Some(failure) =
+                    rejection_without_keys(lane, scratch, file, stem, &source, compiler, &reason)
+                {
+                    return failure;
                 }
             }
             Ok(super::box_klib_bytes::ReferenceAnswer::Returned(answer)) if answer == "OK" => {}
@@ -1666,12 +1740,38 @@ fn outcome(
                     "the pinned {compiler} oracle rejected the program: {reason}"
                 ));
             }
+            Ok(super::box_klib_bytes::ReferenceAnswer::Crashed(reason)) => {
+                return Outcome::Harness(format!(
+                    "the pinned {compiler} oracle crashed on the program: {reason}"
+                ));
+            }
             Err(error) => {
                 return Outcome::Harness(format!("required {compiler} oracle: {error}"));
             }
         }
     }
     lane_outcome(lane, klib_route, scratch, file, stem, source)
+}
+
+/// `Some(failure)` unless `source` without its quirk keys is rejected, as the reference compiler
+/// rejected or crashed on it for `reason`.
+fn rejection_without_keys(
+    lane: &dyn Lane,
+    scratch: &Path,
+    file: &Path,
+    stem: &str,
+    source: &str,
+    compiler: &str,
+    reason: &str,
+) -> Option<Outcome> {
+    let unfixed = krusty::kotlin_version::QuirkFixes::without_test_directives(source);
+    let reproduced = lane_outcome(lane, &KlibRoute::new(false), scratch, file, stem, unfixed);
+    (!matches!(reproduced, Outcome::Frontend(_))).then(|| {
+        Outcome::Harness(format!(
+            "without its quirk keys, krusty must reject the program as {compiler} does \
+             ({reason}), got {reproduced:?}"
+        ))
+    })
 }
 
 /// What the lane makes of `source` once its oracles agree: krusty compiles and runs it.
@@ -1686,6 +1786,23 @@ fn lane_outcome(
     if let Some(reason) = lane.harness_limitation(&source) {
         return Outcome::Harness(reason.to_string());
     }
+    // A case the quirks table declares as exercising a quirk compiles with that quirk fixed:
+    // reproducing it would make kotlinc's own exception (or other defect answer) the expected one.
+    let source = match krusty::kotlin_version::Quirk::covering_corpus_case(&file.to_string_lossy())
+        .filter(|quirk| {
+            quirk
+                .platforms()
+                .contains(&lane.test_target().kotlinc_platform())
+        }) {
+        Some(quirk) => {
+            let directive = match quirk.kind() {
+                krusty::kotlin_version::QuirkKind::Defect => "FIX_KOTLINC_DEFECTS",
+                _ => "JVM_PLATFORM_BEHAVIOR",
+            };
+            format!("// {directive}: {}\n{source}", quirk.name())
+        }
+        None => source,
+    };
     let source = match lane.test_target() {
         TestTarget::WasmJs | TestTarget::WasmWasi => {
             match krusty::conformance::with_wasm_additional_sources(&source, file) {

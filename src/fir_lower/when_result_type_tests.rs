@@ -153,3 +153,27 @@ fn every_value_when_lowering_builds_records_its_result() {
         [Ty::String, Ty::Boolean, Ty::nullable(Ty::String)]
     );
 }
+
+#[test]
+fn exhaustive_unit_when_value_wrappers_record_provenance() {
+    let exhaustive = lower_single_source(
+        "enum class En { A, B }\n\
+         fun f(e: En): Any = when (e) { En.A -> {}\n En.B -> {} }\n",
+        "UnitWrapperExhaustive",
+    );
+    assert!(
+        !exhaustive.whens.unit_value_wrappers.is_empty(),
+        "exhaustive Unit `when` widened to value should record unit_value_wrappers"
+    );
+
+    let coerced = lower_single_source(
+        "fun nonUnit(): Int = 1\n\
+         fun f() { nonUnit() }\n\
+         fun openWhen(x: Int) { if (x > 0) {} }\n",
+        "UnitWrapperExcluded",
+    );
+    assert!(
+        coerced.whens.unit_value_wrappers.is_empty(),
+        "non-exhaustive `when` or non-Unit CoerceToUnit must not record unit_value_wrappers"
+    );
+}

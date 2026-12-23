@@ -79,6 +79,7 @@ use value_class_results::{boxed_carrier, boxed_on_resume, resumed_box, resumed_c
 mod value_liveness;
 
 use call_operand_realization::append_continuation;
+pub(crate) use call_operand_realization::cps_descriptor;
 use debug_metadata::capture_suspension_lines;
 use get_or_create::build_get_or_create;
 use krusty::backend::coroutines::desugar_value_try;
@@ -3460,14 +3461,14 @@ fn typed_suspension_operands(
                     out.push((dispatch_receiver.as_ref().copied()?, Ty::obj_name(*owner)));
                     crate::ir_emit::parse_physical_method_desc(descriptor)?.0
                 }
-                Callee::Intrinsic { .. }
-                | Callee::LocalWithDefaults { .. }
-                | Callee::LocalDefault(_)
+                Callee::Intrinsic { .. } | Callee::LocalDefault(_) => return None,
+                Callee::LocalWithDefaults { .. }
                 | Callee::ClassStaticWithDefaults { .. }
-                | Callee::ClassStaticDefault { .. } => return None,
-                Callee::ModuleWithDefaults { .. }
+                | Callee::ClassStaticDefault { .. }
+                | Callee::ModuleWithDefaults { .. }
                 | Callee::ModuleDefaultEntry { .. }
-                | Callee::ModuleConstructorDefaultEntry { .. } => return None,
+                | Callee::ModuleConstructorDefaultEntry { .. }
+                | Callee::DependencySupportEntry { .. } => return None,
             };
             zip(args, &params, &mut out)?;
         }

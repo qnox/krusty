@@ -276,6 +276,11 @@ impl PreparedProperty {
             Some(FieldInitializer::Parameter(_)) | None => true,
         };
         initializer
+            && super::annotation_ir::all_link(&self.annotations, module)
+            && self
+                .field
+                .as_ref()
+                .is_none_or(|field| super::annotation_ir::all_link(&field.annotations, module))
             && self.getter.links(module)
             && self
                 .setter
@@ -412,14 +417,12 @@ fn package_property(
                     + sites.setter.declared_applications().len()
                     + sites.setter_parameter.declared_applications().len()
             }),
-        ir,
         facts,
     )?;
-    let field_annotations = super::annotation_ir::prepare_field(field_site, ir, facts)?;
+    let field_annotations = super::annotation_ir::prepare_field(field_site, facts)?;
     let accessor_annotations = super::annotation_ir::prepare_accessors(
         ir.accessor_annotations.get(&property.property),
         property.mutable,
-        ir,
         facts,
     )?;
     let mut prepared = default_property(
