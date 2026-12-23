@@ -601,6 +601,19 @@ impl FileRecorder<'_, '_, '_> {
                     self.declined("an inherited slot with no function of another file")
                 })
             }
+            // A runtime exception's own `message` or `cause`: the reader of its storage, which
+            // the class table holds at the slot every such table shares.
+            Slot::ThrowableMember(member) => {
+                let function = self.program.runtime.exceptions.reader(*member);
+                let ty = self.program.runtime.objects.throwable_slot_types
+                    [(member.slot() - krusty::backend::class_tables::ANY_SLOTS) as usize];
+                let signature = self
+                    .program
+                    .module
+                    .func_signature(ty)
+                    .ok_or("a runtime exception reader with no signature")?;
+                Ok((function, signature))
+            }
             Slot::Function(function) => {
                 let index = self
                     .recording

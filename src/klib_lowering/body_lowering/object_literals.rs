@@ -158,7 +158,7 @@ impl<'a> BodyLowering<'a> {
         Some(super::EmittedProperty {
             name,
             getter: member.fun,
-            owner: Ty::obj_name(member.owner),
+            owner: Some(Ty::obj_name(member.owner)),
             ret: member.ret,
         })
     }
@@ -378,6 +378,7 @@ impl<'a> BodyLowering<'a> {
                     receiver: capture.receiver.clone(),
                     crossinline_parameter: capture.crossinline,
                     inlined: false,
+                    shared_cell: capture.cell,
                 }),
                 provenance: IrCtorParameterProvenance::Capture,
                 capture_identity: None,

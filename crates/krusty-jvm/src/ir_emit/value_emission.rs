@@ -1,6 +1,6 @@
 //! Physical JVM emission of one common-IR value node.
 
-use krusty::ir::{Callee, IrExpr, IrTypeOp};
+use krusty::ir::{Callee, IrExpr, IrTypeOp, NullCheck, NullCheckSite};
 use krusty::jvm::classfile::CodeBuilder;
 use krusty::jvm::names::{method_descriptor, type_descriptor};
 use krusty::types::Ty;
@@ -14,7 +14,7 @@ use super::{
     method_defaults, native_unsigned_impl_target, parse_descriptor_params,
     physical_call_result_words, prim_newarray_atype, push_zero, singleton_instance_load,
     slot_words, try_emission, ty_from_descriptor_ret, vararg, JvmDefaultMode, LambdaClassPlan,
-    LambdaMode, PropertyOperation, LMF_METAFACTORY_DESC,
+    LambdaMode, PropertyOperation, TempRole, LMF_METAFACTORY_DESC,
 };
 
 mod virtual_call;
@@ -740,6 +740,7 @@ impl super::Emitter<'_> {
                         } else {
                             self.cw.methodref(&owner, &name, &desc)
                         };
+                        self.record_callee_inner_descriptor_for(e, m, &desc, 0);
                         self.mark_call_start(e, code);
                         code.invokespecial(m, aw, physical_call_result_words(ret));
                     }
@@ -772,10 +773,12 @@ impl super::Emitter<'_> {
                     if is_iface {
                         // Dispatch through an interface — `invokeinterface I.m`.
                         let m = self.cw.interface_methodref(&owner, &name, &desc);
+                        self.record_callee_inner_descriptor_for(e, m, &desc, 0);
                         self.mark_call_start(e, code);
                         code.invokeinterface(m, aw, physical_call_result_words(invoke_ret));
                     } else {
                         let m = self.cw.methodref(&owner, &name, &desc);
+                        self.record_callee_inner_descriptor_for(e, m, &desc, 0);
                         self.mark_call_start(e, code);
                         code.invokevirtual(m, aw, physical_call_result_words(invoke_ret));
                     }
@@ -1201,6 +1204,12 @@ impl super::Emitter<'_> {
                     } else {
                         self.cw.methodref(&owner, &name, &descriptor)
                     };
+                    self.record_callee_inner_descriptor_for(
+                        e,
+                        m,
+                        &descriptor,
+                        leading_non_argument_operands,
+                    );
                     self.mark_call_start(e, code);
                     code.invokestatic(m, aw, slot_words(ret) as i32);
                     self.guard_private_lateinit_read(e, &descriptor, code);
@@ -1265,6 +1274,7 @@ impl super::Emitter<'_> {
                         } else {
                             self.cw.methodref(&owner, &name, &descriptor)
                         };
+                        self.record_callee_inner_descriptor_for(e, m, &descriptor, 0);
                         self.mark_call_start(e, code);
                         code.invokespecial(m, aw, slot_words(ret) as i32);
                     }
@@ -1371,14 +1381,16 @@ impl super::Emitter<'_> {
                 erased,
                 kclass,
             } => {
-                self.emit_reified_class_token(name, *erased, code);
                 if *kclass {
+                    self.emit_reified_class_token(name, *erased, code);
                     let reflection = self.cw.methodref(
                         "kotlin/jvm/internal/Reflection",
                         "getOrCreateKotlinClass",
                         "(Ljava/lang/Class;)Lkotlin/reflect/KClass;",
                     );
                     code.invokestatic(reflection, 1, 1);
+                } else {
+                    self.emit_reified_java_class(name, *erased, code);
                 }
             }
             IrExpr::ReifiedTypeOp {
@@ -1755,7 +1767,24 @@ impl super::Emitter<'_> {
                         None
                     }
                     _ => {
+                        // kotlinc declares the checked value's temporary before evaluating it, so
+                        // the locals the operand allocates sit above that slot. A checked
+                        // extension receiver declares none.
+                        let reserved = matches!(
+                            check,
+                            NullCheck::Named {
+                                site: NullCheckSite::Value,
+                                ..
+                            }
+                        )
+                        .then(|| {
+                            self.frame
+                                .enter_temp(TempRole::PlatformValueCheck, Ty::obj("A"))
+                        });
                         self.emit_value(*operand, code);
+                        if let Some(reserved) = reserved {
+                            self.frame.leave_temp(reserved);
+                        }
                         None
                     }
                 };

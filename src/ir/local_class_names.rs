@@ -449,7 +449,9 @@ fn property_reference_target(
             property_type,
             ..
         } => {
-            resolved_ty(reflection_owner, names);
+            if let Some(owner) = reflection_owner {
+                resolved_ty(owner, names);
+            }
             resolved_ty(property_type, names);
         }
         crate::fir::FirPropertyReferenceTarget::External {

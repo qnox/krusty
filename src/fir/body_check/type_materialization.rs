@@ -143,6 +143,24 @@ impl BodyFirChecker<'_> {
         })
     }
 
+    /// The written target of the cast `cast`, with the type arguments the checker inferred from
+    /// the operand when the target spelled none (`list as MutableList`): the cast's own type.
+    pub(super) fn cast_target_with_inferred_arguments(&self, cast: ExprId, written: Ty) -> Ty {
+        let inferred = self.info.semantic_ty(cast).non_null();
+        let classifier = written.non_null();
+        if !classifier.type_args().is_empty()
+            || inferred.type_args().is_empty()
+            || inferred.obj_internal() != classifier.obj_internal()
+        {
+            return written;
+        }
+        if written.is_nullable() {
+            Ty::nullable(inferred)
+        } else {
+            inferred
+        }
+    }
+
     pub(super) fn add_expression(
         &mut self,
         source: ExprId,
@@ -260,6 +278,14 @@ impl BodyFirChecker<'_> {
         self.record_generated_class_provenance(source, expression);
         if let Some(form) = form {
             self.body.record_source_form(expression, form);
+        }
+        if self.info.enhanced_values.contains(&source)
+            && matches!(
+                self.body.expr(expression).map(|e| &e.kind),
+                Some(FirExprKind::Call(_))
+            )
+        {
+            self.body.mark_enhanced_result(expression);
         }
         Ok(expression)
     }
