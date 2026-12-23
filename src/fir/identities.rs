@@ -304,6 +304,25 @@ impl DeclarationIds {
             .unwrap_or_default()
     }
 
+    /// The nearest enclosing classifier of `id` (outward through its owners) that `accept` selects.
+    pub fn enclosing_classifier<T>(
+        &self,
+        id: DeclarationId,
+        mut accept: impl FnMut(DeclarationId) -> Option<T>,
+    ) -> Option<(DeclarationId, T)> {
+        let mut owner = self.anchor(id)?.owner;
+        while let Some(declaration) = owner {
+            let anchor = self.anchor(declaration)?;
+            if anchor.kind == DeclarationKind::Classifier {
+                if let Some(selected) = accept(declaration) {
+                    return Some((declaration, selected));
+                }
+            }
+            owner = anchor.owner;
+        }
+        None
+    }
+
     pub fn anchor(&self, id: DeclarationId) -> Option<DeclarationAnchor> {
         let index = id.raw() as usize;
         let anchor = *self.anchors.get(index)?;

@@ -60,9 +60,16 @@ impl<'t> Parser<'t> {
                 String::from_utf8_lossy(&text).as_ref(),
             )));
         }
+        let dereferenced = self.dereferenced_call();
         let operand = self.conditional(true)?;
         if self.peek().is_some() {
             return None;
+        }
+        if let (Some(function), None) = (dereferenced, operand.number) {
+            return Some(MacroValue::Dereference {
+                function,
+                ty: operand.ty,
+            });
         }
         Some(match operand.number {
             Some(Number::Int(value)) => MacroValue::Integer {
@@ -75,6 +82,62 @@ impl<'t> Parser<'t> {
             },
             None => MacroValue::Expression(operand.ty),
         })
+    }
+
+    /// The function `f` of an expansion that is exactly `*f()`, in any number of parentheses,
+    /// when `f` is a declared function of no parameters that returns a pointer.
+    fn dereferenced_call(&self) -> Option<Rc<str>> {
+        let mut open = 0;
+        while self.peek_at(open).is_some_and(|token| token.is("(")) {
+            open += 1;
+        }
+        let star = self.peek_at(open)?;
+        let name = self.peek_at(open + 1)?;
+        if !(star.kind == Kind::Punctuator && star.is("*") && name.kind == Kind::Identifier) {
+            return None;
+        }
+        if !self.peek_at(open + 2)?.is("(") || !self.peek_at(open + 3)?.is(")") {
+            return None;
+        }
+        let closes = (0..open).all(|index| {
+            self.peek_at(open + 4 + index)
+                .is_some_and(|token| token.is(")"))
+        });
+        if !closes || self.peek_at(open + 4 + open).is_some() {
+            return None;
+        }
+        let Ordinary::Object(ty) = self.ordinary.get(&name.text).copied()? else {
+            return None;
+        };
+        let Type::Function(function) = self.declarations.ty(self.declarations.canonical(ty)) else {
+            return None;
+        };
+        // The dereference is a load only when it yields a scalar object: an array or function
+        // designator decays to its own address, and `void` has no value to load.
+        let Type::Pointer(pointee) = self
+            .declarations
+            .ty(self.declarations.canonical(function.result))
+        else {
+            return None;
+        };
+        let loads = !matches!(
+            self.declarations.ty(self.declarations.canonical(*pointee)),
+            Type::Array { .. } | Type::Function(_) | Type::Void
+        );
+        if !(function.params.is_empty() && !function.variadic && loads) {
+            return None;
+        }
+        // The symbol an `__asm__` label binds the function to, as an ordinary binding calls it.
+        let declared = self
+            .declarations
+            .functions
+            .iter()
+            .find(|function| function.name == name.text);
+        Some(
+            declared
+                .and_then(|function| function.asm_name.clone())
+                .unwrap_or_else(|| name.text.clone()),
+        )
     }
 
     fn conditional(&mut self, evaluate: bool) -> Option<Operand> {
@@ -350,8 +413,16 @@ impl<'t> Parser<'t> {
                 let Type::Function(function) = self.declarations.ty(function) else {
                     return None;
                 };
-                let result = function.result;
-                self.skip_group().ok()?;
+                let (result, params, variadic, prototyped) = (
+                    function.result,
+                    function.params.len(),
+                    function.variadic,
+                    function.prototyped,
+                );
+                let arguments = self.skip_call_arguments().ok()?;
+                if prototyped && (arguments < params || (!variadic && arguments > params)) {
+                    return None;
+                }
                 operand = Operand {
                     ty: result,
                     number: None,
@@ -462,6 +533,19 @@ impl<'t> Parser<'t> {
             }
             Kind::Identifier => {
                 self.next();
+                if is_function_name_variable(&token.text) {
+                    // The predefined `char` array holding the enclosing function's name. A
+                    // macro is read outside any function, so Kotlin/Native binds it as a
+                    // property of the array's pointer type, whatever the name's length.
+                    let char_type = self.int_type(IntRank::Char, Signedness::Plain);
+                    return Some(Operand {
+                        ty: self.declarations.intern(Type::Array {
+                            element: char_type,
+                            length: Some(1),
+                        }),
+                        number: None,
+                    });
+                }
                 match self.ordinary.get(&token.text).copied()? {
                     Ordinary::Constant(value) => Some(Operand {
                         ty: self.int_type(IntRank::Int, Signedness::Signed),
@@ -504,6 +588,11 @@ impl<'t> Parser<'t> {
         };
         Some((ty, kind))
     }
+}
+
+/// The identifiers a C compiler predefines as the current function's name.
+fn is_function_name_variable(name: &str) -> bool {
+    matches!(name, "__func__" | "__FUNCTION__" | "__PRETTY_FUNCTION__")
 }
 
 fn int_type_of(rank: IntRank, signed: bool) -> IntType {

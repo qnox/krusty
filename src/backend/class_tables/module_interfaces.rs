@@ -180,7 +180,7 @@ impl ModuleInterfaces {
     /// every number follows the module's own, so a call through one never reads a module
     /// member's. An installed interface that extends another numbered interface is refused,
     /// whichever of the two the IR declares first: its members would have to share that
-    /// interface's numbers.
+    /// interface's numbers. One that declares no member is no such interface.
     pub(crate) fn with_installed(
         &self,
         ir: &crate::ir::IrFile,
@@ -201,11 +201,16 @@ impl ModuleInterfaces {
             }
             let name = class.fq_name;
             let qualified = || name.render().replace('/', ".");
-            if class
-                .interfaces
-                .iter()
-                .any(|base| self.interfaces.contains_key(&base) || installed.contains(&base))
-            {
+            // An interface that declares no member has no number to share.
+            let numbered_base = |base: &crate::types::TypeName| {
+                self.interfaces.contains_key(base)
+                    || ir
+                        .classes
+                        .iter()
+                        .any(|other| other.fq_name == *base && !other.methods.is_empty())
+                        && installed.contains(base)
+            };
+            if class.interfaces.iter().any(|base| numbered_base(&base)) {
                 return Err(format!(
                     "an installed interface extending one with module-wide numbers (`{}`)",
                     qualified()

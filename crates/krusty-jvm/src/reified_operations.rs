@@ -335,6 +335,7 @@ fn outer_class(ir: &IrFile, class: ClassId) -> Option<ClassId> {
                 enclosure = ir.lambda_enclosures.get(&function).copied();
             }
             IrEnclosure::Constructor { class, .. }
+            | IrEnclosure::DefaultConstructor { class, .. }
             | IrEnclosure::ClassInitializer(class)
             | IrEnclosure::Classifier(class) => return Some(class),
             scope => {
@@ -469,6 +470,47 @@ fn realize_expression_dag(
             IrExpr::When { .. } => safe_cast_target(ir, expression).and_then(|(arg, target)| {
                 realize_type_operation(IrTypeOp::SafeCast, arg, target, parameters)
             }),
+            // kotlinc's reified `as? T` marks and casts the operand where it is evaluated, with no
+            // temporary: the one the generic safe cast binds is dropped with the test it fed.
+            IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } => safe_cast_temporary_operand(ir, &stmts, value).and_then(|(operand, target)| {
+                realize_type_operation(IrTypeOp::SafeCast, operand, target, parameters)
+            }),
+            // `T::class.java` is kotlinc's `JavaClassProperty` over a reified class: its marker,
+            // class constant and a cast to `Class`, with no `KClass` wrapper to fold away.
+            IrExpr::Call {
+                callee,
+                dispatch_receiver: None,
+                args,
+            } if matches!(
+                callee.as_ref(),
+                krusty::ir::Callee::Static { owner, name, descriptor, .. }
+                    if super::external_calls::is_java_class_property(owner, name, descriptor)
+            ) =>
+            {
+                match args.as_slice() {
+                    [receiver] => match ir.expr(*receiver) {
+                        IrExpr::KClassLiteral {
+                            classifier: Some(classifier),
+                            value: None,
+                            ..
+                        } => parameter(*classifier, parameters).map(|parameter| {
+                            // The replacement has no child to carry the literal's reified use.
+                            used_parameters
+                                .extend(marker_identities[*receiver as usize].iter().cloned());
+                            IrExpr::ReifiedClassMarker {
+                                name: parameter.source_name.clone(),
+                                erased: parameter.erased,
+                                kclass: false,
+                            }
+                        }),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            }
             IrExpr::KClassLiteral {
                 classifier: Some(classifier),
                 value: None,
@@ -540,6 +582,31 @@ fn safe_cast_target(ir: &IrFile, expression: ExprId) -> Option<(ExprId, Ty)> {
         *type_operand
     };
     Some((*arg, target))
+}
+
+/// The operand and target of a safe cast whose operand a temporary holds: the block that binds the
+/// temporary and then tests it. `None` for any other block, and for a cast with no such temporary.
+fn safe_cast_temporary_operand(
+    ir: &IrFile,
+    stmts: &[ExprId],
+    value: ExprId,
+) -> Option<(ExprId, Ty)> {
+    let [declaration] = stmts else {
+        return None;
+    };
+    if !ir.safe_cast_temporaries.contains(declaration) {
+        return None;
+    }
+    let IrExpr::Variable {
+        index,
+        init: Some(init),
+        ..
+    } = ir.expr(*declaration)
+    else {
+        return None;
+    };
+    let (read, target) = safe_cast_target(ir, value)?;
+    matches!(ir.expr(read), IrExpr::GetValue(slot) if slot == index).then_some((*init, target))
 }
 
 /// A compiled inline call with a sole return through its reified safe cast has already tested

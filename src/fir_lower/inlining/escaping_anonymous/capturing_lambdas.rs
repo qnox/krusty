@@ -334,6 +334,7 @@ pub(super) fn append_lifted_captures(
                         receiver: None,
                         crossinline_parameter: None,
                         inlined: true,
+                        shared_cell: false,
                     }),
                     provenance: crate::ir::IrCtorParameterProvenance::Capture,
                     capture_identity: None,
@@ -597,6 +598,7 @@ fn spliced_lambda_frame(
         crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
             implementation,
             depth: 0,
+            default_entry: false,
         },
     );
     // The spliced caller body is copied code: the holder classes it names are not mapped into

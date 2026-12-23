@@ -162,9 +162,16 @@ pub(super) fn class_table(
         }
     }
 
+    let mut direct_methods = crate::fx_hash::HashSet::default();
     for &fid in &class.methods {
         let function = &ir.functions[fid as usize];
         if function.dispatch_receiver.is_none() || function.is_static {
+            continue;
+        }
+        // An earlier unit owns the class's table, which holds none of the members this unit adds
+        // to its final class: they are called directly.
+        if super::members::is_added_to_a_final_earlier_unit_class(class) {
+            direct_methods.insert(fid);
             continue;
         }
         let entry = if ir.has_implementation(fid) {
@@ -182,20 +189,7 @@ pub(super) fn class_table(
             .get(&class.fq_name_id())
             .into_iter()
             .flatten()
-            .filter(|edge| {
-                // Either shape of implementation reference. An edge for a method the checked
-                // lowering built names it by CALLABLE and leaves `implementation_function` empty,
-                // which a pre-filter on that field alone used to drop — and dropping it is why
-                // `invoke` never took the slot by this route at all.
-                edge.implementation_function == Some(fid)
-                    || ir
-                        .checked_callable_functions
-                        .get(match &edge.implementation {
-                            ResolvedFunctionOverrideTarget::Module(callable) => callable,
-                            ResolvedFunctionOverrideTarget::External(_) => return false,
-                        })
-                        == Some(&fid)
-            });
+            .filter(|edge| ir.edge_implements(edge, fid));
         let generated_any_replaces = [
             (crate::ir::IrDataClassMemberRole::Equals, 0),
             (crate::ir::IrDataClassMemberRole::HashCode, 1),
@@ -498,7 +492,7 @@ pub(super) fn class_table(
         vtable,
         slots,
         interface_bridges,
-        direct_methods: Default::default(),
+        direct_methods,
         function_invokes,
     })
 }

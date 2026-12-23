@@ -18,6 +18,7 @@ impl ClassFlags {
     pub(super) const ANNOTATION: u16 = 1 << 7;
     const DATA: u16 = 1 << 8;
     const ENUM: u16 = 1 << 9;
+    const EXTERNAL: u16 = 1 << 10;
 
     #[inline]
     const fn with(mut self, mask: u16, on: bool) -> Self {
@@ -72,6 +73,10 @@ impl ClassFlags {
     #[inline]
     pub const fn with_enum(self, on: bool) -> Self {
         self.with(Self::ENUM, on)
+    }
+    #[inline]
+    pub const fn with_external(self, on: bool) -> Self {
+        self.with(Self::EXTERNAL, on)
     }
 
     /// An open member of this classifier cannot be overridden further.
@@ -134,6 +139,7 @@ pub(super) fn source_class_flags(class: &ClassDecl) -> ClassFlags {
         .with_annotation(class.is_annotation())
         .with_data(class.is_data)
         .with_enum(class.is_enum())
+        .with_external(class.is_external)
 }
 
 /// Classifier flags read from the compact Pass-1 declaration inventory.
@@ -170,6 +176,7 @@ pub(super) fn streamed_source_class_flags(
         .with_annotation(flags.has(crate::fir::DeclarationFlags::ANNOTATION_CLASS))
         .with_data(flags.has(crate::fir::DeclarationFlags::DATA))
         .with_enum(flags.has(crate::fir::DeclarationFlags::ENUM))
+        .with_external(flags.has(crate::fir::DeclarationFlags::EXTERNAL))
 }
 
 /// Capture the source-level callable inventory before functions and properties are normalized into
@@ -636,13 +643,10 @@ pub struct GenericMethod {
 
 pub(super) struct GenericMemberPlan {
     pub(super) method: GenericMethod,
-    pub(super) class_bindings: crate::types::TyParamBindings,
     pub(super) call_bindings: crate::types::TyParamBindings,
 }
 
 pub(super) struct GenericMemberQuery<'a> {
-    pub(super) owner: Option<TypeName>,
-    pub(super) params: Option<&'a [Ty]>,
     pub(super) partial_args: Option<&'a [Option<Ty>]>,
     pub(super) partial_arg_names: Option<&'a [Option<String>]>,
     pub(super) explicit_type_args: &'a [Ty],
@@ -773,6 +777,11 @@ impl ClassSig {
     #[inline]
     pub fn is_fun_interface(&self) -> bool {
         self.flags.has(ClassFlags::FUN_INTERFACE)
+    }
+    /// True if declared `external`.
+    #[inline]
+    pub fn is_external(&self) -> bool {
+        self.flags.has(ClassFlags::EXTERNAL)
     }
     /// True if declared `sealed` — all subclasses are known in this module.
     #[inline]

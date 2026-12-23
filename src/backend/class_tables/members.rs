@@ -10,6 +10,18 @@ use crate::types::{any_member::AnyMember, Ty};
 use super::module_interfaces::ModuleInterfaces;
 use super::{SlotKey, Unsupported};
 
+/// Whether a member this unit adds to a class an earlier unit laid out is called directly, by its
+/// own symbol. The earlier unit's table holds none of the members added here, so only a member no
+/// subclass can override may skip it: the members of a final class. An open or abstract class's
+/// added member keeps the ordinary slot path, which a call through a subclass's override needs.
+pub(crate) fn is_added_to_a_final_earlier_unit_class(class: &IrClass) -> bool {
+    class.ownership == crate::ir::ClassOwnership::EarlierUnit
+        && !class.is_open
+        && !class.is_abstract
+        && !class.is_interface
+        && !class.is_sealed
+}
+
 /// The fixed `kotlin.Any` slot an override edge's overridden declaration occupies, read from
 /// the declaration's own signature rather than from a role copied onto the edge.
 pub(crate) fn any_slot(name: &str, parameters: &[Ty], result: Ty) -> Option<u32> {

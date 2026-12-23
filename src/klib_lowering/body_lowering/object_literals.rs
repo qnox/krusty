@@ -7,6 +7,7 @@
 //! shape. A local class written as its own statement is lowered where it is declared, and each
 //! construction of it passes the values it captures and its constructor's arguments.
 
+use super::super::class_initialization::record_initializer;
 use super::{mismatch, unsupported, BodyLowering, KlibBodyDeclineReason, Lowered};
 use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{
@@ -34,10 +35,22 @@ pub(super) struct CaptureField {
     pub(super) cell: Option<Ty>,
 }
 
-/// An object literal's delegation to a superclass constructor: the operands evaluated where the
-/// object is constructed, the constructor's declared parameters and the constructor itself.
+/// A superclass constructor argument slot of an object literal: either a provided value read back
+/// from the anonymous class's forwarded prefix parameters, or an omitted parameter defaulted by
+/// the superclass constructor entry.
+enum SuperForwardSlot {
+    Forwarded(usize),
+    Omitted(Ty),
+}
+
+/// An object literal's delegation to a superclass constructor: the provided operands evaluated where
+/// the object is constructed, the slot mapping (provided or omitted) for the superclass
+/// constructor's frame, the omitted value-parameter ordinals, the constructor's declared
+/// parameters, and the constructor itself.
 struct SuperclassForwards {
     operands: Vec<(ExprId, Ty)>,
+    slots: Vec<SuperForwardSlot>,
+    defaults: Vec<u32>,
     params: Vec<Ty>,
     target: IrConstructorTarget,
     /// The provider's constructor, when the target lays the superclass out itself.
@@ -49,6 +62,8 @@ impl SuperclassForwards {
     fn none() -> Self {
         Self {
             operands: Vec::new(),
+            slots: Vec::new(),
+            defaults: Vec::new(),
             params: Vec::new(),
             target: IrConstructorTarget::UNRESTRICTED_PRIMARY,
             external: None,
@@ -95,6 +110,8 @@ pub(super) struct ObjectMember {
     owner: TypeName,
     params: Vec<Ty>,
     ret: Ty,
+    /// The property this member is the getter of, recorded from its declaration.
+    property: Option<Box<str>>,
 }
 
 impl ObjectMember {
@@ -111,6 +128,7 @@ impl ObjectMember {
             type_parameter_bounds: Some(Vec::new()),
             class_type_parameters: Vec::new(),
             parameter_defaults: Vec::new(),
+            vararg: None,
             edge: super::super::CallEdge::default(),
         }
     }
@@ -129,6 +147,22 @@ struct Capture {
 }
 
 impl<'a> BodyLowering<'a> {
+    /// The read-only property of an object literal being lowered whose getter is `getter`, which
+    /// a delegate reference to it names.
+    pub(super) fn object_property(
+        &self,
+        getter: &crate::metadata::klib_ir::KlibIrSignature,
+    ) -> Option<super::EmittedProperty> {
+        let member = self.object_members.get(getter)?;
+        let name = member.property.clone()?;
+        Some(super::EmittedProperty {
+            name,
+            getter: member.fun,
+            owner: Some(Ty::obj_name(member.owner)),
+            ret: member.ret,
+        })
+    }
+
     pub(super) fn object_literal(&mut self, statements: &[KlibIrStatement]) -> Lowered<ExprId> {
         if let [KlibIrStatement::Expression(composite), KlibIrStatement::Expression(construction)] =
             statements
@@ -344,6 +378,7 @@ impl<'a> BodyLowering<'a> {
                     receiver: capture.receiver.clone(),
                     crossinline_parameter: capture.crossinline,
                     inlined: false,
+                    shared_cell: capture.cell,
                 }),
                 provenance: IrCtorParameterProvenance::Capture,
                 capture_identity: None,
@@ -452,15 +487,30 @@ impl<'a> BodyLowering<'a> {
         self.initialize_object(class, class_id, owner, &capture_fields, &storage, &stored)?;
         let operands = forwarded.operands.clone();
         {
-            let reads = (0..operands.len())
-                .map(|ordinal| {
-                    let slot = 1 + capture_count + u32::try_from(ordinal).expect("fits u32");
-                    self.ir.add_expr(IrExpr::GetValue(slot))
+            let reads = forwarded
+                .slots
+                .into_iter()
+                .map(|slot| match slot {
+                    SuperForwardSlot::Forwarded(ordinal) => {
+                        let slot = 1 + capture_count + u32::try_from(ordinal).expect("fits u32");
+                        self.ir.add_expr(IrExpr::GetValue(slot))
+                    }
+                    SuperForwardSlot::Omitted(ty) => {
+                        let absent = self.ir.add_expr(IrExpr::AbsentArgument { ty });
+                        self.ir.set_logical_type(absent, ty);
+                        absent
+                    }
                 })
                 .collect();
             let declaration = &mut self.ir.classes[class_id as usize];
+            let classifier = declaration.fq_name_id();
             declaration.super_args = reads;
             declaration.super_ctor_params = forwarded.params;
+            if !forwarded.defaults.is_empty() {
+                self.ir
+                    .super_constructor_default_arguments
+                    .insert(classifier, forwarded.defaults);
+            }
             if let Some(external) = forwarded.external {
                 let name = declaration.fq_name;
                 self.ir.external_super_constructors.insert(name, external);
@@ -626,10 +676,7 @@ impl<'a> BodyLowering<'a> {
                     delegation = self.constructor_body(self.arena.function(*id))?;
                 }
                 KlibIrMember::Function(_) | KlibIrMember::Property(_) => {}
-                KlibIrMember::AnonymousInitializer { statements, .. } if statements.is_empty() => {}
-                KlibIrMember::AnonymousInitializer { .. } => {
-                    return unsupported("an object literal initializer")
-                }
+                KlibIrMember::AnonymousInitializer { .. } => {}
                 KlibIrMember::Class(_) => {
                     return unsupported("a nested class in an object literal")
                 }
@@ -696,9 +743,6 @@ impl<'a> BodyLowering<'a> {
                 "an object literal delegates to another class than its superclass",
             ));
         }
-        if !operands.defaults.is_empty() {
-            return unsupported("an object literal omitting a superclass constructor argument");
-        }
         // A superclass this library realizes is reached by the constructor place materialization
         // recorded. One the target lays out itself is reached by the provider's constructor, as a
         // source class extending it is.
@@ -734,12 +778,35 @@ impl<'a> BodyLowering<'a> {
                 )
             }
         };
-        let pairs = operands
-            .args
-            .into_iter()
-            .zip(operands.params.iter().copied());
+        let prefix = usize::from(operands.declaration.enclosing_instance);
+        let mut provided = operands.args.into_iter();
+        let mut forwarded = Vec::with_capacity(operands.params.len());
+        let mut slots = Vec::with_capacity(operands.params.len());
+        for (ordinal, &param_ty) in operands.params.iter().enumerate() {
+            let is_default = ordinal >= prefix
+                && operands
+                    .defaults
+                    .contains(&u32::try_from(ordinal - prefix).expect("fits u32"));
+            if is_default {
+                slots.push(SuperForwardSlot::Omitted(param_ty));
+            } else {
+                let arg = provided.next().ok_or_else(|| {
+                    mismatch("a superclass constructor delegation lost a provided argument")
+                })?;
+                let index = forwarded.len();
+                forwarded.push((arg, param_ty));
+                slots.push(SuperForwardSlot::Forwarded(index));
+            }
+        }
+        if provided.next().is_some() {
+            return Err(mismatch(
+                "a superclass constructor delegation left an unmapped argument",
+            ));
+        }
         Ok(SuperclassForwards {
-            operands: pairs.collect(),
+            operands: forwarded,
+            slots,
+            defaults: operands.defaults,
             // The superclass constructor's own declared frame, as a source class records it: a
             // backend couples it to the constructor's physical frame, while each operand above is
             // carried at its type in this object's instantiation.
@@ -805,6 +872,9 @@ impl<'a> BodyLowering<'a> {
                                 .lexical_references_in_body(self.arena.function(*accessor)),
                         )?;
                     }
+                }
+                KlibIrMember::AnonymousInitializer { statements, .. } => {
+                    add_captures(self.arena.lexical_references_in_statements(statements))?;
                 }
                 _ => {}
             }
@@ -905,6 +975,18 @@ impl<'a> BodyLowering<'a> {
                 cell: false,
             }));
         }
+        // An inner class's member reads its outer class's `this` from a field; an object literal
+        // in it captures that instance as the enclosing class's receiver, as a closure does.
+        if let Some((ty, receiver)) = self.outer_instance_capture(symbol)? {
+            return Ok(Some(Capture {
+                symbol: symbol.clone(),
+                name: super::super::body_unit::OUTER_INSTANCE_FIELD.to_owned(),
+                ty,
+                crossinline: None,
+                receiver: Some(receiver),
+                cell: false,
+            }));
+        }
         if let Some(local) = self.locals.get(symbol) {
             if local.mutable {
                 return unsupported("an object literal capturing a mutable local");
@@ -990,8 +1072,8 @@ impl<'a> BodyLowering<'a> {
         // Every member is declared before any body is lowered, so a body calls the members the
         // object declares, its properties' accessors included, as it calls any function.
         let mut declared = HashMap::default();
-        for member in &class.members {
-            let functions: Vec<_> = match member {
+        for member_kind in &class.members {
+            let functions: Vec<_> = match member_kind {
                 KlibIrMember::Function(id) if !self.arena.function(*id).constructor => vec![*id],
                 KlibIrMember::Property(property) => property
                     .getter
@@ -1003,7 +1085,12 @@ impl<'a> BodyLowering<'a> {
             };
             for id in functions {
                 let function = self.arena.function(id);
-                let member = self.declare_member(function, owner)?;
+                let mut member = self.declare_member(function, owner)?;
+                if let KlibIrMember::Property(property) = member_kind {
+                    if property.getter == Some(id) {
+                        member.property = Some(property.name.as_str().into());
+                    }
+                }
                 self.object_members
                     .insert(function.base.symbol.signature.clone(), member.clone());
                 declared.insert(id, member);
@@ -1113,6 +1200,7 @@ impl<'a> BodyLowering<'a> {
             owner,
             params,
             ret,
+            property: None,
         })
     }
 
@@ -1182,6 +1270,7 @@ impl<'a> BodyLowering<'a> {
             returnable_targets: std::mem::take(&mut self.returnable_targets),
             returnable_frames: std::mem::take(&mut self.returnable_frames),
             null_proven: std::mem::take(&mut self.null_proven),
+            frame_values_recorded: std::mem::take(&mut self.frame_values_recorded),
         })
     }
 
@@ -1232,10 +1321,12 @@ impl<'a> BodyLowering<'a> {
             returnable_targets: std::mem::take(&mut self.returnable_targets),
             returnable_frames: std::mem::take(&mut self.returnable_frames),
             null_proven: std::mem::take(&mut self.null_proven),
+            frame_values_recorded: std::mem::take(&mut self.frame_values_recorded),
         })
     }
 
-    /// Stores each property with storage's initializer into its field, in declaration order.
+    /// Runs the object's property initializers and `init` blocks in declaration order: each
+    /// property with storage's initializer is stored into its field.
     fn initialize_object(
         &mut self,
         class: &KlibIrClass,
@@ -1245,11 +1336,15 @@ impl<'a> BodyLowering<'a> {
         storage: &ObjectStorage<'a>,
         stored: &[(&KlibIrField, Ty, u32, bool)],
     ) -> Lowered<()> {
-        if stored.iter().all(|(field, ..)| field.initializer.is_none()) {
+        let runs_blocks = class
+            .members
+            .iter()
+            .any(|member| matches!(member, KlibIrMember::AnonymousInitializer { .. }));
+        if !runs_blocks && stored.iter().all(|(field, ..)| field.initializer.is_none()) {
             return Ok(());
         }
         let frame = self.enter_initializer(class, class_id, owner, captures, storage)?;
-        let lowered = self.object_initializers(class_id, owner, stored);
+        let lowered = self.object_initializers(class, class_id, owner, stored);
         self.exit_member(frame);
         let body = self.ir.add_expr(IrExpr::Block {
             stmts: lowered?,
@@ -1262,27 +1357,41 @@ impl<'a> BodyLowering<'a> {
 
     fn object_initializers(
         &mut self,
+        class: &KlibIrClass,
         class_id: ClassId,
         owner: TypeName,
         stored: &[(&KlibIrField, Ty, u32, bool)],
     ) -> Lowered<Vec<ExprId>> {
-        let mut stores = Vec::new();
-        for (field, ty, index, _) in stored {
-            let Some(initializer) = field.initializer else {
-                continue;
-            };
-            let value = self.operand(initializer, *ty)?;
-            let receiver = self.ir.add_expr(IrExpr::GetValue(0));
-            self.ir.set_logical_type(receiver, Ty::obj_name(owner));
-            let store = self.ir.add_expr(IrExpr::SetField {
+        // The steps are the class's own: `record_initializer` orders them by member and refuses a
+        // flagged (static) initializer exactly as it does for an ordinary class.
+        let mut steps = Vec::new();
+        for member in &class.members {
+            let field = match member {
+                KlibIrMember::Property(property) => property.backing_field.as_ref().map(|field| {
+                    stored
+                        .iter()
+                        .position(|(stored, ..)| stored.base.symbol == field.base.symbol)
+                        .map(|position| (position as u32, field))
+                        .ok_or_else(|| mismatch("an object literal property has no storage"))
+                }),
+                _ => None,
+            }
+            .transpose()?;
+            record_initializer(member, field, &mut steps)?;
+        }
+        self.initialization_statements(&steps, |lowering, position, initializer| {
+            let (_, ty, index, _) = stored[position as usize];
+            let value = lowering.operand(initializer, ty)?;
+            let receiver = lowering.ir.add_expr(IrExpr::GetValue(0));
+            lowering.ir.set_logical_type(receiver, Ty::obj_name(owner));
+            let store = lowering.ir.add_expr(IrExpr::SetField {
                 receiver,
                 class: class_id,
-                index: *index,
+                index,
                 value,
             });
-            stores.push(self.typed(store, Ty::Unit));
-        }
-        Ok(stores)
+            Ok(lowering.typed(store, Ty::Unit))
+        })
     }
 
     fn exit_member(&mut self, frame: MemberFrame<'a>) {
@@ -1295,6 +1404,7 @@ impl<'a> BodyLowering<'a> {
         self.returnable_targets = frame.returnable_targets;
         self.returnable_frames = frame.returnable_frames;
         self.null_proven = frame.null_proven;
+        self.frame_values_recorded = frame.frame_values_recorded;
     }
 
     fn record_function_override(
@@ -1454,6 +1564,7 @@ struct MemberFrame<'a> {
     returnable_targets: Vec<KlibIrSymbol>,
     returnable_frames: Vec<super::compiler_blocks::ReturnableFrame>,
     null_proven: HashSet<super::safe_calls::NullProvenRead>,
+    frame_values_recorded: bool,
 }
 
 /// An object literal property, with the modality its serialized declaration flags state: only an

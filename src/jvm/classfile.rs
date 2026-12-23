@@ -40,6 +40,7 @@ mod pool_noting;
 mod record_attribute;
 mod source_map_annotation;
 mod stack_maps;
+mod stack_widths;
 mod type_annotations;
 use type_annotations::write_annotation_attr;
 mod utf8_pool;
@@ -56,6 +57,8 @@ pub use inner_classes::{InnerClassDetails, InnerClassResolver, InnerClassSpec};
 pub use {
     copied_class::CopyError,
     inner_classes::{DeclarationPaths, TableOrders},
+    local_variables::InlineLocalScope,
+    stack_widths::StackSnapshot,
 };
 
 pub const ACC_PUBLIC: u16 = 0x0001;
@@ -519,6 +522,9 @@ pub struct ClassWriter {
     class_attributes: Vec<(u16, Vec<u8>)>, // (name_index, raw bytes)
     /// Constant-pool index of the class's generic `Signature` VALUE, when it has one.
     class_signature: Option<u16>,
+    /// Prefix length (in bytes) of `class_signature` produced by mapped source/declared supertypes
+    /// rather than synthetic marker interfaces appended without type mapping.
+    class_signature_mapped_len: usize,
     /// Encoded `annotation` structures (type_index + element_value_pairs, WITHOUT the outer count) for the
     /// class's single `RuntimeVisibleAnnotations` attribute — `@Metadata` and user annotations both append
     /// here so `finish` writes ONE attribute (two would be invalid per JVMS §4.7.16).
@@ -607,6 +613,7 @@ impl ClassWriter {
             methods: Vec::new(),
             class_attributes: Vec::new(),
             class_signature: None,
+            class_signature_mapped_len: 0,
             runtime_annotations: Vec::new(),
             metadata_package_name: None,
             invisible_annotations: Vec::new(),
@@ -752,21 +759,6 @@ impl ClassWriter {
     /// Override the class access flags (e.g. `ACC_PUBLIC | ACC_INTERFACE | ACC_ABSTRACT`).
     pub fn set_access(&mut self, access: u16) {
         self.access = access;
-    }
-
-    /// Attach a class-level generic `Signature` attribute (e.g. `<T:Ljava/lang/Object;>Ljava/lang/Object;`).
-    /// Record the class's generic `Signature`. The VALUE is interned here (it dedups onto the slot
-    /// [`ClassWriter::new_generic`] reserved between the class and superclass names); the attribute
-    /// NAME is interned late, with the other attribute names, matching kotlinc.
-    pub fn set_signature(&mut self, signature: &str) {
-        let sig = self.cp.utf8(signature);
-        self.class_signature = Some(sig);
-    }
-
-    /// Add an implemented interface / extended interface by internal name.
-    pub fn add_interface(&mut self, internal: &str) {
-        let c = self.class_ref(internal);
-        self.interfaces.push(c);
     }
 
     /// Declare an abstract method (no `Code` attribute) — for interfaces.
@@ -1981,12 +1973,15 @@ pub struct CodeBuilder {
     pub max_stack: u16,
     pub max_locals: u16,
     cur_stack: i32,
+    stack_widths: stack_widths::StackWidths,
     labels: Vec<usize>, // label id -> bound byte offset (usize::MAX until bound)
     fixups: Vec<(usize, Label)>, // (operand position, destination) to patch in link()
     /// Switch branch operands: `(operand position, opcode position, destination)`. A switch's offsets
     /// are FOUR bytes and are measured from the OPCODE rather than from the operand, so they cannot
     /// share the two-byte `fixups` list.
     switch_fixups: Vec<(usize, usize, Label)>,
+    /// Targets of dead jumps omitted while `dead_line.kept` is set, resolved in `finished_node`.
+    pub(crate) dead_jump_targets: Vec<Label>,
     /// Exception-table entries by label: `(start, end, handler, catch_type)`, resolved in `link()`.
     exceptions: Vec<(Label, Label, Label, u16)>,
     /// `LineNumberTable` marks recorded during emission: `(start_pc, line)`. See [`Self::mark_line`].
@@ -2058,6 +2053,18 @@ pub struct CodeBuilder {
     /// handler pc, then start pc, only after inlining. A method that was not inlined keeps
     /// emission order (the inner handler of a nested `try` stays ahead of the outer one).
     inlined_bytecode: bool,
+    /// The offsets where kotlinc's closing `InlineMarker.afterInlineCall` of a loop stands. That call sits between the label bound at the end and the line number
+    /// of the code that follows, so the line never describes an instruction a rewrite inserts
+    /// right after the label.
+    marker_ends: Vec<usize>,
+    /// The offsets of labels kotlinc's code generator and inliner place that no jump, line number,
+    /// local variable or protected range names: the one `visitVariable` marks after a local's
+    /// initializing store (a temporary's too), and the ones of an inlined body. Only the first sweep
+    /// of the temporaries pass sees them, before it removes the unused labels.
+    unnamed_labels: Vec<usize>,
+    /// Whether each open `beforeInlineCall`/`beforeInlineCallWithReservedLocals` was emitted while
+    /// live, so a diverging body still emits its balancing closing `afterInlineCall`.
+    inline_bracket_live: Vec<bool>,
 }
 
 impl CodeBuilder {
@@ -2068,9 +2075,11 @@ impl CodeBuilder {
             max_stack: 0,
             max_locals: arg_locals,
             cur_stack: 0,
+            stack_widths: stack_widths::StackWidths::new(),
             labels: Vec::new(),
             fixups: Vec::new(),
             switch_fixups: Vec::new(),
+            dead_jump_targets: Vec::new(),
             exceptions: Vec::new(),
             line_marks: Vec::new(),
             inlined_line_marks: Vec::new(),
@@ -2090,6 +2099,23 @@ impl CodeBuilder {
             lines: Default::default(),
             dead_line: Default::default(),
             inlined_bytecode: false,
+            marker_ends: Vec::new(),
+            unnamed_labels: Vec::new(),
+            inline_bracket_live: Vec::new(),
+        }
+    }
+
+    /// A loop ends here (see [`Self::marker_ends`]).
+    pub fn mark_marker_end(&mut self) {
+        if !self.dead {
+            self.marker_ends.push(self.bytes.len());
+        }
+    }
+
+    /// A label nothing names stands here (see [`Self::unnamed_labels`]).
+    pub fn mark_unnamed_label(&mut self) {
+        if !self.dead {
+            self.unnamed_labels.push(self.bytes.len());
         }
     }
 
@@ -2112,32 +2138,8 @@ impl CodeBuilder {
         &self.local_entries
     }
 
-    /// The current (linearly tracked) operand-stack height.
-    pub fn stack_height(&self) -> i32 {
-        self.cur_stack
-    }
-
-    /// Declare the operand-stack height at a block this builder cannot infer linearly.
-    ///
-    /// The tracker follows the instruction stream, so a block entered only by a branch inherits the
-    /// height left by whatever was emitted before it — which is not what reaches it. A coroutine
-    /// machine's dispatch is built of such blocks: each ends in a `goto` with the resumed value on
-    /// the stack, and the one that follows starts empty.
-    pub fn set_stack_height(&mut self, height: i32) {
-        self.cur_stack = height;
-    }
-
     pub fn can_fall_through(&self) -> bool {
         !self.dead
-    }
-
-    /// Force the current operand-stack height (e.g. an exception handler is entered with the caught
-    /// exception already on the stack). Keeps `max_stack` correct across non-linear control flow.
-    pub fn set_stack(&mut self, n: u16) {
-        self.cur_stack = n as i32;
-        if n > self.max_stack {
-            self.max_stack = n;
-        }
     }
 
     /// Ensure the local-variable table is at least `n` slots.
@@ -2147,21 +2149,17 @@ impl CodeBuilder {
         }
     }
 
-    fn adjust(&mut self, delta: i32) {
-        self.cur_stack += delta;
-        if self.cur_stack < 0 {
-            self.cur_stack = 0; // defensive; a real bug would surface in the verifier
-        }
-        if self.cur_stack as u16 > self.max_stack {
-            self.max_stack = self.cur_stack as u16;
-        }
-    }
-
     fn op(&mut self, byte: u8, stack_delta: i32) {
         if !self.dead {
             self.bytes.push(byte);
         }
         self.adjust(stack_delta);
+    }
+    fn op_pop_push(&mut self, byte: u8, pop_words: i32, push_width: u8) {
+        if !self.dead {
+            self.bytes.push(byte);
+        }
+        self.adjust_pop_push(pop_words, push_width);
     }
     fn op_u1(&mut self, byte: u8, arg: u8, stack_delta: i32) {
         if !self.dead {
@@ -2180,6 +2178,15 @@ impl CodeBuilder {
             self.dropped_constant |= byte != 0x11; // all but `sipush` name a constant
         }
         self.adjust(stack_delta);
+    }
+    fn op_u2_pop_push(&mut self, byte: u8, arg: u16, pop_words: i32, push_width: u8) {
+        if !self.dead {
+            self.bytes.push(byte);
+            self.bytes.extend_from_slice(&arg.to_be_bytes());
+        } else {
+            self.dropped_constant |= byte != 0x11;
+        }
+        self.adjust_pop_push(pop_words, push_width);
     }
 
     // loads (push) — `wide` slots (long/double) push 2 but JVM stack words; we count words.
@@ -2391,10 +2398,10 @@ impl CodeBuilder {
 
     // conversions
     pub fn i2l(&mut self) {
-        self.op(0x85, 1);
+        self.op_pop_push(0x85, 1, 2);
     }
     pub fn i2d(&mut self) {
-        self.op(0x87, 1);
+        self.op_pop_push(0x87, 1, 2);
     }
     pub fn l2d(&mut self) {
         self.op(0x8a, 0);
@@ -2403,28 +2410,28 @@ impl CodeBuilder {
         self.op(0x86, 0);
     }
     pub fn l2f(&mut self) {
-        self.op(0x89, -1);
+        self.op_pop_push(0x89, 2, 1);
     }
     pub fn f2d(&mut self) {
-        self.op(0x8d, 1);
+        self.op_pop_push(0x8d, 1, 2);
     }
     pub fn l2i(&mut self) {
-        self.op(0x88, -1);
+        self.op_pop_push(0x88, 2, 1);
     }
     pub fn f2i(&mut self) {
         self.op(0x8b, 0);
     }
     pub fn f2l(&mut self) {
-        self.op(0x8c, 1);
+        self.op_pop_push(0x8c, 1, 2);
     }
     pub fn d2i(&mut self) {
-        self.op(0x8e, -1);
+        self.op_pop_push(0x8e, 2, 1);
     }
     pub fn d2l(&mut self) {
         self.op(0x8f, 0);
     }
     pub fn d2f(&mut self) {
-        self.op(0x90, -1);
+        self.op_pop_push(0x90, 2, 1);
     }
     /// `iinc index, const` — increment a local int in place (no stack effect). A slot index >= 256
     /// needs the `wide` (0xc4) form (`wide iinc <u2 index> <s2 const>`).
@@ -2495,11 +2502,11 @@ impl CodeBuilder {
 
     // calls / fields. `arg_words`/`ret_words` describe the stack effect from the descriptor.
     pub fn invokestatic(&mut self, methodref: u16, arg_words: i32, ret_words: i32) {
-        self.op_u2(0xb8, methodref, ret_words - arg_words);
+        self.op_u2_pop_push(0xb8, methodref, arg_words, ret_words as u8);
     }
     pub fn invokevirtual(&mut self, methodref: u16, arg_words: i32, ret_words: i32) {
         // pops receiver + args, pushes return
-        self.op_u2(0xb6, methodref, ret_words - arg_words - 1);
+        self.op_u2_pop_push(0xb6, methodref, arg_words + 1, ret_words as u8);
     }
     /// `invokeinterface <iface-methodref> <count> 0` — `count` = receiver + arg words.
     pub fn invokeinterface(&mut self, iref: u16, arg_words: i32, ret_words: i32) {
@@ -2511,7 +2518,7 @@ impl CodeBuilder {
         } else {
             self.dropped_constant = true;
         }
-        self.adjust(ret_words - arg_words - 1);
+        self.adjust_pop_push(arg_words + 1, ret_words as u8);
     }
     /// `invokedynamic <indy-const> 0 0` — pops `arg_words`, pushes the call-site result (`ret_words`).
     pub fn invokedynamic(&mut self, indy_index: u16, arg_words: i32, ret_words: i32) {
@@ -2523,7 +2530,7 @@ impl CodeBuilder {
         } else {
             self.dropped_constant = true;
         }
-        self.adjust(ret_words - arg_words);
+        self.adjust_pop_push(arg_words, ret_words as u8);
     }
     pub fn getstatic(&mut self, fieldref: u16, words: i32) {
         self.op_u2(0xb2, fieldref, words);
@@ -2533,7 +2540,7 @@ impl CodeBuilder {
     }
     /// `getfield`: pops objectref, pushes the field value (`words` wide).
     pub fn getfield(&mut self, fieldref: u16, words: i32) {
-        self.op_u2(0xb4, fieldref, words - 1);
+        self.op_u2_pop_push(0xb4, fieldref, 1, words as u8);
     }
     /// `putfield`: pops objectref + value (`words` wide).
     pub fn putfield(&mut self, fieldref: u16, words: i32) {
@@ -2565,7 +2572,7 @@ impl CodeBuilder {
     }
     /// Array load `Xaload`: pops arrayref + index, pushes a value `words` wide.
     pub fn array_load(&mut self, opcode: u8, words: i32) {
-        self.op(opcode, words - 2);
+        self.op_pop_push(opcode, 2, words as u8);
     }
     /// Array store `Xastore`: pops arrayref + index + value (`words` wide).
     pub fn array_store(&mut self, opcode: u8, words: i32) {
@@ -2659,7 +2666,7 @@ impl CodeBuilder {
         self.op_u2(0xbb, class_index, 1);
     }
     pub fn invokespecial(&mut self, methodref: u16, arg_words: i32, ret_words: i32) {
-        self.op_u2(0xb7, methodref, ret_words - arg_words - 1);
+        self.op_u2_pop_push(0xb7, methodref, arg_words + 1, ret_words as u8);
     }
 }
 
@@ -2992,5 +2999,59 @@ mod tests {
         cw.add_method(ACC_PUBLIC | ACC_STATIC, "m", "()V", &code);
         cw.rewrite_methods(); // the empty entry goes as the method is written
         assert!(cw.methods[0].lvt.is_empty());
+    }
+
+    #[test]
+    fn trailing_empty_local_reserves_slot_through_compaction_then_disappears() {
+        let mut cw = ClassWriter::new("TrailingDeadLocalKt", "java/lang/Object");
+        let mut code = CodeBuilder::new(0);
+        code.push_int(0, &mut cw);
+        code.istore(1);
+        let body_end = code.bytes.len() as u16;
+        code.add_local_entry(0, Some(body_end), 1, "live", "I");
+        code.aconst_null();
+        code.athrow();
+        let code_end = code.bytes.len() as u16;
+        code.add_local_entry(code_end, Some(0), 0, "dead", "Ljava/lang/Object;");
+
+        cw.add_method(ACC_PUBLIC | ACC_STATIC, "m", "()V", &code);
+        let bytes = cw.finish();
+
+        let method = crate::jvm::classreader::read_method_code(&bytes, "m", "()V")
+            .expect("finished method must deserialize");
+        assert!(
+            method.code.contains(&0x3c),
+            "expected slot-1 `istore_1` to survive compaction: {:?}",
+            method.code
+        );
+        assert_eq!(method.locals.len(), 1);
+        assert_eq!(method.locals[0].name, "live");
+        assert_eq!(method.locals[0].slot, 1);
+
+        let (cp, _) =
+            crate::jvm::classreader::read_constant_pool(&bytes).expect("constant pool must parse");
+        assert!(
+            !cp.iter()
+                .any(|entry| matches!(entry, crate::jvm::classreader::C::Utf8(s) if s == "dead")),
+            "dropped trailing local name should not stay in constant pool"
+        );
+    }
+
+    #[test]
+    fn sole_trailing_empty_local_disappears_with_zero_max_locals() {
+        let mut cw = ClassWriter::new("SoleTrailingDeadLocalKt", "java/lang/Object");
+        let mut code = CodeBuilder::new(0);
+        code.aconst_null();
+        code.athrow();
+        let code_end = code.bytes.len() as u16;
+        code.add_local_entry(code_end, Some(0), 0, "dead", "Ljava/lang/Object;");
+
+        cw.add_method(ACC_PUBLIC | ACC_STATIC, "m", "()V", &code);
+        let bytes = cw.finish();
+
+        let method = crate::jvm::classreader::read_method_code(&bytes, "m", "()V")
+            .expect("finished method must deserialize");
+        assert_eq!(method.max_locals, 0);
+        assert!(method.locals.is_empty());
     }
 }

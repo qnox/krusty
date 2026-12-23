@@ -10,6 +10,32 @@ use crate::ir::{CheckedKlibDependencyFacts, CheckedMemberCallEdge};
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TypeName};
 
+/// A malformed emitted body keeps the precise producer declaration and reason; a member
+/// whose checked facts cannot be joined keeps its existing external identity diagnostic.
+#[derive(Debug)]
+pub(crate) enum CheckedKlibBodyError {
+    Member(ExternalCallableId),
+    Body(Box<(crate::libraries::KlibDependencyCallable, &'static str)>),
+}
+
+impl From<ExternalCallableId> for CheckedKlibBodyError {
+    fn from(identity: ExternalCallableId) -> Self {
+        Self::Member(identity)
+    }
+}
+
+impl std::fmt::Display for CheckedKlibBodyError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Member(identity) => write!(
+                formatter,
+                "checked KLIB body graph has no exact member facts for {identity:?}"
+            ),
+            Self::Body(error) => write!(formatter, "invalid KLIB body {:?}: {}", error.0, error.1),
+        }
+    }
+}
+
 /// Check and freeze semantic facts for the body graph reachable from the source file's selected
 /// KLIB declarations. Backends may later choose a target-specific subset, but they never resolve
 /// member hierarchy edges or builtin implementations while doing so. Each member's builtin
@@ -20,7 +46,7 @@ pub(crate) fn for_checked_klib_bodies<'a>(
     bodies: &crate::klib_libraries::KlibDeclarationBodies,
     roots: impl IntoIterator<Item = crate::libraries::KlibBodyCallable<'a>>,
     represented: &[TypeName],
-) -> Result<CheckedKlibDependencyFacts, ExternalCallableId> {
+) -> Result<CheckedKlibDependencyFacts, CheckedKlibBodyError> {
     for_checked_klib_bodies_reading(source, bodies, roots, represented, &[])
 }
 
@@ -33,7 +59,7 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
     roots: impl IntoIterator<Item = crate::libraries::KlibBodyCallable<'a>>,
     represented: &[TypeName],
     read_objects: &[TypeName],
-) -> Result<CheckedKlibDependencyFacts, ExternalCallableId> {
+) -> Result<CheckedKlibDependencyFacts, CheckedKlibBodyError> {
     // A source that keeps the compilation's graph extends it; any other checks a graph of its own.
     let Some(shared) = source.checked_klib_body_graph() else {
         let mut graph = BodyGraph::default();
@@ -41,7 +67,12 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
         return graph.facts(source, represented);
     };
     shared.read::<BodyGraph, _, _>(|graph| {
-        graph.extend(source, bodies, roots, read_objects)?;
+        if let Err(error) = graph.extend(source, bodies, roots, read_objects) {
+            // A failed walk may already have marked declarations as visited. Retry from a fresh
+            // graph so another entry point cannot accept that incomplete frontier.
+            *graph = BodyGraph::default();
+            return Err(error);
+        }
         graph.facts(source, represented)
     })
 }
@@ -91,7 +122,7 @@ impl BodyGraph {
         bodies: &crate::klib_libraries::KlibDeclarationBodies,
         roots: impl IntoIterator<Item = crate::libraries::KlibBodyCallable<'a>>,
         read_objects: &[TypeName],
-    ) -> Result<(), ExternalCallableId> {
+    ) -> Result<(), CheckedKlibBodyError> {
         let Self {
             members,
             implementations,
@@ -138,7 +169,24 @@ impl BodyGraph {
                 if !visited.insert(identity.clone()) {
                     continue;
                 }
-                let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+                // A `lateinit` property's `isInitialized` is lowered to a null check of its field:
+                // its own body is never called, so the walk reaches nothing through it.
+                if source
+                    .external_callable_by_dependency(&identity)
+                    .is_some_and(|(_, realization)| {
+                        realization
+                            .klib_body_callable()
+                            .is_some_and(crate::klib_lowering::is_lateinit_initialization)
+                    })
+                {
+                    continue;
+                }
+                // The references of the body's tree are bound now, so lowering only looks them up.
+                source.bind_klib_body_references(&identity);
+                let emitted =
+                    crate::klib_lowering::emitted_body(bodies, &identity).map_err(|reason| {
+                        CheckedKlibBodyError::Body(Box::new((identity.clone(), reason)))
+                    })?;
                 classifier_roots.extend(bodies.type_classifiers_in_body(&identity).iter().copied());
                 classifier_roots.extend(emitted.hierarchy_roots.iter().copied());
                 for (signature, name) in emitted.sam_classifiers.iter().cloned() {
@@ -188,10 +236,16 @@ impl BodyGraph {
                 let Some((external, realization)) =
                     source.external_callable_by_dependency(&identity)
                 else {
+                    // A constructor of a class private to its library has no provider declaration:
+                    // its delegation to a public superclass constructor is the one edge to that
+                    // declaration, which the class's initialization walks read from.
+                    pending.extend(crate::klib_lowering::delegated_superclass_constructor(
+                        bodies, &identity,
+                    ));
                     continue;
                 };
                 if realization.dependency_callable.as_ref() != Some(&identity) {
-                    return Err(external);
+                    return Err(external.into());
                 }
                 // Every reached member is dispatched by the lowered body, including one with no body of
                 // its own (`Iterator.next`, `Any.equals`). Its builtin implementations are a fact of the
@@ -205,12 +259,12 @@ impl BodyGraph {
                 // A continuation interception's call expands to its coroutine class's own interception.
                 match crate::klib_lowering::expansion_member(selected, bodies) {
                     Ok(member) => pending.extend(member),
-                    Err(_) => return Err(external),
+                    Err(_) => return Err(external.into()),
                 }
                 // A counted loop over a collection's or text's indices reads the receiver's size.
                 match crate::klib_lowering::indices_bound_member(selected, bodies) {
                     Ok(member) => pending.extend(member),
-                    Err(_) => return Err(external),
+                    Err(_) => return Err(external.into()),
                 }
                 semantic_types.extend(selected.params().iter().copied());
                 semantic_types.push(selected.ret());
@@ -308,13 +362,13 @@ impl BodyGraph {
                 let Some(crate::types::SemanticCallableOwner::Classifier(owner)) =
                     selected.declaration_owner()
                 else {
-                    return Err(external);
+                    return Err(external.into());
                 };
                 if realization.callable.external_identity != Some(external)
                     || realization.declaration_owner
                         != Some(crate::types::SemanticCallableOwner::Classifier(owner))
                 {
-                    return Err(external);
+                    return Err(external.into());
                 }
                 if !matches!(
                     &identity.declaration,
@@ -379,6 +433,9 @@ impl BodyGraph {
                 // Emission emits each member dispatch reaches with the class, though no walked body
                 // calls it.
                 pending.extend(initialization.dispatched_members().unwrap_or_default());
+                // The interface defaults the class inherits wait, as an object's do, for a walked
+                // body to call a declaration one implements, as emission holds them.
+                inherited_defaults.extend(initialization.inherited_defaults().unwrap_or_default());
             }
             if expansions == 0 {
                 break;
@@ -403,7 +460,7 @@ impl BodyGraph {
         &mut self,
         source: &dyn SymbolSource,
         represented: &[TypeName],
-    ) -> Result<CheckedKlibDependencyFacts, ExternalCallableId> {
+    ) -> Result<CheckedKlibDependencyFacts, CheckedKlibBodyError> {
         let slot = match self
             .completed
             .iter()

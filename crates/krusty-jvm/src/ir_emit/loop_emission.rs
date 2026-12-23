@@ -28,6 +28,7 @@ impl Emitter<'_> {
         let start = code.new_label();
         let cont = code.new_label();
         let end = code.new_label();
+        let entry_stack_height = code.stack_height();
         self.bind(start, code);
         // A pre-test loop checks the condition before the body; a `do…while` skips this and
         // tests at the bottom (`cont`), so the body always runs once.
@@ -51,8 +52,13 @@ impl Emitter<'_> {
         } else {
             start
         };
-        self.loop_stack
-            .push((bottom, end, label.clone(), self.return_finalizers.len()));
+        self.loop_stack.push(super::non_local_jumps::OpenLoop {
+            cont: bottom,
+            end,
+            label: label.clone(),
+            finalizer_depth: self.return_finalizers.len(),
+            entry_stack_height,
+        });
         let trailing_unit_return = self.trailing_unit_return_break(body, label.as_deref());
         // A `Unit` frame's labeled return keeps this loop exit. The exit is bound after the
         // lambda's closing brace, and only the synthetic trailing break falls into the brace.
@@ -150,11 +156,18 @@ impl Emitter<'_> {
             code.goto(start);
         }
         self.loop_stack.pop();
+        if label
+            .as_deref()
+            .is_some_and(|frame| self.has_inline_return_result(frame))
+        {
+            self.inline_returns.note_frame_exit(code.is_dead());
+        }
         if let Some(fallthrough) = brace_fallthrough {
             self.bind(fallthrough, code);
         } else {
             self.bind(end, code);
         }
+        code.mark_marker_end();
         if let Some(saved) = retained_body_scope {
             self.close_scope_locals(code, false);
             self.block_depth -= 1;
@@ -185,9 +198,11 @@ impl Emitter<'_> {
         }
     }
 
-    /// `endUnreferencedDoWhileLocals`: a local the `do…while` body declares may be undeclared when
-    /// a `continue` reaches the condition, so unless the condition reads it, its range ends where
-    /// the condition starts. The update is part of kotlinc's condition.
+    /// `endUnreferencedDoWhileLocals`: any open local at or below this loop's block depth (including
+    /// locals inside a transparent callable-scope block such as a `tailrec` body, matching
+    /// `close_scope_locals`) may be undeclared when a `continue` reaches the condition, so unless
+    /// the condition reads it, its range ends where the condition starts. The update is part of
+    /// kotlinc's condition.
     fn end_unreferenced_do_while_locals(
         &mut self,
         condition: [Option<ExprId>; 2],
@@ -208,7 +223,7 @@ impl Emitter<'_> {
         let end = code.bytes.len().min(u16::MAX as usize) as u16;
         let depth = self.block_depth;
         for local in &mut self.open_locals {
-            if local.depth == depth && !read.contains(&local.slot) {
+            if local.depth >= depth && !read.contains(&local.slot) {
                 local.explicit_end.get_or_insert(end);
             }
         }

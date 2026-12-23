@@ -76,6 +76,14 @@ pub struct FunctionFacts {
     /// first, that expand its body. A copy of the function does not inherit them: they are
     /// published for the declaration once.
     pub version_wrappers: Vec<IrVersionWrapper>,
+    /// Whether this lambda implementation's lambda is an argument the call's selected declaration
+    /// inlines (a parameter that is not `noinline`), kept as an operand instead of converted to a
+    /// function value. A lambda a call receives as a value keeps this unset.
+    pub inlined_by_callee: bool,
+    /// Whether this static function stands for a member of a class the target realizes: it takes
+    /// the member's dispatch receiver as its first parameter, so a call of the member reaches it
+    /// with the receiver ahead of the arguments.
+    pub forwards_receiver: bool,
 }
 
 impl FunctionFacts {
@@ -101,6 +109,8 @@ impl FunctionFacts {
             type_variable_parameters
         );
         self.debug_locals |= source.debug_locals;
+        self.inlined_by_callee |= source.inlined_by_callee;
+        self.forwards_receiver |= source.forwards_receiver;
     }
 }
 
@@ -174,6 +184,7 @@ mod tests {
         column.get_mut(2).source_name = Some("declared".to_string());
         column.get_mut(2).source_order = Some(40);
         column.get_mut(2).debug_locals = true;
+        column.get_mut(2).inlined_by_callee = true;
         column.get_mut(5).source_name = Some("own".to_string());
         let source = column.get(2).clone();
         column.get_mut(5).inherit_from(&source);
@@ -181,6 +192,7 @@ mod tests {
         assert_eq!(copy.source_name.as_deref(), Some("declared"));
         assert_eq!(copy.source_order, Some(40));
         assert!(copy.debug_locals);
+        assert!(copy.inlined_by_callee);
         let mut kept = FunctionFacts {
             contract: None,
             source_name: Some("own".to_string()),

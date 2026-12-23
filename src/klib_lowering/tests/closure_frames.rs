@@ -1,15 +1,15 @@
 //! Serialized lexical captures and invocation parameters keep distinct value frames.
 
-use super::demo_package::{demo, Body, T};
+use super::demo_package::{demo, eqeq, not, Body, T};
 use super::{base, local_symbol, public_symbol, validated};
 use crate::ir::{IrExpr, IrParameterRole};
 use crate::klib_lowering::DependencyBodyUnit;
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{
-    KlibIrBody, KlibIrExprId, KlibIrExprKind, KlibIrFunction, KlibIrParameter, KlibIrStatement,
-    KlibIrType, KlibIrTypeArgument, KlibIrVariance,
+    KlibIrBody, KlibIrBranch, KlibIrExprId, KlibIrExprKind, KlibIrFunction, KlibIrParameter,
+    KlibIrStatement, KlibIrType, KlibIrTypeArgument, KlibIrVariance,
 };
-use crate::metadata::klib_ir::KlibIrSymbolKind;
+use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSymbolKind};
 use crate::types::Ty;
 
 fn closure(
@@ -19,8 +19,21 @@ fn closure(
     foreign: bool,
     form: Option<&str>,
 ) -> KlibIrExprId {
+    closure_declaring(body, rich, first_read, foreign, form, T::Int)
+}
+
+/// [`closure`] whose first parameter is declared `first`, where its function type says `Int`.
+fn closure_declaring(
+    body: &mut Body,
+    rich: Option<usize>,
+    first_read: Option<KlibIrExprId>,
+    foreign: bool,
+    form: Option<&str>,
+    first: T,
+) -> KlibIrExprId {
     let symbol = local_symbol(KlibIrSymbolKind::Function, 90000);
     let int = body.ty(T::Int);
+    let first = body.ty(first);
     let params = (0..2)
         .map(|ordinal| KlibIrParameter {
             base: base(local_symbol(
@@ -29,7 +42,7 @@ fn closure(
             )),
             // Deliberately shadows the enclosing parameter's spelling.
             name: "a".to_owned(),
-            ty: int,
+            ty: if ordinal == 0 { first } else { int },
             vararg_element_type: None,
             default_value: None,
         })
@@ -397,6 +410,38 @@ fn a_mutable_serialized_capture_is_a_shared_cell() {
 }
 
 #[test]
+fn a_null_test_does_not_narrow_a_shared_cell_inside_its_closure() {
+    let fixture = demo(&[("a", &[T::Int, T::String], T::Int)], |_, body| {
+        let initial = body.boolean(true);
+        let (declaration, symbol) = body.var(T::NullableBoolean, initial);
+        let read = body.get(&symbol, T::NullableBoolean);
+        let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+        let equals = body.builtin(eqeq(), vec![read, null], Some("EQEQ"));
+        let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
+        let assignment = body.set(&symbol, null);
+        let read = body.get(&symbol, T::NullableBoolean);
+        let negated = body.builtin(not(), vec![read], None);
+        let branch = body.block(
+            vec![assignment, KlibIrStatement::Expression(negated)],
+            T::Boolean,
+        );
+        let otherwise = body.boolean(false);
+        let guarded = body.when_("IF", vec![(condition, branch)], otherwise, T::Boolean);
+        let lambda = closure(body, Some(2), Some(guarded), false, Some("LAMBDA"));
+        let answer = body.int(0);
+        Some(vec![
+            declaration,
+            KlibIrStatement::Expression(lambda),
+            body.ret(answer),
+        ])
+    });
+    assert_eq!(
+        fixture.declined("a", &[]),
+        "the KLIB body of `demo.a` (it converts a value implicitly)"
+    );
+}
+
+#[test]
 fn a_foreign_read_rolls_back_an_already_declared_serialized_closure() {
     let fixture = demo(&[("a", &[T::Int, T::String], T::Int)], |_, body| {
         let lambda = closure(body, Some(2), None, true, Some("LAMBDA"));
@@ -414,6 +459,36 @@ fn a_foreign_read_rolls_back_an_already_declared_serialized_closure() {
     super::demo_package::assert_unit_is_empty(&unit);
     assert!(unit.ir().lambda_own_params_from.is_empty());
     assert!(unit.ir().method_visibilities.is_empty());
+}
+
+/// The closure is invoked with the function type's arguments, so a parameter declared with a
+/// supertype of the type's (Compose's `$composer: Composer?` for `Composer`) is accepted, and one
+/// declared with an unrelated type is not.
+#[test]
+fn a_closure_parameter_may_be_a_supertype_of_its_function_types() {
+    let fixture = |first| {
+        demo(&[("a", &[T::Int, T::String], T::Int)], move |_, body| {
+            let lambda = closure_declaring(body, Some(2), None, false, Some("LAMBDA"), first);
+            let answer = body.int(0);
+            Some(vec![KlibIrStatement::Expression(lambda), body.ret(answer)])
+        })
+    };
+    let mut unit = DependencyBodyUnit::default();
+    fixture(T::NullableInt)
+        .lower(&mut unit, "a", &[])
+        .expect("a nullable parameter accepts the type's Int");
+    validated(unit.ir());
+    let mut unit = DependencyBodyUnit::default();
+    let decline = fixture(T::String)
+        .lower(&mut unit, "a", &[])
+        .expect_err("a String parameter does not accept the type's Int");
+    assert_eq!(
+        decline.reason(),
+        &crate::klib_lowering::KlibBodyDeclineReason::SignatureMismatch(
+            "a closure's declaration disagrees with its function type".to_owned()
+        )
+    );
+    super::demo_package::assert_unit_is_empty(&unit);
 }
 
 #[test]
@@ -454,4 +529,218 @@ fn an_unrecorded_closure_source_form_is_not_inferred_from_its_encoding() {
         )
     );
     super::demo_package::assert_unit_is_empty(&unit);
+}
+
+/// How the closure `{ a() }` over the nullable function parameter `a` is guarded.
+#[derive(Clone, Copy)]
+enum Guard {
+    /// Not at all.
+    Unguarded,
+    /// By the branch of `if (a != null)`.
+    Test,
+    /// By the selector of the safe call `a?.<closure>`.
+    SafeCall,
+}
+
+fn closure_invoking_a_nullable_parameter(guard: Guard) -> super::demo_package::Demo {
+    demo(
+        &[("f", &[T::NullableFunction0Int], T::NullableFunction0Int)],
+        move |_, body| {
+            let symbol = local_symbol(KlibIrSymbolKind::Function, 90000);
+            let int = body.ty(T::Int);
+            let function = body.param(0);
+            let invoke =
+                super::demo_package::operator(&["kotlin"], Some("Function0"), "invoke", &[]);
+            let invocation = body.call_signature(invoke.0, vec![function], None, T::Int);
+            let returned = body.expr(
+                T::Nothing,
+                KlibIrExprKind::Return {
+                    target: symbol.clone(),
+                    value: invocation,
+                },
+            );
+            let function = body.arena.push_function(KlibIrFunction {
+                base: base(symbol),
+                name: "anonymous".to_owned(),
+                constructor: false,
+                type_parameters: Vec::new(),
+                dispatch_receiver: None,
+                context_parameters: Vec::new(),
+                extension_receiver: None,
+                regular_parameters: Vec::new(),
+                return_type: int,
+                overridden: Vec::new(),
+                companion_extension_class: None,
+                prepared_inline_file: None,
+                body: Some(KlibIrBody::Block(vec![KlibIrStatement::Expression(
+                    returned,
+                )])),
+            });
+            let lambda = body.expr(
+                T::Function0Int,
+                KlibIrExprKind::FunctionExpression {
+                    function,
+                    origin: Some("LAMBDA".to_owned()),
+                },
+            );
+            let null = |body: &mut Body| body.constant(T::NullableNothing, KlibIrConstant::Null);
+            let result = match guard {
+                Guard::Unguarded => lambda,
+                Guard::Test => {
+                    let checked = body.param(0);
+                    let absent = null(body);
+                    let equals = body.builtin(eqeq(), vec![checked, absent], Some("EQEQ"));
+                    let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
+                    let otherwise = null(body);
+                    body.when_(
+                        "IF",
+                        vec![(condition, lambda)],
+                        otherwise,
+                        T::NullableFunction0Int,
+                    )
+                }
+                Guard::SafeCall => {
+                    let receiver = body.param(0);
+                    let (temporary, symbol) = body.variable_with(
+                        T::NullableFunction0Int,
+                        Some(receiver),
+                        0,
+                        "IR_TEMPORARY_VARIABLE",
+                    );
+                    let read = body.get(&symbol, T::NullableFunction0Int);
+                    let absent = null(body);
+                    let condition = body.builtin(eqeq(), vec![read, absent], Some("EQEQ"));
+                    let none = null(body);
+                    let otherwise = body.boolean(true);
+                    let conditional = body.expr(
+                        T::NullableFunction0Int,
+                        KlibIrExprKind::When {
+                            branches: vec![
+                                KlibIrBranch {
+                                    condition,
+                                    result: none,
+                                },
+                                KlibIrBranch {
+                                    condition: otherwise,
+                                    result: lambda,
+                                },
+                            ],
+                            origin: None,
+                        },
+                    );
+                    body.expr(
+                        T::NullableFunction0Int,
+                        KlibIrExprKind::Block {
+                            statements: vec![temporary, KlibIrStatement::Expression(conditional)],
+                            origin: Some("SAFE_CALL".to_owned()),
+                        },
+                    )
+                }
+            };
+            Some(vec![body.ret(result)])
+        },
+    )
+}
+
+#[test]
+fn a_closure_invokes_a_stable_nullable_function_the_enclosing_test_proved_non_null() {
+    for guard in [Guard::Test, Guard::SafeCall] {
+        let fixture = closure_invoking_a_nullable_parameter(guard);
+        let mut unit = DependencyBodyUnit::default();
+        fixture
+            .lower(&mut unit, "f", &[])
+            .expect("the closure runs under the proof of its enclosing code");
+        validated(unit.ir());
+    }
+}
+
+#[test]
+fn a_closure_invokes_no_nullable_function_without_a_null_proof() {
+    assert_eq!(
+        closure_invoking_a_nullable_parameter(Guard::Unguarded).declined("f", &[]),
+        "the KLIB body of `demo.f` (it uses an invocation of a nullable function value)"
+    );
+}
+
+/// `f(x: Int)` returns a reference whose adapter is `fun Int.<adapter>(): Int` with `x` bound as
+/// its extension receiver, or `fun <adapter>(a: Int): Int` with `x` bound as its first parameter.
+fn bound_adapter_reference(receiver: bool) -> super::demo_package::Demo {
+    demo(&[("f", &[T::Int], T::Function0Int)], move |_, body| {
+        let symbol = local_symbol(KlibIrSymbolKind::Function, 90000);
+        let int = body.ty(T::Int);
+        let bound = |ordinal: u32| KlibIrParameter {
+            base: base(local_symbol(
+                KlibIrSymbolKind::ValueParameter,
+                90001 + ordinal,
+            )),
+            name: "a".to_owned(),
+            ty: int,
+            vararg_element_type: None,
+            default_value: None,
+        };
+        let parameter = bound(0);
+        let read = body.get(&parameter.base.symbol, T::Int);
+        let returned = body.expr(
+            T::Nothing,
+            KlibIrExprKind::Return {
+                target: symbol.clone(),
+                value: read,
+            },
+        );
+        let mut adapter = base(symbol);
+        adapter.origin = "ADAPTER_FOR_CALLABLE_REFERENCE".to_owned();
+        let (extension_receiver, regular_parameters) = if receiver {
+            (Some(parameter), Vec::new())
+        } else {
+            (None, vec![parameter])
+        };
+        let function = body.arena.push_function(KlibIrFunction {
+            base: adapter,
+            name: "adapter".to_owned(),
+            constructor: false,
+            type_parameters: Vec::new(),
+            dispatch_receiver: None,
+            context_parameters: Vec::new(),
+            extension_receiver,
+            regular_parameters,
+            return_type: int,
+            overridden: Vec::new(),
+            companion_extension_class: None,
+            prepared_inline_file: None,
+            body: Some(KlibIrBody::Block(vec![KlibIrStatement::Expression(
+                returned,
+            )])),
+        });
+        let value = body.param(0);
+        let reference = body.expr(
+            T::Function0Int,
+            KlibIrExprKind::RichFunctionReference {
+                bound_values: vec![value],
+                reflection_target: Some(public_symbol(
+                    KlibIrSymbolKind::Function,
+                    KlibPublicIdSignature::classifier(crate::types::type_name("demo/target")),
+                )),
+                overridden: public_symbol(
+                    KlibIrSymbolKind::Function,
+                    super::demo_package::operator(&["kotlin"], Some("Function0"), "invoke", &[]).0,
+                ),
+                invoke: function,
+                flags: 0,
+                origin: None,
+            },
+        );
+        Some(vec![body.ret(reference)])
+    })
+}
+
+#[test]
+fn a_bound_adapter_takes_its_bound_value_as_the_extension_receiver_it_declares() {
+    for receiver in [true, false] {
+        let fixture = bound_adapter_reference(receiver);
+        let mut unit = DependencyBodyUnit::default();
+        fixture
+            .lower(&mut unit, "f", &[])
+            .expect("the bound value fills the adapter's leading parameter");
+        validated(unit.ir());
+    }
 }

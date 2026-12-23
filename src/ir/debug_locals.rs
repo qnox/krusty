@@ -95,13 +95,26 @@ pub enum IrDebugLocalProvenance {
     /// branch for a SUPPLIED parameter was: the branch's code is gone with the supplied value, but
     /// the line it restated after the inline call its default makes stays in the stub's line table.
     DeadDefaultBranch,
+    /// A code-free statement standing where the `$default` stub of an inline callee stored a
+    /// default lambda that the expansion splices in place: it opens the callee's frame like an
+    /// omitted default does, and restates no line.
+    DefaultLambdaBranch,
+    /// A default lambda's value parameter, stored again inside the frame its splice opens: the
+    /// lambda is code of its own class, so its parameter is a local of the frame, declared after
+    /// the marker, not an operand bound before it. `depth` counts enclosing expansions as an
+    /// [`Self::InlineLambdaParameter`]'s does.
+    DefaultLambdaParameter {
+        depth: u32,
+    },
     /// The inline-depth marker a spliced lambda body opens with, after its parameters are bound.
     /// The retained source name is the inline callable the lambda was passed to; `implementation`
     /// leads to the lambda's [`IrLambdaOrigin`]. `depth` counts the enclosing expansions the
-    /// splice was cloned into, as an ordinary inline value's does.
+    /// splice was cloned into, as an ordinary inline value's does. `default_entry` records that the
+    /// call ran the callable's default entry, which kotlinc names its frames after.
     LambdaFrameMarker {
         implementation: FunId,
         depth: u32,
+        default_entry: bool,
     },
 }
 
@@ -125,9 +138,11 @@ impl IrDebugLocalProvenance {
             Self::LambdaFrameMarker {
                 implementation,
                 depth,
+                default_entry,
             } => Self::LambdaFrameMarker {
                 implementation,
                 depth: depth.saturating_add(1),
+                default_entry,
             },
             Self::InlineLambdaParameter { depth } => Self::InlineLambdaParameter {
                 depth: depth.saturating_add(1),
@@ -141,12 +156,16 @@ impl IrDebugLocalProvenance {
                 parameter,
                 depth: depth.saturating_add(1),
             },
+            Self::DefaultLambdaParameter { depth } => Self::DefaultLambdaParameter {
+                depth: depth.saturating_add(1),
+            },
             Self::InlineLambdaContinuation { depth } => Self::InlineLambdaContinuation {
                 depth: depth.saturating_add(1),
             },
             Self::InlineLambdaReceiver { .. }
             | Self::InlineCallableReferenceParameter { .. }
             | Self::DeadDefaultBranch
+            | Self::DefaultLambdaBranch
             | Self::FunctionFrameMarker
             | Self::AccessorFrameMarker { .. } => self,
         }

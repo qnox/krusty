@@ -1,13 +1,15 @@
 //! The kotlinc-compatible CLI honours compiler-plugin switches instead of dropping them.
 //!
-//! kotlinc loads the jars named by `-Xplugin=<jar>,<jar>` and configures them with
-//! `-P plugin:<id>:<key>=<value>`. krusty cannot execute a JVM FIR/IR plugin, so it resolves each
-//! requested jar against its extension registry (`docs/PLUGIN_API.md`): kotlinx.serialization runs as
-//! krusty's native pass (with an `info:` line saying so), and so do all-open
-//! (`allopen_plugin_e2e`), no-arg (`noarg_plugin_e2e`) and sam-with-receiver
-//! (`sam_with_receiver_plugin_e2e`). Compose runs as a partial native pass that a build is still
-//! refused (`compose_plugin_e2e`); every other plugin fails the compile. Before, the CLI printed
-//! "ignoring unsupported option" and went on to emit a no-arg class with no no-arg constructor.
+//! krusty loads the jars named by `-Xplugin=<jar>,<jar>` and configures them with
+//! `-P plugin:<id>:<key>=<value>`. Built-in plugins resolve against the extension registry
+//! (`docs/PLUGIN_API.md`): kotlinx.serialization runs as krusty's native pass (with an `info:` line
+//! saying so), and so do all-open (`allopen_plugin_e2e`), no-arg (`noarg_plugin_e2e`) and
+//! sam-with-receiver (`sam_with_receiver_plugin_e2e`). Unknown K2 `CompilerPluginRegistrar` jars run
+//! through the out-of-process module-IR plugin host (`plugin_host_compiler_e2e`), whereas legacy
+//! K1-only `ComponentRegistrar` plugins, unreadable jars, and standalone unknown `-P` plugin ids are
+//! refused before compilation. Compose runs as a partial native pass that a build is still refused
+//! (`compose_plugin_e2e`). Before, the CLI printed "ignoring unsupported option" and went on to
+//! emit a no-arg class with no no-arg constructor.
 //!
 //! The reverse holds too: with no plugin requested krusty synthesizes nothing, exactly like kotlinc.
 //!
@@ -26,15 +28,16 @@ const SERIALIZABLE_PROBE: &str = "package probe\n\
      @Serializable data class P(val x: Int, val tags: List<String> = listOf(\"a\"))\n\
      fun main() = println(P(1))\n";
 
-/// A compiler plugin no registry entry answers to, built by the test: a jar whose service file
-/// declares a registrar class, under a name that resembles nothing krusty knows.
+/// A legacy K1-only compiler plugin no registry entry answers to, built by the test: a jar whose
+/// `ComponentRegistrar` service file declares a registrar class that K2 plugin hosting does not
+/// execute.
 fn widget_plugin_jar(dir: &Path) -> PathBuf {
     use std::io::Write;
     let jar = dir.join("widget-compiler-plugin.jar");
     let mut archive = zip::ZipWriter::new(std::fs::File::create(&jar).expect("create the jar"));
     archive
         .start_file(
-            "META-INF/services/org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar",
+            "META-INF/services/org.jetbrains.kotlin.compiler.plugin.ComponentRegistrar",
             zip::write::SimpleFileOptions::default()
                 .compression_method(zip::CompressionMethod::Stored),
         )
@@ -133,6 +136,22 @@ impl Probe {
     }
 
     fn krusty(&self, classpath: &[PathBuf], switches: &[String]) -> Compiled {
+        self.krusty_with(classpath, switches, &[])
+    }
+
+    /// Write `src` as a sibling file of the probe source, compiled with it.
+    fn sibling(&self, name: &str, src: &str) -> PathBuf {
+        let path = self.dir.join(name);
+        std::fs::write(&path, src).expect("write the sibling source");
+        path
+    }
+
+    fn krusty_with(
+        &self,
+        classpath: &[PathBuf],
+        switches: &[String],
+        siblings: &[PathBuf],
+    ) -> Compiled {
         let out = self.dir.join("krusty");
         let _ = std::fs::remove_dir_all(&out);
         let mut command = Command::new(common::krusty_binary());
@@ -144,6 +163,7 @@ impl Probe {
             .arg("-d")
             .arg(&out)
             .arg(&self.source)
+            .args(siblings)
             .output()
             .expect("run krusty");
         Compiled {
@@ -625,6 +645,14 @@ fn the_compose_pass_rejects_what_it_does_not_cover() {
         1,
     );
     assert_compose_rejects(
+        "compose-composable-function-returning-function-type",
+        "@Composable fun unavailable(): @Composable () -> Unit = error(\"unavailable\")\n",
+        &[],
+        "1:1: error: krusty's Compose compiler plugin does not support the composable function \
+         type in `unavailable` yet",
+        1,
+    );
+    assert_compose_rejects(
         "compose-ten-argument-function-type",
         "fun keep(content: @Composable (Int, Int, Int, Int, Int, Int, Int, Int, Int, Int) -> Unit) {}\n",
         &[],
@@ -647,22 +675,6 @@ fn the_compose_pass_rejects_what_it_does_not_cover() {
         "1:1: error: krusty's Compose compiler plugin does not support the composable function \
          type in `keep` yet",
         1,
-    );
-    assert_compose_rejects(
-        "compose-local-argument",
-        "@Composable fun Show(text: String) {}\n@Composable fun Greeting() {\nval text = \"a\"\nShow(text)\n}\n",
-        &[],
-        "6:1: error: krusty's Compose compiler plugin does not support a composable call argument \
-         that is not a constant, a parameter, or computed from a parameter yet",
-        10,
-    );
-    assert_compose_rejects(
-        "compose-computed-argument-of-runtime-stability",
-        "@Composable fun Show(items: List<Int>) {}\n@Composable fun Greeting(n: Int) {\nShow(listOf(n))\n}\n",
-        &[],
-        "5:1: error: krusty's Compose compiler plugin does not support a call argument whose type's \
-         stability is decided when it runs yet",
-        15,
     );
     assert_compose_rejects(
         "compose-lambda-value",
@@ -741,16 +753,6 @@ fn the_compose_pass_rejects_what_it_does_not_cover() {
         45,
     );
     let frame = "@Composable fun Frame(content: @Composable () -> Unit) {\ncontent()\n}\n";
-    assert_compose_rejects(
-        "compose-lambda-passing-captured-local",
-        &format!(
-            "{frame}@Composable fun Show(text: String) {{}}\n@Composable fun Greeting(text: String) {{\nval shown = text\nFrame {{ Show(shown) }}\n}}\n"
-        ),
-        &[],
-        "9:9: error: krusty's Compose compiler plugin does not support a composable call argument \
-         that is not a constant, a parameter, or computed from a parameter yet",
-        11,
-    );
     assert_compose_rejects(
         "compose-lambda-capturing-lambda-parameter",
         &format!(
@@ -894,9 +896,8 @@ fn the_compose_pass_compiles_a_read_of_a_composable_property() {
     );
 }
 
-/// A read of a composable member property calls its getter on the receiver, here a top-level
-/// property's value, which is no constant or parameter the callee compares yet, so the pass hands
-/// the module to kotlinc with its own refusal.
+/// A read of a composable member property is a library call with a result, which the pass does not
+/// cover yet, so it hands the module to kotlinc with its own refusal.
 #[test]
 fn the_compose_pass_refuses_a_read_of_a_composable_member_property() {
     assert_compose_rejects(
@@ -904,9 +905,55 @@ fn the_compose_pass_refuses_a_read_of_a_composable_member_property() {
         "val LocalName = androidx.compose.runtime.compositionLocalOf { \"a\" }\n\
          @Composable fun Greeting() {\nval name = LocalName.current\nprintln(name)\n}\n",
         &[],
-        "5:12: error: krusty's Compose compiler plugin does not support a composable call \
-         argument that is not a constant, a parameter, or computed from a parameter yet",
+        "5:12: error: krusty's Compose compiler plugin does not support a call to a library \
+         composable function with a result yet",
         17,
+    );
+}
+
+/// A local the caller computes is passed on as it is: the callee compares it itself.
+#[test]
+fn the_compose_pass_compiles_a_local_call_argument() {
+    assert_compose_classes_match_kotlinc(
+        "compose-local-argument",
+        "package probe\nimport androidx.compose.runtime.Composable\n\
+         @Composable fun Show(text: String) {}\n@Composable fun Greeting() {\nval text = \"a\"\nShow(text)\n}\n",
+    );
+}
+
+/// An argument the caller computes, of a type whose stability only the running code decides, is
+/// compared by the callee, which the call tells with the class's `$stable`.
+#[test]
+fn the_compose_pass_compiles_a_computed_call_argument_of_runtime_stability() {
+    assert_compose_classes_match_kotlinc(
+        "compose-computed-argument-of-runtime-stability",
+        "package probe\nimport androidx.compose.runtime.Composable\n\
+         @Composable fun Show(items: List<Int>) {}\n@Composable fun Greeting(n: Int) {\nShow(listOf(n))\n}\n",
+    );
+}
+
+/// A composable lambda that passes a local of the function that writes it hands the callee that
+/// value to compare, as a call outside a lambda does.
+#[test]
+fn the_compose_pass_compiles_a_lambda_passing_a_captured_local() {
+    assert_compose_classes_match_kotlinc(
+        "compose-lambda-passing-captured-local",
+        "package probe\nimport androidx.compose.runtime.Composable\n\
+         @Composable fun Frame(content: @Composable () -> Unit) {\ncontent()\n}\n\
+         @Composable fun Show(text: String) {}\n@Composable fun Greeting(text: String) {\nval shown = text\nFrame { Show(shown) }\n}\n",
+    );
+}
+
+/// A computed argument of a concrete unstable type passed to an interface-typed parameter is
+/// compared by the formal type's stability, as kotlinc does: no stability bit is set.
+#[test]
+fn the_compose_pass_compiles_an_unstable_argument_for_an_interface_parameter() {
+    assert_compose_classes_match_kotlinc(
+        "compose-unstable-argument-for-interface",
+        "package probe\nimport androidx.compose.runtime.Composable\n\
+         interface ModelInterface\nclass Model(var value: Int) : ModelInterface\n\
+         fun makeModel(): Model = Model(1)\n@Composable fun Take(m: ModelInterface) {}\n\
+         @Composable fun Caller() {\nTake(makeModel())\n}\n",
     );
 }
 
@@ -1109,6 +1156,40 @@ fn the_atomicfu_pass_rejects_what_it_does_not_cover() {
          outside a member function of the atomic's class yet",
         26,
     );
+    // kotlinc's plugin fails on an atomic extension whose receiver a lambda reads when that lambda
+    // is not inlined: the lambda stays a function value and keeps the runtime's wrapper. The
+    // declaration the call selects decides, whatever kind of callee it is.
+    assert_atomicfu_rejects(
+        "atomicfu-extension-materialized-lambda",
+        "fun consume(block: () -> Int): Int = block()\nprivate inline fun AtomicInt.next(): Int = consume { incrementAndGet() }\nclass Counter {\nprivate val n = atomic(0)\nfun next(): Int = n.next()\n}\n",
+        "4:54: error: krusty's atomicfu compiler plugin does not support an atomic operation in a lambda that is not inlined yet",
+        17,
+    );
+    assert_atomicfu_rejects(
+        "atomicfu-extension-member-lambda",
+        "class Runner {\nfun consume(block: () -> Int): Int = block()\n}\nprivate inline fun AtomicInt.next(runner: Runner): Int = runner.consume { incrementAndGet() }\nclass Counter {\nprivate val n = atomic(0)\nfun next(): Int = n.next(Runner())\n}\n",
+        "6:75: error: krusty's atomicfu compiler plugin does not support an atomic operation in a lambda that is not inlined yet",
+        17,
+    );
+    assert_atomicfu_rejects(
+        "atomicfu-extension-constructor-lambda",
+        "class Holder(val block: () -> Int)\nprivate inline fun AtomicInt.next(): Holder = Holder { incrementAndGet() }\nclass Counter {\nprivate val n = atomic(0)\nfun next(): Int = n.next().block()\n}\n",
+        "4:56: error: krusty's atomicfu compiler plugin does not support an atomic operation in a lambda that is not inlined yet",
+        17,
+    );
+    assert_atomicfu_rejects(
+        "atomicfu-extension-dependency-lambda",
+        "private inline fun AtomicInt.next(): Lazy<Int> = lazy { incrementAndGet() }\nclass Counter {\nprivate val n = atomic(0)\nfun next(): Int = n.next().value\n}\n",
+        "3:57: error: krusty's atomicfu compiler plugin does not support an atomic operation in a lambda that is not inlined yet",
+        17,
+    );
+    assert_atomicfu_rejects_with_sibling(
+        "atomicfu-extension-sibling-lambda",
+        "private inline fun AtomicInt.next(): Int = consume { incrementAndGet() }\nclass Counter {\nprivate val n = atomic(0)\nfun next(): Int = n.next()\n}\n",
+        Some("fun consume(block: () -> Int): Int = block()\n"),
+        "3:54: error: krusty's atomicfu compiler plugin does not support an atomic operation in a lambda that is not inlined yet",
+        17,
+    );
 }
 
 /// The line an error names, and a run of `width` carets under it, as kotlinc's renderer prints a
@@ -1133,6 +1214,18 @@ fn refusal_excerpt(source: &str, error: &str, width: usize) -> String {
 }
 
 fn assert_atomicfu_rejects(name: &str, declarations: &str, error: &str, width: usize) {
+    assert_atomicfu_rejects_with_sibling(name, declarations, None, error, width);
+}
+
+/// [`assert_atomicfu_rejects`] for a module whose second file `sibling` declares what the probe
+/// calls.
+fn assert_atomicfu_rejects_with_sibling(
+    name: &str,
+    declarations: &str,
+    sibling: Option<&str>,
+    error: &str,
+    width: usize,
+) {
     let plugin = krusty::toolchain::atomicfu_compiler_plugin_jar()
         .expect("the atomicfu compiler plugin is provisioned");
     let source = format!("package probe\nimport kotlinx.atomicfu.*\n{declarations}");
@@ -1141,7 +1234,15 @@ fn assert_atomicfu_rejects(name: &str, declarations: &str, error: &str, width: u
         krusty::toolchain::atomicfu_runtime_jar().expect("the atomicfu runtime is provisioned"),
         common::stdlib_jar(),
     ];
-    let compiled = probe.krusty(&classpath, &[format!("-Xplugin={}", plugin.display())]);
+    let siblings: Vec<PathBuf> = sibling
+        .map(|source| probe.sibling("Sibling.kt", &format!("package probe\n{source}")))
+        .into_iter()
+        .collect();
+    let compiled = probe.krusty_with(
+        &classpath,
+        &[format!("-Xplugin={}", plugin.display())],
+        &siblings,
+    );
     let partial = PluginDiagnostic::PartialSubstitution {
         plugin_id: krusty::plugins::cli::ATOMICFU_PLUGIN_ID.to_string(),
     }
@@ -2114,13 +2215,14 @@ fn assert_compose_rejects_all(
     assert_eq!(compiled.classes, Vec::<String>::new());
 }
 
-/// An `if` branch that holds another branch needs groups of its own, which the pass does not place
-/// yet, so every composable call in the statement is declined and none is left untransformed.
+/// An `if` inside a branch's block, unlike an `else if`, needs groups of its own, which the pass
+/// does not place yet, so every composable call in the statement is declined and none is left
+/// untransformed.
 #[test]
 fn a_composable_call_in_a_nested_branch_is_declined() {
     assert_compose_rejects_all(
         "compose-nested-branch",
-        "@Composable fun Leaf() {}\n@Composable fun Screen(a: Boolean, b: Boolean) {\nif (a) {\nLeaf()\n} else if (b) {\nLeaf()\n}\n}\n",
+        "@Composable fun Leaf() {}\n@Composable fun Screen(a: Boolean, b: Boolean) {\nif (a) {\nLeaf()\n} else {\nif (b) {\nLeaf()\n}\n}\n}\n",
         &[],
         &[
             (
@@ -2129,7 +2231,7 @@ fn a_composable_call_in_a_nested_branch_is_declined() {
                 6,
             ),
             (
-                "8:1: error: krusty's Compose compiler plugin does not support a composable call \
+                "9:1: error: krusty's Compose compiler plugin does not support a composable call \
                  outside the statements of a composable body yet",
                 6,
             ),

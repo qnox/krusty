@@ -27,6 +27,20 @@ impl<'a> CallCaptures<'a> {
         }
     }
 
+    /// The type of an argument compared with `expected`: captured when `expected` already carries
+    /// captures and the argument's own type has projections, with identities numbered after those
+    /// `expected` mentions so the two differ by identity as kotlinc reports them.
+    pub(in crate::resolve) fn operand_beside(&self, expected: Ty, actual: Ty) -> Ty {
+        if !expected.mentions_capture() || actual.mentions_capture() {
+            return actual;
+        }
+        let mut known = Vec::new();
+        expected.captures_in_order(&mut known);
+        let highest = known.iter().map(|(id, _)| id.0).max().unwrap_or(0);
+        self.next.set(self.next.get().max(highest));
+        self.operand(actual)
+    }
+
     pub(in crate::resolve) fn published_result(&self, ty: Ty) -> Ty {
         if self.next.get() == 0 {
             return ty;
@@ -35,6 +49,10 @@ impl<'a> CallCaptures<'a> {
         ty.approximate_published_captures(&|classifier, index| {
             crate::assignable::TypeOracle::type_param_variance(&oracle, classifier, index)
         })
+    }
+
+    pub(in crate::resolve) fn operands(&self, tys: &[Ty]) -> Vec<Ty> {
+        tys.iter().map(|ty| self.operand(*ty)).collect()
     }
 
     pub(in crate::resolve) fn operand(&self, ty: Ty) -> Ty {
@@ -65,14 +83,49 @@ pub(in crate::resolve) fn publish_captured_callable(
     if let Some(captures) = captures {
         callable.ret = captures.published_result(callable.ret);
         for parameter in &mut callable.params {
-            *parameter = parameter.approximate_captures();
+            *parameter = parameter.approximate_lambda_captures();
         }
     }
     callable
 }
 
+/// Select a constructor declaration while capturing projected arguments for the duration of the
+/// call, then approximate solver-local captures out of the returned declaration so no capture
+/// leaks past the call.
+pub(in crate::resolve) fn constructor_declaration_with_captured_arguments(
+    resolver: &crate::symbol_resolver::SymbolResolver<'_>,
+    classifier: TypeName,
+    arguments: &[CallArgKind],
+    type_arguments: &[Ty],
+) -> Option<crate::symbol_resolver::SelectedConstructorDeclaration> {
+    if !arguments.iter().any(|argument| is_projected(argument.ty())) {
+        return resolver.select_constructor_declaration_with_type_arguments(
+            classifier,
+            arguments,
+            type_arguments,
+        );
+    }
+    let captures = CallCaptures::new(resolver.source());
+    let captured = captured_kinds(Some(&captures), arguments.to_vec());
+    let mut selected = resolver.select_constructor_declaration_with_type_arguments(
+        classifier,
+        &captured,
+        type_arguments,
+    )?;
+    selected.declaration.ret = captures.published_result(selected.declaration.ret);
+    for parameter in &mut selected.declaration.params {
+        *parameter = parameter.approximate_lambda_captures();
+    }
+    Some(selected)
+}
+
 pub(in crate::resolve) fn is_projected(ty: Ty) -> bool {
-    matches!(ty.non_null().kind(), TyKind::Obj(_, arguments) if arguments.iter().any(|&argument| is_use_site(argument)))
+    match ty.non_null().kind() {
+        TyKind::Obj(_, arguments) => arguments.iter().any(|&argument| is_use_site(argument)),
+        // A function value's result is captured where it constrains a call variable.
+        TyKind::Fun(signature) => is_projected(signature.ret),
+        _ => false,
+    }
 }
 
 pub(in crate::resolve) fn capture_projected_arguments(
@@ -96,6 +149,17 @@ pub(in crate::resolve) fn capture_projected_arguments(
                 TyKind::MutabilityFlexible(_) => Ty::mutability_flexible(captured),
                 _ => ty.rewrap_nullability(captured),
             }
+        }
+        // A function value's result is an expression of its own: its projected arguments are
+        // captured where that result constrains a call variable (`run { res() }` with
+        // `res(): Box<*>` relates `Box<Cap>` to `Box<T>`).
+        TyKind::Fun(signature) => {
+            let result =
+                capture_projected_arguments(signature.ret, classifier, variance, capture_id);
+            if result == signature.ret {
+                return ty;
+            }
+            signature.with_components(signature.params.clone(), result)
         }
         TyKind::Obj(owner, arguments)
             if arguments.iter().any(|argument| is_use_site(*argument)) =>
@@ -311,7 +375,7 @@ pub(in crate::resolve) fn published_parameters(
     match captures {
         Some(_) => parameters
             .into_iter()
-            .map(Ty::approximate_captures)
+            .map(Ty::approximate_lambda_captures)
             .collect(),
         None => parameters,
     }

@@ -14,7 +14,7 @@ set -euo pipefail
 # Assistant and vendor names, their no-reply addresses, and the usual attribution phrases. A
 # "Generated with/by" provenance line names its tool as a link; the bare phrase is ordinary prose
 # ("the value is generated with the flag set").
-pattern='claude|codex|anthropic|openai|copilot|chatgpt|gemini|cursor(agent| agent)|\bgpt-?[0-9]|generated (with|by) \[|🤖'
+pattern='claude|codex|anthropic|openai|copilot|chatgpt|gemini|cursor(agent| agent)|\bgpt-?[0-9]|\bneon\b|antigravity|generated (with|by) \[|🤖'
 
 failures=0
 
@@ -48,12 +48,14 @@ case "${1:-}" in
     #    and its `<div>` of "Open in" links to cursor.com.
     # A header goes with the blank lines after it:
     #  - the `<!-- claude-projects-attribution: … -->` comment;
-    #  - the `_Requested by **…** · [project thread](https://claude.ai/code/…)_` line.
+    #  - the `_Requested by **…** · [project thread](https://claude.ai/code/…)_` line, and the same
+    #    line once the link is gone (`_Requested by **…**_`, `_Requested by **…** · project thread_`).
     perl -CSD -0777 -pe '
       s/^(?:[ \t]*\r?\n)*(?:[ \t]*-{3,}[ \t]*\r?\n(?:[ \t]*\r?\n)*)?[ \t]*_Generated (?:by|with) \[Claude Code\]\([^)\s]*\)_[ \t]*(?=\r?\n|\z)(?:\r?\n)?//gim;
       s/^(?:[ \t]*\r?\n)*(?:[ \t]*-{3,}[ \t]*\r?\n(?:[ \t]*\r?\n)*)?[ \t]*\x{1F916}[ \t]*Generated (?:by|with) \[Claude Code\]\([^)\s]*\)[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*[ \t]*https:\/\/claude\.ai\/code\/session_[^\s]*[ \t]*)?(?=\r?\n|\z)(?:\r?\n)?//gim;
       s/^[ \t]*<!--[ \t]*claude-projects-attribution:[^\n]*?-->[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*|\z)//gm;
       s/^[ \t]*_Requested by [^\n]*?\[[^\]\n]*\]\(https:\/\/claude\.ai\/code\/[^)\s]*\)_[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*|\z)//gm;
+      s/^[ \t]*_Requested by \*\*[^*\n]+\*\*(?:[ \t]*\x{B7}[ \t]*project thread)?_[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*|\z)//gm;
       s/^[ \t]*<!--[ \t]*CURSOR_AGENT_PR_BODY_(?:BEGIN|END)[ \t]*-->[ \t]*(?:\r?\n|\z)//gm;
       s/^(?:[ \t]*\r?\n)*[ \t]*<div>[ \t]*<a href="https:\/\/cursor\.com\/[^"]*cursor_ref=pr_footer[^"]*">.*?<\/div>[ \t]*(?:\r?\n|\z)//gms;
     ' "$2"

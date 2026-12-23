@@ -52,6 +52,7 @@ fn plan(members: Vec<ModuleMember>, forwarders: Vec<ModuleForwarder>) -> ModuleS
 
 fn forwarder(parameters: Vec<Ty>, result: Ty, realizes: ForwardedMember) -> ModuleForwarder {
     ModuleForwarder {
+        source: None,
         parameters: parameters.into_boxed_slice(),
         result,
         suspend: false,
@@ -151,6 +152,7 @@ fn a_forwarder_cannot_choose_between_distinct_inherited_class_slots() {
             })
             .collect(),
         vec![ModuleForwarder {
+            source: None,
             parameters: Box::default(),
             result: Ty::String,
             suspend: false,
@@ -234,6 +236,7 @@ fn a_forwarder_of_a_redeclared_any_member_answers_at_its_fixed_slot() {
     let plan = plan(
         Vec::new(),
         vec![ModuleForwarder {
+            source: None,
             parameters: vec![Ty::nullable(Ty::obj("kotlin/Any"))].into_boxed_slice(),
             result: Ty::Boolean,
             suspend: false,
@@ -251,4 +254,59 @@ fn a_forwarder_of_a_redeclared_any_member_answers_at_its_fixed_slot() {
     assert_eq!(derived.slots[&key], equals);
     assert_eq!(derived.entries[equals as usize], PlannedSlot::Member(key));
     assert_eq!(derived.len(), base.len(), "the forwarder appends no slot");
+}
+
+#[test]
+fn delegated_forwarder_keys_resolve_to_their_planned_forwarder_slots() {
+    let function_target = ResolvedFunctionOverrideTarget::External(ExternalCallableId::from_raw(7));
+    let property_target = ResolvedPropertyOverrideTarget::External(ExternalCallableId::from_raw(9));
+    let function_id = ResolvedDelegatedMemberId {
+        classifier: DeclarationId::from_raw(3),
+        delegation: 0,
+        member: 0,
+    };
+    let property_id = ResolvedDelegatedMemberId {
+        classifier: DeclarationId::from_raw(3),
+        delegation: 0,
+        member: 1,
+    };
+    let plan = plan(
+        Vec::new(),
+        vec![
+            ModuleForwarder {
+                source: Some(DelegatedForwarderKey::Function(function_id)),
+                ..forwarder(
+                    vec![],
+                    Ty::String,
+                    ForwardedMember::Function(function_target),
+                )
+            },
+            ModuleForwarder {
+                source: Some(DelegatedForwarderKey::PropertyGetter(property_id)),
+                ..forwarder(vec![], Ty::String, ForwardedMember::Getter(property_target))
+            },
+            ModuleForwarder {
+                source: Some(DelegatedForwarderKey::PropertySetter(property_id)),
+                ..forwarder(
+                    vec![Ty::String],
+                    Ty::Unit,
+                    ForwardedMember::Setter(property_target),
+                )
+            },
+        ],
+    );
+    let derived = plan.table(TypeName::from("Derived")).unwrap().unwrap();
+    for (ordinal, source) in [
+        (0, DelegatedForwarderKey::Function(function_id)),
+        (1, DelegatedForwarderKey::PropertyGetter(property_id)),
+        (2, DelegatedForwarderKey::PropertySetter(property_id)),
+    ] {
+        let key = plan.delegated_forwarder_key(source);
+        let expected = PlanKey::Forwarder {
+            class: TypeName::from("Derived"),
+            ordinal,
+        };
+        assert_eq!(key, Some(expected));
+        assert!(derived.slots.contains_key(&expected));
+    }
 }

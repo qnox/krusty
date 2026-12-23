@@ -17,7 +17,7 @@ use super::BodyLowering;
 /// A type operation without a position of its own evaluates its operand first, so the operand's
 /// line is the first one: a lambda result converted to the inline function's return type
 /// (`s.let { parse(it) }` where an `Int?` is expected) starts on its value's line.
-fn first_body_line(ir: &crate::ir::IrFile, body: ExprId) -> Option<u32> {
+pub(super) fn first_body_line(ir: &crate::ir::IrFile, body: ExprId) -> Option<u32> {
     let mut expression = body;
     loop {
         if let Some(line) = ir.statement_line(expression) {
@@ -1017,6 +1017,7 @@ impl BodyLowering<'_> {
                     crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
                         implementation,
                         depth: 0,
+                        default_entry: false,
                     },
                 );
                 // A `Unit` lambda falls off its closing brace, which kotlinc marks on a `nop` while
@@ -1128,6 +1129,8 @@ impl BodyLowering<'_> {
             declared_receiver: None,
             declaring_receiver: None,
             parameters: &call.parameters,
+            declared_parameters: None,
+            inline_modifiers: &[],
             result,
             declared_result: None,
             overridden_results: &[],
@@ -1443,6 +1446,7 @@ impl BodyLowering<'_> {
         }
         let expression = self.ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target: call.declaration,
                 default_provider: None,
                 params: call
@@ -1538,6 +1542,13 @@ impl BodyLowering<'_> {
         if invocation_operands.len() != arity {
             return None;
         }
+        let reference_declaration_parameters = match self.ir.expr(lambda) {
+            IrExpr::CallableReference(reference) if reference.adaptation.is_none() => {
+                (reference.declaration_parameters.len() == arity)
+                    .then(|| reference.declaration_parameters.clone())
+            }
+            _ => None,
+        };
 
         let mut reference_declarations = Vec::new();
         if callable_reference {
@@ -1714,7 +1725,11 @@ impl BodyLowering<'_> {
             // wider than the call's operand (`receiver.let { value: Supertype -> }`) types the
             // local, and the stored value is coerced to it, as kotlinc's `invoke` expansion does.
             let ty = if callable_reference {
-                ty
+                reference_declaration_parameters
+                    .as_ref()
+                    .and_then(|parameters| parameters.get(operand).copied())
+                    .filter(|declared| !declared.mentions_ty_param())
+                    .unwrap_or(ty)
             } else {
                 self.ir
                     .functions
@@ -1763,6 +1778,7 @@ impl BodyLowering<'_> {
             crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
                 implementation,
                 depth: 0,
+                default_entry: false,
             },
         );
         if let Some(line) = call_line {
@@ -1871,6 +1887,7 @@ impl BodyLowering<'_> {
                 .collect(),
             params: signature.params.to_vec(),
             ret: signature.ret,
+            owner: None,
         });
         if let Some(line) = result_line {
             self.ir.mark_invocation_result_adaptation(invocation, line);

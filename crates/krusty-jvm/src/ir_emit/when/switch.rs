@@ -1,6 +1,6 @@
 //! kotlinc's `SwitchGenerator`: a `when` comparing one local or literal string against constants
-//! can dispatch through a JVM switch. An `Int` or `Char` local switches on its value; a `String`
-//! switches on its `hashCode()` and resolves each hash bucket with `equals`.
+//! can dispatch through a JVM switch. An `Int`, `UInt`, or `Char` local switches on its value; a
+//! `String` switches on its `hashCode()` and resolves each hash bucket with `equals`.
 
 use super::*;
 use krusty::kt_string::KtString;
@@ -47,6 +47,7 @@ enum Key {
 #[derive(Clone, Copy, PartialEq)]
 enum SubjectKind {
     Int,
+    UInt,
     Char,
     String,
 }
@@ -66,6 +67,58 @@ impl Emitter<'_> {
         })
     }
 
+    /// Flatten a chained `if ... else if ... else ...` into sequential `(condition, body)`
+    /// branches, matching kotlinc's `SwitchGenerator` (`if` chains without intervening blocks or
+    /// `when` expressions).
+    fn flattened_if_branches(
+        &self,
+        expression: u32,
+        branches: &[(Option<u32>, u32)],
+    ) -> Option<Vec<(Option<u32>, u32)>> {
+        if !matches!(
+            self.ir.expr(expression),
+            IrExpr::When {
+                origin: krusty::ir::IrWhenOrigin::If,
+                ..
+            }
+        ) {
+            return None;
+        }
+        let mut flat = Vec::new();
+        let mut current = branches;
+        let mut chained = false;
+        loop {
+            let Some((None, last_body)) = current.last().copied() else {
+                flat.extend_from_slice(current);
+                break;
+            };
+            flat.extend_from_slice(&current[..current.len() - 1]);
+            let mut next = last_body;
+            while let IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } = self.ir.expr(next)
+            {
+                next = *arg;
+            }
+            if !self.machine_suspensions.contains_key(&next) {
+                if let IrExpr::When {
+                    branches: inner,
+                    origin: krusty::ir::IrWhenOrigin::If,
+                } = self.ir.expr(next)
+                {
+                    current = inner;
+                    chained = true;
+                    continue;
+                }
+            }
+            flat.push((None, last_body));
+            break;
+        }
+        chained.then_some(flat)
+    }
+
     /// Every clause compares the same subject against a constant. Duplicate keys and branches
     /// with no remaining keys are unreachable. Local strings switch with at least three hash
     /// buckets, while literal strings switch with any non-empty bucket set.
@@ -74,6 +127,8 @@ impl Emitter<'_> {
         expression: u32,
         branches: &[(Option<u32>, u32)],
     ) -> Option<SwitchPlan> {
+        let flattened = self.flattened_if_branches(expression, branches);
+        let branches = flattened.as_deref().unwrap_or(branches);
         let mut subject = None;
         let mut cases: Vec<(Key, u32, usize)> = Vec::new();
         let mut bodies = Vec::new();
@@ -113,8 +168,20 @@ impl Emitter<'_> {
             return None;
         }
         // A string subject's checked type says whether it may be null, including platform types.
+        // `UInt` shares `Int`'s JVM carrier, so checked logical type distinguishes it from `Int`.
         let kind = match (self.ir.expr(subject), self.value_ty(subject)) {
-            (IrExpr::GetValue(_), Ty::Int) => SubjectKind::Int,
+            (IrExpr::GetValue(_), Ty::Int | Ty::UInt) => {
+                if self
+                    .ir
+                    .logical_type(subject)
+                    .is_some_and(|ty| ty.canonical_semantic() == Ty::UInt)
+                    || self.value_ty(subject) == Ty::UInt
+                {
+                    SubjectKind::UInt
+                } else {
+                    SubjectKind::Int
+                }
+            }
             (IrExpr::GetValue(_), Ty::Char) => SubjectKind::Char,
             (IrExpr::GetValue(_) | IrExpr::Const(IrConst::String(_)), Ty::String) => {
                 SubjectKind::String
@@ -122,7 +189,7 @@ impl Emitter<'_> {
             _ => return None,
         };
         let dispatch = match kind {
-            SubjectKind::Int | SubjectKind::Char => Dispatch::Int(
+            SubjectKind::Int | SubjectKind::UInt | SubjectKind::Char => Dispatch::Int(
                 cases
                     .into_iter()
                     .map(|(key, constant, branch)| match key {
@@ -204,6 +271,7 @@ impl Emitter<'_> {
     fn switch_key(&self, constant: u32) -> Option<Key> {
         Some(match self.ir.expr(constant) {
             IrExpr::Const(IrConst::Int(key)) => Key::Int(*key),
+            IrExpr::Const(IrConst::UInt(key)) => Key::Int(*key as i32),
             IrExpr::Const(IrConst::Char(key)) => Key::Int(i32::from(*key)),
             IrExpr::Const(IrConst::String(key)) => Key::String(key.clone()),
             IrExpr::Const(IrConst::Null) => Key::Null,
@@ -218,6 +286,7 @@ impl Emitter<'_> {
     fn int_key_kind(&self, constant: u32) -> Option<SubjectKind> {
         match self.ir.expr(constant) {
             IrExpr::Const(IrConst::Int(_)) | IrExpr::EnumSwitchKey { .. } => Some(SubjectKind::Int),
+            IrExpr::Const(IrConst::UInt(_)) => Some(SubjectKind::UInt),
             IrExpr::Const(IrConst::Char(_)) => Some(SubjectKind::Char),
             _ => None,
         }
@@ -263,13 +332,13 @@ impl Emitter<'_> {
         let merge = emission.terminal_target.unwrap_or(emission.end);
         for (label, body) in branch_labels.iter().zip(&plan.bodies) {
             self.bind(*label, code);
-            code.set_stack(emission.entry_height);
+            code.restore_stack(&emission.entry_stack);
             if self.emit_switch_body(*body, coerces_to_unit, &emission, code) {
                 code.goto(merge);
             }
         }
         self.bind(default, code);
-        code.set_stack(emission.entry_height);
+        code.restore_stack(&emission.entry_stack);
         match plan.default {
             Some(body) => {
                 if self.emit_switch_body(body, coerces_to_unit, &emission, code)
@@ -338,7 +407,7 @@ impl Emitter<'_> {
         emit_int_switch(&cases, default, code);
         for ((_, entries), label) in strings.buckets.iter().zip(bucket_labels) {
             self.bind(label, code);
-            let height = code.stack_height().max(0) as u16;
+            let bucket_stack = code.stack_snapshot();
             for &(constant, branch) in entries {
                 // Neither read carries a source line: the bucket belongs to the `when`'s line.
                 self.emit_switch_subject(subject, code);
@@ -350,7 +419,7 @@ impl Emitter<'_> {
                 code.ifne(branch_labels[branch]);
             }
             code.goto(default);
-            code.set_stack(height);
+            code.restore_stack(&bucket_stack);
         }
     }
 
@@ -372,6 +441,35 @@ impl Emitter<'_> {
             let unit = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
             code.getstatic(unit, 1);
             true
+        } else if let Some(operand) = coerces_to_unit
+            .then(|| {
+                emission
+                    .discarded_join
+                    .then(|| self.unit_coercion_operand(body))
+                    .flatten()
+            })
+            .flatten()
+        {
+            if self.ir.calls_default_stub(operand) {
+                // The stub's erased result is narrowed to `Unit` in front of the join's `pop`.
+                self.emit_value(operand, code);
+                let completes = !self.diverges(operand);
+                if completes {
+                    let unit = self.cw.class_ref("kotlin/Unit");
+                    code.checkcast(unit);
+                }
+                return completes;
+            }
+            // A joined `Unit` that is only popped is not read, so the coercion of an erased generic
+            // result to `Unit` casts nothing: kotlinc discards the result where an inlined body
+            // produces it and materializes the join's `Unit`.
+            self.emit(operand, code);
+            let completes = !self.discarding_diverges(operand);
+            if completes {
+                let unit = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
+                code.getstatic(unit, 1);
+            }
+            completes
         } else if coerces_to_unit && !self.yields_unit(body) {
             // A `when` ending in an open `else -> if` is `Unit` without changing its other arms'
             // types: kotlinc discards such an arm's value and materializes the join's `Unit`.
@@ -382,10 +480,27 @@ impl Emitter<'_> {
                 code.getstatic(unit, 1);
             }
             completes
+        } else if emission.discarded_join
+            && self.emit_local_update_as_arm_value(body, emission.result_ty, code)
+        {
+            true
         } else {
             self.emit_value(body, code);
             self.adapt_physical_operand_for(body, self.value_ty(body), emission.result_ty, code);
             !self.diverges(body)
+        }
+    }
+
+    /// The operand an `ImplicitCoercion` to `Unit` wraps.
+    fn unit_coercion_operand(&self, body: u32) -> Option<u32> {
+        match self.ir.expr(body) {
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand: Ty::Unit,
+                ..
+            } if self.ir.compiled_inline_call(*arg).is_some() => Some(*arg),
+            _ => None,
         }
     }
 

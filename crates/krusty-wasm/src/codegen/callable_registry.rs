@@ -136,6 +136,9 @@ impl CallableRegistry {
                 "a type test against a class (`{}`) without its declaring file's entry",
                 classifier.render().replace('/', ".")
             )),
+            Some(InstanceEntry::DependencySupport(_)) => {
+                Err("a dependency support entry without its declaring unit's entry".to_owned())
+            }
             None => Ok(()),
         }
     }
@@ -1092,6 +1095,7 @@ mod tests {
             compiler_intrinsic: None,
             semantic_role: None,
             overridden_declarations: Box::new([]),
+            overridden_interface_slots: Box::new([]),
             builtin_implementations: Box::new([]),
             member_realization: MemberRealization::Dispatch,
             params: vec![Ty::String, Ty::Int],
@@ -1131,6 +1135,7 @@ mod tests {
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
+            contract: None,
         }
     }
 
@@ -1600,6 +1605,7 @@ mod tests {
                 visibility: krusty::types::Visibility::Public,
                 flags: Default::default(),
                 parameters: vec![Ty::String].into_boxed_slice(),
+                vararg_parameter: None,
                 default_parameters: vec![0].into_boxed_slice(),
                 type_parameters: Box::default(),
                 owner_type_parameters: Box::default(),

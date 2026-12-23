@@ -7,15 +7,18 @@
 
 use super::decode::{field, require_wire, Cursor, PackageFragmentDecodeError};
 
+mod checked_types;
 mod city_hash;
 mod mangling;
 mod metadata_declarations;
 
+pub(crate) use checked_types::{kotlin_class_path, kotlin_qualified_name};
 pub use mangling::{
-    accessor_mangled, accessor_signature, callable_mangled, callable_signature, class_signature,
-    enclosing_callable_mangled, enum_entry_signature, mangled_id, property_mangled,
-    property_signature, Accessor, CallableShape, ClassScope, DeclarationContainer, ManglingError,
-    Placement, PropertyShape, SignatureType, TypeParameterShape, TypeView,
+    accessor_mangled, accessor_signature, callable_full_name, callable_mangled, callable_signature,
+    class_signature, enclosing_callable_mangled, enum_entry_signature, getter_full_name,
+    mangled_id, property_mangled, property_signature, Accessor, CallableShape, ClassScope,
+    DeclarationContainer, ManglingError, Placement, PropertyShape, SignatureType,
+    TypeParameterShape, TypeView,
 };
 pub use metadata_declarations::{
     constructor_signature, enum_class_member_signatures, member_property_accessor_signature,
@@ -24,10 +27,15 @@ pub use metadata_declarations::{
     EnumClassMemberSignatures, MetadataAccessor, MetadataClass, MetadataContainer,
 };
 
+/// The signature mask flag kotlinc sets on every declaration a Native interop library serializes
+/// (`IdSignature.Flags.IS_NATIVE_INTEROP_LIBRARY`).
+const NATIVE_INTEROP_LIBRARY_MASK: u64 = 0b100;
+
 /// One exact qualified path in a public KLIB signature.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct KlibNamePath {
-    segments: Box<[String]>,
+    /// Shared, so the many references a body makes to one declaration do not each copy its path.
+    segments: std::sync::Arc<[String]>,
 }
 
 impl KlibNamePath {
@@ -37,6 +45,12 @@ impl KlibNamePath {
 
     pub fn is_empty(&self) -> bool {
         self.segments.is_empty()
+    }
+
+    /// Whether both paths are one stored list, which is what makes a clone of a signature cheap.
+    #[cfg(test)]
+    pub(crate) fn shares_segments_with(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.segments, &other.segments)
     }
 }
 
@@ -108,11 +122,20 @@ impl KlibPublicIdSignature {
         Some(Self {
             package: class.package.clone(),
             declaration: KlibNamePath {
-                segments: declaration.into_boxed_slice(),
+                segments: declaration.into(),
             },
             member_id: self.member_id,
             mask: self.mask,
         })
+    }
+
+    /// This identity as a library that is not a Native interop library serializes it: the same
+    /// declaration without the interop flag its mask carries when an interop library does.
+    pub(crate) fn outside_interop_library(&self) -> Self {
+        Self {
+            mask: self.mask & !NATIVE_INTEROP_LIBRARY_MASK,
+            ..self.clone()
+        }
     }
 
     /// The function `name` that this class declares, identified by its mangled signature as
@@ -124,7 +147,7 @@ impl KlibPublicIdSignature {
         Self {
             package: self.package.clone(),
             declaration: KlibNamePath {
-                segments: declaration.into_boxed_slice(),
+                segments: declaration.into(),
             },
             member_id: Some(city_hash::city_hash64(mangled.as_bytes())),
             mask: 0,
@@ -157,14 +180,11 @@ impl KlibPublicIdSignature {
     /// as metadata. This conversion stays at that serialization boundary and walks the interned
     /// nesting relation; it never renders a name and parses it back for lookup.
     pub(crate) fn classifier(classifier: crate::types::TypeName) -> Self {
-        let mut classes = vec![classifier.nested_segment_ref().to_owned()];
-        let mut outer = classifier;
-        while let Some(parent) = outer.nested_owner() {
-            classes.push(parent.nested_segment_ref().to_owned());
-            outer = parent;
-        }
-        classes.reverse();
-        let package = outer
+        let classes = checked_types::kotlin_class_path(classifier)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let package = classifier
             .package()
             .split('/')
             .filter(|segment| !segment.is_empty())
@@ -172,10 +192,10 @@ impl KlibPublicIdSignature {
             .collect::<Vec<_>>();
         Self {
             package: KlibNamePath {
-                segments: package.into_boxed_slice(),
+                segments: package.into(),
             },
             declaration: KlibNamePath {
-                segments: classes.into_boxed_slice(),
+                segments: classes.into(),
             },
             member_id: None,
             mask: 0,
@@ -190,7 +210,7 @@ impl KlibPublicIdSignature {
         declaration.push(name.to_owned());
         Self {
             declaration: KlibNamePath {
-                segments: declaration.into_boxed_slice(),
+                segments: declaration.into(),
             },
             ..class
         }
@@ -209,13 +229,13 @@ impl KlibPublicIdSignature {
                 .iter()
                 .all(|segment| !segment.is_empty())
                 .then(|| KlibNamePath {
-                    segments: segments.into_boxed_slice(),
+                    segments: segments.into(),
                 })
         };
         Some(Self {
             package: if package.is_empty() {
                 KlibNamePath {
-                    segments: Box::default(),
+                    segments: std::sync::Arc::default(),
                 }
             } else {
                 path(package)?
@@ -263,7 +283,7 @@ impl KlibPublicIdSignature {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct KlibAccessorIdSignature {
     property: KlibPublicIdSignature,
-    name: String,
+    name: std::sync::Arc<str>,
     member_id: u64,
     mask: u64,
 }
@@ -277,7 +297,7 @@ impl KlibAccessorIdSignature {
     ) -> Self {
         Self {
             property,
-            name,
+            name: name.into(),
             member_id,
             mask,
         }
@@ -285,6 +305,16 @@ impl KlibAccessorIdSignature {
 
     pub fn property(&self) -> &KlibPublicIdSignature {
         &self.property
+    }
+
+    /// This identity as a library that is not a Native interop library serializes it: see
+    /// [`KlibPublicIdSignature::outside_interop_library`].
+    pub(crate) fn outside_interop_library(&self) -> Self {
+        Self {
+            property: self.property.outside_interop_library(),
+            mask: self.mask & !NATIVE_INTEROP_LIBRARY_MASK,
+            ..self.clone()
+        }
     }
 
     /// This accessor's exact identity as a member of `class`, whose property keeps its member id:
@@ -441,7 +471,7 @@ fn path(
         segments.push(segment);
     }
     Ok(KlibNamePath {
-        segments: segments.into_boxed_slice(),
+        segments: segments.into(),
     })
 }
 
@@ -452,7 +482,7 @@ fn path(
 fn root_package_as_empty(package: KlibNamePath) -> KlibNamePath {
     match &*package.segments {
         [segment] if segment.is_empty() => KlibNamePath {
-            segments: Box::new([]),
+            segments: std::sync::Arc::default(),
         },
         _ => package,
     }
@@ -604,11 +634,10 @@ mod tests {
             KlibPublicIdSignature::from_rendered("platform.posix/timespec.Companion|null[100]"),
             Some(KlibPublicIdSignature {
                 package: KlibNamePath {
-                    segments: Box::new(package.clone()),
+                    segments: std::sync::Arc::new(package.clone()),
                 },
                 declaration: KlibNamePath {
-                    segments: vec!["timespec".to_owned(), "Companion".to_owned()]
-                        .into_boxed_slice(),
+                    segments: vec!["timespec".to_owned(), "Companion".to_owned()].into(),
                 },
                 member_id: None,
                 mask: 4,

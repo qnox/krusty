@@ -472,6 +472,18 @@ pub(super) fn entries<'a>(
     bytes: &'a [u8],
     entry: &str,
 ) -> Result<Vec<&'a [u8]>, KlibIrDecodeError> {
+    Ok(entry_ranges(bytes, entry)?
+        .into_iter()
+        .map(|(start, end)| &bytes[start..end])
+        .collect())
+}
+
+/// Where each entry of an entry table lies in `bytes`, so a caller that keeps the bytes can
+/// address an entry later without holding a borrow of them.
+pub(super) fn entry_ranges(
+    bytes: &[u8],
+    entry: &str,
+) -> Result<Vec<(usize, usize)>, KlibIrDecodeError> {
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
@@ -521,16 +533,93 @@ pub(super) fn entries<'a>(
         let end = cursor.checked_add(size).ok_or_else(|| {
             KlibIrDecodeError::malformed(entry, cursor, format!("entry {index} size overflows"))
         })?;
-        output.push(bytes.get(cursor..end).ok_or_else(|| {
-            KlibIrDecodeError::malformed(entry, cursor, format!("truncated entry {index}"))
-        })?);
+        if end > bytes.len() {
+            return Err(KlibIrDecodeError::malformed(
+                entry,
+                cursor,
+                format!("truncated entry {index}"),
+            ));
+        }
+        output.push((cursor, end));
         cursor = end;
     }
     require_end(bytes, cursor, entry)?;
     Ok(output)
 }
 
+/// The entries of one per-file table, addressed by index. Either borrowed slices, or ranges into
+/// bytes the owner keeps (the form a lazily decoded module holds between decodes).
+#[derive(Clone)]
+pub(super) enum EntryTable<'a> {
+    Slices(Vec<&'a [u8]>),
+    Ranges {
+        bytes: &'a [u8],
+        ranges: &'a [(usize, usize)],
+    },
+}
+
+impl<'a> EntryTable<'a> {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Slices(slices) => slices.len(),
+            Self::Ranges { ranges, .. } => ranges.len(),
+        }
+    }
+
+    pub(super) fn get(&self, index: usize) -> Option<&'a [u8]> {
+        match self {
+            Self::Slices(slices) => slices.get(index).copied(),
+            Self::Ranges { bytes, ranges } => {
+                let &(start, end) = ranges.get(index)?;
+                Some(&bytes[start..end])
+            }
+        }
+    }
+}
+
+impl<'a> From<Vec<&'a [u8]>> for EntryTable<'a> {
+    fn from(slices: Vec<&'a [u8]>) -> Self {
+        Self::Slices(slices)
+    }
+}
+
+impl<'a> From<&[&'a [u8]]> for EntryTable<'a> {
+    fn from(slices: &[&'a [u8]]) -> Self {
+        Self::Slices(slices.to_vec())
+    }
+}
+
+impl<'a, const N: usize> From<&[&'a [u8]; N]> for EntryTable<'a> {
+    fn from(slices: &[&'a [u8]; N]) -> Self {
+        Self::Slices(slices.to_vec())
+    }
+}
+
+impl<'a> From<&Vec<&'a [u8]>> for EntryTable<'a> {
+    fn from(slices: &Vec<&'a [u8]>) -> Self {
+        Self::Slices(slices.clone())
+    }
+}
+
+impl std::ops::Index<usize> for EntryTable<'_> {
+    type Output = [u8];
+
+    fn index(&self, index: usize) -> &[u8] {
+        self.get(index).expect("entry index in range")
+    }
+}
+
 pub(super) fn declaration_index(bytes: &[u8]) -> Result<HashMap<u64, &[u8]>, KlibIrDecodeError> {
+    Ok(declaration_ranges(bytes)?
+        .into_iter()
+        .map(|(id, (start, end))| (id, &bytes[start..end]))
+        .collect())
+}
+
+/// The byte range of each declaration of a declaration index, by declaration id.
+pub(super) fn declaration_ranges(
+    bytes: &[u8],
+) -> Result<HashMap<u64, (usize, usize)>, KlibIrDecodeError> {
     if bytes.is_empty() {
         return Ok(HashMap::default());
     }
@@ -575,14 +664,14 @@ pub(super) fn declaration_index(bytes: &[u8]) -> Result<HashMap<u64, &[u8]>, Kli
                 format!("declaration {id} range overflows"),
             )
         })?;
-        let declaration = bytes.get(offset..end).ok_or_else(|| {
-            KlibIrDecodeError::malformed(
+        if end > bytes.len() {
+            return Err(KlibIrDecodeError::malformed(
                 "irDeclarations.knd",
                 offset,
                 format!("truncated declaration {id}"),
-            )
-        })?;
-        if output.insert(id, declaration).is_some() {
+            ));
+        }
+        if output.insert(id, (offset, end)).is_some() {
             return Err(KlibIrDecodeError::malformed(
                 "irDeclarations.knd",
                 at,

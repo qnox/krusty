@@ -45,10 +45,12 @@ impl IrFile {
                 }
                 IrExpr::Checked(checked_op)
                     if let IrCheckedOperation::RangeLoop {
-                        variable, counter, ..
+                        variable,
+                        variable_ty,
+                        ..
                     } = &**checked_op =>
                 {
-                    declare(*variable, *counter)
+                    declare(*variable, *variable_ty)
                 }
                 _ => {}
             }
@@ -165,7 +167,7 @@ impl IrFile {
         let zero_divisor = op
             .primitive_arithmetic()
             .and_then(|operation| super::ZeroDivisorCheck::for_primitive(operation, result));
-        self.add_checked_arithmetic(op, lhs, rhs, result, zero_divisor)
+        self.add_checked_arithmetic(op, lhs, rhs, result, zero_divisor, false)
     }
 
     pub(crate) fn add_checked_arithmetic(
@@ -175,6 +177,7 @@ impl IrFile {
         rhs: ExprId,
         result: Ty,
         zero_divisor: Option<super::ZeroDivisorCheck>,
+        source_operator: bool,
     ) -> ExprId {
         debug_assert!(
             !op.yields_boolean(),
@@ -185,6 +188,7 @@ impl IrFile {
             lhs,
             rhs,
             zero_divisor,
+            source_operator,
         ));
         self.set_logical_type(id, result);
         id
@@ -254,6 +258,8 @@ mod tests {
         let loop_ = file.add_expr(IrExpr::Checked(Box::new(IrCheckedOperation::RangeLoop {
             variable: 8,
             variable_name: None,
+            destructuring_container: false,
+            variable_ty: Ty::Long,
             counter: Ty::Long,
             source: IrProgressionSource::Literal {
                 operation: crate::fir::FirRangeOperation::Through,

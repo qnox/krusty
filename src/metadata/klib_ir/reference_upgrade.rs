@@ -9,8 +9,11 @@
 //!
 //! Only a plain reference is upgraded: one without an adaptation origin, whose type is a
 //! non-suspend reflective function type (`KFunctionN`) with every type argument given, and which
-//! binds at most one receiver and no regular argument. Any other reference keeps its serialized
-//! form, which the consumers decline as before.
+//! binds at most one receiver and no regular argument. A constructor also requires an exact
+//! reflection symbol and one unbound slot per invocation parameter. An adapted reference of a
+//! producer older than Kotlin 2.3 is a block of its adapter function and a plain reference to it;
+//! it upgrades to the rich reference that invokes the adapter. Other references keep their
+//! serialized form.
 
 use crate::libraries::function_classifiers;
 
@@ -21,6 +24,9 @@ use super::tree::{
     KlibIrExprKind, KlibIrFunction, KlibIrFunctionId, KlibIrMemberAccess, KlibIrNullability,
     KlibIrParameter, KlibIrStatement, KlibIrType, KlibIrTypeArgument, KlibIrTypeId,
 };
+
+/// The origin kotlinc gives an adapted function reference and the block that declares its adapter.
+const ADAPTED_ORIGIN: &str = "ADAPTED_FUNCTION_REFERENCE";
 
 /// The origin kotlinc gives the `invoke` function of a rich reference.
 const INVOKE_ORIGIN: &str = "LOCAL_FUNCTION_FOR_LAMBDA";
@@ -35,11 +41,30 @@ pub(super) fn upgrade(
     reflection_target: Option<&KlibIrSymbol>,
     local: &mut impl FnMut() -> KlibIrSignature,
 ) -> Option<KlibIrExprKind> {
-    if access.origin.is_some() || access.symbol.kind != KlibIrSymbolKind::Function {
+    if access.origin.is_some() {
         return None;
     }
     let (overridden, parameter_types, result) = reference_type(arena, ty?)?;
-    let bound = bound_values(&access.arguments)?;
+    let bound = match access.symbol.kind {
+        KlibIrSymbolKind::Function => {
+            if matches!(access.symbol.signature, KlibIrSignature::FileLocal { .. })
+                && !access.type_arguments.is_empty()
+                && (reflection_target != Some(&access.symbol)
+                    || !unbound_arguments(&access.arguments, parameter_types.len()))
+            {
+                return None;
+            }
+            bound_values(&access.arguments)?
+        }
+        KlibIrSymbolKind::Constructor
+            if reflection_target == Some(&access.symbol)
+                && access.type_arguments.is_empty()
+                && unbound_arguments(&access.arguments, parameter_types.len()) =>
+        {
+            Vec::new()
+        }
+        _ => return None,
+    };
     let mut parameters = Vec::with_capacity(bound.len() + parameter_types.len());
     for value in &bound {
         parameters.push((arena.expr(*value).ty?, "receiver".to_owned()));
@@ -61,11 +86,67 @@ pub(super) fn upgrade(
     })
 }
 
+/// The rich form of the adapted reference a producer older than Kotlin 2.3 serialized as a block:
+/// the local adapter function that converts the invocation, then a plain reference to that adapter
+/// which reflects the declaration it adapts. The adapter becomes the rich reference's `invoke`.
+/// Only a reference that binds at most one receiver, of a non-suspend function type with every type argument
+/// given, is upgraded.
+pub(super) fn upgrade_adapted_block(
+    arena: &KlibIrArena,
+    ty: Option<KlibIrTypeId>,
+    kind: &KlibIrExprKind,
+) -> Option<KlibIrExprKind> {
+    let KlibIrExprKind::Block {
+        statements,
+        origin: Some(origin),
+    } = kind
+    else {
+        return None;
+    };
+    let [KlibIrStatement::Function(adapter), KlibIrStatement::Expression(reference)] =
+        statements.as_slice()
+    else {
+        return None;
+    };
+    let reference = arena.expr(*reference);
+    let KlibIrExprKind::FunctionReference {
+        access,
+        reflection_target: Some(reflection_target),
+    } = &reference.kind
+    else {
+        return None;
+    };
+    if origin != ADAPTED_ORIGIN
+        || access.origin.as_deref() != Some(ADAPTED_ORIGIN)
+        || access.symbol != arena.function(*adapter).base.symbol
+    {
+        return None;
+    }
+    Some(KlibIrExprKind::RichFunctionReference {
+        bound_values: bound_values(&access.arguments)?,
+        reflection_target: Some(reflection_target.clone()),
+        overridden: function_type(arena, ty?, false)?.0,
+        invoke: *adapter,
+        flags: 0,
+        origin: Some(ADAPTED_ORIGIN.to_owned()),
+    })
+}
+
 /// The `invoke` member the reference type implements, its invocation parameter types and its
 /// result type, for a non-null, non-suspend `KFunctionN` with every type argument given.
 fn reference_type(
     arena: &KlibIrArena,
     ty: KlibIrTypeId,
+) -> Option<(KlibIrSymbol, Vec<KlibIrTypeId>, KlibIrTypeId)> {
+    function_type(arena, ty, true)
+}
+
+/// The same for the non-null, non-suspend function type `ty` that is reflective (`KFunctionN`)
+/// when `reflective` and a plain `FunctionN` otherwise.
+fn function_type(
+    arena: &KlibIrArena,
+    ty: KlibIrTypeId,
+    reflective: bool,
 ) -> Option<(KlibIrSymbol, Vec<KlibIrTypeId>, KlibIrTypeId)> {
     let KlibIrType::Simple {
         classifier,
@@ -85,7 +166,10 @@ fn reference_type(
         return None;
     }
     let family = function_classifiers::classifier(classifier_name(class).ok()?)?;
-    if !family.is_reflective() || family.is_suspend() || arguments.len() != family.arity() + 1 {
+    if family.is_reflective() != reflective
+        || family.is_suspend()
+        || arguments.len() != family.arity() + 1
+    {
         return None;
     }
     let mut types = arguments
@@ -136,6 +220,19 @@ fn bound_values(arguments: &KlibIrArguments) -> Option<Vec<KlibIrExprId>> {
     }
 }
 
+fn unbound_arguments(arguments: &KlibIrArguments, arity: usize) -> bool {
+    let values = match arguments {
+        KlibIrArguments::Flat(values)
+        | KlibIrArguments::Split {
+            dispatch_receiver: None,
+            extension_receiver: None,
+            values,
+        } => values,
+        _ => return false,
+    };
+    values.len() == arity && values.iter().all(Option::is_none)
+}
+
 /// `fun <name>(parameters): result = target(parameters)`: the function the rich reference
 /// invokes, forwarding every parameter in order (in Kotlin 2.4's one-argument-per-parameter
 /// layout, which places a receiver first).
@@ -179,19 +276,24 @@ fn invoke_function(
             ))
         })
         .collect();
-    let call = push(
-        arena,
-        Some(result),
+    let forwarding = KlibIrMemberAccess {
+        symbol: access.symbol.clone(),
+        arguments: KlibIrArguments::Flat(forwarded),
+        type_arguments: access.type_arguments.clone(),
+        origin: None,
+    };
+    let kind = if access.symbol.kind == KlibIrSymbolKind::Constructor {
+        KlibIrExprKind::ConstructorCall {
+            access: forwarding,
+            constructor_type_arguments: 0,
+        }
+    } else {
         KlibIrExprKind::Call {
-            access: KlibIrMemberAccess {
-                symbol: access.symbol.clone(),
-                arguments: KlibIrArguments::Flat(forwarded),
-                type_arguments: access.type_arguments.clone(),
-                origin: None,
-            },
+            access: forwarding,
             super_qualifier: None,
-        },
-    );
+        }
+    };
+    let call = push(arena, Some(result), kind);
     let nothing = nothing_type(arena);
     let returned = push(
         arena,
@@ -201,8 +303,11 @@ fn invoke_function(
             value: call,
         },
     );
-    let name = match &access.symbol.signature {
-        KlibIrSignature::Public(signature) => signature.declaration().segments().last().cloned(),
+    let name = match (&access.symbol.kind, &access.symbol.signature) {
+        (KlibIrSymbolKind::Constructor, _) => Some("invoke".to_owned()),
+        (_, KlibIrSignature::Public(signature)) => {
+            signature.declaration().segments().last().cloned()
+        }
         _ => None,
     };
     let id = KlibIrFunctionId(u32::try_from(arena.functions.len()).expect("arena fits u32"));

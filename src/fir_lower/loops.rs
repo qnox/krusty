@@ -22,6 +22,7 @@ pub(super) enum LoopBinding<'a> {
 pub(super) struct IterableLoopContract<'a> {
     pub(super) target: ControlTargetId,
     pub(super) binding: LoopBinding<'a>,
+    pub(super) element_ty: ResolvedTy,
     pub(super) variable_ty: ResolvedTy,
     pub(super) kind: &'a FirBuiltinIterableKind,
     pub(super) iterable: FirExprId,
@@ -38,6 +39,8 @@ pub(super) struct IteratorLoopContract<'a> {
     pub(super) iterator: &'a FirIteratorCall,
     pub(super) has_next: &'a FirIteratorCall,
     pub(super) next: &'a FirIteratorCall,
+    /// The iterable's own `next()`, selected when the iterable is itself the iterator.
+    pub(super) receiver_next: Option<&'a FirIteratorCall>,
     pub(super) body: FirExprId,
 }
 
@@ -46,6 +49,7 @@ pub(super) struct IteratorLoopContract<'a> {
 pub(super) struct RangeLoopContract<'a> {
     pub(super) target: ControlTargetId,
     pub(super) binding: LoopBinding<'a>,
+    pub(super) variable_ty: ResolvedTy,
     pub(super) counter: FirRangeCounterKind,
     pub(super) source: std::borrow::Cow<'a, FirProgressionSource>,
     pub(super) unsigned_compare: Option<&'a crate::fir::FirRuntimeFunction>,
@@ -86,6 +90,7 @@ impl BodyLowering<'_> {
             FirLoopHeader::DoWhile { condition } => self.while_loop(target, *condition, body, true),
             FirLoopHeader::Range {
                 variable,
+                variable_ty,
                 counter,
                 operation,
                 start,
@@ -94,6 +99,7 @@ impl BodyLowering<'_> {
             } => self.range_loop(RangeLoopContract {
                 target,
                 binding: LoopBinding::Variable(*variable),
+                variable_ty: *variable_ty,
                 counter: *counter,
                 source: std::borrow::Cow::Owned(FirProgressionSource::Literal {
                     operation: *operation,
@@ -105,12 +111,14 @@ impl BodyLowering<'_> {
             }),
             FirLoopHeader::Progression {
                 variable,
+                variable_ty,
                 counter,
                 source,
                 unsigned_compare,
             } => self.range_loop(RangeLoopContract {
                 target,
                 binding: LoopBinding::Variable(*variable),
+                variable_ty: *variable_ty,
                 counter: *counter,
                 source: std::borrow::Cow::Borrowed(source),
                 unsigned_compare: unsigned_compare.as_ref(),
@@ -118,12 +126,14 @@ impl BodyLowering<'_> {
             }),
             FirLoopHeader::Iterable {
                 variable,
+                element_ty,
                 variable_ty,
                 kind,
                 iterable,
             } => self.iterable_loop(IterableLoopContract {
                 target,
                 binding: LoopBinding::Variable(*variable),
+                element_ty: *element_ty,
                 variable_ty: *variable_ty,
                 kind,
                 iterable: *iterable,
@@ -137,6 +147,7 @@ impl BodyLowering<'_> {
                 iterator,
                 has_next,
                 next,
+                receiver_next,
             } => self.iterator_loop(IteratorLoopContract {
                 target,
                 binding: LoopBinding::Variable(*variable),
@@ -146,6 +157,7 @@ impl BodyLowering<'_> {
                 iterator,
                 has_next,
                 next,
+                receiver_next: receiver_next.as_deref(),
                 body,
             }),
             FirLoopHeader::WithIndex(with_index) => self.with_index_loop(target, with_index, body),
@@ -188,6 +200,8 @@ impl BodyLowering<'_> {
             crate::ir::IrCheckedOperation::RangeLoop {
                 variable: self.value_slot(variable),
                 variable_name: self.body.debug_value_name(variable).map(Into::into),
+                destructuring_container: self.body.is_destructuring_loop_container(variable),
+                variable_ty: lp.variable_ty.get(),
                 counter: lp.counter.ty(),
                 source,
                 unsigned_compare: lp.unsigned_compare.map(runtime_function),
@@ -336,12 +350,13 @@ impl BodyLowering<'_> {
 
     /// A read of a selected member property on the receiver expression `receiver_value`, which it
     /// takes as its operand.
-    fn member_property_read_on(
+    pub(super) fn member_property_read_on(
         &mut self,
         target: &crate::fir::FirPropertyTarget,
         receiver_value: ExprId,
     ) -> Result<ExprId, FirLoweringFailure> {
         let crate::fir::FirPropertyTarget::External {
+            dispatch_type,
             property,
             receiver,
             parameters,
@@ -356,6 +371,7 @@ impl BodyLowering<'_> {
         };
         let read = self
             .external_property_access(super::source_calls::ExternalPropertyRequest {
+                dispatch_type: *dispatch_type,
                 target: *property,
                 dispatch: dispatch.clone(),
                 receiver_ty: *receiver,
@@ -385,6 +401,7 @@ impl BodyLowering<'_> {
         let IterableLoopContract {
             target,
             binding,
+            element_ty,
             variable_ty,
             kind,
             iterable,
@@ -457,34 +474,34 @@ impl BodyLowering<'_> {
                     dispatch_receiver: Some(receiver),
                     args: Vec::new(),
                 });
-                let size_slot = self.allocate_temporary();
-                let size_declaration = self.ir.add_expr(IrExpr::Variable {
-                    index: size_slot,
-                    ty: Ty::Int,
-                    init: Some(size),
-                    named: false,
-                });
-                let index_read = self.ir.add_expr(IrExpr::GetValue(index_slot));
-                let size_read = self.ir.add_expr(IrExpr::GetValue(size_slot));
-                let condition =
-                    self.ir
-                        .add_expr(IrExpr::primitive_bin_op(IrBinOp::Lt, index_read, size_read));
+                let (size_declaration, condition) = self.cached_size_condition(size, index_slot);
                 let receiver = self.ir.add_expr(self.ir.expr(receiver_leaf).clone());
                 let index_read = self.ir.add_expr(IrExpr::GetValue(index_slot));
                 let element = self.ir.add_expr(IrExpr::Call {
                     callee: Box::new(Callee::Intrinsic {
                         operation: get_operation,
-                        ret: variable_ty.get(),
+                        ret: element_ty.get(),
                     }),
                     dispatch_receiver: Some(receiver),
                     args: vec![index_read],
                 });
+                self.ir.set_logical_type(element, element_ty.get());
                 (Some(size_declaration), condition, element)
             }
             FirBuiltinIterableKind::CharSequence(indexing) => {
                 let (condition, element) =
                     self.char_sequence_indexing(indexing, receiver_leaf, iterable_ty, index_slot)?;
                 (None, condition, element)
+            }
+            FirBuiltinIterableKind::UnsignedArray(indexing) => {
+                let size_receiver =
+                    self.indexed_member_receiver(&indexing.size, receiver_leaf, iterable_ty)?;
+                let size = self.member_property_read_on(&indexing.size, size_receiver)?;
+                let (size_declaration, condition) = self.cached_size_condition(size, index_slot);
+                let get_receiver =
+                    self.indexed_member_receiver(&indexing.size, receiver_leaf, iterable_ty)?;
+                let element = self.indexed_member_get(&indexing.get, get_receiver, index_slot)?;
+                (Some(size_declaration), condition, element)
             }
         };
         let mut iteration = self.iteration(binding, variable_ty, element, false)?;
@@ -521,6 +538,23 @@ impl BodyLowering<'_> {
         }))
     }
 
+    /// Cache an indexed loop's bound `size` in a temporary slot and build `index < size`.
+    fn cached_size_condition(&mut self, size: ExprId, index_slot: u32) -> (ExprId, ExprId) {
+        let size_slot = self.allocate_temporary();
+        let size_declaration = self.ir.add_expr(IrExpr::Variable {
+            index: size_slot,
+            ty: Ty::Int,
+            init: Some(size),
+            named: false,
+        });
+        let index_read = self.ir.add_expr(IrExpr::GetValue(index_slot));
+        let size_read = self.ir.add_expr(IrExpr::GetValue(size_slot));
+        let condition =
+            self.ir
+                .add_expr(IrExpr::primitive_bin_op(IrBinOp::Lt, index_read, size_read));
+        (size_declaration, condition)
+    }
+
     pub(super) fn iterator_loop(
         &mut self,
         contract: IteratorLoopContract<'_>,
@@ -534,6 +568,7 @@ impl BodyLowering<'_> {
             iterator,
             has_next,
             next,
+            receiver_next,
             body,
         } = contract;
         // The checked iterable is the receiver of exactly one selected `iterator()` call. Keep that
@@ -550,25 +585,47 @@ impl BodyLowering<'_> {
             (iterable_value, iterable_ty) =
                 self.with_index_receiver(iterable_value, iterable_ty, iterator);
         }
-        let iterator_value = self.iterator_call(iterator, iterable_value, iterable_ty)?;
+        // kotlinc's `specializeIteratorIfPossible`: when the iterable is itself the iterator, it
+        // is stored as it is, typed as the iterable, and each element is read through the
+        // iterable's own `next()`; `hasNext()` stays the protocol's.
+        let (iterator_value, iterator_local_ty) = match receiver_next {
+            Some(_) => (iterable_value, iterable_ty),
+            None => (
+                self.iterator_call(iterator, iterable_value, iterable_ty)?,
+                iterator_ty.get(),
+            ),
+        };
         let iterator_slot = self.allocate_temporary();
         let iterator_declaration = self.ir.add_expr(IrExpr::Variable {
             index: iterator_slot,
-            ty: iterator_ty.get(),
+            ty: iterator_local_ty,
             init: Some(iterator_value),
             named: false,
         });
 
-        let iterator_read = self.ir.add_expr(IrExpr::GetValue(iterator_slot));
-        let condition = self.iterator_call(has_next, iterator_read, iterator_ty.get())?;
-        let iterator_read = self.ir.add_expr(IrExpr::GetValue(iterator_slot));
-        let element = match binding {
-            LoopBinding::WithIndex(with_index) if !with_index.reads_value() => self.iterator_call(
-                &Self::undeclared_next(next),
+        let mut iterator_read = self.ir.add_expr(IrExpr::GetValue(iterator_slot));
+        if iterator_local_ty != iterator_ty.get() {
+            // `hasNext()` stays the protocol's, selected on `Iterator<T>`: kotlinc casts the
+            // stored iterable to that class when it is another one (`irCastIfNeeded`).
+            iterator_read = self.ir.add_expr(IrExpr::type_op(
+                crate::ir::IrTypeOp::Cast,
                 iterator_read,
                 iterator_ty.get(),
-            )?,
-            _ => self.iterator_call(next, iterator_read, iterator_ty.get())?,
+            ));
+        }
+        let condition = self.iterator_call(has_next, iterator_read, iterator_ty.get())?;
+        let iterator_read = self.ir.add_expr(IrExpr::GetValue(iterator_slot));
+        let element = match (binding, receiver_next) {
+            (_, Some(receiver_next)) => {
+                self.iterator_call(receiver_next, iterator_read, iterator_local_ty)?
+            }
+            (LoopBinding::WithIndex(with_index), None) if !with_index.reads_value() => self
+                .iterator_call(
+                    &Self::undeclared_next(next),
+                    iterator_read,
+                    iterator_local_ty,
+                )?,
+            _ => self.iterator_call(next, iterator_read, iterator_local_ty)?,
         };
         // A `withIndex()` loop declares its own index after the iterator.
         let index_declaration = match binding {
@@ -665,12 +722,27 @@ impl BodyLowering<'_> {
                 Some(receiver),
             ),
         };
+        // A member the loop selects on its iterator is called through the class the iterator
+        // statically has, whichever class declares the member. A type parameter has none: its
+        // member is called through the declaring class, not through its bound.
+        let dispatch_class = match receiver_ty.non_null().kind() {
+            crate::types::TyKind::Obj(class, _)
+                if matches!(call.receiver, FirIteratorReceiver::Dispatch) =>
+            {
+                Some(class)
+            }
+            _ => None,
+        };
         let result = self.loop_call(
             &call.target,
-            dispatch_receiver,
+            super::source_calls::DispatchOperand {
+                receiver: dispatch_receiver,
+                class: dispatch_class,
+            },
             extension_receiver,
             &arguments,
             &context_parameter_types,
+            &call.substitutions,
         )?;
         let Some(check) = call.result_check else {
             return Ok(result);
@@ -691,10 +763,11 @@ impl BodyLowering<'_> {
     pub(super) fn loop_call(
         &mut self,
         target: &crate::fir::FirCallTarget,
-        dispatch_receiver: Option<ExprId>,
+        dispatch: super::source_calls::DispatchOperand,
         extension_receiver: Option<ExprId>,
         arguments: &[crate::ir::IrCheckedArgument],
         context_parameter_types: &[Ty],
+        substitutions: &[crate::fir::FirTypeSubstitution],
     ) -> Result<ExprId, FirLoweringFailure> {
         match target {
             // A loop protocol is never reached through `super`.
@@ -707,11 +780,11 @@ impl BodyLowering<'_> {
             crate::fir::FirCallTarget::Module(target) => self
                 .same_file_call(super::source_calls::SameFileCall {
                     target: super::expect_realization::realized_callable(self.index, *target),
-                    dispatch: super::source_calls::DispatchOperand::plain(dispatch_receiver),
+                    dispatch,
                     extension_receiver,
                     arguments,
                     specialized_parameters: context_parameter_types,
-                    substitutions: &[],
+                    substitutions,
                     source_line: None,
                 })
                 .unwrap_or(Err(FirLoweringFailure::MissingCallable(*target))),
@@ -723,6 +796,8 @@ impl BodyLowering<'_> {
                 declared_receiver,
                 declaring_receiver,
                 parameters,
+                declared_parameters,
+                inline_modifiers,
                 result,
                 declared_result,
                 overridden_results,
@@ -743,6 +818,8 @@ impl BodyLowering<'_> {
                     declared_receiver: *declared_receiver,
                     declaring_receiver: *declaring_receiver,
                     parameters,
+                    declared_parameters: declared_parameters.as_deref(),
+                    inline_modifiers,
                     result: *result,
                     declared_result: *declared_result,
                     overridden_results,
@@ -751,9 +828,9 @@ impl BodyLowering<'_> {
                     suspend: *suspend,
                     inline: *inline,
                     inline_plan: inline_plan.as_deref(),
-                    substitutions: &[],
+                    substitutions,
                     extension_receiver_parameter: *extension_receiver_parameter,
-                    dispatch_receiver,
+                    dispatch_receiver: dispatch.receiver,
                     dispatch_class: Self::static_class(*receiver),
                     extension_receiver,
                     arguments,
@@ -771,7 +848,7 @@ impl BodyLowering<'_> {
                     receiver_ty: *receiver,
                     parameters,
                     result: *result,
-                    dispatch_receiver,
+                    dispatch_receiver: dispatch.receiver,
                     extension_receiver,
                     arguments,
                 })

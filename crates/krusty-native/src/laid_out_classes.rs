@@ -136,9 +136,9 @@ pub(crate) enum DependencyImplementation {
         target: BridgeEntry,
         declared: (Vec<Ty>, Ty),
         implemented: (Vec<Ty>, Ty),
-        /// Per operand after the receiver, the type the bridge checks the erased argument
-        /// against before it reaches the override, as kotlinc's bridge casts it.
-        checks: Vec<Option<Ty>>,
+        /// Per operand after the receiver, the check the bridge emits before forwarding to the
+        /// override (an ordinary cast, or a special collection rejection).
+        checks: Vec<krusty::ir::function_bridge_parameters::BridgeArgumentCheck>,
     },
 }
 

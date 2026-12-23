@@ -102,6 +102,17 @@ impl FunctionBody {
                 target: CallTarget::Module { function, receiver },
                 ..
             } => module_signature(module, *function, *receiver).is_some(),
+            BodyKind::ConstructorCall {
+                target:
+                    CallTarget::ModuleConstructor {
+                        class,
+                        parameters,
+                        vararg,
+                    },
+                ..
+            } => module
+                .constructor_signature(*class, parameters, *vararg)
+                .is_some(),
             _ => true,
         })
     }
@@ -140,10 +151,55 @@ pub(super) enum ValueRef {
 /// The signatures the files of a module publish for their non-generic functions, each with the
 /// class declaring a member, by checked identity: what a call from another file of the module
 /// links to.
-pub(super) type ModuleFunctions = crate::fx_hash::HashMap<
-    crate::fir::CallableId,
-    (KlibPublicIdSignature, Option<crate::types::TypeName>),
->;
+#[derive(Debug, Default)]
+pub(super) struct ModuleFunctions {
+    functions: crate::fx_hash::HashMap<
+        crate::fir::CallableId,
+        (KlibPublicIdSignature, Option<crate::types::TypeName>),
+    >,
+    /// The signature each file of the module publishes for a class it declares, by the class.
+    classes: crate::fx_hash::HashMap<crate::types::TypeName, KlibPublicIdSignature>,
+}
+
+impl ModuleFunctions {
+    pub(super) fn insert(
+        &mut self,
+        function: crate::fir::CallableId,
+        declared: (KlibPublicIdSignature, Option<crate::types::TypeName>),
+    ) {
+        self.functions.insert(function, declared);
+    }
+
+    pub(super) fn insert_class(
+        &mut self,
+        class: crate::types::TypeName,
+        signature: KlibPublicIdSignature,
+    ) {
+        self.classes.insert(class, signature);
+    }
+
+    fn get(
+        &self,
+        function: &crate::fir::CallableId,
+    ) -> Option<&(KlibPublicIdSignature, Option<crate::types::TypeName>)> {
+        self.functions.get(function)
+    }
+
+    /// The signature of the primary constructor of `class`, a class of this module, over
+    /// `parameters`.
+    pub(super) fn constructor_signature(
+        &self,
+        class: crate::types::TypeName,
+        parameters: &[crate::metadata::semantic::KotlinType],
+        vararg: Option<usize>,
+    ) -> Option<KlibPublicIdSignature> {
+        Some(super::class_ir::constructor_signature_with_vararg(
+            self.classes.get(&class)?,
+            parameters,
+            vararg,
+        ))
+    }
+}
 
 /// The signature the file declaring `function` publishes for it, called on a `receiver` of the
 /// given class or on none. A member call links only to a member its receiver's own class
@@ -172,6 +228,13 @@ pub(super) enum CallTarget {
     Module {
         function: crate::fir::CallableId,
         receiver: Option<crate::types::TypeName>,
+    },
+    /// The constructor of a class another file of this module may declare, over the given
+    /// parameters, written as the signature that file publishes for the class.
+    ModuleConstructor {
+        class: crate::types::TypeName,
+        parameters: Vec<crate::metadata::semantic::KotlinType>,
+        vararg: Option<usize>,
     },
 }
 
@@ -327,6 +390,9 @@ pub(super) struct BodyLambda {
     /// callable reference.
     pub(super) name: String,
     pub(super) parameters: Vec<(String, Ty)>,
+    /// The `@ParameterName` each parameter's type carries, for a callable reference whose
+    /// function type names the referenced declaration's parameters; empty for a lambda.
+    pub(super) parameter_names: Vec<Option<String>>,
     pub(super) result: Ty,
     pub(super) statements: Vec<BodyStatement>,
     /// The function class's `invoke` the local function implements.
@@ -334,6 +400,7 @@ pub(super) struct BodyLambda {
     /// The function a callable reference names.
     pub(super) reflection_target: Option<CallTarget>,
     pub(super) origin: Option<&'static str>,
+    pub(super) suspend: bool,
 }
 
 /// One `catch (parameter) result` clause of a `try`.
@@ -378,13 +445,23 @@ pub(super) enum VariableName {
 pub(super) fn function_body(scope: &BodyScope<'_>, body: ExprId) -> Option<FunctionBody> {
     let statements = function_statements(scope.ir, body)?;
     let mut translation = Translation::new(scope, assigned_locals(scope.ir, body));
-    let statements = statements
-        .iter()
-        .map(|statement| translation.statement(*statement))
-        .collect::<Option<Vec<_>>>()?;
+    let statements = translation.statements(statements)?;
     let mut body = translation.body;
     body.statements = statements;
     Some(body)
+}
+
+/// The throw `expression` is, directly or as the value its `return` or empty block yields.
+fn thrown_by<'a>(ir: &'a IrFile, expression: &'a ExprId) -> Option<&'a ExprId> {
+    match ir.expr(*expression) {
+        IrExpr::Throw { .. } => Some(expression),
+        IrExpr::Return(Some(value)) => thrown_by(ir, value),
+        IrExpr::Block {
+            stmts,
+            value: Some(value),
+        } if stmts.is_empty() => thrown_by(ir, value),
+        _ => None,
+    }
 }
 
 fn function_statements(ir: &IrFile, body: ExprId) -> Option<&[ExprId]> {
@@ -398,6 +475,9 @@ fn function_statements(ir: &IrFile, body: ExprId) -> Option<&[ExprId]> {
             [only] if matches!(ir.expr(*only), IrExpr::Block { value: None, .. }) => {
                 block = *only;
             }
+            // An expression body that throws is the throw itself: Nothing returns from it, and
+            // kotlinc writes it without a `return` or a block around it.
+            [only] => return Some(thrown_by(ir, only).map_or(stmts, std::slice::from_ref)),
             _ => return Some(stmts),
         }
     }
@@ -411,6 +491,26 @@ pub(super) fn expression_body(
 ) -> Option<(FunctionBody, BodyExprId)> {
     let mut translation = Translation::new(scope, assigned_locals(scope.ir, expression));
     let root = translation.expr(expression)?;
+    Some((translation.body, root))
+}
+
+/// The default value `expression` of an annotation class's element, with the body that holds its
+/// nodes. An array literal is the bare vararg kotlinc writes there. `None` when a node is not
+/// translated yet.
+pub(super) fn annotation_default_body(
+    scope: &BodyScope<'_>,
+    expression: ExprId,
+) -> Option<(FunctionBody, BodyExprId)> {
+    let mut translation = Translation::new(scope, assigned_locals(scope.ir, expression));
+    let root = match scope.ir.expr(expression) {
+        IrExpr::Vararg {
+            array_type,
+            spreads,
+            elements,
+            ..
+        } => translation.annotation_array_literal(*array_type, spreads, elements)?,
+        _ => translation.expr(expression)?,
+    };
     Some((translation.body, root))
 }
 
@@ -530,6 +630,8 @@ struct Frame {
     parameters: Vec<(ValueRef, Ty)>,
     /// The body-wide id and declared type of each local slot declared so far.
     locals: HashMap<u32, (u32, Ty)>,
+    /// Slots bound by an enclosing spliced lambda frame rather than a local declaration.
+    extra_values: HashMap<u32, (ValueRef, Ty)>,
     /// Every local slot a `SET_VAR` writes, which Kotlin declares `var`.
     assigned: HashSet<u32>,
     /// The loops enclosing the node being translated, innermost last.
@@ -554,6 +656,7 @@ impl<'a> Translation<'a> {
                     .map(|(slot, ty)| (ValueRef::Parameter(slot), *ty))
                     .collect(),
                 locals: HashMap::default(),
+                extra_values: HashMap::default(),
                 assigned,
                 loops: Vec::new(),
                 lambda: None,
@@ -569,6 +672,17 @@ impl<'a> Translation<'a> {
 }
 
 impl Translation<'_> {
+    pub(super) fn statements(&mut self, statements: &[ExprId]) -> Option<Vec<BodyStatement>> {
+        let mut translated = Vec::with_capacity(statements.len());
+        for &statement in statements {
+            if matches!(self.scope.ir.expr(statement), IrExpr::InlineFrameMarker) {
+                continue;
+            }
+            translated.push(self.statement(statement)?);
+        }
+        Some(translated)
+    }
+
     fn statement(&mut self, statement: ExprId) -> Option<BodyStatement> {
         if let IrExpr::Variable {
             index,
@@ -690,6 +804,14 @@ impl Translation<'_> {
 
     fn expr(&mut self, expression: ExprId) -> Option<BodyExprId> {
         let ir = self.scope.ir;
+        // A primitive lowering expanded in place is serialized as the call kotlinc writes.
+        if let Some(kept) = ir
+            .intrinsic_suspension_points
+            .get(&expression)
+            .and_then(|point| point.kept_call.as_deref())
+        {
+            return self.kept_suspension_call(expression, kept);
+        }
         match ir.expr(expression) {
             IrExpr::Const(constant) => {
                 self.push(constant_type(constant)?, BodyKind::Const(constant.clone()))
@@ -708,6 +830,11 @@ impl Translation<'_> {
             }
             IrExpr::Return(value) => {
                 let value = match value {
+                    // A lambda's expression body is its result as it is: kotlinc wraps it in no
+                    // block of its own.
+                    Some(value) if self.frame.lambda.is_some() => {
+                        self.expr(sole_value(ir, *value))?
+                    }
                     Some(value) => self.expr(*value)?,
                     None => self.unit_value(),
                 };
@@ -722,10 +849,7 @@ impl Translation<'_> {
                 }
             }
             IrExpr::Block { stmts, value } => {
-                let mut statements = stmts
-                    .iter()
-                    .map(|statement| self.statement(*statement))
-                    .collect::<Option<Vec<_>>>()?;
+                let mut statements = self.statements(stmts)?;
                 let ty = match value {
                     // A statement block's `Unit` result is the block's own.
                     Some(value) if matches!(ir.expr(*value), IrExpr::UnitInstance) => Ty::Unit,
@@ -741,12 +865,14 @@ impl Translation<'_> {
                         _ => Ty::Unit,
                     },
                 };
-                // The first local of a safe call or Elvis block holds the value its
+                // The first local of a safe call, Elvis or subject `when` block holds the value its
                 // conditional tests. This role survives a dependency round-trip without lines.
                 let null_check = if ir.safe_calls.contains(&expression) {
                     Some(("SAFE_CALL", "safe_receiver"))
                 } else if value.is_some_and(|value| ir.whens.elvises.contains_key(&value)) {
                     Some(("ELVIS", "elvis_lhs"))
+                } else if value.is_some_and(|value| ir.whens.temporary_subjects.contains(&value)) {
+                    Some(("WHEN", "subject"))
                 } else {
                     None
                 };
@@ -868,7 +994,15 @@ impl Translation<'_> {
                 self.push(logical, BodyKind::GetObject(*classifier))
             }
             // An enum constant read: Kotlin IR's `IrGetEnumValue` of the entry's own symbol.
-            IrExpr::EnumEntry { classifier, name } => {
+            IrExpr::EnumEntry {
+                self_receiver: Some(receiver),
+                ..
+            } => self.expr(*receiver),
+            IrExpr::EnumEntry {
+                classifier,
+                name,
+                self_receiver: None,
+            } => {
                 let logical = ir.logical_type(expression)?;
                 if !matches!(logical.kind(), TyKind::Obj(owner, arguments) if owner == *classifier && arguments.is_empty())
                 {
@@ -942,6 +1076,7 @@ impl Translation<'_> {
                 args,
                 params,
                 ret,
+                ..
             } => self.invoke_function(*func, args, params, *ret),
             IrExpr::RefNew {
                 elem,
@@ -1000,6 +1135,7 @@ impl Translation<'_> {
     fn declare(&mut self, slot: u32, ty: Ty) -> Option<u32> {
         if usize::try_from(slot).ok()? < self.frame.parameters.len()
             || self.frame.locals.contains_key(&slot)
+            || self.frame.extra_values.contains_key(&slot)
         {
             return None;
         }
@@ -1073,6 +1209,9 @@ impl Translation<'_> {
     }
 
     fn value(&self, slot: u32) -> Option<(ValueRef, Ty)> {
+        if let Some(value) = self.frame.extra_values.get(&slot) {
+            return Some(*value);
+        }
         match self.frame.parameters.get(usize::try_from(slot).ok()?) {
             Some(parameter) => Some(*parameter),
             None => {
@@ -1158,6 +1297,17 @@ impl Translation<'_> {
         )
     }
 
+    /// Whether `ty` is a reified type parameter of the declaration being written.
+    fn is_reified_parameter(&self, ty: Ty) -> bool {
+        let TyKind::TyParam(name, _) = ty.non_null().kind() else {
+            return false;
+        };
+        self.scope
+            .type_parameters
+            .iter()
+            .any(|parameter| parameter.reified && parameter.semantic_name == name.as_str())
+    }
+
     fn type_operator(&mut self, op: IrTypeOp, argument: ExprId, operand: Ty) -> Option<BodyExprId> {
         if !self.supported(operand) {
             return None;
@@ -1169,6 +1319,9 @@ impl Translation<'_> {
             IrTypeOp::NotInstanceOf => (TypeOperator::NotInstanceOf, Ty::Boolean),
             // A checked `as`, which throws on a value of another type.
             IrTypeOp::CastNonNull => (TypeOperator::Cast, operand),
+            // An explicit `as T` to a reified parameter is a real cast, which the expansion checks
+            // against the call's type argument. Smart casts to one write no operation at all.
+            IrTypeOp::Cast if self.is_reified_parameter(operand) => (TypeOperator::Cast, operand),
             // A plain cast lets `null` pass: Kotlin's cast to the nullable target, or the smart
             // cast checking proved of a value that is not null.
             IrTypeOp::Cast if operand.is_nullable() => (TypeOperator::Cast, operand),
@@ -1433,6 +1586,60 @@ impl Translation<'_> {
         self.push(
             Ty::Boolean,
             call(target, vec![left, right], Some(relation_origin(op))),
+        )
+    }
+
+    /// Serializes a spliced `suspendCoroutineUninterceptedOrReturn` expansion from its stored
+    /// declaration/substitutions and its own spliced block, without relying on off-tree `ExprId`s.
+    fn kept_suspension_call(
+        &mut self,
+        expression: ExprId,
+        kept: &crate::ir::IrKeptSuspensionCall,
+    ) -> Option<BodyExprId> {
+        let ir = self.scope.ir;
+        let IrExpr::Block {
+            stmts,
+            value: Some(body),
+        } = ir.expr(expression)
+        else {
+            return None;
+        };
+        let fact = self.scope.callables.callable(kept.target)?;
+        let type_arguments =
+            self.external_type_arguments(kept.target, fact, &kept.substitutions)?;
+        let raw_params = fact
+            .generic_sig
+            .as_deref()
+            .map_or(fact.params.as_slice(), |sig| sig.params.as_slice());
+        let [raw_block_ty] = raw_params else {
+            return None;
+        };
+        let block_ty = match fact.generic_sig.as_deref() {
+            Some(sig) => {
+                let substitutions = sig
+                    .formals
+                    .iter()
+                    .zip(type_arguments.iter().copied())
+                    .map(|(formal, arg)| (formal.as_str().to_owned(), arg))
+                    .collect::<crate::fx_hash::HashMap<_, _>>();
+                crate::types::ty_subst(*raw_block_ty, &substitutions)
+            }
+            None => *raw_block_ty,
+        };
+        let target = call_target(fact)?;
+        let ty = ir.logical_type(expression).unwrap_or(kept.ret);
+        if !self.supported(ty) {
+            return None;
+        }
+        let lambda = self.spliced_suspension_lambda(stmts, *body, block_ty)?;
+        self.push(
+            ty,
+            BodyKind::Call {
+                target,
+                type_arguments,
+                arguments: vec![lambda],
+                origin: None,
+            },
         )
     }
 
@@ -1751,7 +1958,9 @@ impl Translation<'_> {
         let owner = match &target {
             CallTarget::Public(signature) => signature,
             CallTarget::Accessor(signature) => signature.property(),
-            CallTarget::FilePrivate(_) | CallTarget::Module { .. } => return None,
+            CallTarget::FilePrivate(_)
+            | CallTarget::Module { .. }
+            | CallTarget::ModuleConstructor { .. } => return None,
         };
         let declared_here = owner.package() == class.package()
             && owner.declaration().segments().split_last()?.1 == class.declaration().segments();
@@ -1761,7 +1970,9 @@ impl Translation<'_> {
         Some(match target {
             CallTarget::Public(signature) => CallTarget::Public(signature.as_member_of(class)?),
             CallTarget::Accessor(signature) => CallTarget::Accessor(signature.as_member_of(class)?),
-            CallTarget::FilePrivate(_) | CallTarget::Module { .. } => return None,
+            CallTarget::FilePrivate(_)
+            | CallTarget::Module { .. }
+            | CallTarget::ModuleConstructor { .. } => return None,
         })
     }
 
@@ -1811,6 +2022,8 @@ impl Translation<'_> {
             IrCheckedOperation::RangeLoop {
                 variable,
                 variable_name,
+                destructuring_container: false,
+                variable_ty,
                 counter,
                 source,
                 unsigned_compare: None,
@@ -1820,6 +2033,7 @@ impl Translation<'_> {
             } => self.range_loop(RangeLoop {
                 variable: *variable,
                 variable_name: variable_name.as_deref(),
+                variable_ty: *variable_ty,
                 counter: *counter,
                 source,
                 body: *body,
@@ -2248,6 +2462,9 @@ fn constant_type(constant: &IrConst) -> Option<Ty> {
     Some(match constant {
         IrConst::Null => Ty::nullable(Ty::Nothing),
         IrConst::Boolean(_) => Ty::Boolean,
+        IrConst::Byte(_) => Ty::Byte,
+        IrConst::Short(_) => Ty::Short,
+        IrConst::Float(_) => Ty::Float,
         IrConst::Int(_) => Ty::Int,
         IrConst::Long(_) => Ty::Long,
         IrConst::Double(_) => Ty::Double,
@@ -2290,5 +2507,16 @@ pub(super) fn supported_type(ty: Ty, parameters: &[IrTypeParameter]) -> bool {
         | TyKind::MutabilityFlexible(_)
         | TyKind::Captured(..)
         | TyKind::Intersection(_) => false,
+    }
+}
+
+/// The value of an expression block that has no statement: the block adds nothing to it.
+fn sole_value(ir: &crate::ir::IrFile, expression: crate::ir::ExprId) -> crate::ir::ExprId {
+    match ir.expr(expression) {
+        IrExpr::Block {
+            stmts,
+            value: Some(value),
+        } if stmts.is_empty() => *value,
+        _ => expression,
     }
 }
