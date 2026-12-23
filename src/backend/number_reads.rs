@@ -34,11 +34,7 @@ pub fn realize(ir: &mut IrFile, policy: NumberReads, exact_wrapper: bool) -> Res
         return Ok(());
     }
     let number = Ty::obj_name(crate::types::wk::number());
-    let folded = widened_reads(ir);
     for expression in 0..ir.exprs.len() {
-        if folded.contains(&(expression as ExprId)) {
-            continue;
-        }
         let Some((erased, target, check)) = erased_number_read(ir, expression as ExprId) else {
             continue;
         };
@@ -110,6 +106,7 @@ fn declaration_number(ir: &IrFile, coercion: ExprId, nullable: bool) -> Option<(
         op: IrTypeOp::ImplicitCoercion,
         arg,
         type_operand,
+        leaves_number_read: false,
         ..
     } = ir.expr(coercion)
     else {
@@ -125,52 +122,7 @@ fn declaration_number(ir: &IrFile, coercion: ExprId, nullable: bool) -> Option<(
     if !primitive.is_numeric() {
         return None;
     }
-    // A suspension point's result is resumed by the state machine, which peels its own result
-    // wrappers; the read of it is not this pass's to rewrite.
-    if suspends(ir, *arg) {
-        return None;
-    }
     ir.declared_call_result(*arg)
         .is_some_and(|declared| declared.non_null().is_ty_param())
         .then_some((*arg, primitive))
-}
-
-/// The numeric reads that a widening to the nullable type consumes as one reference conversion
-/// (`Object -> P -> P?`): reading the reference as `P` first would reject a `null` the pair keeps.
-fn widened_reads(ir: &IrFile) -> crate::fx_hash::HashSet<ExprId> {
-    ir.exprs
-        .iter()
-        .filter_map(|expression| match expression {
-            IrExpr::TypeOp {
-                op: IrTypeOp::ImplicitCoercion,
-                arg,
-                type_operand,
-                ..
-            } => {
-                let primitive = type_operand.nullable_primitive()?;
-                matches!(
-                    ir.expr(*arg),
-                    IrExpr::TypeOp { op: IrTypeOp::ImplicitCoercion, type_operand: inner, .. }
-                        if *inner == primitive
-                )
-                .then_some(*arg)
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-/// Whether `expression`, looking through argument-ordering blocks, is a suspension point.
-fn suspends(ir: &IrFile, mut expression: ExprId) -> bool {
-    loop {
-        if ir.suspend_calls.contains_key(&expression) {
-            return true;
-        }
-        match ir.expr(expression) {
-            IrExpr::Block {
-                value: Some(value), ..
-            } => expression = *value,
-            _ => return false,
-        }
-    }
 }
