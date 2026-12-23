@@ -533,7 +533,7 @@ mod when_flow;
 // sites read as they did when these lived here: what moved is the responsibility, not the spelling.
 use crate::integer_constant::IntegerConstant;
 use call_constraints::CallConstraints;
-use call_diagnostics::RejectedCallOwner;
+use call_diagnostics::{InapplicableTopLevelCall, RejectedCallOwner};
 use call_result_constraint::CallResultConstraint;
 pub use callable_reference_selection::AdaptedRefArgument;
 use callable_reference_selection::CallableRefSpecialization;
@@ -5361,7 +5361,12 @@ impl<'a> Checker<'a> {
     /// `Any`; the call is then reported as having no applicable member even though `T` is exactly what
     /// the argument is there to bind. So a function-typed parameter is matched on ARITY, and only its
     /// components that are NOT the erased top are judged.
-    fn member_argument_score(&self, expected: Ty, actual: Ty) -> Option<usize> {
+    fn member_argument_score(
+        &self,
+        scope: Option<&CheckerScope<'_>>,
+        expected: Ty,
+        actual: Ty,
+    ) -> Option<usize> {
         if callable_candidate_selection::is_exact_argument_rank(expected, actual) {
             return Some(4);
         }
@@ -5385,7 +5390,7 @@ impl<'a> Checker<'a> {
         {
             return Some(1);
         }
-        self.erased_function_param_fits(expected, actual)
+        self.erased_function_param_fits(scope, expected, actual)
             .then_some(1)
     }
 }
@@ -7503,6 +7508,7 @@ impl<'a> Checker<'a> {
                         }
                         if let Some(result) = self.report_inapplicable_candidates(
                             InapplicableTopLevelCall {
+                                scope,
                                 call,
                                 name: &name,
                                 args,
@@ -8305,7 +8311,7 @@ impl<'a> Checker<'a> {
                         if matches!(
                             self.file.expr(*argument),
                             Expr::Lambda { .. } | Expr::CallableRef { .. } | Expr::Elvis { .. }
-                        ) || self.unbound_call_result_signature(*argument).is_some()
+                        ) || self.argument_result_is_open(*argument)
                             || self.is_contextual_sam_constructor_call(scope, *argument)
                         {
                             None
@@ -11500,7 +11506,7 @@ impl<'a> Checker<'a> {
                                 })
                             }),
                         Expr::Call { .. } => known_sig.is_none(),
-                        _ => false,
+                        _ => known_sig.is_none() && self.conditional_has_call_value(a),
                     };
                     let probe_mark = probe.then_some(self.diags.diags.len());
                     let checked = self.expr(scope, a);
@@ -12355,6 +12361,7 @@ impl<'a> Checker<'a> {
                     if matches!(selection, CallableCandidateSelection::MissingContext(_))
                         && call_diagnostics::report_competing_missing_context(
                             InapplicableTopLevelCall {
+                                scope,
                                 call,
                                 name: &fname,
                                 args,
@@ -12626,6 +12633,7 @@ impl<'a> Checker<'a> {
                 let explicit_type_args = self.resolved_explicit_type_args(scope, call);
                 if let Some(result) = self.report_inapplicable_candidates(
                     InapplicableTopLevelCall {
+                        scope,
                         call,
                         name: &fname,
                         args,
@@ -19911,7 +19919,7 @@ fun box(): String {
                 .params[0];
             assert!(
                 checker
-                    .member_argument_score(suspend_expected, property_function)
+                    .member_argument_score(None, suspend_expected, property_function)
                     .is_some(),
                 "property callable does not fit suspend parameter: expected={suspend_expected:?} nominal={property_nominal:?} function={property_function:?}"
             );
@@ -22637,10 +22645,10 @@ fn member_extension_function_with(
     }
     let best = maximal
         .iter()
-        .map(|index| candidates[*index].score)
+        .map(|index| candidates[*index].score.rank)
         .max()
         .unwrap_or_default();
-    maximal.retain(|index| candidates[*index].score == best);
+    maximal.retain(|index| candidates[*index].score.rank == best);
     match maximal.as_slice() {
         [index] => MemberExtensionFunctionSelection::Selected(Box::new(candidates[*index].clone())),
         _ => MemberExtensionFunctionSelection::Ambiguous(
@@ -24256,16 +24264,6 @@ pub(crate) fn check_signature_default_declarations_at_with_index(
     })
 }
 
-struct InapplicableTopLevelCall<'a> {
-    call: ExprId,
-    name: &'a str,
-    args: &'a [ExprId],
-    argument_names: Option<&'a [Option<String>]>,
-    trailing_lambda: bool,
-    mapping_error_reported: bool,
-    explicit_type_args: Vec<Ty>,
-}
-
 struct SelectedCallable {
     info: crate::libraries::FunctionInfo,
     /// `info.callable.params` over the call's own variables: a variable selection left unsolved is
@@ -24366,7 +24364,7 @@ pub(crate) struct MemberExtensionFunctionCandidate {
     diagnostic_candidate: crate::libraries::FunctionInfo,
     priority: MemberExtensionPriority,
     dispatch_receiver: ImplicitReceiver,
-    score: (usize, std::cmp::Reverse<usize>, bool),
+    score: member_extension_selection::CandidateScore,
     physical_receiver: Ty,
     extension_receiver: Ty,
     /// Full semantic parameters (contexts first) and the source-visible subset.
