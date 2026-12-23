@@ -627,6 +627,23 @@ fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
 }
 
 #[test]
+fn native_library_interface_private_member_called_by_a_default_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyInterfacePrivateMemberCalledByDefault.kt"
+    );
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyInterfacePrivateMemberCalledByDefault",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyInterfacePrivateMemberCalledByDefault"),
+        Outcome::Pass,
+        "a private member of a library interface must run as the member itself"
+    );
+}
+
+#[test]
 fn native_library_object_literal_reads_a_lazy_delegated_property() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyBodyDelegatesObjectLiteralProperty.kt"),
@@ -1420,6 +1437,17 @@ fn native_official_dependency_adapted_function_references_run() {
     );
 }
 
+/// A library body returns and calls an unbound reference to an extension function.
+#[test]
+fn native_official_dependency_lowers_an_unbound_reference_to_an_extension_function() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyReferencesExtensionFunctionAsReflectiveType.kt"
+        ),
+        "DependencyReferencesExtensionFunctionAsReflectiveType",
+    );
+}
+
 /// A library body adapts a reference bound to an extension function's receiver.
 #[test]
 fn native_official_dependency_bound_adapter_binds_the_extension_receiver_runs() {
@@ -1652,6 +1680,18 @@ fn native_official_dependency_array_factory_with_no_elements_is_empty() {
             "box_regressions/multimodule/DependencyBodyCallsArrayFactoryWithNoElements.kt"
         ),
         "DependencyBodyCallsArrayFactoryWithNoElements",
+    );
+}
+
+/// A library body calls an interface member with only the leading arguments: the call reaches the
+/// member's default entry through the interface.
+#[test]
+fn native_official_dependency_interface_call_leaving_defaults_runs_the_default_entry() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyCallsInterfaceMemberLeavingDefaults.kt"
+        ),
+        "DependencyBodyCallsInterfaceMemberLeavingDefaults",
     );
 }
 
@@ -3043,6 +3083,25 @@ fn native_official_dependency_overrides_a_member_of_a_private_nested_interface_r
             "box_regressions/multimodule/DependencyOverrideOfAPrivateNestedInterfaceMember.kt"
         ),
         "DependencyOverrideOfAPrivateNestedInterfaceMember",
+    );
+}
+
+#[test]
+fn native_library_property_delegated_to_an_atomic_runs() {
+    let source = include_str!("box_regressions/multimodule/atomicfuDependencyDelegatedProperty.kt");
+    let stem = "atomicfuDependencyDelegatedProperty";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let modules = krusty::conformance::split_modules(source).expect("valid module test shape");
+    let units = krusty::conformance::module_units(&modules);
+    assert_eq!(
+        lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+        Outcome::Pass,
+        "a property delegated to an atomic must run through the atomic plugin"
     );
 }
 
