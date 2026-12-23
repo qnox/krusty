@@ -52,15 +52,15 @@ pub struct IrPackageFunction {
     /// Byte range of the source signature, starting at `fun`. The JVM clash diagnostic points here
     /// after representation has chosen the physical method name and descriptor.
     pub signature_span: crate::diag::Span,
+    /// Present when the function is declared `external`.
+    pub external: Option<IrExternalDeclaration>,
 }
 
-/// A package function with an external declaration modifier. The checked function's source
-/// signature is the exact `IrPackageFunction` with this function identity. The target consumes
-/// these compact annotation facts to choose its external calling representation.
+/// What an `external` package function declares for the target that realizes its host binding:
+/// the annotations written on the function and on its file. The target consumes these compact
+/// facts to choose its external calling representation.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct IrSourceExternalFunction {
-    pub function: FunId,
-    pub flags: crate::fir::DeclarationFlags,
+pub struct IrExternalDeclaration {
     pub annotations: Box<[super::IrHeaderAnnotation]>,
     pub file_annotations: Box<[TypeName]>,
 }

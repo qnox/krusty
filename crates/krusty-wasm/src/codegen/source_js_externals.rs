@@ -1,21 +1,22 @@
 //! Realize checked source external functions as the Wasm/JS global host adapters.
 
-use krusty::fir::DeclarationFlags;
 use krusty::ir::{
-    IrFile, IrJsExternal, IrJsExternalCallback, IrJsExternalOperation, IrJsExternalType,
-    IrPackageFunction, IrSourceExternalFunction,
+    IrExternalDeclaration, IrFile, IrJsExternal, IrJsExternalCallback, IrJsExternalOperation,
+    IrJsExternalType, IrPackageFunction,
 };
 use krusty::types::{type_name, Ty, TyKind, TypeName};
 
 pub(super) fn realize(ir: &mut IrFile) -> Result<(), String> {
-    for external in &ir.source_external_functions {
-        let declaration = ir
-            .package_functions
-            .iter()
-            .find(|declaration| declaration.function == external.function)
-            .ok_or("an external function without its checked package declaration")?;
+    for declaration in &ir.package_functions {
+        let Some(external) = &declaration.external else {
+            continue;
+        };
         if let Some(recipe) = recipe(declaration, external) {
-            if ir.js_externals.insert(external.function, recipe).is_some() {
+            if ir
+                .js_externals
+                .insert(declaration.function, recipe)
+                .is_some()
+            {
                 return Err(
                     "a source external function with a second JavaScript host declaration".into(),
                 );
@@ -29,10 +30,9 @@ pub(super) fn realize(ir: &mut IrFile) -> Result<(), String> {
 /// so the backend reports its existing explicit unsupported-declaration diagnostic.
 fn recipe(
     declaration: &IrPackageFunction,
-    external: &IrSourceExternalFunction,
+    external: &IrExternalDeclaration,
 ) -> Option<IrJsExternal> {
-    if !external.flags.has(DeclarationFlags::EXTERNAL)
-        || declaration.context_count != 0
+    if declaration.context_count != 0
         || declaration.receiver.is_some()
         || declaration.suspend
         || declaration.companion

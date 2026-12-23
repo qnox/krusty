@@ -61,7 +61,6 @@ pub(super) fn publish(
 ) -> Result<(), FirFileLoweringFailure> {
     assert!(
         ir.package_functions.is_empty()
-            && ir.source_external_functions.is_empty()
             && ir.package_properties.is_empty()
             && ir.package_type_aliases.is_empty(),
         "package declaration metadata may be published once per common-IR file"
@@ -148,22 +147,6 @@ pub(super) fn publish(
                         .collect::<Vec<_>>(),
                     signature.result.get(),
                 );
-                if header.flags.has(DeclarationFlags::EXTERNAL) {
-                    ir.source_external_functions
-                        .push(crate::ir::IrSourceExternalFunction {
-                            function,
-                            flags: header.flags,
-                            annotations: super::module_declarations::header_annotations(
-                                index,
-                                declaration,
-                            ),
-                            file_annotations: index
-                                .file_applied_annotations(source)
-                                .iter()
-                                .map(|annotation| annotation.annotation)
-                                .collect(),
-                        });
-                }
                 ir.package_functions.push(IrPackageFunction {
                     function,
                     name: index
@@ -202,6 +185,19 @@ pub(super) fn publish(
                         index.callable_signature_span(declaration),
                         declaration,
                     )?,
+                    external: header.flags.has(DeclarationFlags::EXTERNAL).then(|| {
+                        crate::ir::IrExternalDeclaration {
+                            annotations: super::module_declarations::header_annotations(
+                                index,
+                                declaration,
+                            ),
+                            file_annotations: index
+                                .file_applied_annotations(source)
+                                .iter()
+                                .map(|annotation| annotation.annotation)
+                                .collect(),
+                        }
+                    }),
                 });
             }
             DeclarationKind::Property => {
