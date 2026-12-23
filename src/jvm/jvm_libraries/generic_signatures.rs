@@ -515,6 +515,12 @@ impl<'a> JavaGenericMethod<'a> {
             scope,
         }
     }
+
+    /// The method read against the enhancement row of `owner`, the declaration it overrides.
+    pub(super) fn enhanced_by(mut self, owner: TypeName) -> Self {
+        self.owner = owner;
+        self
+    }
 }
 
 impl JvmLibraries {

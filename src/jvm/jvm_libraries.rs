@@ -1136,12 +1136,26 @@ impl JvmLibraries {
                 // to expose their classfile methods directly. Constructors are attributed by their
                 // dedicated constructor metadata below; the enum entries accessor is retained only as
                 // an explicit classifier capability and is not published as a member.
+                // kotlinc enhances a Java override with the predefined row of the declaration it
+                // overrides (`ConcurrentHashMap.computeIfAbsent` reads `Map.computeIfAbsent`).
+                let enhancement_owner = if uses_java_type_semantics && !m.is_static() {
+                    super::mapped_builtin_declarations::enhancement_owner(
+                        ci.this_class,
+                        &m.name,
+                        &m.descriptor,
+                        |class, owner| {
+                            classifier_facts::class_implements_name(&self.cp, class, owner)
+                        },
+                    )
+                } else {
+                    ci.this_class
+                };
                 let platform_nullable_params = uses_java_type_semantics.then(|| {
                     java_nullability::java_platform_nullable_parameters(
                         &params,
                         m,
                         constructor_enclosing_prefix,
-                        ci.this_class,
+                        enhancement_owner,
                         nullness,
                     )
                 });
@@ -1404,8 +1418,10 @@ impl JvmLibraries {
                         m.parameter_nullability_after(constructor_enclosing_prefix),
                         m.return_nullability,
                         &m.type_argument_nullability_after(constructor_enclosing_prefix),
-                        uses_java_type_semantics
-                            .then(|| generic_signatures::JavaGenericMethod::new(&ci, m, nullness)),
+                        uses_java_type_semantics.then(|| {
+                            generic_signatures::JavaGenericMethod::new(&ci, m, nullness)
+                                .enhanced_by(enhancement_owner)
+                        }),
                     );
                     if uses_java_type_semantics
                         && !m.is_static()
@@ -1460,7 +1476,10 @@ impl JvmLibraries {
                     java_nullability::publish_call(
                         &mut member,
                         java_nullable,
-                        internal_name,
+                        java_nullability::CallOwners {
+                            declaring: internal_name,
+                            enhancement: enhancement_owner,
+                        },
                         m,
                         nullness,
                         constructor_enclosing_prefix,
