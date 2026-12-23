@@ -153,6 +153,82 @@ fn official_library(work: &Path, source: &str, arguments: &[String]) -> Option<P
     Some(library)
 }
 
+const STATIC_C_FUNCTION_HEADER: &str =
+    "@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)\n\nimport kotlinx.cinterop.*\n\n";
+
+/// Each program hands `staticCFunction` something kotlinc rejects, with the diagnostic kotlinc's
+/// frontend reports: its first sentence, then every use of a captured value, with no excerpt.
+const STATIC_C_FUNCTION_REJECTED: [(&str, &str, &str); 5] = [
+    (
+        "a captured local",
+        "fun f(): CPointer<CFunction<(Int) -> Int>> {\n    var x = 1\n    return staticCFunction<Int, Int> { it + x }\n}\n",
+        "main.kt:7:12: error: kotlinx.cinterop.staticCFunction must take an unbound, non-capturing function or lambda, but captures at:\n    main.kt:7:45: x\n",
+    ),
+    (
+        "a captured this",
+        "class A {\n    val v = 2\n    fun f(): CPointer<CFunction<(Int) -> Int>> = staticCFunction<Int, Int> { it + v }\n}\n",
+        "main.kt:7:50: error: kotlinx.cinterop.staticCFunction must take an unbound, non-capturing function or lambda, but captures at:\n    main.kt:7:83: <this>\n",
+    ),
+    (
+        "several uses of captured locals",
+        "fun f(x: Int, y: Int): CPointer<CFunction<(Int) -> Int>> =\n    staticCFunction<Int, Int> { x + x + y }\n",
+        "main.kt:6:5: error: kotlinx.cinterop.staticCFunction must take an unbound, non-capturing function or lambda, but captures at:\n    main.kt:6:33: x\n    main.kt:6:37: x\n    main.kt:6:41: y\n",
+    ),
+    (
+        "a bound reference",
+        "class A { fun g(i: Int): Int = i }\n\nfun f(a: A): CPointer<CFunction<(Int) -> Int>> = staticCFunction(a::g)\n",
+        "main.kt:7:50: error: kotlinx.cinterop.staticCFunction must take an unbound, non-capturing function or lambda, but captures at:\n    main.kt:7:66: a\n",
+    ),
+    (
+        "a function value that is not written as a literal",
+        "fun f(): CPointer<CFunction<(Int) -> Int>> {\n    val h = { i: Int -> i }\n    return staticCFunction(h)\n}\n",
+        "main.kt:7:12: error: kotlinx.cinterop.staticCFunction must take an unbound, non-capturing function or lambda\n",
+    ),
+];
+
+#[test]
+fn static_c_function_rejects_what_captures_with_kotlincs_diagnostic() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    for (index, (what, body, expected)) in STATIC_C_FUNCTION_REJECTED.iter().enumerate() {
+        let source = format!("{STATIC_C_FUNCTION_HEADER}{body}");
+        let oracle = scratch.0.join(format!("oracle{index}"));
+        std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+        let main = oracle.join("main.kt");
+        std::fs::write(&main, &source).expect("write the rejected program");
+        let (official, _) = crate::reference_invocation_support::run_reference(
+            krusty::compilation_target::CompilationTarget::Native,
+            &oracle,
+            &[main],
+            &[],
+            true,
+        )
+        .expect("the Kotlin/Native distribution compiled the program");
+        let official_diagnostics = official
+            .stderr
+            .replace(&format!("{}/", oracle.display()), "")
+            .lines()
+            .filter(|line| !line.starts_with("Picked up") && !line.starts_with("warning:"))
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        assert_eq!(
+            official_diagnostics, *expected,
+            "kotlinc-native reports {what} this way"
+        );
+        let Err(diagnostics) = compile_consumer(target, std::slice::from_ref(&stdlib), &source)
+        else {
+            panic!("krusty accepted {what}");
+        };
+        assert_eq!(diagnostics, *expected, "krusty reports {what} like kotlinc");
+    }
+}
+
 /// What kotlinc-native's own program over the producer and consumer prints.
 fn official_program_output(work: &Path, producer: &str, consumer: &str) -> String {
     let library = work.join("lib.kt");
@@ -1364,80 +1440,4 @@ fn a_source_mem_scoped_allocates_and_reads_native_memory() {
         format!("{}OK", krusty_native::BOX_RESULT_FRAME),
         "`memScoped {{ alloc<IntVar>() }}` allocates, writes and reads native memory"
     );
-}
-
-const STATIC_C_FUNCTION_HEADER: &str =
-    "@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)\n\nimport kotlinx.cinterop.*\n\n";
-
-/// Each program hands `staticCFunction` something kotlinc rejects, with the diagnostic kotlinc's
-/// frontend reports: its first sentence, then every use of a captured value, with no excerpt.
-const STATIC_C_FUNCTION_REJECTED: [(&str, &str, &str); 5] = [
-    (
-        "a captured local",
-        "fun f(): CPointer<CFunction<(Int) -> Int>> {\n    var x = 1\n    return staticCFunction<Int, Int> { it + x }\n}\n",
-        "main.kt:7:12: error: kotlinx.cinterop.staticCFunction must take an unbound, non-capturing function or lambda, but captures at:\n    main.kt:7:45: x\n",
-    ),
-    (
-        "a captured this",
-        "class A {\n    val v = 2\n    fun f(): CPointer<CFunction<(Int) -> Int>> = staticCFunction<Int, Int> { it + v }\n}\n",
-        "main.kt:7:50: error: kotlinx.cinterop.staticCFunction must take an unbound, non-capturing function or lambda, but captures at:\n    main.kt:7:83: <this>\n",
-    ),
-    (
-        "several uses of captured locals",
-        "fun f(x: Int, y: Int): CPointer<CFunction<(Int) -> Int>> =\n    staticCFunction<Int, Int> { x + x + y }\n",
-        "main.kt:6:5: error: kotlinx.cinterop.staticCFunction must take an unbound, non-capturing function or lambda, but captures at:\n    main.kt:6:33: x\n    main.kt:6:37: x\n    main.kt:6:41: y\n",
-    ),
-    (
-        "a bound reference",
-        "class A { fun g(i: Int): Int = i }\n\nfun f(a: A): CPointer<CFunction<(Int) -> Int>> = staticCFunction(a::g)\n",
-        "main.kt:7:50: error: kotlinx.cinterop.staticCFunction must take an unbound, non-capturing function or lambda, but captures at:\n    main.kt:7:66: a\n",
-    ),
-    (
-        "a function value that is not written as a literal",
-        "fun f(): CPointer<CFunction<(Int) -> Int>> {\n    val h = { i: Int -> i }\n    return staticCFunction(h)\n}\n",
-        "main.kt:7:12: error: kotlinx.cinterop.staticCFunction must take an unbound, non-capturing function or lambda\n",
-    ),
-];
-
-#[test]
-fn static_c_function_rejects_what_captures_with_kotlincs_diagnostic() {
-    let Some(target) = host() else { return };
-    let Some(stdlib) = stdlib() else {
-        return require("the Native stdlib KLIB");
-    };
-    let scratch = Scratch::new();
-    if crate::reference_recording_support::kotlin_native_root().is_none() {
-        return require("the Kotlin/Native distribution");
-    }
-    for (index, (what, body, expected)) in STATIC_C_FUNCTION_REJECTED.iter().enumerate() {
-        let source = format!("{STATIC_C_FUNCTION_HEADER}{body}");
-        let oracle = scratch.0.join(format!("oracle{index}"));
-        std::fs::create_dir_all(&oracle).expect("create the oracle directory");
-        let main = oracle.join("main.kt");
-        std::fs::write(&main, &source).expect("write the rejected program");
-        let (official, _) = crate::reference_invocation_support::run_reference(
-            krusty::compilation_target::CompilationTarget::Native,
-            &oracle,
-            &[main],
-            &[],
-            true,
-        )
-        .expect("the Kotlin/Native distribution compiled the program");
-        let official_diagnostics = official
-            .stderr
-            .replace(&format!("{}/", oracle.display()), "")
-            .lines()
-            .filter(|line| !line.starts_with("Picked up") && !line.starts_with("warning:"))
-            .map(|line| format!("{line}\n"))
-            .collect::<String>();
-        assert_eq!(
-            official_diagnostics, *expected,
-            "kotlinc-native reports {what} this way"
-        );
-        let Err(diagnostics) = compile_consumer(target, std::slice::from_ref(&stdlib), &source)
-        else {
-            panic!("krusty accepted {what}");
-        };
-        assert_eq!(diagnostics, *expected, "krusty reports {what} like kotlinc");
-    }
 }
