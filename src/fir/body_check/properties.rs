@@ -838,6 +838,7 @@ impl BodyFirChecker<'_> {
                         )
                     })?;
                     return Ok(Some(FirExprKind::Call(FirCall {
+                        operator: None,
                         target: FirCallTarget::Intrinsic {
                             operation: FirIntrinsic::CoroutineContext,
                             receiver: None,
@@ -2758,6 +2759,7 @@ impl BodyFirChecker<'_> {
         };
         let parameter_types = selected.parameter_types();
         Ok(FirExprKind::Call(FirCall {
+            operator: None,
             target: selected.target,
             dispatch_receiver: (!selected.extension).then_some(bound),
             extension_receiver: selected.extension.then_some(bound),

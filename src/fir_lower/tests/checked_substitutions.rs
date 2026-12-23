@@ -16,6 +16,7 @@ fn external_call_keeps_checked_type_substitutions_until_provider_realization() {
         origin,
         ty: resolved(Ty::String),
         kind: FirExprKind::Call(FirCall {
+            operator: None,
             target: crate::fir::FirCallTarget::External {
                 declaration,
                 singleton_dispatch: None,
