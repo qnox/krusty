@@ -461,7 +461,7 @@ impl ConstructorDeclaration {
                 .first()
                 .copied()
                 .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
-            bindings.insert(name.clone(), Ty::ty_param(name.as_str(), bound));
+            bindings.insert(name, Ty::ty_param(name.as_str(), bound));
             names.push(name);
         }
         let parameters = self
