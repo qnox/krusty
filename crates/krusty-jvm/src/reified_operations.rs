@@ -497,6 +497,9 @@ fn realize_expression_dag(
                             value: None,
                             ..
                         } => parameter(*classifier, parameters).map(|parameter| {
+                            // The replacement has no child to carry the literal's reified use.
+                            used_parameters
+                                .extend(marker_identities[*receiver as usize].iter().cloned());
                             IrExpr::ReifiedClassMarker {
                                 name: parameter.source_name.clone(),
                                 erased: parameter.erased,
