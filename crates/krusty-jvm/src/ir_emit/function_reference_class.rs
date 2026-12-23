@@ -107,7 +107,7 @@ pub(super) fn emit_func_ref_class(
     });
     // kotlinc's enclosure record: the scope the reference is written in, and an inner-only
     // `InnerClasses` entry for the class itself and each class it names.
-    super::enclosure::enclose_class(ir, env, c, facade, &mut cw);
+    super::enclosure::enclose_class(env, c, &mut cw);
     // A reference the inline function itself declares is mapped like the lambdas it declares: the
     // class carries the function's file as its own source map. One nested in a class or lambda
     // of that function is the outer class's code, already mapped.

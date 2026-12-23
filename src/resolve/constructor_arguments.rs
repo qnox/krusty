@@ -363,7 +363,7 @@ impl Checker<'_> {
             .all(|error| matches!(error, CallArgMappingError::MissingRequired { .. }))
         {
             for error in &failure.errors {
-                self.diags.report_finding(keyword, error.finding());
+                self.diags.report_finding(keyword, error.finding(None));
             }
             return true;
         }
@@ -389,8 +389,10 @@ impl Checker<'_> {
             }
         }
         for name in missing {
-            self.diags
-                .error(keyword, format!("no value passed for parameter '{name}'."));
+            self.diags.report_error(
+                keyword,
+                crate::diagnostic_wording::no_value_for_parameter(&name),
+            );
         }
         for error in &failure.errors {
             let CallArgMappingError::NoParameterNamed { argument, .. } = error else {
@@ -402,7 +404,7 @@ impl Checker<'_> {
                 .copied()
                 .flatten()
                 .unwrap_or(keyword);
-            self.diags.report_finding(name_span, error.finding());
+            self.diags.report_finding(name_span, error.finding(None));
         }
         true
     }
