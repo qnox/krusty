@@ -62,7 +62,7 @@ pub(super) fn realize_companion_block_calls(ir: &mut IrFile) {
                 .map(|class| ir.classes[class as usize].fq_name_id())
         };
         let replacement = match &**callee {
-            Callee::Local(function) => owner_of(function).map(|owner| Callee::ClassStatic {
+            Callee::Local { function, .. } => owner_of(function).map(|owner| Callee::ClassStatic {
                 owner,
                 function: *function,
             }),
@@ -72,13 +72,13 @@ pub(super) fn realize_companion_block_calls(ir: &mut IrFile) {
                     function: *function,
                 })
             }
-            Callee::LocalWithDefaults { function, defaults } => {
-                owner_of(function).map(|owner| Callee::ClassStaticWithDefaults {
-                    owner,
-                    function: *function,
-                    defaults: defaults.clone(),
-                })
-            }
+            Callee::LocalWithDefaults {
+                function, defaults, ..
+            } => owner_of(function).map(|owner| Callee::ClassStaticWithDefaults {
+                owner,
+                function: *function,
+                defaults: defaults.clone(),
+            }),
             _ => None,
         };
         if let (Some(replacement), IrExpr::Call { callee, .. }) =

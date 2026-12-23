@@ -929,3 +929,94 @@ fn a_member_of_a_generic_class_is_a_template_over_its_class_type_parameters() {
     assert!(function.body.is_some());
     validated(&ir);
 }
+
+#[test]
+fn generic_member_calls_in_inline_templates_preserve_member_substitutions() {
+    let source = r#"
+package fixture
+
+class Holder {
+    fun <R> apply(value: Int, block: (Int) -> R): R = block(value)
+}
+
+inline fun <reified T> forward(holder: Holder, crossinline block: (Int) -> T): T =
+    holder.apply(4) { block(it) }
+"#;
+    let Some((work, libraries)) =
+        super::sam_conversions::wasm_library(source, "generic_member_template")
+    else {
+        return;
+    };
+    let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture")), "forward");
+    let [forward] = symbols.callables.functions() else {
+        panic!("expected one `fixture.forward`");
+    };
+    let selected = libraries
+        .external_callable(
+            forward
+                .callable
+                .external_identity
+                .expect("provider identity"),
+        )
+        .expect("the selected declaration is realized");
+    let apply_id = libraries
+        .classifier(type_name("fixture/Holder"))
+        .expect("Holder declaration")
+        .declared_callables["apply"]
+        .functions()[0]
+        .callable
+        .external_identity
+        .expect("Holder.apply identity");
+
+    let mut ir = IrFile::default();
+    let lowered = template(&mut ir, &libraries, &selected)
+        .unwrap_or_else(|decline| panic!("`forward`: {decline}"));
+    let [forward_formal] = lowered.type_parameters.as_slice() else {
+        panic!("expected one type parameter on `forward`");
+    };
+    let forward_ty = ir.functions[lowered.function as usize].ret;
+    assert_eq!(
+        forward_ty,
+        Ty::ty_param(forward_formal, Ty::nullable(Ty::obj("kotlin/Any")))
+    );
+    let member_calls = ir
+        .exprs
+        .iter()
+        .filter_map(|expression| match expression {
+            IrExpr::Call {
+                callee,
+                dispatch_receiver: Some(_),
+                ..
+            } => match callee.as_ref() {
+                Callee::External {
+                    target,
+                    params,
+                    ret,
+                    substitutions,
+                    ..
+                } if *target == apply_id => Some((params.clone(), *ret, substitutions.clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [(params, ret, substitutions)] = &member_calls[..] else {
+        panic!("expected one call to `Holder.apply`, got {member_calls:?}");
+    };
+    assert_eq!(
+        params.as_slice(),
+        &[Ty::Int, Ty::fun(vec![Ty::Int], forward_ty)]
+    );
+    assert_eq!(*ret, forward_ty);
+    assert_eq!(substitutions.len(), 1);
+    assert_eq!(
+        substitutions[0].parameter,
+        crate::fir::FirTypeParameterRef::External {
+            callable: apply_id,
+            ordinal: 0,
+        }
+    );
+    assert_eq!(substitutions[0].value, forward_ty);
+    validated(&ir);
+    std::fs::remove_dir_all(work).unwrap();
+}
