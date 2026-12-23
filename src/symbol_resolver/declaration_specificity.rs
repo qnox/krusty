@@ -142,17 +142,17 @@ fn declaration_maxima(
         (generic.len(), generic.len()),
         "every declaration-specificity shape must carry its genericity fact"
     );
-    let classifier_shapes = receivers
+    let specificity_shapes = receivers
         .iter()
         .zip(parameter_shapes)
-        .map(|(receiver, parameters)| classifier_shape(*receiver, parameters))
+        .map(|(receiver, parameters)| specificity_shape(*receiver, parameters))
         .collect::<Vec<_>>();
-    let borrowed = classifier_shapes
+    let borrowed = specificity_shapes
         .iter()
         .map(Vec::as_slice)
         .collect::<Vec<_>>();
     let mut maximal = most_specific_indices(&borrowed, |_, left, right| {
-        classifier_at_least_as_specific(src, left, right)
+        type_at_least_as_specific(src, left, right)
     });
     if maximal.iter().any(|index| !generic[*index]) {
         maximal.retain(|index| !generic[*index]);
@@ -160,24 +160,25 @@ fn declaration_maxima(
     maximal
 }
 
-/// A declaration's receiver and value parameters as the classifiers specificity compares.
-fn classifier_shape(receiver: Option<Ty>, parameters: &[Ty]) -> Vec<Ty> {
+/// A declaration's receiver and value parameters as specificity compares them: the full types,
+/// nullability and type arguments with their projections included, over their declared bounds, as
+/// kotlinc's specificity check compares the declarations' types.
+fn specificity_shape(receiver: Option<Ty>, parameters: &[Ty]) -> Vec<Ty> {
     receiver
         .iter()
         .chain(parameters.iter())
-        .map(|parameter| {
-            let parameter = parameter.non_null();
-            parameter
-                .kotlin_class_internal()
-                .map_or(parameter, Ty::obj_name)
-        })
+        .map(|&parameter| open_type_parameters(parameter))
         .collect()
 }
 
-fn classifier_at_least_as_specific(src: &dyn SymbolSource, left: Ty, right: Ty) -> bool {
+fn type_at_least_as_specific(src: &dyn SymbolSource, left: Ty, right: Ty) -> bool {
     left == right
         || super::resolution_subtype(src, left, right)
-        || builtin_numeric_is_more_specific(left.canonical_semantic(), right.canonical_semantic())
+        || (left.is_nullable() == right.is_nullable()
+            && builtin_numeric_is_more_specific(
+                left.non_null().canonical_semantic(),
+                right.non_null().canonical_semantic(),
+            ))
 }
 
 /// kotlinc compares builtin numeric declarations even when neither type is a subtype. The literal's
