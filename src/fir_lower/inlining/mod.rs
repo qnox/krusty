@@ -1233,6 +1233,31 @@ impl BodyLowering<'_> {
             self.ir.functions[function as usize].body = None;
         }
 
+        // A suspend callee's continuation is its last parameter, bound beside the operands when
+        // the call is written in an inline lambda: the lambda's body reads the continuation as a
+        // value. A call written in the suspend function itself passes its own continuation local.
+        let in_inline_lambda = self
+            .body
+            .source_lambda()
+            .is_some_and(|lambda| !lambda.suspend());
+        if in_inline_lambda && self.ir.suspend_funs.contains(&function) {
+            let continuation = self.ir.add_expr(IrExpr::CurrentContinuation);
+            let ty = Ty::obj("kotlin/coroutines/Continuation");
+            self.ir.set_logical_type(continuation, ty);
+            let slot = self.allocate_temporary();
+            let declaration = self.ir.add_expr(IrExpr::Variable {
+                index: slot,
+                ty,
+                init: Some(continuation),
+                named: false,
+            });
+            self.ir.call_operand_bindings.insert(declaration);
+            self.ir.set_debug_local_provenance(
+                declaration,
+                IrDebugLocalProvenance::InlineLambdaContinuation { depth: 1 },
+            );
+            operand_declarations.push(declaration);
+        }
         // kotlinc opens the expansion's frame once its operands are bound.
         operand_declarations
             .push(self.inline_marker(callee, IrDebugLocalProvenance::FunctionFrameMarker));
