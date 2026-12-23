@@ -392,6 +392,40 @@ fn kotlinc_reads_as_it_writes(program: &str, name: &str, shaped: &[&str]) {
     std::fs::remove_dir_all(work).expect("remove the dump directory");
 }
 
+/// kotlinc-native rejects a `$` in a class name, so no reference library exists to compare with:
+/// a class named with a literal dollar is written under that complete name wherever its identity
+/// appears, a member's `<this>` type included.
+#[test]
+fn a_class_named_with_a_literal_dollar_keeps_its_name_in_a_members_receiver_type() {
+    let source = "package lib\n\nclass `Owner$Literal` {\n    fun size(): Int = 1\n}\n";
+    let work = scratch("krusty-literal-dollar-receiver");
+    let library = write_library(&work, &[("Lib.kt".to_owned(), source.to_owned())]);
+    let dump = dump_ir(&library);
+    let declarations = dump
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| {
+            [
+                "CLASS ",
+                "FUN name:size",
+                "VALUE_PARAMETER kind:DispatchReceiver",
+            ]
+            .iter()
+            .any(|kind| line.starts_with(kind))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        declarations,
+        [
+            "CLASS CLASS name:Owner$Literal signature:lib/Owner$Literal|[0] modality:FINAL visibility:public superTypes:[kotlin.Any]",
+            "FUN name:size signature:lib/Owner$Literal.size|[0] visibility:public modality:FINAL returnType:kotlin.Int",
+            "VALUE_PARAMETER kind:DispatchReceiver name:<this> index:0 type:lib.Owner$Literal",
+        ],
+        "the whole krusty dump:\n{dump}"
+    );
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
 #[test]
 fn kotlinc_reads_krusty_written_function_bodies_as_it_writes_them() {
     kotlinc_reads_as_it_writes(PROGRAM, "function-bodies", &KOTLINC_SHAPED);

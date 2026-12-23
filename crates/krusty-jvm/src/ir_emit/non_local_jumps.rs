@@ -193,8 +193,7 @@ impl Emitter<'_> {
             );
             return;
         }
-        self.mark_expression_start(transfer, code);
-        code.nop();
+        self.write_start_site(transfer, crate::line_numbers::visit_break_continue, code);
         let exit = if brk {
             LoopExit::Break
         } else {

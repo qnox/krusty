@@ -18,6 +18,8 @@ pub(super) struct SyntaxFeatures {
     pub(super) unsupported_multi_dollar: Option<NamedMessage>,
     pub(super) unsupported_context_parameters: Option<NamedMessage>,
     pub(super) context_receivers: bool,
+    /// `ContextParameters` is on, so a class cannot carry a context clause.
+    pub(super) context_parameters: bool,
     pub(super) when_guards: bool,
 }
 
@@ -31,6 +33,7 @@ impl SyntaxFeatures {
             unsupported_multi_dollar: unsupported_feature(features, "MultiDollarInterpolation"),
             unsupported_context_parameters: unsupported_feature(features, "ContextParameters"),
             context_receivers: features.has("ContextReceivers"),
+            context_parameters: features.has("ContextParameters"),
             when_guards: features.has("WhenGuards"),
         }
     }

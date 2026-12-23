@@ -40,6 +40,22 @@ fn tower_receiver_rank(candidate: &SelectedCallable) -> u32 {
     }
 }
 
+/// Bind a callable's generic formals from the types of its selected context arguments: each
+/// context argument's type is unified with the declared type of the context parameter it fills.
+/// Every callable origin that selects context arguments binds through this one operation.
+pub(super) fn bind_context_argument_types(
+    bindings: &mut crate::symbol_resolver::GSigBinds,
+    declared_parameters: &[Ty],
+    context_actuals: impl Iterator<Item = (usize, Ty)>,
+    contributes_to_inference: impl Fn(usize) -> bool,
+) {
+    for (parameter, actual) in context_actuals {
+        if contributes_to_inference(parameter) {
+            crate::symbol_resolver::unify_ty(declared_parameters[parameter], actual, bindings);
+        }
+    }
+}
+
 impl Checker<'_> {
     /// Select one declaration from a provider's raw callable family. Receiver/name lookup has already
     /// produced the family; applicability, generic binding, and contextual argument shape are shared.
@@ -111,6 +127,7 @@ impl Checker<'_> {
         let mut applicable = Vec::new();
         let mut sam_converted = crate::fx_hash::HashSet::default();
         let mut misfits = crate::fx_hash::HashSet::default();
+        let mut mapped_declarations = HashMap::<usize, crate::libraries::GenericSig>::default();
         let mut unreachable_results = crate::fx_hash::HashSet::default();
         let mut discarded_reference_results = crate::fx_hash::HashSet::default();
         let mut empty_intersection_diagnostics = HashMap::default();
@@ -242,24 +259,20 @@ impl Checker<'_> {
                 );
             }
             let mut receiver_bindings = bindings.clone();
-            for (parameter, actual) in initial_shape
-                .context_actual_types
-                .iter()
-                .enumerate()
-                .filter_map(|(parameter, actual)| actual.map(|actual| (parameter, actual)))
-            {
-                if !candidate
-                    .call_sig
-                    .parameter_contributes_to_inference(parameter)
-                {
-                    continue;
-                }
-                crate::symbol_resolver::unify_ty(
-                    signature.params[parameter],
-                    actual,
-                    &mut bindings,
-                );
-            }
+            bind_context_argument_types(
+                &mut bindings,
+                &signature.params,
+                initial_shape
+                    .context_actual_types
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(parameter, actual)| actual.map(|actual| (parameter, actual))),
+                |parameter| {
+                    candidate
+                        .call_sig
+                        .parameter_contributes_to_inference(parameter)
+                },
+            );
             // Receiver, explicit-type-argument, and context-argument evidence is fixed before
             // ordinary value arguments participate. Preserve that boundary so an invariant
             // expected result can replace a provisional value-argument solution without replacing
@@ -1368,6 +1381,33 @@ impl Checker<'_> {
                     ))
                 })
                 .collect::<Option<Vec<_>>>()?;
+            // The declaration comparison reads the declared parameters the arguments map to, with
+            // the declaration's own type variables kept rigid; `declaration_specificity_params`
+            // above is the classifier view of the same positions.
+            let mapped_declaration = argument_parameters
+                .iter()
+                .copied()
+                .zip(named_whole_arrays.iter().copied())
+                .enumerate()
+                .map(|(argument, (visible_parameter, whole_array))| {
+                    let parameter = *shape.parameter_indices.get(visible_parameter)?;
+                    let declared = *declared_signature.params.get(parameter)?;
+                    Some(
+                        if shape.call_sig.vararg_index == Some(visible_parameter)
+                            && !whole_array
+                            && !self.file.is_spread_arg(args[argument])
+                        {
+                            declared.array_read_elem().unwrap_or(declared)
+                        } else {
+                            declared
+                        },
+                    )
+                })
+                .collect::<Option<Vec<_>>>()?;
+            mapped_declarations.insert(
+                index,
+                crate::symbol_resolver::mapped_call_shape(&declared_signature, mapped_declaration),
+            );
             let inferred_ret = crate::symbol_resolver::instantiate_slot(
                 &source,
                 Some(&signature),
@@ -1557,31 +1597,24 @@ impl Checker<'_> {
         }
         // A producer argument its parameter's class cannot be reached from makes the candidate
         // a misfit, kept only when it is the sole kind: a lone one still reports the mismatch.
-        if applicable
-            .iter()
-            .any(|candidate| !unreachable_results.contains(&candidate.2))
-        {
-            applicable.retain(|candidate| !unreachable_results.contains(&candidate.2));
-        }
+        call_applicability::retain_preferred(&mut applicable, |candidate| {
+            !unreachable_results.contains(&candidate.2)
+        });
         // kotlinc ranks a candidate that takes a callable reference only by discarding its
         // result (Unit adaptation) below one that takes the reference as it is.
-        if applicable
-            .iter()
-            .any(|candidate| !discarded_reference_results.contains(&candidate.2))
-        {
-            applicable.retain(|candidate| !discarded_reference_results.contains(&candidate.2));
-        }
+        call_applicability::retain_preferred(&mut applicable, |candidate| {
+            !discarded_reference_results.contains(&candidate.2)
+        });
         // kotlinc ranks a visibility error below every resolved candidate, on any tower rung: an
         // invisible candidate leaves the call to a visible one and is reported, or silenced by a
         // `@Suppress`, only when nothing visible applies. The invisible candidates then compete as
         // one group across scope levels (see `site_tower_rank`).
-        if applicable.iter().any(|(_, _, _, _, _, candidate, _, _)| {
-            self.candidate_visible(candidate, extension_receiver)
-        }) {
-            applicable.retain(|(_, _, _, _, _, candidate, _, _)| {
+        call_applicability::retain_preferred(
+            &mut applicable,
+            |(_, _, _, _, _, candidate, _, _)| {
                 self.candidate_visible(candidate, extension_receiver)
-            });
-        }
+            },
+        );
         // One scope holds every member of the receiver; a nearer declaration hides a farther one
         // only when it occupies the same override input slot (the family still lists an override
         // beside what it overrides), so an overload inherited from a farther supertype keeps
@@ -1648,12 +1681,10 @@ impl Checker<'_> {
                 .annotations
                 .contains(&low_priority_annotation)
         };
-        if applicable
-            .iter()
-            .any(|(_, _, _, _, _, candidate, _, _)| ordinary_priority(candidate))
-        {
-            applicable.retain(|(_, _, _, _, _, candidate, _, _)| ordinary_priority(candidate));
-        }
+        call_applicability::retain_preferred(
+            &mut applicable,
+            |(_, _, _, _, _, candidate, _, _)| ordinary_priority(candidate),
+        );
         call_applicability::retain_eager_fits(self.file, &mut applicable, |c| {
             !misfits.contains(&c.2)
         });
@@ -1663,22 +1694,16 @@ impl Checker<'_> {
         if has_context {
             applicable.retain(|(_, _, _, missing_context, _, _, _, _)| !missing_context);
         }
-        if applicable
-            .iter()
-            .any(|(_, _, index, ..)| !sam_converted.contains(index))
-        {
-            applicable.retain(|(_, _, index, ..)| !sam_converted.contains(index));
-        }
-        if applicable.iter().any(|(_, _, _, _, _, candidate, _, _)| {
-            candidate.kind == crate::libraries::FnKind::Member
-        }) {
-            // A conversion-free candidate beats one that needs lambda-to-SAM adaptation. Among
-            // candidates with the same adaptation cost, an applicable member keeps receiver-tower
-            // precedence over extensions.
-            applicable.retain(|(_, _, _, _, _, candidate, _, _)| {
-                candidate.kind == crate::libraries::FnKind::Member
-            });
-        }
+        call_applicability::retain_preferred(&mut applicable, |(_, _, index, ..)| {
+            !sam_converted.contains(index)
+        });
+        // A conversion-free candidate beats one that needs lambda-to-SAM adaptation. Among
+        // candidates with the same adaptation cost, an applicable member keeps receiver-tower
+        // precedence over extensions.
+        call_applicability::retain_preferred(
+            &mut applicable,
+            |(_, _, _, _, _, candidate, _, _)| candidate.kind == crate::libraries::FnKind::Member,
+        );
         let best = applicable
             .iter()
             .filter(|(_, _, _, missing_context, _, _, _, _)| !has_context || !*missing_context)
@@ -1790,10 +1815,12 @@ impl Checker<'_> {
             let source = self.fed_source();
             let shapes = maximal
                 .iter()
-                .map(|(_, _, _, _, _, candidate, _, _)| {
-                    candidate.info.generic_sig.as_ref().and_then(|_| {
-                        crate::symbol_resolver::declared_call_shape(&candidate.info, arg_tys.len())
-                    })
+                .map(|(_, _, index, _, _, candidate, _, _)| {
+                    candidate
+                        .info
+                        .generic_sig
+                        .as_ref()
+                        .and_then(|_| mapped_declarations.get(index).cloned())
                 })
                 .collect::<Vec<_>>();
             let retained = crate::symbol_resolver::declaration_dominance_maxima(&source, &shapes)
@@ -1817,10 +1844,7 @@ impl Checker<'_> {
                 .filter_map(|entry| {
                     let candidate = &entry.5;
                     candidate.info.generic_sig.as_ref()?;
-                    let shape = crate::symbol_resolver::declared_call_shape(
-                        &candidate.info,
-                        arg_tys.len(),
-                    )?;
+                    let shape = mapped_declarations.get(&entry.2)?.clone();
                     (shape.params.len() == arg_tys.len()
                         && shape
                             .params
