@@ -1,0 +1,10 @@
+package = fixture.arrays
+---
+struct krusty_samples {
+    signed char tag;
+    int values[4];
+    short small[3];
+    double ratio;
+};
+
+struct krusty_samples *krusty_fixture_samples(void);
