@@ -150,6 +150,18 @@ impl IrFile {
         )
     }
 
+    /// Whether `expression` was synthesized as a plugin expression operand (not written or mapped
+    /// directly in the caller's source signature).
+    pub fn is_plugin_operand(&self, expression: ExprId) -> bool {
+        matches!(
+            self.fir_origins.get(&expression),
+            Some(IrNodeOrigin::Synthetic {
+                kind: crate::fir::SyntheticOriginKind::PluginOperand,
+                ..
+            })
+        )
+    }
+
     pub fn is_inline_copy(&self, expression: ExprId) -> bool {
         self.inline_expansions.copies.contains(&expression)
     }

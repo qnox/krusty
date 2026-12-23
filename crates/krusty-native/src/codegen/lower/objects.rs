@@ -408,7 +408,10 @@ impl<'a> FileLowering<'a> {
                 let id = self.declare_slot_function(
                     &slot,
                     &owners,
-                    &format!("kt_declared_bridge_{target}_{target_slot}"),
+                    &match target_slot {
+                        Some(slot) => format!("kt_declared_bridge_{target}_{slot}"),
+                        None => format!("kt_declared_bridge_{target}_direct"),
+                    },
                     &params,
                     *result,
                 )?;
@@ -948,6 +951,11 @@ impl<'a> FileLowering<'a> {
             {
                 self.import_data("kt_type_enum")?
             }
+            (None, None)
+                if super::classifier_shapes::is_number(self.ir.classes[class as usize].fq_name) =>
+            {
+                self.import_data("kt_type_number")?
+            }
             (None, None) => {
                 let parent = self.ir.classes[class as usize].superclass;
                 match model::external_base(parent) {
@@ -1485,10 +1493,14 @@ impl<'a> FileLowering<'a> {
         {
             let forwarded = super::super::super::captures::carried_parameters(self.ir, *target);
             let forwarded_ret = self.ir.functions[*target as usize].ret;
+            let bridge_target = match *target_slot {
+                Some(slot) => super::object_entries::BridgeTarget::Slot(slot),
+                None => super::object_entries::BridgeTarget::Function(*target),
+            };
             return self.define_converting_bridge(
                 (parameters, *result),
                 (&forwarded, forwarded_ret),
-                super::object_entries::BridgeTarget::Slot(*target_slot),
+                bridge_target,
                 &[],
                 &format!("bridge to `{}`", self.ir.functions[*target as usize].name),
                 id,
@@ -1570,7 +1582,14 @@ impl<'a> FileLowering<'a> {
                 if body.terminated {
                     return Ok(());
                 }
-                body.builder.ins().return_(&[value]);
+                match value {
+                    Some(value) => {
+                        body.builder.ins().return_(&[value]);
+                    }
+                    None => {
+                        body.builder.ins().return_(&[]);
+                    }
+                }
                 body.terminate();
                 Ok(())
             })
@@ -1858,8 +1877,11 @@ impl<'a> FileLowering<'a> {
                         index,
                         argument.ty,
                     );
-                    let Some(value) =
-                        body.convert(params[index + 1], Some(argument_type), field_type)?
+                    let Some(value) = body.convert(
+                        params[index + 1],
+                        Some(super::parameter_slot(argument_type)),
+                        field_type,
+                    )?
                     else {
                         return Err("a `Unit` field".into());
                     };
@@ -2093,12 +2115,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return self.unsigned_storage_read(receiver, ty);
         }
         if let Some(value) = self.frame_field_read(receiver, class, index, ty)? {
-            return Ok(Some(value));
+            return Ok(value);
         }
         let Some(object) = self.receiver(receiver)? else {
             return Ok(None);
         };
-        self.load_field(object, class, index, ty).map(Some)
+        self.load_field(object, class, index, ty)
     }
 
     /// Whether `receiver` is the unboxed occurrence of the selected value class.
@@ -2132,7 +2154,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         class: ClassId,
         index: u32,
         ty: Ty,
-    ) -> Result<Value, Unsupported> {
+    ) -> Result<Option<Value>, Unsupported> {
         let offset = self.file.model.layout(class).fields[index as usize].offset as i32;
         let stored = model::field_storage_ty(self.file.values, self.file.ir, class, index)?;
         let clif = self
@@ -2155,7 +2177,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         class: ClassId,
         index: u32,
         ty: Ty,
-    ) -> Result<Value, Unsupported> {
+    ) -> Result<Option<Value>, Unsupported> {
         let stored = model::field_storage_ty(self.file.values, self.file.ir, class, index)?;
         let field = &self.file.ir.classes[class as usize].fields[index as usize];
         if field.is_lateinit() {
@@ -2163,11 +2185,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.lateinit_guard(value, &name)?;
         }
         if stored == ty {
-            return Ok(value);
+            return Ok(Some(value));
         }
-        Ok(self
-            .convert(value, Some(stored), ty)?
-            .expect("a field is never `Unit`"))
+        self.convert(value, Some(stored), ty)
     }
 
     /// The RAW value of a `lateinit` field, behind `::prop.isInitialized`.
@@ -2191,12 +2211,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return Ok(None);
         }
         let offset = self.file.model.layout(class).fields[index as usize].offset as i32;
-        let ty = captures::physical_ty(
-            self.file.ir,
-            class,
-            index,
-            self.file.ir.classes[class as usize].fields[index as usize].ty,
-        );
+        let ty = model::field_storage_ty(self.file.values, self.file.ir, class, index)?;
         let clif = self.carrier(ty).clif().expect("fields are never `Unit`");
         // The RAW load, not `load_field`: that one carries the guard this is asking about.
         Ok(Some(self.builder.ins().load(
@@ -2463,7 +2478,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         {
             return realized;
         }
-        if self.file.model.is_direct(fid) {
+        // A private interface member reaches no implementor's table: it is the member itself
+        // that runs.
+        if self.file.model.is_direct(fid)
+            || (self.file.ir.classes[class as usize].is_interface
+                && self.file.ir.method_visibility(fid) == krusty::types::Visibility::Private)
+        {
             return self.direct_method_call(fid, receiver, &arguments);
         }
         let key = model::function_key(self.file.ir, class, fid);
@@ -2565,7 +2585,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return Ok(None);
         };
         self.null_check(object)?;
-        self.load_field(object, class, field, ty).map(Some)
+        self.load_field(object, class, field, ty)
     }
 
     /// The class an enclosing-instance edge leaves and the field holding its outer instance.
@@ -2741,8 +2761,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             Some(_) => property.ty,
             None => self.file.ir.classes[class as usize].fields[field as usize].ty,
         };
-        self.load_field(object, class, field, ty)
-            .map(|value| Some((value, ty)))
+        Ok(self
+            .load_field(object, class, field, ty)?
+            .map(|value| (value, ty)))
     }
 
     /// The carrier a write of one of a class's properties must produce: the property's own type

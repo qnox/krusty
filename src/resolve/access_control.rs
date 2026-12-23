@@ -367,8 +367,9 @@ impl<'a> Checker<'a> {
                 bindings,
             );
         }
-        self.diags.error(
+        self.diags.error_named(
             self.call_callee_name_span(call),
+            crate::diag::names::INVISIBLE_REFERENCE,
             diagnostics::constructor_message(
                 &self.fed_source(),
                 invisible.owner,
@@ -624,6 +625,12 @@ impl<'a> Checker<'a> {
         );
     }
 
+    /// Report an access denial under kotlinc's `INVISIBLE_REFERENCE`.
+    pub(super) fn report_invisible_reference(&mut self, span: Span, message: impl Into<String>) {
+        self.diags
+            .error_named(span, crate::diag::names::INVISIBLE_REFERENCE, message);
+    }
+
     /// Emit kotlinc's access diagnostic when a member of `owner` with visibility `vis` is not
     /// reachable from the current site.
     pub(super) fn reject_if_inaccessible(
@@ -654,8 +661,9 @@ impl<'a> Checker<'a> {
                 Visibility::PackagePrivate => "package-private",
                 Visibility::Public => "public",
             };
-            self.diags.error(
+            self.diags.error_named(
                 span,
+                crate::diag::names::INVISIBLE_REFERENCE,
                 format!(
                     "cannot access '{name}': it is {kind} in '{}'",
                     owner.render()
@@ -708,7 +716,8 @@ impl<'a> Checker<'a> {
             owner,
             visibility,
         );
-        self.diags.error(span, message);
+        self.diags
+            .error_named(span, crate::diag::names::INVISIBLE_REFERENCE, message);
         true
     }
 
@@ -749,7 +758,8 @@ impl<'a> Checker<'a> {
             owner,
             visibility,
         );
-        self.diags.error(span, message);
+        self.diags
+            .error_named(span, crate::diag::names::INVISIBLE_REFERENCE, message);
         true
     }
 
@@ -833,8 +843,9 @@ impl<'a> Checker<'a> {
             Visibility::PackagePrivate => "package-private",
             Visibility::Public => "public",
         };
-        self.diags.error(
+        self.diags.error_named(
             span,
+            crate::diag::names::INVISIBLE_REFERENCE,
             format!(
                 "cannot access '{label}': it is {visibility} in '{}'.",
                 owner_display(owner),
@@ -881,6 +892,28 @@ mod tests {
                 .map(|diagnostic| diagnostic.msg.as_str())
                 .collect::<Vec<_>>(),
             Vec::<&str>::new()
+        );
+    }
+
+    /// An access denial carries kotlinc's `INVISIBLE_REFERENCE`.
+    #[test]
+    fn access_denials_report_kotlincs_invisible_reference() {
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let _ = crate::frontend::analyze_source_standalone(
+            "class Owner { private fun hidden() = 1 }\nfun use(owner: Owner) { owner.hidden() }\n",
+            &mut diagnostics,
+        );
+
+        assert_eq!(
+            diagnostics
+                .diags
+                .iter()
+                .map(|diagnostic| (diagnostic.name, diagnostic.msg.as_str()))
+                .collect::<Vec<_>>(),
+            [(
+                Some(crate::diag::names::INVISIBLE_REFERENCE),
+                "cannot access 'fun hidden(): Int': it is private in 'Owner'."
+            )]
         );
     }
 

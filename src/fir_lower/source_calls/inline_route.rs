@@ -31,18 +31,23 @@ pub(in super::super) enum ExpansionReason {
     /// The backend expands every same-module inline call in IR.
     BackendExpandsInIr,
     /// The call is in an inline function and a literal lambda argument reads one of that
-    /// function's inline parameters. A caller that expands the function's template splices its
-    /// own literal for that parameter, which reaches the literal only through an expanded body.
-    InlineParameterInLiteral,
-    /// The callee is a suspend function, or the call is written in a suspend inline function.
-    /// Such a function's template is expanded in IR at its call sites, and the calls it holds are
-    /// expanded with it.
+    /// function's inline parameters and holds a lambda or callable reference of its own. The
+    /// backend regenerates a literal that only reads the parameter into the callee's object, but
+    /// it does not yet regenerate the class of a lambda nested in that literal. A caller that
+    /// expands the function's template splices its own literal for that parameter, which reaches
+    /// the literal only through an expanded body.
+    InlineParameterInNestedLiteral,
+    /// The callee is a suspend function that is not private, or the call is written in a suspend
+    /// inline function. Such a function's template is expanded in IR at its call sites, and the
+    /// calls it holds are expanded with it.
     SuspendCallee,
     /// The call omits an argument that has a default.
     DefaultArguments,
     /// A parameter (or the receiver) of the callee that is itself inlined has a suspend function
-    /// type, whose lambdas suspend inside the caller's state machine. A `noinline` one is only
-    /// passed on as a value, so its call keeps to the compiled body.
+    /// type, whose lambdas suspend inside the caller's state machine, and the callee's compiled
+    /// body does not place them: it is not a private suspend function that only invokes the
+    /// parameter. A `noinline` one is only passed on as a value, so its call keeps to the compiled
+    /// body.
     SuspendFunctionParameter,
     /// The callee has no body of its own in this file's IR.
     NoTemplate,
@@ -74,6 +79,24 @@ impl BodyLowering<'_> {
         }
     }
 
+    /// Whether the body of `function` holds a lambda or callable reference of its own.
+    fn holds_nested_callable(&self, function: FunId) -> bool {
+        let Some(body) = self.ir.functions[function as usize].body else {
+            return false;
+        };
+        let mut pending = vec![body];
+        while let Some(expression) = pending.pop() {
+            if matches!(
+                self.ir.expr(expression),
+                IrExpr::Lambda { .. } | IrExpr::CallableReference(_)
+            ) {
+                return true;
+            }
+            crate::ir::for_each_child(&self.ir.exprs, expression, &mut |child| pending.push(child));
+        }
+        false
+    }
+
     fn compiled_body_exclusion(
         &mut self,
         target: CallableId,
@@ -98,14 +121,28 @@ impl BodyLowering<'_> {
         if has_defaults {
             return Some(ExpansionReason::DefaultArguments);
         }
-        if inline_lambdas.iter().flatten().any(|&lambda| {
-            matches!(
-                self.ir.expr(lambda),
-                IrExpr::Lambda { impl_fn, .. }
-                    if self.callables_reading_inline_parameters.contains(impl_fn)
-            )
+        let Some(function) = function else {
+            return Some(ExpansionReason::NoTemplate);
+        };
+        let parameter_modifiers = self
+            .ir
+            .facts(function)
+            .params
+            .as_ref()
+            .map(|parameters| parameters.inline_modifiers.as_slice())
+            .filter(|modifiers| !modifiers.is_empty());
+        if inline_lambdas.iter().enumerate().any(|(index, lambda)| {
+            lambda.is_some_and(|lambda| {
+                matches!(
+                    self.ir.expr(lambda),
+                    IrExpr::Lambda { impl_fn, .. }
+                        if self.callables_reading_inline_parameters.contains(impl_fn)
+                            && self.holds_nested_callable(*impl_fn)
+                ) && parameter_modifiers.and_then(|modifiers| modifiers.get(index).copied())
+                    != Some(InlineParameterModifier::Crossinline)
+            })
         }) {
-            return Some(ExpansionReason::InlineParameterInLiteral);
+            return Some(ExpansionReason::InlineParameterInNestedLiteral);
         }
         let Some(callable) = self.index.callable(target) else {
             return Some(ExpansionReason::NoTemplate);
@@ -114,7 +151,12 @@ impl BodyLowering<'_> {
         let Some(header) = self.index.declaration_header(declaration) else {
             return Some(ExpansionReason::NoTemplate);
         };
-        if header.flags.has(DeclarationFlags::SUSPEND) {
+        // A private `suspend inline` function is only ever inlined: kotlinc writes no state
+        // machine for it, so its compiled body is the one method, with the suspension markers
+        // kotlinc's inliner places. Every other suspend callee stays an expansion until its
+        // compiled body reaches parity.
+        let suspend_callee = header.flags.has(DeclarationFlags::SUSPEND);
+        if suspend_callee && !self.ir.method_visibility(function).is_private() {
             return Some(ExpansionReason::SuspendCallee);
         }
         let suspend_function =
@@ -122,23 +164,25 @@ impl BodyLowering<'_> {
         let Some(signature) = self.index.signature(declaration) else {
             return Some(ExpansionReason::NoTemplate);
         };
-        let Some(function) = function else {
-            return Some(ExpansionReason::NoTemplate);
-        };
         let modifiers = self.ir.declared_inline_modifiers(function);
-        if signature
+        let inlined_suspend_parameters: Vec<usize> = signature
             .parameters
             .iter()
             .enumerate()
-            .any(|(index, parameter)| {
+            .filter(|&(index, parameter)| {
                 suspend_function(parameter.get())
                     && modifiers.get(index) != Some(&InlineParameterModifier::Noinline)
             })
-            || callable
-                .shape
-                .extension_receiver
-                .is_some_and(|receiver| suspend_function(receiver.get()))
-        {
+            .map(|(index, _)| index)
+            .collect();
+        let suspend_receiver = callable
+            .shape
+            .extension_receiver
+            .is_some_and(|receiver| suspend_function(receiver.get()));
+        // A suspend lambda a non-suspend callee inlines suspends inside the caller's machine, which
+        // the expansion builds. A private suspend callee's compiled body places the lambda at the
+        // invokes it holds and inside the objects it regenerates, as kotlinc's inliner does.
+        if !suspend_callee && (suspend_receiver || !inlined_suspend_parameters.is_empty()) {
             return Some(ExpansionReason::SuspendFunctionParameter);
         }
         let Some(body) = self

@@ -261,3 +261,140 @@ fn interface_delegation_initializer_reads_enclosing_instance_after_super() {
         "post-super interface delegation field initializer must read this$0 from this"
     );
 }
+
+#[test]
+fn enum_entry_root_enclosure_requires_checked_body_class_without_falling_back() {
+    let mut diagnostics = crate::diag::DiagSink::new();
+    let mut analysis = crate::frontend::analyze_source_set_in(
+        &[crate::source::SourceInput::kotlin(
+            "enum class Entries {\n\
+             \x20   PLAIN,\n\
+             \x20   WITH_BODY { fun marker() = 1 };\n\
+             }\n",
+        )
+        .with_file_stem("Entries")],
+        crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
+        &Session::default(),
+        &mut diagnostics,
+    );
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+    let streamed = analysis.streamed.take().expect("Pass 1 must finalize");
+    let (index, ..) = streamed.module.into_parts();
+
+    let enum_decl = index
+        .classifier_declaration(crate::types::type_name("Entries"))
+        .expect("enum declaration");
+    let mut plain_entry = None;
+    let mut body_entry = None;
+    for declaration in index.owned_declarations(enum_decl).iter().copied() {
+        if index
+            .declaration_anchor(declaration)
+            .is_none_or(|anchor| anchor.kind != crate::fir::DeclarationKind::EnumEntry)
+        {
+            continue;
+        }
+        if index.enum_entry_has_body(declaration) {
+            body_entry = Some(declaration);
+        } else {
+            plain_entry = Some(declaration);
+        }
+    }
+    let plain_entry = plain_entry.expect("plain enum entry");
+    let body_entry = body_entry.expect("body enum entry");
+
+    let mut ir = IrFile::default();
+    let enum_class = ir.add_class(crate::ir::IrClass::synthetic(crate::types::type_name(
+        "Entries",
+    )));
+    assert!(matches!(
+        crate::fir_lower::root_enclosure(&index, &ir, plain_entry),
+        Ok(Some(crate::ir::IrEnclosure::Classifier(class))) if class == enum_class
+    ));
+    assert!(matches!(
+        crate::fir_lower::root_enclosure(&index, &ir, body_entry),
+        Err(crate::fir_lower::FirLoweringFailure::MissingEnumEntryClass(decl)) if decl == body_entry
+    ));
+
+    let body_class = ir.add_class(crate::ir::IrClass::synthetic(crate::types::type_name(
+        "Entries$WITH_BODY",
+    )));
+    ir.checked_enum_entry_classes.insert(body_entry, body_class);
+    assert!(matches!(
+        crate::fir_lower::root_enclosure(&index, &ir, body_entry),
+        Ok(Some(crate::ir::IrEnclosure::ClassInitializer(class))) if class == body_class
+    ));
+}
+
+#[test]
+fn default_argument_lambdas_record_default_enclosure_across_declaration_forms() {
+    let ir = lower_single_source_with_jvm_stdlib(
+        r#"inline fun makeEscaping(crossinline fn: () -> String): () -> String = { fn() }
+
+fun nonInlineTop(fn: () -> String = { "OK" }): String = fn()
+
+fun nonInlineEscaping(fn: () -> String = makeEscaping { "OK" }): String = fn()
+
+inline fun inlineTop(fn: () -> String = { "OK" }): String = fn()
+
+fun host(): String {
+    fun localNonInline(fn: () -> String = { "OK" }): String = fn()
+    return nonInlineTop() + nonInlineEscaping() + inlineTop() + localNonInline()
+}
+"#,
+        "DefaultLambdaEnclosures",
+    );
+
+    let function_named = |name: &str| -> crate::ir::FunId {
+        ir.functions
+            .iter()
+            .position(|function| {
+                function.name == name || function.name.starts_with(&format!("{name}$fir_"))
+            })
+            .map(|id| id as crate::ir::FunId)
+            .unwrap_or_else(|| panic!("missing function {name}"))
+    };
+    let default_node = |owner: crate::ir::FunId| -> crate::ir::ExprId {
+        ir.facts(owner)
+            .params
+            .as_ref()
+            .and_then(|info| info.defaults.as_ref())
+            .and_then(|defaults| defaults.iter().flatten().copied().next())
+            .unwrap_or_else(|| panic!("missing default expression for function {owner}"))
+    };
+
+    for owner_name in ["nonInlineTop", "inlineTop", "localNonInline"] {
+        let owner = function_named(owner_name);
+        let default_expr = default_node(owner);
+        assert!(
+            matches!(ir.expr(default_expr), IrExpr::Lambda { .. }),
+            "expected lambda default on {owner_name}, got {:?}",
+            ir.expr(default_expr),
+        );
+        assert_eq!(
+            ir.callable_reference_enclosures.get(&default_expr).copied(),
+            Some(crate::ir::IrEnclosure::DefaultFunction(owner)),
+            "{owner_name} default lambda must record DefaultFunction enclosure"
+        );
+    }
+
+    let escaping_owner = function_named("nonInlineEscaping");
+    let mut escaping_default = default_node(escaping_owner);
+    while let IrExpr::Block {
+        value: Some(inner), ..
+    } = ir.expr(escaping_default)
+    {
+        escaping_default = *inner;
+    }
+    assert!(
+        matches!(ir.expr(escaping_default), IrExpr::Lambda { .. }),
+        "expected specialized escaping lambda default on nonInlineEscaping, got {:?}",
+        ir.expr(escaping_default),
+    );
+    assert_eq!(
+        ir.callable_reference_enclosures
+            .get(&escaping_default)
+            .copied(),
+        Some(crate::ir::IrEnclosure::DefaultFunction(escaping_owner)),
+        "escaping lambda specialized into a default argument must record DefaultFunction enclosure"
+    );
+}

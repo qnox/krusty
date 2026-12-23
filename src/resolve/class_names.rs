@@ -216,6 +216,7 @@ impl ClassNames {
     }
     pub fn insert_name(&mut self, k: String, v: TypeName) -> Option<TypeName> {
         self.ambiguous.remove(&k);
+        self.unresolved_segments.remove(&k);
         self.alias_bindings.remove(&k);
         self.source_alias_identities.remove(&k);
         self.user.insert(k, v)

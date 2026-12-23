@@ -5,6 +5,16 @@ use super::super::implementor_dispatch::DependencyInterfaceMember;
 use super::*;
 
 impl BodyLowering<'_, '_, '_> {
+    /// Whether the callable's declaring classifier is an annotation class. Its members are reached
+    /// through the declaring module's exported accessors: an annotation has no implementor in
+    /// source, so there is no interface table to look an override up in.
+    fn owner_is_annotation(&self, realization: &krusty::backend::BackendCallableFact) -> bool {
+        self.file
+            .classifiers
+            .classifier(realization.physical_owner)
+            .is_some_and(|fact| fact.is_annotation())
+    }
+
     /// An interface property without a concrete accessor export still dispatches through the
     /// exact property identity its declaring module and every implementor published. Runtime
     /// property operations have already had priority when this fallback is reached.
@@ -16,6 +26,7 @@ impl BodyLowering<'_, '_, '_> {
         let realization = access.callable;
         if !access.dispatches()
             || !realization.owner_is_interface
+            || self.owner_is_annotation(realization)
             || !realization.is_member_function()
         {
             return None;
@@ -130,6 +141,7 @@ impl BodyLowering<'_, '_, '_> {
         if access.dispatches()
             && access.receiver.is_some()
             && super::is_virtual_interface_member(realization)
+            && !self.owner_is_annotation(realization)
         {
             return None;
         }
@@ -208,6 +220,15 @@ impl BodyLowering<'_, '_, '_> {
                 &export.signature,
             )
             .map_err(Unsupported::from)?;
+            if !defaults.is_empty() {
+                krusty::backend::authenticate_dependency_coroutine_call(
+                    source,
+                    callee,
+                    logical_result,
+                    &provider.export.signature,
+                )
+                .map_err(Unsupported::from)?;
+            }
         }
         if args.len() + defaults.len() != params.len() {
             return Err(
@@ -275,6 +296,7 @@ impl BodyLowering<'_, '_, '_> {
         } else {
             provider.export
         };
+        let coroutine = abi_export.signature.has_coroutine_abi();
         if abi_export.signature.parameters().len() != export.signature.parameters().len() {
             return Err(
                 "an inherited default provider whose operands disagree with its override".into(),
@@ -306,6 +328,7 @@ impl BodyLowering<'_, '_, '_> {
                         .klib_body_parameter_defaults
                         .map(|defaults| defaults.as_slice()),
                     declared: declared.len(),
+                    coroutine,
                 },
             )
             .map_err(Unsupported::from)?;
@@ -441,7 +464,6 @@ impl BodyLowering<'_, '_, '_> {
                 // A member's receiver leads the operands and a suspend declaration's continuation
                 // ends them; the masks number the parameters between.
                 let receiver_operands = call.unmasked_receiver_operands();
-                let coroutine = abi_export.signature.has_coroutine_abi();
                 let parameters = declared.len() - receiver_operands - usize::from(coroutine);
                 let masks = krusty::backend::default_arguments::omission_masks(
                     parameters,
