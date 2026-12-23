@@ -325,26 +325,7 @@ fn formal_bound(
     match bounds.as_slice() {
         [] => Ty::nullable(Ty::obj("kotlin/Any")),
         [only] => *only,
-        _ => reduced_intersection(&bounds, subtype),
-    }
-}
-
-/// The intersection of a formal's declared bounds. kotlinc reduces it by subtyping where it converts
-/// the type to IR (`Iterable<String> & Collection<String>` is `Collection<String>`), so a bound
-/// below every other one is the type the intersection approximates to. The declared bounds stay as
-/// written for everything that reads them.
-fn reduced_intersection(bounds: &[Ty], subtype: &impl Fn(Ty, Ty) -> bool) -> Ty {
-    let intersection = Ty::intersection(bounds);
-    let mut minimal = bounds.iter().copied().filter(|&bound| {
-        !bounds
-            .iter()
-            .any(|&other| other != bound && subtype(other, bound) && !subtype(bound, other))
-    });
-    match (minimal.next(), minimal.next()) {
-        (Some(only), None) if only.non_null() != Ty::obj("kotlin/Any") => {
-            Ty::intersection_approximated_to(bounds, Some(only))
-        }
-        _ => intersection,
+        _ => super::super::intersection_reduction::reduced(&bounds, subtype),
     }
 }
 
@@ -446,43 +427,4 @@ pub(in crate::resolve) fn any_projected(
     arguments
         .iter()
         .any(|argument| is_projected(argument.ty.get()))
-}
-
-#[cfg(test)]
-mod reduced_intersection_tests {
-    use super::*;
-
-    fn iterable() -> Ty {
-        Ty::obj("kotlin/collections/Iterable")
-    }
-
-    fn collection() -> Ty {
-        Ty::obj("kotlin/collections/Collection")
-    }
-
-    fn collection_below_iterable(sub: Ty, sup: Ty) -> bool {
-        sub == sup || (sub == collection() && sup == iterable())
-    }
-
-    #[test]
-    fn a_bound_below_the_others_is_what_the_intersection_approximates_to() {
-        for bounds in [[iterable(), collection()], [collection(), iterable()]] {
-            let reduced = reduced_intersection(&bounds, &collection_below_iterable);
-            let TyKind::Intersection(parts) = reduced.kind() else {
-                panic!("the declared bounds stay an intersection");
-            };
-            assert_eq!(parts.approximation(), Some(collection()));
-        }
-    }
-
-    #[test]
-    fn unrelated_bounds_keep_the_plain_intersection() {
-        let bounds = [Ty::obj("kotlin/CharSequence"), Ty::obj("kotlin/Comparable")];
-        let reduced = reduced_intersection(&bounds, &collection_below_iterable);
-        assert_eq!(reduced, Ty::intersection(&bounds));
-        let TyKind::Intersection(parts) = reduced.kind() else {
-            panic!("unrelated bounds stay an intersection");
-        };
-        assert_eq!(parts.approximation(), None);
-    }
 }
