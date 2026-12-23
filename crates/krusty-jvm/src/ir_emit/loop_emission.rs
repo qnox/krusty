@@ -170,6 +170,12 @@ impl Emitter<'_> {
             code.goto(start);
         }
         self.loop_stack.pop();
+        if label
+            .as_deref()
+            .is_some_and(|frame| self.has_inline_return_result(frame))
+        {
+            self.inline_returns.note_frame_exit(code.is_dead());
+        }
         if let Some(fallthrough) = brace_fallthrough {
             self.bind(fallthrough, code);
         } else {
