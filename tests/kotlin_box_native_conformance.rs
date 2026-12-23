@@ -627,6 +627,19 @@ fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
 }
 
 #[test]
+fn native_library_private_class_of_secondary_constructors_only_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/dependencyPrivateSecondaryOnlyConstructors.kt");
+    super::box_reference_classes::checked_box(source, "DependencyPrivateSecondaryOnlyConstructors")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyPrivateSecondaryOnlyConstructors"),
+        Outcome::Pass,
+        "each secondary constructor of a private class must delegate to the superclass and run its initializers"
+    );
+}
+
+#[test]
 fn native_library_interface_private_member_called_by_a_default_runs() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyInterfacePrivateMemberCalledByDefault.kt"
@@ -1457,6 +1470,16 @@ fn native_official_dependency_bound_adapter_binds_the_extension_receiver_runs() 
     );
 }
 
+/// A library body constructs a class private to its library file with only the leading arguments:
+/// the construction reaches the constructor's default entry.
+#[test]
+fn native_official_dependency_construction_leaving_defaults_runs_the_default_entry() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyConstructsClassLeavingDefaults.kt"),
+        "DependencyBodyConstructsClassLeavingDefaults",
+    );
+}
+
 /// A library body calls an abstract member of an internal class of its own library.
 #[test]
 fn native_official_dependency_calls_an_abstract_member_of_an_internal_class_runs() {
@@ -1495,6 +1518,18 @@ fn native_official_dependency_builds_an_object_literal_through_a_private_setup_r
             "box_regressions/multimodule/DependencyBuildsAnObjectLiteralThroughAPrivateSetup.kt"
         ),
         "DependencyBuildsAnObjectLiteralThroughAPrivateSetup",
+    );
+}
+
+/// A library member constructs a class private to its enclosing class whose constructor takes
+/// another such class.
+#[test]
+fn native_official_dependency_constructs_a_private_class_taking_a_private_class_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyConstructsPrivateClassTakingPrivateClass.kt"
+        ),
+        "DependencyConstructsPrivateClassTakingPrivateClass",
     );
 }
 
@@ -3009,6 +3044,15 @@ fn native_links_a_library_s_value_classes_from_its_klib() {
     );
 }
 
+/// A library body calls an override and leaves out arguments an interface member declares.
+#[test]
+fn native_official_dependency_override_of_an_interface_member_takes_its_defaults() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults.kt"),
+        "DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults",
+    );
+}
+
 #[test]
 fn native_calls_a_member_a_library_class_inherits_by_interface_delegation() {
     let portable = include_str!("box_regressions/multimodule/libraryInterfaceDelegation.kt");
@@ -3063,6 +3107,17 @@ fn native_official_dependency_references_a_suspend_function_runs() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyReferencesASuspendFunction.kt"),
         "DependencyReferencesASuspendFunction",
+    );
+}
+
+/// A library body reads a file-private property that is delegated.
+#[test]
+fn native_official_dependency_reads_a_file_private_delegated_property() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyReadsAFilePrivateDelegatedProperty.kt"
+        ),
+        "DependencyBodyReadsAFilePrivateDelegatedProperty",
     );
 }
 

@@ -30,6 +30,7 @@ pub struct DirectCFunction {
     symbol: Box<str>,
     abi: CFunctionAbi,
     variadic: bool,
+    dereferenced: bool,
 }
 
 /// A member accessor of a C struct class an interop library declares. The accessor reads or
@@ -74,7 +75,22 @@ impl DirectCFunction {
             symbol: symbol.into(),
             abi,
             variadic: false,
+            dereferenced: false,
         }
+    }
+
+    /// A C global read by calling the function that returns its address (`*errno_location()`):
+    /// the property's value is what the call's result points to, not the result itself.
+    pub(crate) fn dereferenced(symbol: &str) -> Self {
+        Self {
+            dereferenced: true,
+            ..Self::new(symbol)
+        }
+    }
+
+    /// Whether the value is what the call's result points to rather than the result itself.
+    pub fn is_dereferenced(&self) -> bool {
+        self.dereferenced
     }
 
     /// The C function takes a variable argument list (`...`), which the declaration spells as a

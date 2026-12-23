@@ -283,7 +283,7 @@ pub(super) fn declarations(
                 declaring
             })
         {
-            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
             state.pending.extend(
                 emitted
                     .callables
@@ -346,7 +346,7 @@ pub(super) fn declarations(
                     state.private_member_classes.push(class.clone());
                 }
             }
-            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
             state.pending.extend(
                 emitted
                     .callables
@@ -368,7 +368,7 @@ pub(super) fn declarations(
         if (bodies.is_library_private(&identity) || unpublished_internal)
             && !externals.contains_key(&identity)
         {
-            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
             state.pending.extend(
                 emitted
                     .callables
@@ -421,7 +421,7 @@ pub(super) fn declarations(
             match platform.external_callable_by_dependency(&identity) {
                 Some(declaration) => declaration,
                 None if raw_header_capability && known_target.is_none() && !known_callable => {
-                    let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+                    let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
                     state.pending.extend(
                         emitted
                             .callables
@@ -748,7 +748,7 @@ pub(super) fn declarations(
             if let Some(class) = member_object(platform, &identity) {
                 walk_declared_instances(platform, bodies, &facts, class, &mut state)?;
             }
-            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
             // A local class's superclass delegation links its constructor in the delegation role,
             // which the closure decides as the unit's linker does.
             for delegation in &emitted.superclass_delegations {
@@ -798,7 +798,7 @@ pub(super) fn declarations(
             selected.kind() == ExternalCallableKind::Member
                 && bodies.function_has_body(&identity) == Some(false),
         ) {
-            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
             state.pending.extend(
                 emitted
                     .callables
@@ -1667,7 +1667,7 @@ pub(super) fn read_object_initializations(
             .constructor_initialization_objects(identity, bodies)
             .map_err(|reason| format!("an invalid class initialization: {reason:?}"))?
     } else {
-        bodies.emitted_body_objects(identity, crate::klib_lowering::EMITTED_CALL_FORMS)
+        bodies.emitted_body_objects(identity, crate::klib_lowering::EMITTED_CALL_FORMS)?
     };
     let mut edges = Vec::new();
     for class in objects
@@ -2002,6 +2002,7 @@ fn walk_value_class_overrides(
 mod tests {
     use super::*;
     use crate::ir::{IrFile, IrFunction};
+    use crate::symbol_source::SymbolSource;
     use crate::types::Ty;
 
     #[test]
@@ -2046,5 +2047,47 @@ mod tests {
             .map(|(_, target, _)| target)
             .collect::<HashSet<_>>();
         assert_eq!(actual, expected);
+    }
+
+    /// The Compose runtime's `Recomposer` members that no provider records are called by a body of
+    /// any class, and by a top-level function, of their library: the emission walk resolves each
+    /// to `Recomposer` from a caller that is another class and from a caller that is none, and
+    /// refuses the same member when it is private (only its own class calls those).
+    #[test]
+    fn an_unrecorded_member_is_emitted_with_its_class_for_any_caller() {
+        let (libraries, recomposer, members) =
+            crate::klib_libraries::tests::unrecorded_members::recomposer_unrecorded_members();
+        let bodies = libraries.declaration_bodies();
+        let other = libraries
+            .klib_body_class_contract(crate::types::type_name(
+                "androidx/compose/runtime/CompositionImpl",
+            ))
+            .expect("the runtime publishes CompositionImpl");
+        assert_ne!(other.classifier, recomposer.classifier);
+        let mut internal = 0;
+        for identity in &members {
+            let from_top_level = unpublished_member_class(&libraries, bodies, identity);
+            if is_private_member(bodies, identity) {
+                assert!(
+                    from_top_level.is_none(),
+                    "{identity:?} is private, so no top-level function calls it"
+                );
+                continue;
+            }
+            internal += 1;
+            let from_top_level = from_top_level.unwrap_or_else(|| {
+                panic!("{identity:?} is internal, so a top-level body may call it")
+            });
+            let from_other_class =
+                private_member_class(&libraries, bodies, identity, other.clone()).unwrap_or_else(
+                    || panic!("{identity:?} is internal, so another class's body may call it"),
+                );
+            assert_eq!(from_top_level.classifier, recomposer.classifier);
+            assert_eq!(from_other_class.classifier, recomposer.classifier);
+        }
+        assert!(
+            internal > 0,
+            "Recomposer declares an internal member with a body that no provider records"
+        );
     }
 }

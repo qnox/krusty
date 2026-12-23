@@ -369,6 +369,7 @@ fn run_backend_passes_after_plugins(
     // An abstract class's materialized builtin members precede bridge derivation: their final
     // bridges are ones a subclass inherits rather than declares.
     let abstract_overrides = crate::abstract_builtin_overrides::select(ir, classpath, classifiers)?;
+    let dispatch_classifiers = crate::checked_classifiers::CheckedClassifiers::new(ir, classifiers);
     crate::bridges::derive_bridges(
         ir,
         callables,
@@ -378,6 +379,7 @@ fn run_backend_passes_after_plugins(
         &crate::bridges::SuperclassSources {
             classpath,
             module: classifiers.module(),
+            classifiers: &dispatch_classifiers,
             abstract_overrides: &abstract_overrides,
             module_name,
         },
@@ -558,7 +560,7 @@ fn run_backend_passes_after_plugins(
     // value-class and internal-member naming have fixed the accessor's final JVM ABI.
     facts
         .property_reference_realizations
-        .finalize_delegated_getter_signatures(ir);
+        .finalize_delegated_getter_signatures(ir, &facts.override_results);
     // A specialized suspend lambda is already a real class when suspend lowering completes, but
     // its JVM name depends on the caller's final placement and lifted spelling. Realize that name
     // only now and keep the coroutine-emission facts keyed by the same physical identity.

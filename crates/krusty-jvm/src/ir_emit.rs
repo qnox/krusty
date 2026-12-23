@@ -4718,14 +4718,10 @@ impl<'a> Emitter<'a> {
                 match local_updates::iinc_delta(self.ir, e, var, value, jt) {
                     Some(delta) if !deferred => code.iinc(self.slots[&var].0, delta),
                     _ => {
-                        let (source, keep_erased_invoke) =
-                            self.emit_assignment_operand(value, jt, code);
                         // Coerced to the slot's type as the initializer is: a value of another
                         // class is cast to the declared one, which is what a join of the two
                         // stores reads back. The erased invoke already left `Object`.
-                        if !keep_erased_invoke {
-                            self.adapt_physical_operand_for(value, source, jt, code);
-                        }
+                        self.emit_adapted_assignment_operand(value, jt, deferred, code);
                         // An inlined `return` stores on the return's line, after the value.
                         self.mark_expression_start(e, code);
                         let slot = self.activate_inline_return_frame_result(var, jt);
@@ -4758,13 +4754,6 @@ impl<'a> Emitter<'a> {
 
     fn emit_value(&mut self, e: u32, code: &mut CodeBuilder) {
         self.with_copied_private_access(e, |emitter| emitter.emit_value_expression(e, code));
-    }
-
-    fn with_parameter_default<T>(&mut self, emit: impl FnOnce(&mut Self) -> T) -> T {
-        let saved = std::mem::replace(&mut self.in_default_argument, true);
-        let result = emit(self);
-        self.in_default_argument = saved;
-        result
     }
 
     fn completes_bottom_value(&self, expression: u32) -> bool {

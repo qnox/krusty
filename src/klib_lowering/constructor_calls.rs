@@ -159,6 +159,11 @@ pub(super) fn authenticate(
     let mut serialized = Vec::with_capacity(function.regular_parameters.len());
     for (index, parameter) in function.regular_parameters.iter().enumerate() {
         let ty = semantic_type(header.arena, &header.types, parameter.ty)?;
+        // A compiler plugin may widen a parameter's function type before serializing it; a call
+        // passes the value at the type the producer's constructor takes.
+        if compiled_parameters.is_some() && parameter_agrees(declaration.params[index], ty) {
+            declaration.params[index] = ty;
+        }
         let expected_type = match compiled_parameters {
             Some(parameters) => {
                 parameters[index] == KlibIrSignatureType::read(header.arena, parameter.ty)
