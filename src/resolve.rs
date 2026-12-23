@@ -28093,20 +28093,39 @@ impl<'a> Checker<'a> {
         explicit_type_argument_count: usize,
     ) -> Option<String> {
         let signature = selected.generic_sig.as_ref()?;
-        unshaped_lambdas::argument_signature_parameters(
+        let mapped = unshaped_lambdas::argument_signature_parameters(
             selected,
             args,
             argument_names,
             trailing_lambda,
-        )?
-        .into_iter()
-        .find_map(|(parameter, argument)| {
+        )?;
+        mapped.iter().find_map(|&(parameter, argument)| {
             if !Self::null_only_type(self.expr_types[argument.0 as usize]) {
                 return None;
             }
-            Self::dnn_inference_formal_for_parameter(signature, parameter, |formal_index| {
-                formal_index < explicit_type_argument_count
-            })
+            let formal = Self::dnn_inference_formal_for_parameter(
+                signature,
+                parameter,
+                |formal_index| formal_index < explicit_type_argument_count,
+            )?;
+            // Another argument's type is evidence for the formal, so inference is not left open:
+            // the null is then only an argument that does not fit the solved parameter.
+            let (TyKind::DefinitelyNotNull(inner) | TyKind::Nullable(inner)) =
+                signature.params.get(parameter)?.kind()
+            else {
+                return None;
+            };
+            let (TyKind::TyParam(declared, _) | TyKind::Var(declared, _)) = inner.kind() else {
+                return None;
+            };
+            let evidenced = mapped.iter().any(|&(other, other_argument)| {
+                other != parameter
+                    && !Self::null_only_type(self.expr_types[other_argument.0 as usize])
+                    && signature.params.get(other).is_some_and(|ty| {
+                        crate::types::ty_mentions_param(*ty, std::slice::from_ref(&declared))
+                    })
+            });
+            (!evidenced).then_some(formal)
         })
     }
 
