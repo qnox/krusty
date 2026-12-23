@@ -35,6 +35,14 @@ impl LocalCallback {
     }
 }
 
+/// The function whose local composable result callbacks are registered: its group key path, its
+/// qualified name and its implementation.
+pub(super) struct CallbackCaller<'a> {
+    pub(super) path: &'a KeyPath<'a>,
+    pub(super) qualified: &'a str,
+    pub(super) function: FunId,
+}
+
 pub(super) fn include_invocations(
     ir: &IrFile,
     roots: &[ExprId],
@@ -257,13 +265,16 @@ impl BodyScope<'_> {
         &self,
         ir: &IrFile,
         callbacks: Vec<LocalCallback>,
-        path: &KeyPath<'_>,
-        qualified: &str,
-        owner: FunId,
+        caller: CallbackCaller<'_>,
         direct_calls: &mut crate::fx_hash::HashSet<ExprId>,
         rejections: &mut Vec<PluginRejection>,
         lambdas: &mut Vec<ComposableLambda>,
     ) {
+        let CallbackCaller {
+            path,
+            qualified,
+            function: owner,
+        } = caller;
         for callback in callbacks {
             let Some(name) = ir.value_names.get(&callback.binding.declaration) else {
                 rejections.push(PluginRejection {

@@ -33,7 +33,7 @@ use body_admission::{statement_value, unsupported_body_expression, unsupported_b
 pub(super) use branches::{BranchGroup, BranchGroups};
 use branches::{Branched, GroupPlacement};
 use call_values::{argument_state, capture_kind, CallValues, CaptureKind};
-use callback_bindings::{CallbackBinding, LocalCallback};
+use callback_bindings::{CallbackBinding, CallbackCaller, LocalCallback};
 use callback_parameters::{
     anonymous_signature, callback_result, composable_lambda_parameter, has_receiver,
     reject_result_callback_arguments,
@@ -854,9 +854,11 @@ refusal: true,
         scope.register_local_callbacks(
             ir,
             local_callbacks,
-            &path,
-            &qualified,
-            declaration.function,
+            CallbackCaller {
+                path: &path,
+                qualified: &qualified,
+                function: declaration.function,
+            },
             &mut direct_calls,
             rejections,
             &mut composable_lambdas,
@@ -2465,9 +2467,11 @@ impl BodyScope<'_> {
         self.register_local_callbacks(
             ir,
             local_callbacks,
-            &within,
-            &qualified,
-            argument.implementation,
+            CallbackCaller {
+                path: &within,
+                qualified: &qualified,
+                function: argument.implementation,
+            },
             direct_calls,
             rejections,
             lambdas,
