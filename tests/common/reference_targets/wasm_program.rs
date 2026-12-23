@@ -45,22 +45,12 @@ pub fn run_wasm_reference_program_with_libraries(
     args: &[String],
     libraries: &[PathBuf],
 ) -> Option<Result<String, String>> {
-    run_wasm_reference_program_with_inputs(target, work, paths, args, libraries, None)
+    run_wasm_reference_program_with_host(target, work, paths, args, libraries, None)
 }
 
 /// The same checked and linked program with an optional JavaScript host module imported before
 /// its entry. The host's contents participate in the reference observation's identity.
 pub fn run_wasm_reference_program_with_host(
-    target: CompilationTarget,
-    work: &Path,
-    paths: &[PathBuf],
-    args: &[String],
-    host: Option<&Path>,
-) -> Option<Result<String, String>> {
-    run_wasm_reference_program_with_inputs(target, work, paths, args, &[], host)
-}
-
-fn run_wasm_reference_program_with_inputs(
     target: CompilationTarget,
     work: &Path,
     paths: &[PathBuf],

@@ -21,6 +21,7 @@ fn source_external_functions_run_against_the_javascript_host() {
         &work,
         &[main],
         &[],
+        &[],
         Some(&host),
     )
     .expect("the pinned Kotlin/Wasm compiler is provisioned")

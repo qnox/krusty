@@ -71,18 +71,13 @@ fn recipe(
         },
         None => declaration.name.clone(),
     };
-    let Some(result) = by_value(declaration.ret) else {
-        return None;
-    };
+    let result = by_value(declaration.ret)?;
     let mut callbacks = Vec::new();
-    let Some(parameters) = declaration
+    let parameters = declaration
         .params
         .iter()
         .map(|(_, ty)| crossing(*ty, &mut callbacks))
-        .collect::<Option<Vec<_>>>()
-    else {
-        return None;
-    };
+        .collect::<Option<Vec<_>>>()?;
     Some(IrJsExternal {
         operation: IrJsExternalOperation::GlobalCall { name },
         parameters,
