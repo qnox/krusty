@@ -1745,6 +1745,16 @@ fn native_official_dependency_bound_adapter_binds_the_extension_receiver_runs() 
     );
 }
 
+/// A library body constructs a class private to its library file with only the leading arguments:
+/// the construction reaches the constructor's default entry.
+#[test]
+fn native_official_dependency_construction_leaving_defaults_runs_the_default_entry() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyConstructsClassLeavingDefaults.kt"),
+        "DependencyBodyConstructsClassLeavingDefaults",
+    );
+}
+
 /// A library body calls an abstract member of an internal class of its own library.
 #[test]
 fn native_official_dependency_calls_an_abstract_member_of_an_internal_class_runs() {
