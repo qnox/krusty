@@ -46,6 +46,7 @@ mod member_records;
 mod metadata_normalization;
 mod native_memory;
 mod param_flags;
+mod physical_parameter_identities;
 pub mod physical_parameter_plan;
 mod platform_abi;
 mod platform_contract;

@@ -171,57 +171,27 @@ impl JvmLibraries {
                 super::super::mapped_builtin_declarations::MappedBuiltinMemberKind::Property,
             )
             .into_boxed_slice();
-        let mut getter_parameter_identities = property.context_parameter_identities.clone();
-        let extension = matches!(
-            property.kind,
-            PropKind::Extension | PropKind::MemberExtension
-        );
-        if extension && property.getter.params.len() == getter_parameter_identities.len() + 1 {
-            getter_parameter_identities.insert(
-                property.context_count,
-                crate::fir::ResolvedParameterIdentity::ExtensionReceiver,
-            );
-        }
-        assert_eq!(
-            property.getter.params.len(),
-            getter_parameter_identities.len(),
-            "a normalized dependency property getter publishes every parameter identity"
-        );
+        let getter_parameter_identities = property.physical_getter_parameter_identities();
         property.getter.visibility = property.visibility;
         self.register_external_callable(&mut property.getter, kind, declaration_owner);
         if declares_accessors {
             if let Some(identity) = property.getter.external_identity {
                 self.cp.publish_external_callable_parameter_identities(
                     identity,
-                    getter_parameter_identities.into_boxed_slice(),
+                    getter_parameter_identities,
                 );
             }
         }
+        let setter_parameter_identities = property.physical_setter_parameter_identities();
         if let Some(setter) = &mut property.setter {
             setter.visibility = property.setter_visibility;
-            let mut setter_parameter_identities = property.context_parameter_identities.clone();
-            if extension && setter.params.len() == setter_parameter_identities.len() + 2 {
-                setter_parameter_identities.insert(
-                    property.context_count,
-                    crate::fir::ResolvedParameterIdentity::ExtensionReceiver,
-                );
-            }
-            setter_parameter_identities.push(property.setter_parameter_name.as_deref().map_or(
-                crate::fir::ResolvedParameterIdentity::PropertySetterValue,
-                |name| crate::fir::ResolvedParameterIdentity::Source(name.into()),
-            ));
-            assert_eq!(
-                setter.params.len(),
-                setter_parameter_identities.len(),
-                "a normalized dependency property setter publishes every parameter identity"
-            );
             self.register_external_callable(setter, kind, declaration_owner);
             if declares_accessors {
-                if let Some(identity) = setter.external_identity {
-                    self.cp.publish_external_callable_parameter_identities(
-                        identity,
-                        setter_parameter_identities.into_boxed_slice(),
-                    );
+                if let (Some(identity), Some(identities)) =
+                    (setter.external_identity, setter_parameter_identities)
+                {
+                    self.cp
+                        .publish_external_callable_parameter_identities(identity, identities);
                 }
             }
         }
@@ -293,23 +263,12 @@ impl JvmLibraries {
                 .inline_modifiers
                 .clone()
                 .into_boxed_slice();
-            let parameter_identities = (function.visibility
-                == crate::types::Visibility::Protected)
-                .then(|| {
-                    function
-                        .call_sig
-                        .physical_parameter_identities(
-                            function.callable.params.len(),
-                            function.context_count,
-                            (function.is_extension()
-                                && function.callable.params.len()
-                                    == function.call_sig.parameter_identities.len() + 1)
-                                .then_some(function.context_count),
-                        )
-                        .expect(
-                            "a normalized protected dependency function publishes every parameter identity",
-                        )
-                });
+            let parameter_identities = function.physical_parameter_identities();
+            assert!(
+                parameter_identities.is_some()
+                    || function.visibility != crate::types::Visibility::Protected,
+                "a normalized protected dependency function publishes every parameter identity"
+            );
             // A classifier's member extension is realized as an instance method of the classifier,
             // the identity its member record already registered.
             let realization = match (function.kind, declaration_owner) {
@@ -410,5 +369,58 @@ impl JvmLibraries {
                 || !declares_jvm_name(&realization.physical_name)
         })
         .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::fir::ResolvedParameterIdentity;
+    use crate::libraries::{
+        CallSig, Callables, FnKind, FunctionInfo, FunctionSet, LibraryCallable,
+    };
+    use crate::types::{type_name, SemanticCallableOwner, Ty, Visibility};
+
+    #[test]
+    fn register_external_callables_publishes_parameter_identities_for_public_functions() {
+        let stdlib = crate::toolchain::stdlib_jar().expect("kotlin-stdlib jar is provisioned");
+        let libs = super::JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib]),
+        ))
+        .expect("initialize JVM libraries");
+        let owner = type_name("dep/Base");
+        let mut function = FunctionInfo::plain(
+            FnKind::Member,
+            Some(Ty::obj_name(owner)),
+            LibraryCallable::library(
+                owner,
+                "configure",
+                vec![Ty::String],
+                Ty::String,
+                Ty::String,
+                "(Ljava/lang/String;)Ljava/lang/String;",
+            ),
+        );
+        function.visibility = Visibility::Public;
+        function.call_sig =
+            CallSig::metadata_member(1, vec!["builder".to_string()], Vec::new(), None);
+
+        let registered = libs.register_external_callables(
+            Callables::Functions(FunctionSet {
+                overloads: vec![function],
+            }),
+            Some(SemanticCallableOwner::Classifier(owner)),
+        );
+        let identity = registered.functions()[0]
+            .callable
+            .external_identity
+            .expect("registered dependency function has external identity");
+        let realization = libs
+            .cp
+            .external_callable(identity)
+            .expect("classpath answers for registered identity");
+        assert_eq!(
+            &*realization.parameter_identities,
+            &[ResolvedParameterIdentity::Source("builder".into())]
+        );
     }
 }
