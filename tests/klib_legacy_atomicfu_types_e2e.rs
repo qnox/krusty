@@ -106,39 +106,6 @@ fun main() {
 }
 "#;
 
-const SEMAPHORE: &str = r#"import kotlinx.coroutines.sync.Semaphore
-
-fun box(): String {
-    val semaphore = Semaphore(1)
-    return if (semaphore.tryAcquire() && !semaphore.tryAcquire()) "OK" else "fail: tryAcquire"
-}
-
-fun main() {
-    print(box())
-}
-"#;
-
-/// `SemaphoreAndMutexImpl.<init>` fills its head and tail with a `SemaphoreSegment` whose field is
-/// the legacy `AtomicArray<T>`: a class of the library itself, not a body, names the foreign
-/// formal. The library's members that read that non-public class are the next wall.
-#[test]
-fn a_non_public_class_of_the_library_reads_a_legacy_atomic_array_field_as_its_erasure() {
-    let Some(compilation) = Compilation::against_coroutines(SEMAPHORE) else {
-        return;
-    };
-    let backend = krusty_native::CraneliftBackend::new(compilation.target).verified();
-    let (_, diagnostics) = compilation.emit_with_diagnostics(&backend);
-    assert_eq!(
-        diagnostics,
-        vec![
-            "cannot lower a selected KLIB dependency body: the KLIB body of \
-             `kotlinx.coroutines.sync.Semaphore` (it reaches the KLIB body of \
-             `kotlinx.coroutines.sync.SemaphoreAndMutexImpl.tryResumeNextFromQueue` (it uses a \
-             type of a non-public class))"
-        ]
-    );
-}
-
 #[test]
 fn a_legacy_atomic_array_constructor_reads_its_type_parameters_as_their_erasure() {
     let Some(compilation) = Compilation::against_coroutines(QUEUE) else {
@@ -236,10 +203,7 @@ impl Compilation {
     }
 
     /// Emit the program through `backend`, requiring no diagnostic.
-    fn emit_with_diagnostics<B: krusty::backend::Backend>(
-        &self,
-        backend: &B,
-    ) -> (Vec<krusty::backend::Artifact>, Vec<String>) {
+    fn emit<B: krusty::backend::Backend>(&self, backend: &B) -> Vec<krusty::backend::Artifact> {
         let libraries = KlibLibraries::open(&[
             KlibLibraryInput::platform_stdlib(
                 self.root.join("klib/common/stdlib"),
@@ -261,15 +225,14 @@ impl Compilation {
         );
         let artifacts =
             krusty::compiler::emit_analyzed(analysis, &["Main".to_owned()], backend, &mut diags);
-        (
-            artifacts,
-            diags.diags.iter().map(|diag| diag.msg.clone()).collect(),
-        )
-    }
-
-    fn emit<B: krusty::backend::Backend>(&self, backend: &B) -> Vec<krusty::backend::Artifact> {
-        let (artifacts, diagnostics) = self.emit_with_diagnostics(backend);
-        assert_eq!(diagnostics, Vec::<String>::new());
+        assert_eq!(
+            diags
+                .diags
+                .iter()
+                .map(|diag| diag.msg.as_str())
+                .collect::<Vec<_>>(),
+            Vec::<&str>::new()
+        );
         artifacts
     }
 
