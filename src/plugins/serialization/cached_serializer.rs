@@ -623,12 +623,20 @@ pub(super) fn lazy_publication(ir: &mut IrFile, supplier: ExprId) -> ExprId {
     let mode = ir.add_expr(IrExpr::EnumEntry {
         classifier: type_name(super::runtime_bindings::LAZY_THREAD_SAFETY_MODE),
         name: "PUBLICATION".into(),
+        self_receiver: None,
     });
-    super::runtime_bindings::SerializationRuntime::call(
+    let lazy = super::runtime_bindings::SerializationRuntime::call(
         ir,
         &runtime.lazy,
         None,
         vec![mode, supplier],
+    );
+    // Every cell holds a `KSerializer<Any>`, the element type the cache arrays declare.
+    super::runtime_bindings::SerializationRuntime::with_type_arguments(
+        ir,
+        lazy,
+        &runtime.lazy,
+        &[super::kserializer_of(super::class_ty("kotlin/Any"))],
     )
 }
 

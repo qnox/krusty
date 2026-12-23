@@ -1203,6 +1203,35 @@ impl KlibDeclarationBodies {
         Ok(found)
     }
 
+    /// The declared spelling of the top-level property `property` of `module` whose getter is
+    /// exactly `getter`, which a reference to a property private to its file names by its own
+    /// symbol: no public signature records it. A getter that is another declaration proves nothing
+    /// about the property.
+    pub(crate) fn top_level_property_name(
+        &self,
+        module: &str,
+        property: &KlibIrSymbol,
+        getter: &KlibIrSignature,
+    ) -> Option<&str> {
+        let library = *self.modules.get(module)?;
+        let mut named = None;
+        for (_, tree) in self.libraries[library].property_trees(|fact| fact.symbol == *property) {
+            let KlibIrMember::Property(declared) = &tree.declaration else {
+                continue;
+            };
+            let holds_getter = declared
+                .getter
+                .is_some_and(|id| tree.arena.function(id).base.symbol.signature == *getter);
+            if !holds_getter {
+                continue;
+            }
+            if named.replace(declared.name.as_str()).is_some() {
+                return None;
+            }
+        }
+        named
+    }
+
     /// Whether initializing the serialized file `file` of `module` runs no code: every top-level
     /// backing field of that file is initialized with a constant or not at all. A top-level
     /// backing field whose identity names no file leaves every file's initialization unproven.
@@ -1727,9 +1756,9 @@ impl KlibDeclarationBodies {
     pub(crate) fn lowered_body(
         &self,
         identity: &KlibDependencyCallable,
-        derive: impl FnOnce() -> EmittedBody,
-    ) -> std::sync::Arc<EmittedBody> {
-        self.lowered_bodies.get_or_derive(identity, derive)
+        derive: impl FnOnce() -> Result<EmittedBody, &'static str>,
+    ) -> Result<std::sync::Arc<EmittedBody>, &'static str> {
+        self.lowered_bodies.try_get_or_derive(identity, derive)
     }
 
     /// Exact producer-resolved callees named directly by this function body. Missing and
@@ -1841,23 +1870,62 @@ impl KlibDeclarationBodies {
         identity: &KlibDependencyCallable,
         forms: crate::metadata::klib_ir::tree::EmittedCallForms,
         inherited: &dyn Fn(&KlibIrSignature) -> Option<KlibIrSignature>,
-    ) -> EmittedBody {
+    ) -> Result<EmittedBody, &'static str> {
         let inventory = self.emitted_body_symbols(identity, forms);
-        let callables = inventory
-            .callables
-            .into_iter()
-            .filter_map(|symbol| {
-                let resolved = inherited(&symbol.signature);
-                declaration_signature(resolved.as_ref().unwrap_or(&symbol.signature))
+        let resolve = |module: &str,
+                       symbols: Vec<&KlibIrSymbol>,
+                       inherited: &dyn Fn(&KlibIrSignature) -> Option<KlibIrSignature>|
+         -> Vec<KlibDependencyCallable> {
+            symbols
+                .into_iter()
+                .filter_map(|symbol| {
+                    let resolved = inherited(&symbol.signature);
+                    declaration_signature(resolved.as_ref().unwrap_or(&symbol.signature))
+                })
+                .filter_map(
+                    |declaration| match self.linked_origin(module, &declaration) {
+                        KlibCalleeOrigin::Exact(callee) => Some(callee),
+                        KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
+                    },
+                )
+                .collect()
+        };
+        let mut callables = resolve(&identity.module, inventory.callables, inherited);
+        // A call leaving an argument out of an override takes the default entry of the
+        // declaration that declares it, so that declaration is reached with the call.
+        let mut suppliers = Vec::new();
+        for callee in &callables {
+            if let Some(supplier) = self.inherited_defaults_supplier(callee)? {
+                match self.linked_origin(
+                    &identity.module,
+                    &KlibDeclarationSignature::Public(supplier),
+                ) {
+                    KlibCalleeOrigin::Exact(supplier) => suppliers.push(supplier),
+                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => {}
+                }
+            }
+        }
+        callables.extend(suppliers);
+        // A bodyless member's defaults run in the entry a call leaving them out goes through, so
+        // what they call is reached with the member.
+        let defaulted = callables
+            .iter()
+            .filter(|callee| {
+                self.function(callee).is_some_and(|(_, function)| {
+                    function.body.is_none() && function.declares_default()
+                })
             })
-            .filter_map(
-                |declaration| match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
-            .collect::<Vec<KlibDependencyCallable>>();
-        let mut callables = callables;
+            .cloned()
+            .collect::<Vec<_>>();
+        for callee in defaulted {
+            // The defaults are the declaring module's: their symbols resolve there, and the
+            // caller's local fake overrides do not apply to them.
+            callables.extend(resolve(
+                &callee.module,
+                self.emitted_body_symbols(&callee, forms).callables,
+                &|_| None,
+            ));
+        }
         callables.extend(inventory.inherited_class_bodies);
         let exact = |symbols: Vec<&KlibIrSymbol>| -> Vec<KlibDependencyCallable> {
             symbols
@@ -1900,7 +1968,7 @@ impl KlibDeclarationBodies {
                 _ => None,
             })
             .collect();
-        EmittedBody {
+        Ok(EmittedBody {
             callables,
             objects,
             sam_classifiers,
@@ -1908,7 +1976,7 @@ impl KlibDeclarationBodies {
             super_callables,
             superclass_delegations,
             inherited_defaults: inventory.inherited_defaults,
-        }
+        })
     }
 
     /// The objects of [`Self::emitted_body`].
@@ -1916,8 +1984,8 @@ impl KlibDeclarationBodies {
         &self,
         identity: &KlibDependencyCallable,
         forms: crate::metadata::klib_ir::tree::EmittedCallForms,
-    ) -> Vec<KlibPublicIdSignature> {
-        self.emitted_body(identity, forms, &|_| None).objects
+    ) -> Result<Vec<KlibPublicIdSignature>, &'static str> {
+        Ok(self.emitted_body(identity, forms, &|_| None)?.objects)
     }
 
     /// The enum classes declaring `entries`, read by a body of `body_module`, without repeats. An
@@ -2489,7 +2557,9 @@ fn declaration_signature(signature: &KlibIrSignature) -> Option<KlibDeclarationS
 #[cfg(test)]
 mod tests {
     mod direct_member_slots;
+    mod inherited_implementations;
     mod metadata_class_inheritance;
+    mod parameter_default_errors;
 
     use super::*;
     use crate::metadata::id_signature::{
@@ -2656,6 +2726,58 @@ mod tests {
             declaration: KlibDeclarationSignature::Accessor(accessor),
         };
         (bodies, identity)
+    }
+
+    #[test]
+    fn a_file_private_property_is_named_only_through_its_own_getter() {
+        let file_local = |slot| KlibIrSignature::FileLocal { file: 0, slot };
+        let property_symbol = KlibIrSymbol {
+            kind: KlibIrSymbolKind::Property,
+            signature: file_local(1),
+        };
+        let mut arena = KlibIrArena::default();
+        let mut getter = empty_constructor(
+            &mut arena,
+            class_symbol("fixture", "Unused"),
+            constructor_symbol("kotlin", "Any"),
+        );
+        getter.base.symbol = KlibIrSymbol {
+            kind: KlibIrSymbolKind::Function,
+            signature: file_local(2),
+        };
+        getter.name = "<get-LOGGER>".to_owned();
+        getter.constructor = false;
+        getter.body = Some(KlibIrBody::Block(Vec::new()));
+        let getter = arena.push_function(getter);
+        let property = KlibIrMember::Property(crate::metadata::klib_ir::tree::KlibIrProperty {
+            base: KlibIrDeclarationBase {
+                symbol: property_symbol.clone(),
+                origin: "DEFINED".to_owned(),
+                flags: 0,
+                annotations: Vec::new(),
+            },
+            name: "LOGGER".to_owned(),
+            backing_field: None,
+            getter: Some(getter),
+            setter: None,
+        });
+        let trees =
+            KlibIrModuleTrees::from_trees(vec![crate::metadata::klib_ir::KlibIrDeclarationTree {
+                arena,
+                declaration: property,
+            }])
+            .expect("the fixture decodes");
+        let bodies = KlibDeclarationBodies::from_libraries(vec![("fixture".to_owned(), trees)])
+            .expect("the fixture has one module");
+        assert_eq!(
+            bodies.top_level_property_name("fixture", &property_symbol, &file_local(2)),
+            Some("LOGGER")
+        );
+        assert_eq!(
+            bodies.top_level_property_name("fixture", &property_symbol, &file_local(3)),
+            None,
+            "another function is not the property's getter"
+        );
     }
 
     #[test]

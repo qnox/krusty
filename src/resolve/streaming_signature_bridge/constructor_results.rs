@@ -14,10 +14,7 @@ pub(super) fn selected_sam_constructor_result(
 ) -> Option<Ty> {
     let module =
         crate::module_symbols::ModuleSymbols::for_file(semantics.table, scope.source.raw());
-    let source = crate::symbol_source::CompositeSource::new(vec![
-        &module as &dyn crate::symbol_source::SymbolSource,
-        &*semantics.table.libraries as &dyn crate::symbol_source::SymbolSource,
-    ]);
+    let source = semantics.source_over(&module);
     let classifier = crate::symbol_source::SymbolSource::classifier(&source, internal)?;
     if !type_arguments.is_empty() && type_arguments.len() != classifier.type_params.len() {
         return None;
@@ -89,6 +86,9 @@ impl ProductionSignatureSemantics<'_> {
             });
         let mut inferred = crate::symbol_resolver::GSigBinds::default();
         for (parameter, argument) in declared_parameters.iter().zip(arguments) {
+            if super::call_argument_kinds::nested_result_template(*argument).is_some() {
+                continue;
+            }
             crate::symbol_resolver::unify_inferred_ty(*parameter, *argument, &mut inferred);
         }
         let mut completed_bindings = bindings.clone();

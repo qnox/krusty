@@ -1850,16 +1850,14 @@ fn by_declaration_specificity<'a>(
     tied: Vec<&'a FunctionInfo>,
     arguments: usize,
 ) -> CandidateSelectionWithTies<&'a FunctionInfo> {
-    let Some(shapes) = tied
-        .iter()
-        .map(|candidate| super::declared_call_shape(candidate, arguments).map(Some))
-        .collect::<Option<Vec<_>>>()
-    else {
-        return CandidateSelectionWithTies::Ambiguous(tied);
-    };
-    match super::declaration_dominance_maxima(src, &shapes).as_slice() {
-        [selected] => CandidateSelectionWithTies::Selected(tied[*selected]),
-        _ => CandidateSelectionWithTies::Ambiguous(tied),
+    match super::declaration_specificity::unique_by_declaration_specificity(
+        src,
+        &tied,
+        |candidate| candidate,
+        arguments,
+    ) {
+        Some(selected) => CandidateSelectionWithTies::Selected(selected),
+        None => CandidateSelectionWithTies::Ambiguous(tied),
     }
 }
 
@@ -2120,7 +2118,7 @@ fn instantiated_shape_selection<'a>(
             return CandidateSelectionWithTies::Selected(candidate);
         }
         CandidateSelectionWithTies::Ambiguous(candidates) => {
-            return CandidateSelectionWithTies::Ambiguous(candidates)
+            return by_declaration_specificity(src, candidates, args.len());
         }
         CandidateSelectionWithTies::None => {}
     }

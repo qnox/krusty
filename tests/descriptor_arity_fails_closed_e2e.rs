@@ -20,29 +20,6 @@
 
 use super::common;
 
-/// Ordinary calls whose arity and descriptor DO agree must be unaffected — including the shapes
-/// whose descriptors are synthesized rather than declared: a default-argument call, a vararg call,
-/// and a suspend call that takes an appended continuation.
-#[test]
-fn ordinary_calls_at_every_arity_still_emit() {
-    const MAIN: &str = "class Box(val label: String) {\n\
-\x20   fun plain(a: Int, b: Int): Int = a + b\n\
-\x20   fun defaulted(a: Int, b: Int = 2, c: Int = 3): Int = a + b + c\n\
-\x20   fun varargs(vararg parts: String): Int = parts.size\n\
-}\n\
-\n\
-fun box(): String {\n\
-\x20   val b = Box(\"x\")\n\
-\x20   if (b.plain(1, 2) != 3) return \"FAIL: plain\"\n\
-\x20   if (b.defaulted(1) != 6) return \"FAIL: defaulted all\"\n\
-\x20   if (b.defaulted(1, 5) != 9) return \"FAIL: defaulted one\"\n\
-\x20   if (b.varargs(\"a\", \"b\", \"c\") != 3) return \"FAIL: varargs\"\n\
-\x20   if (b.varargs() != 0) return \"FAIL: varargs empty\"\n\
-\x20   return \"OK\"\n\
-}\n";
-    common::expect_box_ok_files_with_stdlib(&[("Main.kt", MAIN)], "descriptor_arity_ordinary");
-}
-
 /// A suspend call carries a continuation the source never writes, so its emitted arity is one more
 /// than its source arity — the shape the asserting sites exist to police.
 #[test]

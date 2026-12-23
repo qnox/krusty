@@ -44,9 +44,18 @@ impl InheritedMember {
 
     fn from_virtual(target: IrVirtualTarget) -> Self {
         match target {
-            IrVirtualTarget::Function(target) => Self::Function(target),
-            IrVirtualTarget::PropertyGetter(target) => Self::Getter(target),
-            IrVirtualTarget::PropertySetter(target) => Self::Setter(target),
+            IrVirtualTarget::Function(target)
+            | IrVirtualTarget::DelegatedFunction {
+                overridden: target, ..
+            } => Self::Function(target),
+            IrVirtualTarget::PropertyGetter(target)
+            | IrVirtualTarget::DelegatedPropertyGetter {
+                overridden: target, ..
+            } => Self::Getter(target),
+            IrVirtualTarget::PropertySetter(target)
+            | IrVirtualTarget::DelegatedPropertySetter {
+                overridden: target, ..
+            } => Self::Setter(target),
         }
     }
 }
