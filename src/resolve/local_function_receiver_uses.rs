@@ -86,7 +86,22 @@ impl Checker<'_> {
             let Some(receiver) = receivers.iter().copied().find(|receiver| {
                 receiver.receiver_depth != usize::MAX && receiver.receiver_role == Some(role)
             }) else {
-                continue;
+                // A local function is selectable only where its declaring scope is visible, so
+                // every receiver it captured is still an implicit receiver here. Skipping one would
+                // leave the enclosing class layout without the capture the lowering reads.
+                let span = match site {
+                    capture_field_order::CaptureReadSite::Expr(expression) => {
+                        self.file.expression_source_span(expression)
+                    }
+                    capture_field_order::CaptureReadSite::Stmt(statement) => {
+                        self.file.stmt_spans[statement.0 as usize]
+                    }
+                };
+                self.diags.internal_error(
+                    span,
+                    "local function selection lost an outer implicit receiver it captured",
+                );
+                return;
             };
             match site {
                 capture_field_order::CaptureReadSite::Expr(expression) => {
