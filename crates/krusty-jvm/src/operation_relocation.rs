@@ -108,7 +108,7 @@ mod tests {
     fn selected_call_facts_move_exclusively_to_the_cloned_operation() {
         let mut ir = IrFile::default();
         let source = ir.add_expr(IrExpr::Call {
-            callee: Box::new(krusty::ir::Callee::Local(7)),
+            callee: Box::new(krusty::ir::Callee::local(7)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -167,7 +167,7 @@ mod tests {
     fn a_realized_member_target_moves_to_the_cloned_call() {
         let mut ir = IrFile::default();
         let source = ir.add_expr(IrExpr::Call {
-            callee: Box::new(krusty::ir::Callee::Local(3)),
+            callee: Box::new(krusty::ir::Callee::local(3)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -183,7 +183,7 @@ mod tests {
     fn dispatch_line_moves_exclusively_to_the_cloned_call() {
         let mut ir = IrFile::default();
         let source = ir.add_expr(IrExpr::Call {
-            callee: Box::new(krusty::ir::Callee::Local(5)),
+            callee: Box::new(krusty::ir::Callee::local(5)),
             dispatch_receiver: None,
             args: Vec::new(),
         });

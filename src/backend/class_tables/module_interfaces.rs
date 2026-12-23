@@ -13,10 +13,9 @@ use crate::fx_hash::{HashMap, HashSet};
 use crate::fir::{CallableId, ResolvedFunctionOverrideTarget, ResolvedPropertyOverrideTarget};
 use crate::types::{Ty, TypeName};
 
-use super::members::any_slot;
 use super::module_classes::{ModuleClasses, ModuleInterface, ModuleInterfaceMember};
 use super::module_slots::PlanKey;
-use super::{Representation, Unsupported};
+use super::{AnyMember, Representation, Unsupported};
 
 /// One numbered interface member: every spelling of it, and every interface that declares it.
 #[derive(Clone, Debug)]
@@ -125,7 +124,7 @@ impl ModuleInterfaces {
         for (_, interface) in classes.interfaces() {
             for edge in interface.function_overrides.iter() {
                 if let (Some(slot), ResolvedFunctionOverrideTarget::Module(implementation)) =
-                    (any_slot(edge.overridden_role), edge.implementation)
+                    (edge.any_member.map(AnyMember::slot), edge.implementation)
                 {
                     result.fixed.insert(implementation, slot);
                 }
@@ -455,10 +454,7 @@ impl Numbering<'_> {
                     .collect::<Vec<_>>();
                 // A member standing in one of `kotlin.Any`'s fixed slots is numbered there, the
                 // same way for every object.
-                if edges
-                    .iter()
-                    .any(|edge| any_slot(edge.overridden_role).is_some())
-                {
+                if edges.iter().any(|edge| edge.any_member.is_some()) {
                     return Ok(Vec::new());
                 }
                 let mut group = vec![(PlanKey::Callable(*callable), false)];

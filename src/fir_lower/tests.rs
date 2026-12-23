@@ -13,6 +13,7 @@ use crate::ir::{
 };
 use crate::types::{Ty, TyKind};
 
+mod argument_boundaries;
 mod arithmetic_result_types;
 mod callable_body_returns;
 mod catch_clauses;
@@ -910,7 +911,7 @@ fn consuming_sink_realizes_positional_same_file_calls_without_checked_wrappers()
             callee: call_callee,
             args,
             ..
-        } if matches!(&**call_callee, crate::ir::Callee::Local(_) if args.len() == 1))));
+        } if matches!(&**call_callee, crate::ir::Callee::Local { .. } if args.len() == 1))));
     assert!(!ir
         .exprs
         .iter()
@@ -974,7 +975,7 @@ fn suspending_call_operand_stays_a_direct_constructor_argument() {
                 IrExpr::Call {
                     callee: call_callee,
                     ..
-                } if matches!(&**call_callee, crate::ir::Callee::Local(function) if *function == next))
+                } if matches!(&**call_callee, crate::ir::Callee::Local { function, .. } if *function == next))
         })
         .expect("checked suspend call") as u32;
     // kotlinc keeps `1` on the stack across the suspension (its FixStack saves and restores it),
@@ -1044,7 +1045,7 @@ fn same_file_named_call_spills_in_source_order_before_parameter_reordering() {
                 IrExpr::Call {
                     callee: call_callee,
                     ..
-                } if matches!(&**call_callee, crate::ir::Callee::Local(target) if *target == selected))
+                } if matches!(&**call_callee, crate::ir::Callee::Local { function: target, .. } if *target == selected))
             .then_some((wrapper as u32, (*call, stmts.clone())))
         })
         .expect("named call normalization block");
@@ -1060,7 +1061,10 @@ fn same_file_named_call_spills_in_source_order_before_parameter_reordering() {
                 IrExpr::Call {
                     callee: call_callee,
                     ..
-                } if let crate::ir::Callee::Local(target) = &**call_callee => {
+                } if let crate::ir::Callee::Local {
+                    function: target, ..
+                } = &**call_callee =>
+                {
                     ir.functions[*target as usize].name.as_str()
                 }
                 other => panic!("unexpected named argument initializer: {other:?}"),
@@ -1136,7 +1140,7 @@ fn same_file_generic_and_extension_calls_consume_semantic_substitutions_and_rece
             callee: call_callee,
             args,
             ..
-        } if matches!(&**call_callee, crate::ir::Callee::Local(_) if args.len() == 1))));
+        } if matches!(&**call_callee, crate::ir::Callee::Local { .. } if args.len() == 1))));
     assert!(!generic
         .exprs
         .iter()
@@ -1161,7 +1165,7 @@ fn same_file_generic_and_extension_calls_consume_semantic_substitutions_and_rece
             callee: call_callee,
             args,
             ..
-        } if matches!(&**call_callee, crate::ir::Callee::Local(target) if *target == extension_function && args.len() == 2))));
+        } if matches!(&**call_callee, crate::ir::Callee::Local { function: target, .. } if *target == extension_function && args.len() == 2))));
     assert!(!extension
         .exprs
         .iter()
@@ -1357,6 +1361,7 @@ fn local_function_is_lifted_once_and_receives_its_checked_capture() {
             extension_receiver: None,
             arguments: Box::new([]),
             parameter_types: Box::new([]),
+            type_arguments: Box::new([]),
         },
     });
     let call_statement = body.add_statement(FirStatement {
@@ -1380,7 +1385,7 @@ fn local_function_is_lifted_once_and_receives_its_checked_capture() {
     else {
         panic!("local call must retain its lifted function and bound environment")
     };
-    let crate::ir::Callee::Local(function) = &**call_callee else {
+    let crate::ir::Callee::Local { function, .. } = &**call_callee else {
         panic!("local call must retain its lifted function and bound environment")
     };
     assert_eq!(*function, 0);
@@ -1509,7 +1514,7 @@ fn local_default_call_keeps_semantic_omission_without_abi_placeholders() {
             ..
         } if matches!(&**call_callee, crate::ir::Callee::LocalWithDefaults {
                 function,
-                defaults,
+                defaults, ..
             } if *function == selected
             && defaults.as_ref() == [1]
             && args.len() == 2))));
@@ -1542,7 +1547,7 @@ fn local_vararg_call_materializes_array_at_checked_parameter_slot() {
             callee: call_callee,
             args,
             ..
-        } if matches!(&**call_callee, crate::ir::Callee::Local(function) if *function == sum
+        } if matches!(&**call_callee, crate::ir::Callee::Local { function, .. } if *function == sum
             && matches!(args.as_slice(), [array]
                 if matches!(ir.expr(*array), IrExpr::Vararg { elements, .. } if elements.len() == 2))))));
 }
@@ -1571,7 +1576,7 @@ fn local_extension_call_materializes_selected_receiver_slot() {
             callee: call_callee,
             args,
             ..
-        } if matches!(&**call_callee, crate::ir::Callee::Local(function) if *function == tag && args.len() == 2))));
+        } if matches!(&**call_callee, crate::ir::Callee::Local { function, .. } if *function == tag && args.len() == 2))));
 }
 
 #[test]
@@ -2248,7 +2253,7 @@ fn named_call_passes_constants_and_vals_in_place_when_reordered() {
                 IrExpr::Call {
                     callee: call_callee,
                     ..
-                } if matches!(&**call_callee, crate::ir::Callee::Local(target) if *target == selected))
+                } if matches!(&**call_callee, crate::ir::Callee::Local { function: target, .. } if *target == selected))
             .then_some((stmts.clone(), *call))
         })
         .expect("named call normalization block");
@@ -2992,7 +2997,7 @@ fn spliced_immediate_suspend_lambda_keeps_empty_line_and_skips_continuation() {
                 matches!(
                     ir.expr(call),
                     IrExpr::Call { callee, .. }
-                        if matches!(&**callee, Callee::Local(id) if *id == ping_id)
+                        if matches!(&**callee, Callee::Local { function: id, .. } if *id == ping_id)
                 )
             }),
         "outer InvokeFunction must be removed from suspend_calls while inner ping() stays"

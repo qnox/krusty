@@ -6,6 +6,9 @@ use krusty::backend::Backend;
 use krusty::diag::DiagSink;
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 
+#[path = "wasm_dependency_value_construction.rs"]
+mod value_construction;
+
 #[test]
 fn wasm_official_dependency_constructor_roots_allocate_and_rebind() {
     let source =
@@ -48,6 +51,14 @@ fn wasm_official_dependency_file_private_interface_dispatches_through_its_instal
             "box_regressions/multimodule/dependencyInstalledInterfaceTypeTestAndMemberCall.kt"
         ),
         "DependencyInstalledInterfaceTypeTestAndMemberCall",
+    );
+}
+
+#[test]
+fn wasm_official_dependency_reads_out_projected_holder() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyReadsOutProjectedHolder.kt"),
+        "DependencyReadsOutProjectedHolder",
     );
 }
 
@@ -854,6 +865,14 @@ fn wasm_official_root_package_dependency_declarations_run_their_bodies() {
     run_against_official_producer(
         include_str!("box_regressions/multimodule/rootPackageDependencyDeclarations.kt"),
         "RootPackageDependencyDeclarations",
+    );
+}
+
+#[test]
+fn wasm_official_dependency_anonymous_object_overrides_its_root_member() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyAnonymousObjectRootOverride.kt"),
+        "DependencyAnonymousObjectRootOverride",
     );
 }
 

@@ -2320,7 +2320,11 @@ fn align_inline_modifiers(
 
 /// Whether the selected physical callee is the standard library's `KClass<T>.java` getter,
 /// kotlinc's `JavaClassProperty` intrinsic.
-fn is_java_class_property(owner: &krusty::types::TypeName, name: &str, descriptor: &str) -> bool {
+pub(crate) fn is_java_class_property(
+    owner: &krusty::types::TypeName,
+    name: &str,
+    descriptor: &str,
+) -> bool {
     *owner == krusty::types::type_name("kotlin/jvm/JvmClassMappingKt")
         && name == "getJavaClass"
         && descriptor == "(Lkotlin/reflect/KClass;)Ljava/lang/Class;"

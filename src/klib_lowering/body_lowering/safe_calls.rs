@@ -281,6 +281,12 @@ impl BodyLowering<'_> {
         }
     }
 
+    /// Whether `read` is a read the enclosing control flow proves non-null.
+    pub(super) fn is_null_proven_read(&self, read: KlibIrExprId) -> bool {
+        NullProvenRead::from_read(self.arena, read)
+            .is_some_and(|proof| self.null_proven.contains(&proof))
+    }
+
     /// `read`, already lowered as `lowered` of the nullable `actual`, as a value of the non-null
     /// `expected`, when a null proof of this exact read is in scope: the smart cast
     /// checked FIR lowering places, to the definitely-non-null form of `actual` (`String` for
