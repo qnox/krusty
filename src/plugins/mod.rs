@@ -32,12 +32,25 @@ use crate::fx_hash::HashMap;
 use crate::ir::{ClassId, IrFile};
 use crate::types::{Ty, TyKind, TypeName};
 
-/// A closed expression operation selected by a frontend plugin after ordinary name and overload
-/// resolution. Core lowering copies this payload into an [`crate::ir::IrExpr::PluginPlaceholder`];
-/// only the named plugin interprets the operation and data. This keeps plugin API recognition and
-/// target realization out of the lowerer.
+/// A closed expression plan selected by a frontend plugin after ordinary name and overload
+/// resolution. Core lowering either copies a plugin-owned operation payload into an
+/// [`crate::ir::IrExpr::PluginPlaceholder`] (`Operation`), or directly materializes a
+/// frontend-composed operand (`Synthesized`). This keeps plugin API recognition and target
+/// realization out of the lowerer.
 #[derive(Clone, Debug)]
-pub struct PluginExpressionPlan {
+pub enum PluginExpressionPlan {
+    /// Lower the source expression into a plugin-owned placeholder operation over source and
+    /// synthesized operands.
+    Operation(PluginOperationPlan),
+    /// Replace the source expression directly with a frontend-composed synthesized operand
+    /// (such as a singleton accessor call or nested plugin operation), keeping the source
+    /// expression's origin and checked type.
+    Synthesized(PluginSynthesizedOperand),
+}
+
+/// Payload for a plugin-owned expression operation over source and synthesized operands.
+#[derive(Clone, Debug)]
+pub struct PluginOperationPlan {
     pub plugin: &'static str,
     pub operation: &'static str,
     pub data: Vec<TypeName>,
@@ -128,6 +141,9 @@ pub struct FrontendSelectedCall {
     /// source receiver. Its stable scope coordinate remains keyed by `expression` in `TypeInfo`.
     pub implicit_receiver: Option<Ty>,
     pub owner: TypeName,
+    /// Declaring package of a top-level or package-level extension callable, target-neutrally
+    /// without JVM file-facade class names; `None` for member and companion callables.
+    pub top_level_package: Option<TypeName>,
     pub name: String,
     pub params: Vec<Ty>,
     pub ret: Ty,

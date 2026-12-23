@@ -130,7 +130,7 @@ pub(crate) fn publish_checked_type_use_annotations(
     if !diags.has_errors() {
         for occurrence in unchecked {
             diags.set_file(occurrence.source);
-            diags.error(
+            diags.internal_error(
                 occurrence.span,
                 "internal error: a type-use annotation application was not checked",
             );

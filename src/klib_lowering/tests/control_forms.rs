@@ -663,6 +663,31 @@ fn try_lowers_as_the_source_try_does() {
     assert_eq!(lowered(&demo, "f", &[]), source_body(&source, "f", 2));
 }
 
+/// A `try` whose body and every handler throw leaves the function on every path, so a function
+/// whose result is not `Unit` needs no `return` after it.
+#[test]
+fn a_try_that_never_completes_ends_a_function_without_a_return() {
+    let demo = demo(&[("f", &[T::Throwable], T::Int)], |_, body| {
+        let a = body.param(0);
+        let thrown = body.throw(a);
+        let attempt = body.block(vec![KlibIrStatement::Expression(thrown)], T::Nothing);
+        let caught = body.try_catch(
+            attempt,
+            |body, parameter| {
+                let thrown = body.get(parameter, T::Throwable);
+                let thrown = body.throw(thrown);
+                body.block(vec![KlibIrStatement::Expression(thrown)], T::Nothing)
+            },
+            T::Nothing,
+        );
+        Some(vec![KlibIrStatement::Expression(caught)])
+    });
+    let source = format!(
+        "{THROWABLE}fun f(e: Throwable): Int {{\n try {{ throw e }} catch (local1001: Throwable) {{ throw local1001 }}\n}}\n"
+    );
+    assert_eq!(lowered(&demo, "f", &[]), source_body(&source, "f", 1));
+}
+
 #[test]
 fn a_constructor_call_requires_an_exact_serialized_constructor() {
     let demo = demo(&[("f", &[T::Throwable], T::Nothing)], |_, body| {

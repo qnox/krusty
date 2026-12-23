@@ -41,6 +41,7 @@ pub mod receiver_property_accessors;
 pub mod reference_names;
 pub(crate) mod source_atomic_fields;
 mod source_class_members;
+pub mod target_calls;
 pub mod throwable_storage;
 pub use source_class_members::SourceMemberAnnotations;
 pub mod value_classes;
@@ -195,7 +196,7 @@ pub struct FloatingPointText {
 }
 
 /// Target-owned policy for common IR lowerings which run before emission closure.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy)]
 pub struct CommonIrPreparation {
     pub counted_loops: counted_loops::CountedLoopPolicy,
     pub enums: enums::Contract,
@@ -203,6 +204,11 @@ pub struct CommonIrPreparation {
     /// ([`property_reference_values::realize`]) instead of leaving it to the target's own
     /// reference objects.
     pub property_reference_values: bool,
+    /// The target's own rewrite of the calls it realizes itself, run once the common lowerings
+    /// above have bound each call's type arguments: Native reads `kotlinx.cinterop.typeOf<T>()`
+    /// as the companion of `T`. It runs ahead of the emission closure because the dependency
+    /// units are cut and lowered from the bodies it leaves behind.
+    pub target_calls: Option<target_calls::TargetCallRealization>,
 }
 
 /// An unsupported checked shape or a failed invariant during common-IR preparation.
@@ -257,7 +263,7 @@ pub trait Backend: Sync {
                 crate::diag::Span::new(0, 0),
                 self.capability_decline(declined.construct()),
             ),
-            CommonIrPreparationError::Invariant(error) => diags.error(
+            CommonIrPreparationError::Invariant(error) => diags.internal_error(
                 crate::diag::Span::new(0, 0),
                 format!("internal error: {error}"),
             ),

@@ -458,7 +458,7 @@ impl Checker<'_> {
                 continue;
             }
             let Some(wanted) = required.logical_identity(owner) else {
-                self.diags.error(
+                self.diags.internal_error(
                     crate::diag::Span::new(0, 0),
                     "required capture has no selected logical identity",
                 );
@@ -537,7 +537,7 @@ impl Checker<'_> {
                 AnonymousObjectCaptureSource::EnclosingInstance { .. }
                 | AnonymousObjectCaptureSource::ImplicitReceiver { .. } => {
                     let Some(role) = required.receiver_role else {
-                        self.diags.error(
+                        self.diags.internal_error(
                             crate::diag::Span::new(0, 0),
                             "required receiver capture has no declaration role",
                         );
@@ -552,7 +552,7 @@ impl Checker<'_> {
                         continue;
                     };
                     if selected.next().is_some() {
-                        self.diags.error(
+                        self.diags.internal_error(
                             crate::diag::Span::new(0, 0),
                             "required receiver capture has ambiguous declaration roles",
                         );
@@ -593,7 +593,7 @@ impl Checker<'_> {
             };
             required.lexical_shadow_depth = lexical_shadow_depth;
             let Some(required) = required.forwarded_from(owner, source) else {
-                self.diags.error(
+                self.diags.internal_error(
                     crate::diag::Span::new(0, 0),
                     "required capture has no selected logical identity",
                 );

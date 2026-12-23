@@ -479,6 +479,12 @@ pub(super) fn declarations(
             state.declarations.push((declaration_target, realization));
             continue;
         }
+        // `isInitialized` of a `lateinit` property is lowered to a null check of its field, so
+        // its own body is never emitted or reached.
+        if crate::klib_lowering::is_lateinit_initialization(selected) {
+            state.declarations.push((declaration_target, realization));
+            continue;
+        }
         // A counted loop over a collection's or text's indices reads the receiver's size, which
         // the loop's lowering calls in its place.
         if let Some(member) = crate::klib_lowering::indices_bound_member(selected, bodies)
@@ -679,21 +685,25 @@ pub(super) fn declarations(
         {
             return Err(format!("a transitive KLIB body has no supported ordinary declaration contract: {identity:?}"));
         }
+        // A member of an ordinary class is called on an instance one of the constructors that
+        // initialize the class created, which materializes the class. A call of a member no
+        // program instance can receive, such as one read after a type test of a class nothing
+        // constructs, still names the class, so its materialization is as much a dependency as
+        // the member's own body.
+        if let Some(class) = selected.class_contract().filter(|class| {
+            !class.is_value
+                && !class.declares_instances()
+                && selected.kind() == ExternalCallableKind::Member
+                && !represented_final_member
+                && (emits_body || !member)
+        }) {
+            state.pending.extend(
+                ordinary_class_constructors(platform, bodies, &facts, class)?
+                    .into_iter()
+                    .map(|constructor| (constructor, None)),
+            );
+        }
         if emits_body {
-            // A member of an ordinary class is called on an instance one of the constructors
-            // that initialize the class created, which materializes the class.
-            if let Some(class) = selected.class_contract().filter(|class| {
-                !class.is_value
-                    && !class.declares_instances()
-                    && selected.kind() == ExternalCallableKind::Member
-                    && !represented_final_member
-            }) {
-                state.pending.extend(
-                    ordinary_class_constructors(platform, bodies, &facts, class)?
-                        .into_iter()
-                        .map(|constructor| (constructor, None)),
-                );
-            }
             // A member of a value class materializes the class, whose boxed instances dispatch to
             // its overrides.
             if selected.class_contract().is_some_and(|class| {
@@ -767,6 +777,29 @@ pub(super) fn declarations(
                     .cloned()
                     .map(|callee| (callee, Some(class.clone()))),
             );
+        }
+        // A call of an abstract member of an ordinary class dispatches through the class's table,
+        // which the unit numbers once it materializes the class, though the program constructs
+        // none of its subclasses: the class's own constructors root it, as a member with a body
+        // does.
+        if !emits_body
+            && selected.kind() == ExternalCallableKind::Member
+            && bodies.function(&identity).is_some_and(|(_, function)| {
+                crate::metadata::semantic::declaration_modality(function.base.flags)
+                    == crate::metadata::semantic::KotlinModality::Abstract
+            })
+        {
+            if let Some(class) = selected.class_contract().filter(|class| {
+                class.kind == crate::libraries::TypeKind::Class
+                    && !class.is_value
+                    && class.emits_members()
+            }) {
+                state.pending.extend(
+                    ordinary_class_constructors(platform, bodies, &facts, class)?
+                        .into_iter()
+                        .map(|constructor| (constructor, None)),
+                );
+            }
         }
         if !state
             .declarations
@@ -1853,6 +1886,7 @@ mod tests {
         let call = |ir: &mut IrFile, target| {
             ir.add_expr(IrExpr::Call {
                 callee: Box::new(Callee::External {
+                    delegated_forwarder: None,
                     target,
                     default_provider: None,
                     params: Vec::new(),

@@ -111,7 +111,8 @@ pub(super) fn predeclare_interface_delegation_fields(
 pub(super) fn finalize_interface_delegations(
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
-) -> Result<(), FirFileLoweringFailure> {
+) -> Result<super::delegated_calls::ForwarderMethodMap, FirFileLoweringFailure> {
+    let mut forwarders = super::delegated_calls::ForwarderMethodMap::default();
     let mut classifiers = ir
         .checked_classifier_classes
         .keys()
@@ -148,11 +149,18 @@ pub(super) fn finalize_interface_delegations(
                 class,
                 ordinal,
             };
-            materialize_delegation(index, delegate, delegation, &mut parameter_stores, ir)?;
+            materialize_delegation(
+                index,
+                delegate,
+                delegation,
+                &mut parameter_stores,
+                &mut forwarders,
+                ir,
+            )?;
         }
         prepend_initializers(ir, class, parameter_stores);
     }
-    Ok(())
+    Ok(forwarders)
 }
 
 /// One delegation of a classifier: the classifier, its class, and the delegation's ordinal.
@@ -203,6 +211,7 @@ fn materialize_delegation(
     site: DelegationSite,
     delegation: &ResolvedInterfaceDelegation,
     parameter_stores: &mut Vec<u32>,
+    forwarders: &mut super::delegated_calls::ForwarderMethodMap,
     ir: &mut IrFile,
 ) -> Result<(), FirFileLoweringFailure> {
     let DelegationSite {
@@ -255,7 +264,11 @@ fn materialize_delegation(
             let parameter_index = declared_parameter_index(declaration, ir, class, parameter)?;
             ir.classes[class as usize].fields[field as usize].ty =
                 ir.classes[class as usize].ctor_args[parameter_index].ty;
-            parameter_stores.push(parameter_initializer(ir, class, field, parameter_index)?);
+            let store = parameter_initializer(ir, class, field, parameter_index)?;
+            if let Some(line) = delegation.delegate_line {
+                ir.set_source_line(store, line);
+            }
+            parameter_stores.push(store);
         }
         ResolvedInterfaceDelegateSource::SyntheticConstructorParameter(parameter) => {
             let parameter_index = parameter as usize;
@@ -294,7 +307,18 @@ fn materialize_delegation(
         .cloned()
         .filter(|calls| calls.len() == delegation.members.len())
         .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
-    for (member, delegate_call) in delegation.members.iter().zip(delegate_calls.iter()) {
+    for (member_ordinal, (member, delegate_call)) in delegation
+        .members
+        .iter()
+        .zip(delegate_calls.iter())
+        .enumerate()
+    {
+        let member_id = crate::fir::ResolvedDelegatedMemberId {
+            classifier: declaration,
+            delegation: delegation_ordinal,
+            member: u32::try_from(member_ordinal)
+                .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?,
+        };
         match member {
             ResolvedDelegatedMember::Function(member) => {
                 let ResolvedDelegateMemberCalls::Function(delegate_call) = delegate_call else {
@@ -311,6 +335,15 @@ fn materialize_delegation(
                     result,
                     Some(&origin),
                 )?;
+                let method_index = u32::try_from(ir.classes[class as usize].methods.len() - 1)
+                    .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
+                forwarders.insert(
+                    (
+                        member_id,
+                        super::delegated_calls::DelegatedCallKind::Function,
+                    ),
+                    (class, method_index),
+                );
             }
             ResolvedDelegatedMember::Property(property) => {
                 let ResolvedDelegateMemberCalls::Property {
@@ -364,6 +397,15 @@ fn materialize_delegation(
                     ty,
                     getter_call,
                 );
+                let getter_index = u32::try_from(ir.classes[class as usize].methods.len() - 1)
+                    .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
+                forwarders.insert(
+                    (
+                        member_id,
+                        super::delegated_calls::DelegatedCallKind::PropertyGetter,
+                    ),
+                    (class, getter_index),
+                );
                 if property.setter.is_some() != delegate_setter.is_some() {
                     return Err(FirFileLoweringFailure::MissingClassifier(declaration));
                 }
@@ -385,6 +427,17 @@ fn materialize_delegation(
                         })
                     })
                     .transpose()?;
+                if setter.is_some() {
+                    let setter_index = u32::try_from(ir.classes[class as usize].methods.len() - 1)
+                        .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
+                    forwarders.insert(
+                        (
+                            member_id,
+                            super::delegated_calls::DelegatedCallKind::PropertySetter,
+                        ),
+                        (class, setter_index),
+                    );
+                }
                 // The accessors' parameters, as a source accessor declares them: its context
                 // parameters, the extension receiver, then the setter's value.
                 let mut identities = context_params
@@ -795,6 +848,7 @@ pub(super) fn delegated_call(
         }
         ResolvedDelegatedCallTarget::External(target) => (
             Callee::External {
+                delegated_forwarder: None,
                 target: *target,
                 default_provider: None,
                 params: semantic_parameters.clone(),
