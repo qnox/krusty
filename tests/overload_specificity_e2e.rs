@@ -19,8 +19,7 @@ fn incomparable_declarations_are_ambiguous_however_many_arguments_fit_exactly() 
         file: "Main.kt".to_string(),
         line: 3,
         column: 21,
-        message: "overload resolution ambiguity between candidates:"
-            .to_string(),
+        message: "overload resolution ambiguity between candidates:".to_string(),
     }];
     let mut krusty = errors(&result.krusty_stderr);
     krusty.extend(errors(&result.krusty_stdout));
