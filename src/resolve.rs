@@ -89,7 +89,7 @@ mod enum_entries_factory;
 mod ktype_construction;
 mod ktype_projection_list;
 pub(crate) use ktype_construction::selected as selected_ktype_construction;
-pub use ktype_construction::{KTypeConstruction, ListFunction};
+pub use ktype_construction::KTypeConstruction;
 pub(crate) use ktype_projection_list::selected as selected_ktype_projection_list;
 mod equality_argument_admission;
 mod floating_point_text;
