@@ -26,8 +26,8 @@ const DECLINE_PREFIX: &str = "krusty: the wasm backend does not support ";
 /// The oldest Node.js whose WebAssembly runs WasmGC modules without flags.
 const MINIMUM_NODE: u32 = 22;
 
-struct WasmLane {
-    target: WasmTarget,
+pub(super) struct WasmLane {
+    pub(super) target: WasmTarget,
 }
 
 impl WasmLane {
@@ -1129,7 +1129,7 @@ fn kotlin_codegen_box_wasm_wasi_conformance() {
     });
 }
 
-fn focused_wasm_lane_available(lane: &WasmLane, stem: &str) -> bool {
+pub(super) fn focused_wasm_lane_available(lane: &WasmLane, stem: &str) -> bool {
     let Some(reason) = lane.unavailable() else {
         return true;
     };
@@ -1265,27 +1265,6 @@ fun box(): String {{
 "#
     );
     expect_wasm_box(&program, "AnnotationFloatPayloads");
-}
-
-#[test]
-fn wasm_library_body_passes_a_star_projected_argument_to_a_constructor() {
-    let source =
-        include_str!("box_regressions/multimodule/DependencyBodyConstructsWithStarArgument.kt");
-    let stem = "DependencyBodyConstructsWithStarArgument";
-    super::box_reference_classes::checked_box(source, stem)
-        .expect("pinned kotlinc must run the exact module graph");
-    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
-    let units = krusty::conformance::module_units(&modules);
-    for target in WasmTarget::ALL {
-        let lane = WasmLane { target };
-        assert!(focused_wasm_lane_available(&lane, stem));
-        assert_eq!(
-            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
-            Outcome::Pass,
-            "a library body constructing with a star-projected argument on {}",
-            target.name()
-        );
-    }
 }
 
 #[test]

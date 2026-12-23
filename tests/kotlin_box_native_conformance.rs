@@ -627,14 +627,6 @@ fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
 }
 
 #[test]
-fn native_library_body_passes_a_star_projected_argument_to_a_constructor() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencyBodyConstructsWithStarArgument.kt"),
-        "DependencyBodyConstructsWithStarArgument",
-    );
-}
-
-#[test]
 fn native_library_object_literal_reads_a_lazy_delegated_property() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyBodyDelegatesObjectLiteralProperty.kt"),
@@ -1721,7 +1713,7 @@ fn native_official_dependency_class_inherits_stdlib_interface_default_through_an
 
 /// Run the shared two-module program's consumer against the library the pinned kotlinc-native
 /// produces, after kotlinc has established the program's result.
-fn run_native_against_official_producer(source: &str, stem: &str) {
+pub(super) fn run_native_against_official_producer(source: &str, stem: &str) {
     super::box_reference_classes::checked_box(source, stem)
         .expect("pinned kotlinc must run the whole producer and consumer");
     compile_native_against_official_producer(source, stem);
