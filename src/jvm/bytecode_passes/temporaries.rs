@@ -24,6 +24,7 @@
 //! the pass folds only the exact generated store/load shape.
 
 mod adjacency;
+mod copy_forwarding;
 mod null_check_folds;
 mod shapes;
 mod stack_rules;
@@ -49,11 +50,16 @@ pub(crate) struct Elimination {
 
 /// Rewrite `method`'s temporaries; `None` when nothing applies or the body is outside what the
 /// analysis models, leaving `method` as it was.
+///
+/// `keeps_markers`: the body is a method of its own that keeps its suspension markers for an
+/// inlining caller and builds no state machine. kotlinc runs none of its rules over it; its
+/// temporaries that copy a local nothing writes are never made there, which is all this does.
 pub(crate) fn eliminate(
     method: &mut MethodNode,
     preserved_unreachable_labels: &BTreeSet<LabelId>,
     post_coroutine: bool,
     dead_code_removed: bool,
+    keeps_markers: bool,
 ) -> Option<Elimination> {
     run(
         method,
@@ -61,6 +67,7 @@ pub(crate) fn eliminate(
         post_coroutine,
         dead_code_removed,
         &(0..0),
+        keeps_markers,
     )
 }
 
@@ -68,7 +75,7 @@ pub(crate) fn eliminate(
 /// hold the caller's variables the body reaches in place, which the caller reads after the body,
 /// so a store to one is never a temporary.
 pub(crate) fn eliminate_before_inlining(method: &mut MethodNode, owned: &Range<u16>) {
-    run(method, &BTreeSet::new(), false, false, owned);
+    run(method, &BTreeSet::new(), false, false, owned, true);
 }
 
 fn run(
@@ -77,9 +84,11 @@ fn run(
     post_coroutine: bool,
     dead_code_removed: bool,
     owned: &Range<u16>,
+    keeps_markers: bool,
 ) -> Option<Elimination> {
     // A body with suspend inline markers waits for its state machine: kotlinc leaves it untouched.
-    if method.nodes.iter().any(is_suspend_inline_marker) {
+    let marked = method.nodes.iter().any(is_suspend_inline_marker);
+    if marked && !keeps_markers {
         return None;
     }
     let original = method.nodes.clone();
@@ -91,6 +100,7 @@ fn run(
         post_coroutine,
         dead_code_removed,
         owned,
+        marked,
     );
     method.nodes = match rewritten {
         Some(_) => body.list.to_nodes(),
@@ -106,7 +116,11 @@ fn rewrite(
     post_coroutine: bool,
     dead_code_removed: bool,
     owned: &Range<u16>,
+    marked: bool,
 ) -> Option<Elimination> {
+    if marked {
+        return forward_copies(body, method, owned);
+    }
     let mut changed = trivial_cleanup::remove_discarded_loads(body);
     changed |= trivial_cleanup::remove_nops(body);
     let folds = null_check_folds::fold(
@@ -135,4 +149,24 @@ fn rewrite(
     }
     let pinned = null_check_folds::place_after_pops(body, method, &folds.null_targets);
     Some(Elimination { pinned })
+}
+
+/// The one rule kotlinc's marked bodies show: see [`copy_forwarding`].
+fn forward_copies(body: &mut Body, method: &MethodNode, owned: &Range<u16>) -> Option<Elimination> {
+    let mut analyzed = method.clone();
+    analyzed.nodes = body.list.to_nodes();
+    let found = temporary_values::temporaries(&analyzed, owned)?;
+    let instructions = body.instructions();
+    let temporaries: Vec<_> = found
+        .into_iter()
+        .map(|(store, loads)| {
+            (
+                instructions[store],
+                loads.into_iter().map(|load| instructions[load]).collect(),
+            )
+        })
+        .collect();
+    copy_forwarding::apply(body, &temporaries).then(|| Elimination {
+        pinned: BTreeSet::new(),
+    })
 }

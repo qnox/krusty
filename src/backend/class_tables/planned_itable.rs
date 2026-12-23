@@ -20,7 +20,9 @@ use super::class_vtable::same_representation;
 use super::members::function_key;
 use super::module_interfaces::{MemberDeclaration, ModuleInterfaces};
 use super::module_slots::PlanKey;
-use super::{ClassTable, LaidOutSuperclass, Representation, Slot, SlotKey, Unsupported};
+use super::{
+    ClassTable, LaidOutSuperclass, Representation, Slot, SlotKey, ThrowableMember, Unsupported,
+};
 
 /// What one interface table entry holds.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -448,7 +450,9 @@ impl Filler<'_> {
                             Some(&slot) => slot,
                             None => {
                                 // A member of the superclass another file laid out: its table
-                                // already holds it, at the slot that file recorded.
+                                // already holds it, at the slot that file recorded. One of a
+                                // runtime exception's own (`message`, `cause`) stands at the slot
+                                // every such table shares.
                                 let Some(slot) = table
                                     .laid_out_superclass
                                     .filter(|_| {
@@ -459,6 +463,22 @@ impl Filler<'_> {
                                             .members
                                             .get(&PlanKey::accessor(edge.implementation, setter))
                                             .copied()
+                                    })
+                                    .or_else(|| {
+                                        if setter {
+                                            return None;
+                                        }
+                                        let ResolvedPropertyOverrideTarget::External(getter) =
+                                            edge.implementation
+                                        else {
+                                            return None;
+                                        };
+                                        let member = self
+                                            .representation
+                                            .dependency_callable(getter)
+                                            .and_then(ThrowableMember::of_declaration)?;
+                                        ((member.slot() as usize) < table.vtable.len())
+                                            .then_some(member.slot())
                                     })
                                 else {
                                     continue;

@@ -33,6 +33,8 @@
 //! identity, and the syntax it is found in is not the syntax the classifier itself is found in —
 //! and they live in [`members`].
 
+mod ambiguous;
+pub(super) use ambiguous::{report as report_ambiguous_actuals, ModuleNames};
 mod candidates;
 mod expected;
 mod members;

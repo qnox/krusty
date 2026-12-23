@@ -3064,6 +3064,7 @@ impl BodyFirChecker<'_> {
                 lhs: field,
                 rhs: null,
                 zero_divisor: None,
+                source_operator: false,
             });
         }
         let selected = self
