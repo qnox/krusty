@@ -5367,9 +5367,6 @@ impl<'a> Checker<'a> {
         expected: Ty,
         actual: Ty,
     ) -> Option<usize> {
-        if callable_candidate_selection::is_exact_argument_rank(expected, actual) {
-            return Some(4);
-        }
         if actual == Ty::Null {
             if self.postponed_call_mentions(expected) {
                 return Some(0);
