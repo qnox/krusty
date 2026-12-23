@@ -372,6 +372,35 @@ impl BodyLowering<'_> {
                 if self.body.is_enhanced_result(expression_id) {
                     self.ir.mark_enhanced_value(lowered);
                 }
+                if let Some(operator) = call.operator {
+                    // kotlinc's IR gives an arithmetic operator's convention call that operator as
+                    // its statement origin; an explicit call of the same declaration has none.
+                    if let IrExpr::Call { callee, .. } = &mut self.ir.exprs[lowered as usize] {
+                        if let Callee::External {
+                            operator: lowered_operator,
+                            ..
+                        } = &mut **callee
+                        {
+                            *lowered_operator = Some(match operator {
+                                crate::fir::FirArithmeticOperator::Plus => {
+                                    crate::ir::IrCallOperator::Plus
+                                }
+                                crate::fir::FirArithmeticOperator::Minus => {
+                                    crate::ir::IrCallOperator::Minus
+                                }
+                                crate::fir::FirArithmeticOperator::Times => {
+                                    crate::ir::IrCallOperator::Times
+                                }
+                                crate::fir::FirArithmeticOperator::Div => {
+                                    crate::ir::IrCallOperator::Div
+                                }
+                                crate::fir::FirArithmeticOperator::Rem => {
+                                    crate::ir::IrCallOperator::Rem
+                                }
+                            });
+                        }
+                    }
+                }
                 let declared_result = if let Some(forwarder_id) = call.delegated_forwarder {
                     self.index
                         .delegated_function(forwarder_id)

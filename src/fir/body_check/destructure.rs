@@ -518,6 +518,7 @@ impl BodyFirChecker<'_> {
         };
         let substitutions = self.operator_substitutions(span, &target, &selected)?;
         Ok(FirExprKind::Call(FirCall {
+            operator: None,
             target,
             dispatch_receiver,
             extension_receiver,

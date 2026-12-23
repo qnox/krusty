@@ -152,6 +152,7 @@ impl BodyFirChecker<'_> {
             })
             .transpose()?;
         Ok(FirExprKind::Call(FirCall {
+            operator: None,
             target: FirCallTarget::Super {
                 qualifier: target.qualifier,
                 owner: target.owner,

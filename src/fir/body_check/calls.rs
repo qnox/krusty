@@ -145,6 +145,7 @@ impl BodyFirChecker<'_> {
             )?,
         };
         Ok(FirExprKind::Call(FirCall {
+            operator: None,
             target: FirCallTarget::Intrinsic {
                 operation: FirIntrinsic::PrimitiveCompare {
                     operand,
@@ -387,6 +388,7 @@ impl BodyFirChecker<'_> {
                     &target.parameters,
                 )?;
                 Ok(FirExprKind::Call(FirCall {
+                    operator: None,
                     target: target.target,
                     dispatch_receiver: Some(dispatch_receiver),
                     extension_receiver: Some(self.explicit_extension_receiver(
@@ -468,6 +470,7 @@ impl BodyFirChecker<'_> {
             let parameter_types = self
                 .published_parameter_types(self.file.expr_span(expression), &target.parameters)?;
             return Ok(FirExprKind::Call(FirCall {
+                operator: None,
                 target: target.target,
                 dispatch_receiver: Some(dispatch_receiver),
                 extension_receiver: Some(extension_receiver),
@@ -677,6 +680,7 @@ impl BodyFirChecker<'_> {
         )?;
         let arguments = self.string_plus_arguments(&target, arguments, checked_arguments);
         Ok(FirExprKind::Call(FirCall {
+            operator: None,
             target,
             dispatch_receiver,
             extension_receiver,
@@ -1693,6 +1697,7 @@ impl BodyFirChecker<'_> {
             &selected.callable.params,
         )?;
         Ok(FirExprKind::Call(FirCall {
+            operator: None,
             target,
             dispatch_receiver,
             extension_receiver: None,
@@ -1981,6 +1986,7 @@ impl BodyFirChecker<'_> {
                 )?,
             )?;
             return Ok(FirExprKind::Call(FirCall {
+                operator: None,
                 arguments: self.string_plus_arguments(&target, arguments, checked_arguments),
                 target,
                 dispatch_receiver: Some(receiver),
@@ -2045,6 +2051,7 @@ impl BodyFirChecker<'_> {
         let parameters =
             self.selected_call_parameters(expression, declaration, &selected.member.params)?;
         Ok(FirExprKind::Call(FirCall {
+            operator: None,
             target,
             dispatch_receiver: Some(receiver),
             extension_receiver: None,
@@ -2168,6 +2175,7 @@ impl BodyFirChecker<'_> {
             )?,
         });
         Ok(FirExprKind::Call(FirCall {
+            operator: None,
             target,
             dispatch_receiver: Some(receiver),
             extension_receiver: None,
@@ -2390,6 +2398,7 @@ impl BodyFirChecker<'_> {
         let parameter_types =
             self.published_parameter_types(self.file.expr_span(expression), &target.parameters)?;
         Ok(FirCall {
+            operator: None,
             target: target.target,
             dispatch_receiver: Some(dispatch_receiver),
             extension_receiver: Some(FirReceiver {
@@ -2470,6 +2479,7 @@ impl BodyFirChecker<'_> {
             conversion: None,
         };
         Ok(FirCall {
+            operator: None,
             target,
             dispatch_receiver: (!extension).then_some(receiver),
             extension_receiver: extension.then_some(receiver),
@@ -2686,6 +2696,7 @@ impl BodyFirChecker<'_> {
                 .materialize_implicit_receiver(cause, span, &dispatch)?
                 .ok_or_else(|| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))?;
             let mut call = FirCall {
+                operator: None,
                 target: selected.target,
                 dispatch_receiver: Some(dispatch_receiver),
                 extension_receiver: Some(receiver),
@@ -2698,6 +2709,7 @@ impl BodyFirChecker<'_> {
             return Ok(call);
         }
         let mut call = FirCall {
+            operator: None,
             target: selected.target,
             dispatch_receiver: (!selected.extension).then_some(receiver),
             extension_receiver: selected.extension.then_some(receiver),
@@ -2807,6 +2819,7 @@ impl BodyFirChecker<'_> {
                 .materialize_implicit_receiver(cause, span, &dispatch)?
                 .ok_or_else(|| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))?;
             return Ok(FirCall {
+                operator: None,
                 target: selected.target,
                 dispatch_receiver: Some(dispatch_receiver),
                 extension_receiver: Some(receiver),
@@ -2817,6 +2830,7 @@ impl BodyFirChecker<'_> {
             });
         }
         Ok(FirCall {
+            operator: None,
             target: selected.target,
             dispatch_receiver: (!selected.extension).then_some(receiver),
             extension_receiver: selected.extension.then_some(receiver),

@@ -1379,6 +1379,7 @@ fn same_named_source_trim_indent_remains_a_checked_call() {
     assert!(matches!(
         root.kind,
         FirExprKind::Call(FirCall {
+            operator: None,
             target: FirCallTarget::Module(_),
             ..
         })
@@ -3427,6 +3428,7 @@ fn interface_super_call_uses_provider_normalized_diamond_override() {
             body.expr(FirExprId::from_raw(raw as u32))
                 .map(|expression| &expression.kind),
             Some(FirExprKind::Call(FirCall {
+                operator: None,
                 target: FirCallTarget::Super { .. },
                 ..
             }))

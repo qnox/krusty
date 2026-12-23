@@ -5,7 +5,7 @@
 //! declines rather than guesses.
 
 use super::super::class_stability::ParameterStability;
-use crate::ir::{Callee, ExprId, IrExpr, IrFile};
+use crate::ir::{Callee, ExprId, IrCallOperator, IrExpr, IrFile};
 use crate::plugins::runtime_declarations::PluginRuntime;
 use crate::plugins::PluginSourceView;
 
@@ -36,6 +36,11 @@ pub(super) fn is_static(ir: &IrFile, facts: &StaticFacts<'_>, expression: ExprId
             // A function that is not `@Stable` is never static, whatever its arguments are; a
             // `@Stable` one depends on the stability of its result, which is not decided here.
             let mask = match &**callee {
+                Callee::External {
+                    target,
+                    operator: Some(operator),
+                    ..
+                } => return operator_call_is_static(ir, facts, expression, *target, *operator),
                 Callee::External { target, .. } => {
                     if facts
                         .source
@@ -95,6 +100,60 @@ pub(super) fn is_static(ir: &IrFile, facts: &StaticFacts<'_>, expression: ExprId
         }
         _ => None,
     }
+}
+
+/// kotlinc's `isStatic` of a convention call written as an operator (its statement origin is not
+/// null). Only `PLUS`, `MINUS`, `MUL` and `DIV` among the forms this pass decides are static, and
+/// then only when the operator is declared in a `kotlin` package or is `@Stable`, the result
+/// type is stable and every operand is static. Any other operator form is never static.
+fn operator_call_is_static(
+    ir: &IrFile,
+    facts: &StaticFacts<'_>,
+    expression: ExprId,
+    target: crate::ir::ExternalCallableId,
+    operator: IrCallOperator,
+) -> Option<bool> {
+    match operator {
+        IrCallOperator::Plus
+        | IrCallOperator::Minus
+        | IrCallOperator::Times
+        | IrCallOperator::Div => {}
+        // `x % y` and `x in r` are origins kotlinc's operator rule does not list.
+        IrCallOperator::Rem | IrCallOperator::In => return Some(false),
+        // The comparison is decided by the expression that tests the `compareTo` result.
+        IrCallOperator::Relational => return None,
+    }
+    let IrExpr::Call {
+        dispatch_receiver,
+        args,
+        ..
+    } = &ir.exprs[expression as usize]
+    else {
+        return None;
+    };
+    if facts
+        .source
+        .checked
+        .dependency_annotations(target)
+        .iter()
+        .any(|annotation| *annotation == crate::types::type_name(STABLE))
+    {
+        return None;
+    }
+    let declaration = facts.source.checked.dependency_callable(target)?;
+    if !declaration.owner.starts_with("kotlin/") {
+        return Some(false);
+    }
+    let result = ir.logical_type(expression)?;
+    // kotlinc asks `knownStable()` of the result type: a type whose stability is decided at run
+    // time (an interface such as `List`, or a class read through its `$stable`) is not known
+    // stable, so the call is not static.
+    if super::super::class_stability::parameter_stability(ir, facts.runtime, result).ok()?
+        != ParameterStability::Stable
+    {
+        return Some(false);
+    }
+    all_static(ir, facts, dispatch_receiver.iter().chain(args).copied())
 }
 
 /// Whether every operand is static: `Some(false)` as soon as one certainly is not.

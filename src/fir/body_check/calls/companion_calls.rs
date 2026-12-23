@@ -35,6 +35,7 @@ impl BodyFirChecker<'_> {
         let result = ResolvedTy::new(member.ret)
             .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
         Ok(FirExprKind::Call(FirCall {
+            operator: None,
             target: FirCallTarget::Classifier {
                 classifier,
                 operation,
@@ -143,6 +144,7 @@ impl BodyFirChecker<'_> {
             )?
         };
         Ok(FirExprKind::Call(FirCall {
+            operator: None,
             target,
             dispatch_receiver,
             extension_receiver: None,
