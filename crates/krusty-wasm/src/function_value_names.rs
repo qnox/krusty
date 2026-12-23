@@ -231,9 +231,22 @@ fn erased_capture(ty: Ty, classifiers: &dyn BackendClassifierSource) -> Option<T
 /// The simple class name kotlinc-wasm gives the Kotlin function value that wraps a JavaScript
 /// function of the type `signature`, in the package of the external declaration that passes it:
 /// `__JsClosureToKotlinClosure_` and the type in parentheses (`(Int,String)->Boolean`), measured with kotlinc-wasm 2.5.0. `None` when a parameter or the
-/// result is a type whose spelling in that name is not measured (a nested function type, a
+/// result is a type whose spelling in that name is not measured (a nullable function type, a
 /// `suspend` type).
 pub(super) fn js_closure_class_name(package: &[String], signature: &FnSig) -> Option<String> {
+    let prefix: String = package
+        .iter()
+        .map(|segment| format!("{segment}."))
+        .collect();
+    Some(format!(
+        "{prefix}__JsClosureToKotlinClosure_({})",
+        js_closure_function_type(signature)?
+    ))
+}
+
+/// A function type as a JavaScript closure's class name spells it: its parameters in
+/// parentheses, `->`, then its result. A nested function type is wrapped in parentheses.
+fn js_closure_function_type(signature: &FnSig) -> Option<String> {
     if signature.suspend || signature.has_receiver || signature.context_count != 0 {
         return None;
     }
@@ -242,22 +255,22 @@ pub(super) fn js_closure_class_name(package: &[String], signature: &FnSig) -> Op
         .iter()
         .map(|&param| js_closure_type(param))
         .collect::<Option<Vec<_>>>()?;
-    let prefix: String = package
-        .iter()
-        .map(|segment| format!("{segment}."))
-        .collect();
     Some(format!(
-        "{prefix}__JsClosureToKotlinClosure_(({})->{})",
+        "({})->{}",
         params.join(","),
         js_closure_type(signature.ret)?
     ))
 }
 
 /// A type as a JavaScript closure's class name spells it: its simple name, `?` when nullable.
+/// A nullable function type is not measured.
 fn js_closure_type(ty: Ty) -> Option<String> {
     let name = match ty.non_null().kind() {
         TyKind::Unit => "Unit".to_owned(),
         TyKind::Obj(class, _) => member_class_names(class).simple,
+        TyKind::Fun(signature) if !ty.is_nullable() => {
+            return Some(format!("({})", js_closure_function_type(signature)?));
+        }
         _ => return None,
     };
     Some(if ty.is_nullable() {
