@@ -1601,11 +1601,6 @@ fn parameter_name_annotation(strings: &mut StringTable<'_>, name: &str) -> Pb {
     annotation
 }
 
-pub(crate) fn add_extension_function_annotation(message: &mut Pb, strings: &mut StringTable<'_>) {
-    let annotation = extension_function_annotation(strings);
-    message.field_message(strings.type_annotation_field(), &annotation);
-}
-
 fn extension_function_annotation(strings: &mut StringTable<'_>) -> Pb {
     let annotation_id = strings.class_id(crate::types::type_name("kotlin/ExtensionFunctionType"));
     let mut annotation = Pb::new();
@@ -1615,15 +1610,6 @@ fn extension_function_annotation(strings: &mut StringTable<'_>) -> Pb {
 
 /// `@ContextFunctionTypeParams(count = N)` on a context function type. The count is the number of
 /// leading context parameters; they stay ordinary type arguments of `FunctionN`.
-pub(crate) fn add_context_function_annotation(
-    message: &mut Pb,
-    strings: &mut StringTable<'_>,
-    count: usize,
-) {
-    let annotation = context_function_annotation(strings, count);
-    message.field_message(strings.type_annotation_field(), &annotation);
-}
-
 fn context_function_annotation(strings: &mut StringTable<'_>, count: usize) -> Pb {
     let annotation_id =
         strings.class_id(crate::types::type_name("kotlin/ContextFunctionTypeParams"));
