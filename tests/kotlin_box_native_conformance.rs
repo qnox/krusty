@@ -3515,3 +3515,14 @@ fn a_native_library_references_a_private_nested_class_constructor() {
         "DependencyReferencesAPrivateNestedClassConstructor",
     );
 }
+
+/// `Nothing::class` has no instance to read a descriptor from, but Kotlin/Native still answers a
+/// class literal of it: equal to itself and distinct from other classes. The program is the
+/// portable regression every backend runs, which the JVM oracle checks first.
+#[test]
+fn native_a_class_literal_of_nothing_is_its_own_class() {
+    expect_native_klib_box(
+        include_str!("box_regressions/NothingClassLiteral.kt"),
+        "nativeNothingClassLiteral",
+    );
+}
