@@ -613,19 +613,22 @@ pub(super) trait CallLinker {
     /// changing the independent operand-coercion capability.
     fn constructor_bound(&self, parameters: &KlibTypeParameters, argument: Ty, bound: Ty) -> bool;
 
-    /// The dependency declaration a prepared object's member overrides, when `symbol` names one.
+    /// The dependency declarations a prepared object's member overrides, when `symbol` names
+    /// them.
     ///
-    /// The record is the shared override: the declaring classifier, and the declared and applied
-    /// signatures. `supertypes` are the object's. `property` selects a getter edge rather than a
-    /// function edge. `None` leaves the member without an edge.
-    fn dependency_override(
+    /// Each record is a shared override: the declaring classifier, and the declared and applied
+    /// signatures. A symbol naming a fake override yields one record for each declaration it
+    /// inherits. `supertypes` are the object's, `declared_supertypes` its serialized ones. `property` selects getter edges rather than
+    /// function edges. No record leaves the member without an edge.
+    fn dependency_overrides(
         &self,
         symbol: &KlibIrSymbol,
         supertypes: &[Ty],
+        declared_supertypes: &[crate::metadata::id_signature::KlibPublicIdSignature],
         property: bool,
-    ) -> Lowered<Option<super::same_library_class::MemberOverride>> {
-        let _ = (symbol, supertypes, property);
-        Ok(None)
+    ) -> Lowered<Vec<super::same_library_class::MemberOverride>> {
+        let _ = (symbol, supertypes, declared_supertypes, property);
+        Ok(Vec::new())
     }
 
     /// The provider callable `identity` publishes an override edge as.

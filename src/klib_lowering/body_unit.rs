@@ -1684,43 +1684,48 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.active_sam_placement()
     }
 
-    fn dependency_override(
+    fn dependency_overrides(
         &self,
         symbol: &KlibIrSymbol,
         supertypes: &[Ty],
+        declared_supertypes: &[crate::metadata::id_signature::KlibPublicIdSignature],
         property: bool,
-    ) -> Result<Option<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
+    ) -> Result<Vec<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
         let signature = match &symbol.signature {
             KlibIrSignature::Public(public) => KlibDeclarationSignature::Public(public.clone()),
             KlibIrSignature::Accessor(accessor) => {
                 KlibDeclarationSignature::Accessor(accessor.clone())
             }
             KlibIrSignature::FileLocal { .. } | KlibIrSignature::TypeParameter { .. } => {
-                return Ok(None)
+                return Ok(Vec::new())
             }
         };
-        // The overridden symbol is the declaration itself, which this body's producer graph
-        // resolves exactly as it resolves a call of it.
-        let identity = match self
+        // The overridden symbol is a declaration this body's producer graph serializes, or a
+        // fake override no module serializes. A fake override stands for the declaration each
+        // direct supertype of its class contributes, as kotlinc's fake-override builder
+        // rebuilds it, so an override of it overrides every one of them.
+        let identities = self
             .sources
             .bodies
-            .linked_origin(&self.active_module, &signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            KlibCalleeOrigin::Missing => return Ok(None),
-            KlibCalleeOrigin::Ambiguous => {
-                return Err(KlibBodyDeclineReason::SignatureMismatch(
+            .inherited_declarations(&self.active_module, &signature, declared_supertypes)
+            .map_err(|()| {
+                KlibBodyDeclineReason::SignatureMismatch(
                     "two libraries serialize one overridden declaration".to_owned(),
-                ))
+                )
+            })?;
+        let mut overrides = Vec::new();
+        for identity in identities {
+            if let Some(record) = super::same_library_class::declared_override(
+                identity,
+                self.sources.declarations,
+                supertypes,
+                property,
+                &|sub, owner| self.applied_supertype(sub, owner),
+            )? {
+                overrides.push(record);
             }
-        };
-        super::same_library_class::declared_override(
-            identity,
-            self.sources.declarations,
-            supertypes,
-            property,
-            &|sub, owner| self.applied_supertype(sub, owner),
-        )
+        }
+        Ok(overrides)
     }
 
     fn external_override(
