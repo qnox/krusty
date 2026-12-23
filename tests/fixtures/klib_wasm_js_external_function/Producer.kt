@@ -128,6 +128,10 @@ fun hostFunctionText(): String {
     return text
 }
 
+external fun hostFactory(visit: (() -> (() -> Int)) -> Int): Int
+
+fun factory(): Int = hostFactory { make -> make()() + 1 }
+
 external fun hostNarrowCallback(visit: (Byte, Short) -> Int): Int
 
 fun narrowCallback(): Int = hostNarrowCallback { byte, short -> byte * 1000 + short }
