@@ -396,12 +396,10 @@ impl Checker<'_> {
                     // A lambda that writes every parameter type has its function shape in its
                     // own syntax: `Pair(1, { it: Int -> it.toString() })` is `(Int) -> String`
                     // evidence for the constructor's variables, as it is for a function call.
-                    // An anonymous function is excluded: kotlinc checks its written parameter
-                    // types against the expected function type, which this standalone check
-                    // would skip.
-                    let explicit_lambda = is_lambda
-                        && !self.file.anon_fun_lambdas.contains(&argument.0)
-                        && !self.lambda_parameters_are_contextual(argument);
+                    let explicit_lambda = self.lambda_syntax_fixes_function_shape(
+                        argument,
+                        self.functional_parameter_shape(element),
+                    );
                     if unshaped_lambda || explicit_lambda {
                         let natural = self.check_unshaped_argument(
                             scope,
