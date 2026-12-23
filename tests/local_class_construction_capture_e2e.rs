@@ -171,16 +171,10 @@ fun box(): String = if (dataClass(7) == \"2:7\") \"OK\" else dataClass(7)
     );
 }
 
-/// Require every member of `class`, with its code and debug tables, to be kotlinc's except for the
-/// one `$default` mask constant `mask` names: kotlinc numbers a local class's captures in its
-/// constructor's default mask, and krusty does not yet (`(kotlinc's line, krusty's line)`).
-/// Returns krusty's field declarations.
-fn assert_same_members_but_mask(
-    stem: &str,
-    source: &str,
-    class: &str,
-    mask: (&str, &str),
-) -> Vec<String> {
+/// Require every member of `class`, with its code and debug tables, to match kotlinc exactly, and
+/// return its field declarations.
+fn assert_same_members(stem: &str, source: &str, class: &str) -> Vec<String> {
+    assert_same_class(stem, source, class);
     let comparison = common::compare_with_kotlinc_plugin(
         stem,
         source,
@@ -190,18 +184,8 @@ fn assert_same_members_but_mask(
         &[],
     )
     .expect("the reference kotlinc and javap are provisioned");
-    let mut reference = common::member_blocks(&comparison.reference);
+    let reference = common::member_blocks(&comparison.reference);
     let krusty = common::member_blocks(&comparison.krusty);
-    let masks = reference
-        .iter()
-        .filter(|line| line.as_str() == mask.0)
-        .count();
-    assert_eq!(masks, 1, "{class}: kotlinc's mask `{}` occurs once", mask.0);
-    for line in &mut reference {
-        if line.as_str() == mask.0 {
-            *line = mask.1.to_string();
-        }
-    }
     assert_eq!(krusty, reference, "{class}: kotlinc's members");
     krusty
         .into_iter()
@@ -230,13 +214,8 @@ fun box(): String = primaryDefault(3).toString()
         "31"
     );
     let class = "PrimaryDefaultCaptureKt$primaryDefault$P";
-    // `$default`: `if (mask & bit) p = $a` is `iload_3; iconst_N; iand; ifeq 8; iload_1; istore_2`.
-    let fields = assert_same_members_but_mask(
-        "PrimaryDefaultCapture",
-        source,
-        class,
-        ("1: iconst_2", "1: iconst_1"),
-    );
+    // `$default`: `if (mask & bit) p = $a` is `iload_3; iconst_2; iand; ifeq 8; iload_1; istore_2`.
+    let fields = assert_same_members("PrimaryDefaultCapture", source, class);
     assert_eq!(fields, ["private final int p;"]);
 }
 
@@ -259,13 +238,8 @@ fun box(): String = secondaryDefault(4).toString()
         "56"
     );
     let class = "SecondaryDefaultCaptureKt$secondaryDefault$S";
-    // `$default`: `if (mask & bit) z = $a` is `iload 4; iconst_N; iand; ifeq 9; iload_1; istore_3`.
-    let fields = assert_same_members_but_mask(
-        "SecondaryDefaultCapture",
-        source,
-        class,
-        ("2: iconst_4", "2: iconst_2"),
-    );
+    // `$default`: `if (mask & bit) z = $a` is `iload 4; iconst_4; iand; ifeq 9; iload_1; istore_3`.
+    let fields = assert_same_members("SecondaryDefaultCapture", source, class);
     assert_eq!(fields, ["private final int x;"]);
 }
 
